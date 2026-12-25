@@ -133,7 +133,10 @@ test "damage and links" {
     let l = must(open_store("{dir}/link.db"))
     for i in 0..40 { l.put("big", "x".repeat(50000)) }
     l.close()
-    assert file_info(p)!.size < 1100000 and run_capture(["stat", "-c", "%F %a", "{dir}/link.db", p], "").out == "symbolic link 777\nregular file 640\n"
+    assert file_info(p)!.size < 1100000
+    if platform().starts_with("macos") or platform().starts_with("freebsd") { // their stat takes -f, and a link's own mode follows umask
+        assert run_process(["test", "-h", "{dir}/link.db"]) == 0 and run_capture(["stat", "-f", "%HT %Lp", p], "").out == "Regular File 640\n"
+    } else { assert run_capture(["stat", "-c", "%F %a", "{dir}/link.db", p], "").out == "symbolic link 777\nregular file 640\n" }
     assert run_process(["rm", "-r", dir]) == 0
 }
 test "batches" {

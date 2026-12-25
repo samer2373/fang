@@ -307,7 +307,7 @@ const SWAPS = "<~<= <=~< >~>= >=~> ==~!= !=~== +~- -~+ *~+ /~* %~/ and~or or~and
 
 // ---- permissions ----
 // Std functions that touch the world, and the permission each one needs.
-const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin file_info:read list_dir:read make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net serve_file:read run_capture:run run_once:run"
+const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin file_info:read list_dir:read make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net serve_file:read run_capture:run run_once:run open_window:window"
 
 struct Power { name: str, chain: str, pos: i64 }
 

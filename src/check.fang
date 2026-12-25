@@ -2062,12 +2062,16 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             var dir = ""
             for f in self.files { if nd.pos >= f.start and nd.pos <= f.start + f.len { dir = dir_of(f.name) } }
             let path = "{dir}{self.strs[self.nodes[nd.b].x]}"
-            let data = read_file(path) else {
-                self.err(nd.pos, "embed", "cannot read `{path}`", "the path is relative to this source file")
-                return self.t_str
+            var data = if dir.starts_with("std/") { module_data(path) } else { "" }     // comes with the compiler
+            if data.len == 0 {
+                let own = read_file(path) else {
+                    self.err(nd.pos, "embed", "cannot read `{path}`", "the path is relative to this source file")
+                    return self.t_str
+                }
+                data = own
+                self.embeds.push(path)
+                self.embed_pos.push(nd.pos)
             }
-            self.embeds.push(path)
-            self.embed_pos.push(nd.pos)
             self.nodes[n].kind = NK.Str
             self.nodes[n].x = self.strs.len
             self.nodes[n].b = 0

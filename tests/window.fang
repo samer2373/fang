@@ -1,0 +1,26 @@
+// Opens a window, draws for a moment, prints what happened. Used by hand and by window_test.py:
+//   window SECONDS
+use "std/draw"
+fn main() {
+    let a = args()
+    let time = if a.len > 1 { a[1].parse_float() ?? 2.0 } else { 2.0 }
+    var w = must(open_window("Fang window test ü", 640, 400))
+    print("size {w.width} {w.height} scale {w.scale}")
+    var frames = 0
+    while w.next() {
+        frames += 1
+        scratch {
+            for e in w.events { print("{e}") }
+            let c = w.canvas()
+            c.fill(0xF6F6EE)
+            c.rect(0, 0, 40, 40, 0xFF0000)
+            c.rect(40, 0, 40, 40, 0x00FF00)
+            c.rect(80, 0, 40, 40, 0x0000FF)
+            c.text(ui_font(), 40.0, 40, 120, "Fang draws: é ü ß €", 0x171812)
+            c.circle(w.mouse_x as f64, w.mouse_y as f64, 20.0, fade(0xFA5024, 0.6))
+            w.show()
+        }
+        if w.key(KEY_ESCAPE) or w.seconds > time { w.close() }
+    }
+    print("frames {frames} seconds {w.seconds:.2}")
+}

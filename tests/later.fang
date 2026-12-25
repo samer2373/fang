@@ -132,6 +132,7 @@ test "a zero byte does not cut a path short" {
     }
     assert run_process(["true", "a\0b"]) == -1 and run_capture(["echo", "a\0b"], "").code == -1
     assert run_process(["chmod", "600", p]) == 0 and replace_file(p, "new") and read_file(p) == "new"
-    assert run_capture(["stat", "-c", "%a", p], "").out == "600\n"
+    let bsd = platform().starts_with("macos") or platform().starts_with("freebsd")  // their stat takes -f
+    assert run_capture(if bsd { ["stat", "-f", "%Lp", p] } else { ["stat", "-c", "%a", p] }, "").out == "600\n"
     remove_file(p)
 }
