@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fang — Code review, compiled.</title>
+  <meta name="description" content="Fang is a small, memory-safe programming language for AI-written code. The compiler tests contracts, finds failing inputs and checks permissions.">
+  <meta name="theme-color" content="#f6f6ee">
+  <meta property="og:title" content="Fang — Code review, compiled.">
+  <meta property="og:description" content="A memory-safe programming language that moves review of AI-written code into the compiler.">
+  <meta property="og:type" content="website">
+  <!-- At publication, make the social image URLs absolute and add og:url. -->
+  <meta property="og:image" content="social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Fang. Code review, compiled.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="social.png">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="app-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <a href="#top"><img class="logo" src="horizontal.svg" alt="Fang"></a>
+  <nav aria-label="Main">
+    <a href="#hunt">Bug hunt</a>
+    <a href="#language">Language</a>
+    <a href="#build">Speed</a>
+    <a href="#start">Get started <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4L20 20M5 20H20V5"/></svg></a>
+  </nav>
+</header>
+<main id="main">
+  <section class="wrap hero">
+    <div>
+      <h1>Code review,<br>compiled.</h1>
+      <p>Fang is a memory-safe programming language for code written by AI. Its compiler tests what your agent writes against rules you define.</p>
+      <a class="button" href="#hunt">See a bug hunt <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2V22M3 13L12 22L21 13"/></svg></a>
+    </div>
+    <img class="cut" src="cut.svg" alt="" width="395" height="362">
+  </section>
+  <section class="night" id="hunt">
+    <div class="wrap split">
+      <div>
+        <h2>Three inputs.<br>One overflow.</h2>
+        <p>The midpoint of two integers should fall between them. But what if adding them overflows before the division?</p>
+        <p><code>fang hunt</code> uses types and contracts to generate inputs and turns the smallest failure it finds into a test. Here it caught the bug on the third try.</p>
+        <p class="note">Fang can try thousands of inputs per function. A clean run doesn’t prove the code is bug-free.</p>
+      </div>
+      <div class="demo" data-ui>
+        <div class="file"><img src="symbol.svg" alt="" width="23" height="23">tests/hunt_bugs.fang</div>
+        <pre><code><b>fn</b> midpoint(a: <i>i64</i>, b: <i>i64</i>) -> <i>i64</i>
+    <b>requires</b> a &lt;= b
+    <b>ensures</b> result >= a and result &lt;= b
+{ <b>return</b> (a + b) / 2 }</code></pre>
+        <div class="output">
+          <pre><code><span class="prompt" aria-hidden="true">$ </span>./fang hunt tests/hunt_bugs.fang</code></pre>
+          <pre class="bug"><samp> <strong>BUG</strong>  midpoint  tests/hunt_bugs.fang:16:4<span class="break">  </span>after 3 inputs: tests/hunt_bugs.fang:19:13: <span class="error">integer overflow</span></samp></pre>
+          <details>
+            <summary>Generated test</summary>
+            <pre class="test"><samp><span class="indent">        </span>smallest input that breaks it, as a test to keep:
+
+<span class="indent">        </span>test "midpoint" {
+<span class="indent">        </span>    let a: i64 = -9223372036854775808
+<span class="indent">        </span>    let b: i64 = -1
+<span class="indent">        </span>    midpoint(a, b)
+<span class="indent">        </span>}</samp></pre>
+          </details>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="wrap checks" id="language">
+    <h2>What Fang checks</h2>
+    <div class="features">
+      <article>
+        <h3>Contracts</h3>
+        <p>Would a change to your code break its contract? <code>fang hunt --grade</code> plants small bugs and lists the ones your contracts missed.</p>
+        <p><code>fang prove</code> shows which checks still run. The compiler removes the ones it can prove.</p>
+        <pre class="excerpt" data-ui aria-label="Compiler excerpt"><code>./fang hunt examples/hunt.fang --grade</code>
+<samp>planted bugs
+   12 of  14 caught  search
+        unnoticed examples/hunt.fang:24:36  `2` -> `3`   let mid = lo + (hi - lo) / 2</samp></pre>
+      </article>
+      <article>
+        <h3>Permissions</h3>
+        <p><code>fang audit</code> traces access to files, the network and other programs back through the call chain.</p>
+        <p>Use <code>--allow</code> to refuse entire kinds of access at compile time. Only Linux adds a kernel lock. Plain <code>run</code> is unrestricted.</p>
+        <pre class="excerpt" data-ui aria-label="Compiler excerpt"><code>./fang audit examples/hunt.fang</code>
+<samp>this program can
+  compute, print, read the clock and use threads
+and nothing else: no other files, programs or network, no foreign code, no system calls of its own</samp></pre>
+      </article>
+      <article>
+        <h3>Memory</h3>
+        <p>Each thread allocates memory in an arena. A <code>scratch</code> block releases its allocations on exit. Fang rejects references that could escape the block.</p>
+        <p>There’s no garbage collector, no lifetime syntax and no <code>unsafe</code>.</p>
+      </article>
+      <article>
+        <h3>Parallel loops</h3>
+        <p>Fang rejects data races in <code>par for</code> at compile time. If slices might overlap, it checks them when the loop starts.</p>
+        <p>Results are bit-identical across thread counts. Development builds use one thread.</p>
+      </article>
+    </div>
+  </section>
+  <section class="night" id="build">
+    <div class="wrap split">
+      <div>
+        <h2>Built in two milliseconds.</h2>
+        <p>Checking a change has to be cheap enough to do every time. Fang writes a debug build of a small program in 1.9 ms, and its compiler compiles its own 13,500 lines in about 30 ms.</p>
+        <p class="note">Most of the gap is start-up, linking and standard-library work that Fang doesn’t have.</p>
+      </div>
+      <table class="bars">
+        <caption>Debug build of one small program. Median of 14, on an i7-11800H.</caption>
+        <tbody>
+          <tr class="own"><th scope="row">Fang</th><td><span class="bar" style="--w:0.33%"></span><span>1.9 ms</span></td></tr>
+          <tr><th scope="row">C</th><td><span class="bar" style="--w:8.32%"></span><span>48 ms</span></td></tr>
+          <tr><th scope="row">Rust</th><td><span class="bar" style="--w:10.23%"></span><span>59 ms</span></td></tr>
+          <tr><th scope="row">Odin</th><td><span class="bar" style="--w:50.78%"></span><span>293 ms</span></td></tr>
+          <tr><th scope="row">Blood</th><td><span class="bar" style="--w:100.00%"></span><span>577 ms</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="wrap facts">
+      <div>
+        <h3>Release speed</h3>
+        <p>Across 14 benchmarks, C takes 4% longer than Fang, Rust 9%, Odin 14% and Blood 30%.</p>
+        <p class="note">Geometric mean, without huge pages, measured with version 0.1. Fang loses <code>sieve</code>, <code>nbody</code>, <code>hashmap</code> and <code>dot</code> to C, <code>sieve</code> and <code>fib</code> to Rust, and <code>dot_par</code> narrowly to most.</p>
+      </div>
+      <div>
+        <h3>Apps in one file</h3>
+        <p><code>fang new myapp</code> starts a web app with accounts, a JSON API and storage. It builds to one static file of about 100 KB.</p>
+        <p class="note">The example app answered 379,715 requests from 12 users in 60 seconds, every answer checked, in about 0.5 MB of memory.</p>
+      </div>
+      <div>
+        <h3>Where it runs</h3>
+        <p>Linux, Windows, macOS, FreeBSD and WebAssembly. Build for any of them with <code>--target</code>.</p>
+        <p class="note">Tested on Linux x64. Linux on ARM and RISC-V ran in an emulator, Windows x64 in Wine, WebAssembly in Node and Chrome. macOS, FreeBSD and Windows on ARM build but haven’t been run yet.</p>
+      </div>
+    </div>
+  </section>
+  <section id="start">
+    <div class="wrap split">
+      <div>
+        <h2>Build Fang</h2>
+        <!-- Future repository link goes here when the source is public. -->
+        <p>From a Fang 0.2 source checkout on Linux, build with Clang and run the word counter on the README. Then grade the example contracts.</p>
+        <p>Run <code>./fang guide</code> for a one-page language reference you can give your agent.</p>
+      </div>
+      <div class="shell" data-ui>
+        <div class="file">Terminal<button type="button" hidden>Copy commands</button><span role="status"></span></div>
+        <pre><code>./build.sh
+./fang run examples/wordcount.fang &lt; README.md
+./fang hunt examples/hunt.fang --grade
+./fang guide</code></pre>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><a href="#top"><img class="logo" src="horizontal.svg" alt="Fang"></a><a href="#top">Back to top <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22V2M3 11L12 2L21 11"/></svg></a></footer>
+<script>
+  const copy = document.querySelector('button');
+  if (navigator.clipboard) {
+    copy.hidden = false;
+    let timer;
+    copy.onclick = async () => {
+      clearTimeout(timer);
+      const status = copy.nextElementSibling;
+      try {
+        await navigator.clipboard.writeText(document.querySelector('.shell code').textContent);
+        copy.textContent = 'Copy again';
+        status.textContent = 'Copied';
+      } catch {
+        status.textContent = 'Select the commands to copy manually.';
+      }
+      timer = setTimeout(() => {
+        status.textContent = '';
+        copy.textContent = 'Copy commands';
+      }, 3200);
+    };
+  }
+</script>
+</body>
+</html>

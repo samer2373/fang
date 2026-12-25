@@ -1,3 +1,5 @@
+<img src="brand/social.png" alt="Fang. Code review, compiled." width="640">
+
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
@@ -154,3 +156,7 @@ could be made to use gigabytes by a slow chunked upload, a store that lost data 
   parameters, and cannot meet very narrow `requires`.
 - `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything.
 - Not measured: Anthropic's Rattle, whose bootstrap takes hours.
+
+## Licence
+
+MIT, see `LICENSE`. The fonts in `site/fonts` have their own open licences next to them.
