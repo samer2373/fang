@@ -44,6 +44,7 @@ fn Comp.want(mut self, p: P, what: str) {
 fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
     let was = if self.p > 0 { self.toks[self.p - 1].sym as i64 } else { 0 }
+    if self.tok_text() == "else" { return "`else` belongs on the line of the brace before it: `\} else \{`" }
     if self.at(P.Assign) {
         if was == P.DotDot as i64 { return "a range stops before its end: write `a..b + 1` to include `b`" }
         if was == P.EqEq as i64 or was == P.NotEq as i64 { return "compare with `==` and `!=`" }

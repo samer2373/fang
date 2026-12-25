@@ -15,6 +15,15 @@ fn file_info(path: str) -> ?FileInfo {
     if r != 0 { return none }
     return f
 }
+// Is the last part of the path a link to somewhere else? `file_info` tells about what a link leads to.
+fn is_link(path: str) -> bool {
+    var yes = false
+    scratch {
+        let b = [0; 8]
+        yes = __syscall(89, __cstr(path), __ptr(b), 64, 0, 0, 0) >= 0
+    }
+    return yes
+}
 fn exists(path: str) -> bool {
     if let f = file_info(path) { return true }
     return false

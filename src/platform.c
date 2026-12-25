@@ -5,7 +5,7 @@
 #define RT_BOOK(w) i64 *w = (i64 *)(b)
 #if RT_FREE
 // ---------------------------------------------------------------- Linux on other processors
-static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{18,68},{28,233},{33,24},
+static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
   {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
   {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
@@ -402,6 +402,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 65536)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }
   case 318: return LIB("advapi32.dll", SystemFunction036)((void *)a, (ULONG)b) ? b : -5;
   case 1000: return RT_HOST;
+  case 16: { DWORD m; return GetConsoleMode(rt_f[1].h, &m) ? 0 : -25; }
   case 1002: return rt_start_program(a, b);
   case 1004: { // commit in steps: 1 MB, or an eighth of what is in use
     rt_thread *t = rt_me; i64 have = t->slot[1], more = (have - t->slot[6]) / 8; if (more < 1 << 20) more = 1 << 20;
@@ -623,6 +624,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     if (!fcntl(a, F_FULLFSYNC)) return 0; // a plain fsync leaves the data in the drive's memory
 #endif
     return RT_R(fsync(a));
+  case 16: return isatty(a) ? 0 : -25;
   case 77: return RT_R(ftruncate(a, b));
   case 82: return a && b ? RT_R(rename((char *)a, (char *)b)) : -14;
   case 83: return a ? RT_R(mkdir((char *)a, b)) : -14;

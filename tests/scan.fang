@@ -1,0 +1,38 @@
+// Searching text eight bytes at a time must give what looking at each byte gives.
+use "std/random"
+use "std/fs"
+fn slow(t: str, p: str, from: i64) -> ?i64 {
+    for i in from..t.len - p.len + 1 { if t[i..i + p.len] == p { return i } }
+    return none
+}
+test "find and index agree with a plain search" {
+    var r = rng(7)
+    for round in 0..20000 {
+        scratch {
+            var t: List<u8> = []
+            let few = r.range(1, 5)
+            for i in 0..r.range(0, 60) { t.push(if r.chance(0.02) { 255 } else { (r.range(0, few) + if r.chance(0.5) { 0 } else { 128 }) as u8 }) }
+            var p: List<u8> = []
+            for i in 0..r.range(1, 6) { p.push((r.range(0, few) + if r.chance(0.5) { 0 } else { 128 }) as u8) }
+            let cut = r.range(0, 9)
+            let text = t.str()[min(cut, t.len)..t.len]          // any alignment
+            let from = r.range(0, 12)
+            assert text.find_from(p.str(), from) == slow(text, p.str(), from)
+            assert text.index_from(p[0], from) == slow(text, p.str()[0..1], from)
+            assert text.split(p[0]).join(p.str()[0..1]) == text
+        }
+    }
+    assert "abc".find("") == 0 and "".find("") == 0 and "".index('a') == none and "abc".find_from("", 4) == none and "abc".find("abcd") == none
+}
+test "files can be read in a parallel loop" {
+    let names = [ "a", "b", "c", "d", "e", "f", "g", "h" ]
+    let dir = "{env("TMPDIR") ?? "/tmp"}/fang-scan-{clock_ns()}"
+    make_dir(dir)
+    for i, n in names { assert write_file("{dir}/{n}", n.repeat(i * 70000)) }
+    var total = 0
+    par for i in 0..names.len { total += (read_file("{dir}/{names[i]}") ?? "").len }
+    assert total == 28 * 70000 and read_file("{dir}/none") == none
+    assert not is_link("{dir}/a")
+    for n in names { remove_file("{dir}/{n}") }
+    assert remove_dir(dir)
+}

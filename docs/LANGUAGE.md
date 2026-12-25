@@ -163,7 +163,7 @@ An iteration may write only to its own element, its own row, or a reduction vari
 compile error (`data-race`). If two slices might overlap, that is checked once when the loop starts.
 Results are bit-identical for any number of threads, including floating-point sums. `--release` may round such a sum
 differently from `--dev`; `--strict-fp` makes them the same. `print` is not
-allowed inside. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
+allowed inside; reading files is. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
 pages, which are usually faster but can stall a program when memory is nearly full.
 
 ## Checks, contracts and proofs
@@ -224,6 +224,7 @@ Always there:
 
 - `print write eprint panic exit args env flush clock_ns`; `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
+- `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs sqrt floor sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
 - `sort sort_by reverse swap copy sum map filter hash`
@@ -231,7 +232,7 @@ Always there:
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
 `pop last first index_of` give an optional. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly.
-**str** `len split(u8) split_on(str) lines trim find(str) rfind index(u8) contains starts_with ends_with after(prefix) replace
+**str** `len split(u8) split_on(str) lines trim find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
 repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points.
 
 ### std/json
@@ -324,7 +325,7 @@ Calls other servers over http or https with the installed `curl` program. `metho
 - crypto: `sha256 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64 from_base64`
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
-- fs: `exists file_info list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
+- fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
 - csv: `parse_csv(text)`, `csv_row(fields)`
 
 ## Tests
