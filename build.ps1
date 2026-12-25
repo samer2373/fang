@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $flags = "-x c -O1 -std=gnu11 -w -fwrapv -fno-math-errno -fno-stack-protector -fno-strict-aliasing -fno-sanitize=undefined -DFANG_STRICT -ffp-contract=off".Split(" ")
-$libs = "-lws2_32 -ladvapi32 -lshell32 -Wl,--stack,16777216".Split(" ")
+$libs = "-Wl,--stack,16777216".Split(" ")
 Write-Output "1/3 seed"
 zig cc @flags bootstrap/fang.c -o seed.exe @libs
 if ($LASTEXITCODE) { exit 1 }

@@ -514,8 +514,11 @@ fn Request.form(self) -> Map<str, str> { return parse_query(self.body) }
 
 // Answers with the file `path` (as in the request, starting with `/`) from the folder `dir`; 404 if there is none.
 fn serve_file(req: Request, dir: str, path: str) {
+    let windows = platform().starts_with("windows")
     for part in path.split('/') {
-        if part == ".." or part.contains("\0") {
+        // Windows has more ways to leave a folder or to name something else than a file in it
+        let odd = windows and (part.contains("\\") or part.contains(":") or part.ends_with(".") or part.ends_with(" "))
+        if part == ".." or part.contains("\0") or odd {
             req.reply(404, "text/plain", "not found")
             return
         }

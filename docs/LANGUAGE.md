@@ -335,6 +335,28 @@ test "addition" { assert 1 + 1 == 2 }
 
 `fang test FILE` runs them.
 
+## Other systems
+
+```
+fang build --target windows-x64 app.fang      # app.exe
+fang build --target web app.fang              # app.html: one page that runs the program
+```
+
+Targets: `linux-x64 linux-arm64 linux-riscv64 macos-arm64 macos-x64 windows-x64 windows-arm64 freebsd-x64 wasm web`. Building for a
+system other than your own needs [zig](https://ziglang.org/download) in PATH, which brings every C library. `platform()` says where a
+program runs: `"linux-x64"`, `"windows-x64"`, `"wasm"` and so on. `fang test --target NAME FILE -o OUT` builds the tests to run there.
+The language and `std/` are the same everywhere, except:
+
+- The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig, wrap on integer overflow like
+  `--release`, and take a second or so.
+- The kernel lock behind `--allow` is Linux only. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
+  functions that touch files, programs or the network there.
+- Making room in a store on a full disk works on Linux only.
+- `wasm` is WASI preview 1, for node, wasmtime and others; `web` keeps files in memory until the page closes. Neither has threads (`par for`
+  runs on one, with the same results), a web server, other programs or `fetch`, and memory ends at about 1 GB. A store does not notice a second
+  program that has it open.
+- Paths may use `/` on Windows too. `serve_file`, `make_dir` and the rest take both.
+
 ## Building an app
 
 `fang new myapp` makes a web app with accounts, sessions, a JSON API, a page and storage to start from, with tests and

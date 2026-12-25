@@ -204,6 +204,16 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         let at = self.locate(d.pos)
         var why = ""
         for p in 0..fi.nparams { if why.len == 0 { why = self.cannot_make(self.tylist[fi.ptys + p], 0) } }
+        // only Linux can lock a hunted function in: elsewhere, one that touches the system is not run with random inputs
+        if why.len == 0 and not platform().starts_with("linux") {
+            let main = self.main_inst
+            let tests = self.tests
+            self.main_inst = i
+            self.tests = List<i32>{}
+            for p in self.powers() { if "read write run net".contains(p.name) { why = "it can {p.name}, and only Linux can keep random inputs from doing harm there" } }
+            self.main_inst = main
+            self.tests = tests
+        }
         if why.len > 0 {
             calls.add("    h.s[2] = 0\n    h.s[3] = 0\n    h.say(\"unclear\", \"{title}\", \"{at}\", \"not hunted: {why}\", \"\")\n")
             continue

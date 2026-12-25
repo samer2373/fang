@@ -37,6 +37,7 @@ def raw(data, wait=5, pieces=None):
 def req(m, p, body=None, h={}):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10); c.request(m, p, body, h); r = c.getresponse(); d = r.read(); c.close(); return r, d
 H = b"Host: x\r\nConnection: close\r\n"
+for p in ("..%5Cbuild.sh", "x%5C..%5C..%5Cbuild.sh"): r, d = req("GET", "/file?p=" + p); ok("backslash leaves the folder", r.status == 404, p)
 r, d = req("GET", "/?q=%3Cb%3E+1"); ok("html", r.status == 200 and d == b"<p>&lt;b&gt; 1</p>" and "text/html" in r.headers["content-type"], d)
 r, d = req("POST", "/item", '{"id": 7, "name": "caf\\u00e9"}'); ok("post", r.status == 201, d)
 r, d = req("GET", "/item?id=7"); ok("get", json.loads(d) == {"id": 7, "name": "café"}, d)

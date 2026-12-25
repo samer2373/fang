@@ -4,7 +4,7 @@ A small, memory-safe, self-hosted programming language for code that is written 
 trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS, Windows and WebAssembly.
 
 ```
-./build.sh                                  # about 20 s; needs clang only for this and for --release
+./build.sh                                  # about 20 s; needs clang (Windows: ./build.ps1 and zig)
 ./fang run examples/wordcount.fang < README.md  # native code in milliseconds, no LLVM, no linker
 ./fang hunt examples/hunt.fang --grade      # let the compiler attack the contracts
 ./fang guide                                # the whole language in one page: give it to your agent
@@ -102,6 +102,20 @@ Debug build of one small program (median of 14): **Fang 1.9 ms**, C 48 ms, Rust 
 Blood 577 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
 compiles its own 13,500 lines in about 30 ms.
 
+## Platforms
+
+| | how it was tested |
+|---|---|
+| Linux x86-64 | everything, on this machine |
+| Linux arm64, riscv64 | 94 language, library and trap tests in an emulator |
+| Windows x64 | the same tests in Wine, plus hunting and the web server; not yet on a real Windows |
+| WebAssembly | the same tests in Node, and a page with files, storage and input in Chrome |
+| macOS arm64 and x64, Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
+
+`fang build --target NAME` builds for any of them from any of them. `tests/platform_test.py` runs the tests elsewhere, and
+`.github/workflows/test.yml` does it on real machines. On Windows `build.ps1` builds the compiler. What differs between systems is in
+`docs/LANGUAGE.md`, *Other systems*.
+
 ## Tests
 
 `python3 tests/run.py ./fang` runs 386 checks on both backends in about 30 s, including the web server over real sockets, the
@@ -124,7 +138,7 @@ could be made to use gigabytes by a slow chunked upload, a store that lost data 
 
 ## Limits
 
-- Linux on x86-64 only. No package manager, WebAssembly, phone or desktop interface, or way to call C libraries.
+- No package manager, phone or desktop interface, or way to call C libraries.
 - The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS), handles one request at a time, and stops if a
   handler traps, so it needs something like systemd to restart it. Hashing a password takes about half a second, during which others wait.
 - The store keeps all data in memory and belongs to one program at a time. There are no clients for SQL databases, and no WebSockets.

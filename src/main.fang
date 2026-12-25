@@ -268,16 +268,6 @@ fn hunt(file: str, only: str, runs: i64, patch: str, quiet: bool, json: bool, gr
         exit(3)
     }
     let own = platform()
-    if not own.starts_with("linux") {
-        // only Linux can lock a hunted function in: elsewhere, one that touches the system is not run with random inputs
-        for i in 1..h.insts.len { if h.syms[h.fns[h.insts[i].decl].sym] == "__trial" { h.main_inst = i } }
-        for p in h.powers() {
-            if p.name == "read" or p.name == "write" or p.name == "run" or p.name == "net" {
-                eprint("not hunting: {p.chain} touches files, programs or the network, and {own} cannot keep random inputs from doing harm")
-                exit(2)
-            }
-        }
-    }
     let dir = private_dir()
     let exe = "{dir}/hunt{exe_ending(own)}"
     if own == "linux-x64" {
@@ -607,7 +597,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         cc.push(src)
         cc.push("-o")
         cc.push(made)
-        if windows { for a in ["-lws2_32", "-ladvapi32", "-lshell32", "-Wl,--stack,16777216"] { cc.push(a) } }
+        if windows { cc.push("-Wl,--stack,16777216") }
         code = run_process(cc.view())
         if code != 127 { break }
     }
