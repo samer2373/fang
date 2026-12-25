@@ -1,0 +1,90 @@
+use "std/store"
+use "std/random"
+// Run by store_full_test.py on a small disk that is full.
+struct Item { n: i64, text: str }
+fn count(db: Store) -> i64 { return (db.get("count") ?? "0").parse_int()! }
+fn main() {
+    let mode = args()[1]
+    let path = args()[2]
+    let db = must(open_store(path))
+    if mode == "basic" { basic(db, path) } else if mode == "run" { run(db, args()[3].parse_int()!) } else { check(db) }
+}
+fn basic(db: Store, path: str) {
+    let value = "x".repeat(4000)
+    var n = 0
+    while db.put("k{n}", value) { n += 1 }
+    assert n > 300 and db.len() == n and not db.has("k{n}")
+    // counting and removing work; a batch that does not fit changes nothing
+    for i in 1..3000 { assert db.next_id("order") == i }
+    var b = db.batch()
+    b.remove("k0")
+    b.put("big", "y".repeat(3000000))
+    assert not b.commit() and db.has("k0") and not db.has("big")
+    for i in 0..n / 2 { assert db.remove("k{i}") }
+    // and the room can be used again, again and again
+    for round in 0..20 {
+        for i in 0..n / 2 - 20 { assert db.put("r{i}", value) }
+        for i in 0..n / 2 - 20 { assert db.remove("r{i}") }
+    }
+    assert db.put("wide", "z".repeat(500000))
+    db.close()
+    let again = must(open_store(path))
+    assert again.next_id("order") == 3000 and again.get("wide")!.len == 500000 and again.len() == n - n / 2 + 2
+    for i in n / 2..n { assert again.get("k{i}")! == value }
+    for i in n / 2..n { assert again.remove("k{i}") }
+    assert again.put("wide", "w".repeat(600000)) and again.len() == 2
+    again.close()
+    print("basic ok {n}")
+}
+// Changes pairs of keys in batches and says how far it is. What is there must always fit together.
+fn run(db: Store, seed: i64) {
+    var r = rng(seed)
+    var n = (db.get("n") ?? "0").parse_int()!
+    var full = 0
+    while true {
+        scratch {
+            let k = r.range(0, 900)
+            let t = r.chance(0.02)
+            let text = "{n + 1}:{"v{n}".repeat(if t { 9000 } else { r.range(0, 700) })}"
+            let had = db.has("a{k}")
+            var b = db.batch()
+            if r.chance(0.6) {
+                b.save("a{k}", Item{n: n + 1, text: text})
+                b.save("b{k}", Item{n: n + 1, text: text})
+                if not had { b.put("count", "{count(db) + 1}") }
+            } else if had {
+                b.remove("a{k}")
+                b.remove("b{k}")
+                b.put("count", "{count(db) - 1}")
+            }
+            b.put("n", "{n + 1}")
+            if b.commit() { n += 1 } else {
+                // full: throw something out, which must always work
+                full += 1
+                for key in db.keys("a") {
+                    if r.chance(0.2) {
+                        b.remove(key)
+                        b.remove("b{key[1..]}")
+                        b.remove("count")
+                    }
+                }
+                assert b.commit()
+                b.put("count", "{db.keys("a").len}")
+                assert b.commit()
+            }
+            if n % 20 == 0 {
+                print("{n} {full}")
+                flush()
+            }
+        }
+    }
+}
+fn check(db: Store) {
+    let keys = db.keys("a")
+    for k in keys {
+        let a = db.load<Item>(k)!
+        assert db.load<Item>("b{k[1..]}")! == a and (a.text == "{a.n}:" or a.text.starts_with("{a.n}:v{a.n - 1}"))
+    }
+    assert db.keys("b").len == keys.len and (count(db) == keys.len or not db.has("count"))
+    print("{db.get("n") ?? "0"}")
+}

@@ -1,0 +1,79 @@
+fn nums(line: str) -> List<i64> {
+    var out= List<i64>{}
+    var v: i64 = 0
+    var inside = false
+    for i in 0..line.len {
+        let c = line[i]
+        if c >= '0' and c <= '9' {
+            v = v * 10 + ((c - '0') as i64)
+            inside = true
+        } else if inside {
+            out.push(v)
+            v = 0
+            inside = false
+        }
+    }
+    if inside {
+        out.push(v)
+    }
+    return out
+}
+
+fn main() {
+    let text = read_stdin()
+    let ls = text.lines()
+    let hd = nums(ls[0])
+    let n = hd[0]
+    let m = hd[1]
+    let s = hd[2]
+    var ea= List<i64>{}
+    var eb= List<i64>{}
+    var ew= List<i64>{}
+    for i in 0..m {
+        let t = nums(ls[i + 1])
+        ea.push(t[0])
+        eb.push(t[1])
+        ew.push(t[2])
+    }
+    var dist= List<i64>{}
+    var done= List<bool>{}
+    for i in 0..n {
+        dist.push(-1)
+        done.push(false)
+    }
+    dist[s] = 0
+    while true {
+        var best: i64 = -1
+        for v in 0..n {
+            if not done[v] and dist[v] >= 0 {
+                if best < 0 {
+                    best = v
+                } else if dist[v] < dist[best] {
+                    best = v
+                }
+            }
+        }
+        if best < 0 {
+            break
+        }
+        done[best] = true
+        for j in 0..m {
+            if ea[j] == best {
+                let nd = dist[best] + ew[j]
+                let to = eb[j]
+                if dist[to] < 0 {
+                    dist[to] = nd
+                } else if nd < dist[to] {
+                    dist[to] = nd
+                }
+            }
+        }
+    }
+    for i in 0..n {
+        if i > 0 {
+            write(" ")
+        }
+        write("{dist[i]}")
+    }
+    print("")
+}

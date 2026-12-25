@@ -1,0 +1,1156 @@
+// Automatic prover for bounds checks, assertions and contracts.
+//
+// Facts are difference constraints  x - y <= c  over 64-bit integers, where x and y are
+// immutable values: locals, lengths of slices, or the constant zero. A query asks whether
+// the known facts force x - y <= c, which is a shortest-path problem. Facts about a
+// variable are dropped when it is assigned, and at loop heads for everything the loop
+// assigns. `i + c` is only treated as arithmetic when it provably cannot wrap.
+
+struct Fact { x: i64, y: i64, c: i64 }
+// term + constant; term -1 = not linear, 0 = zero
+struct Lin { t: i64, c: i64 }
+
+struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: [mut]i64, stamp: [mut]i64, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool }
+
+const INF = 4611686018427387904
+const LEN_MAX = 140737488355328
+
+fn Prover.term(mut self, key: i64) -> i64 {
+    let n = self.tkey.len
+    let t = self.terms.entry(key, n)
+    if t == self.tkey.len { self.tkey.push(key) }
+    return t
+}
+fn Prover.add(mut self, x: i64, y: i64, c: i64) {
+    if x < 0 or y < 0 or x == y { return }
+    self.facts.push(Fact{x: x, y: y, c: c})
+}
+// Is x - y <= c implied?  Bellman-Ford from y over edges y -> x of weight c.
+fn Prover.le(mut self, x: i64, y: i64, c: i64) -> bool {
+    if x < 0 or y < 0 { return false }
+    if x == y { return c >= 0 }
+    return self.bound(x, y) <= c
+}
+fn Prover.bound(mut self, x: i64, y: i64) -> i64 {
+    let n = self.tkey.len
+    if n > self.dist.len {
+        self.dist = [0; n * 2 + 64]
+        self.stamp = [0; n * 2 + 64]
+    }
+    self.now += 1
+    self.dist[y] = 0
+    self.stamp[y] = self.now
+    var round = 0
+    var changed = true
+    while changed and round < 24 {
+        changed = false
+        var i = self.facts.len - 1
+        while i >= 0 {
+            let f = self.facts[i]
+            if self.stamp[f.y] == self.now {
+                let d = self.dist[f.y] + f.c
+                if d < INF and d > 0 - INF and (self.stamp[f.x] != self.now or d < self.dist[f.x]) {
+                    self.dist[f.x] = d
+                    self.stamp[f.x] = self.now
+                    changed = true
+                }
+            }
+            i -= 1
+        }
+        round += 1
+    }
+    return if self.stamp[x] == self.now { self.dist[x] } else { INF }
+}
+
+// Term for an immutable-at-this-point place: a local, a field path of one, or its length.
+fn Comp.key_of(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local { return nd.x * 65536 }
+    if nd.kind == NK.Retype { return self.key_of(nd.a) }
+    if nd.kind == NK.Field or nd.kind == NK.Len {
+        let k = self.key_of(nd.a)
+        if k < 0 { return -1 }
+        let base = k & 65535
+        let part = if nd.kind == NK.Len { 1 } else { 2 + (nd.x - self.types[self.nodes[nd.a].ty].fields) }
+        if base >= 1024 or part >= 63 or (base & 63) == 1 { return -1 }
+        return (k - base) + base * 64 + part
+    }
+    return -1
+}
+fn Comp.len_key(self, slice: i64) -> i64 {
+    // the length of a List is its `len` field (third word: field index 1)
+    let k = self.key_of(slice)
+    if k < 0 { return -1 }
+    let base = k & 65535
+    if base >= 1024 { return -1 }
+    if self.is_list(self.nodes[slice].ty) { return (k - base) + base * 64 + 3 }
+    return (k - base) + base * 64 + 1
+}
+fn Comp.len_term(self, mut p: Prover, slice: i64) -> i64 {
+    let nd = self.nodes[slice]
+    if self.types[nd.ty].kind == TyK.Array { return -1 }
+    let k = self.len_key(slice)
+    if k < 0 { return -1 }
+    let known = p.terms.len()
+    let t = p.term(k)
+    if t == known or p.facts.len == 0 or true {
+        p.add(0, t, 0)
+        p.add(t, 0, LEN_MAX)
+    }
+    return t
+}
+
+fn Comp.lin(mut self, mut p: Prover, n: i64) -> Lin {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Int { return if nd.x < LEN_MAX * 4096 and nd.x > 0 - LEN_MAX * 4096 { Lin{t: 0, c: nd.x} } else { Lin{t: -1, c: 0} } }
+    if self.types[nd.ty].kind != TyK.Int { return Lin{t: -1, c: 0} }
+    if nd.kind == NK.Len {
+        let t = self.len_term(mut p, nd.a)
+        return Lin{t: t, c: 0}
+    }
+    if nd.kind == NK.Local or nd.kind == NK.Field {
+        if nd.kind == NK.Field and self.is_list(self.nodes[nd.a].ty) { return Lin{t: self.len_term(mut p, nd.a), c: 0} }
+        let k = self.key_of(n)
+        if k < 0 { return Lin{t: -1, c: 0} }
+        let t = p.term(k)
+        let ty = self.types[nd.ty]
+        // every value respects its type's range
+        if ty.bits < 63 {
+            if ty.signed {
+                let lim = 1 << (ty.bits - 1)
+                p.add(0, t, lim)
+                p.add(t, 0, lim - 1)
+            } else {
+                p.add(0, t, 0)
+                p.add(t, 0, (1 << ty.bits) - 1)
+            }
+        }
+        return Lin{t: t, c: 0}
+    }
+    if nd.kind == NK.Cast and nd.ty == self.t_i64 {
+        let h = self.types[self.nodes[nd.a].ty]
+        if h.kind == TyK.Int and (h.bits < 64 or h.signed) { return self.lin(mut p, nd.a) }
+        return Lin{t: -1, c: 0}
+    }
+    if nd.kind == NK.Bin and nd.ty == self.t_i64 {
+        if self.mutates(nd.b) { return Lin{t: -1, c: 0} }
+        let a = self.lin(mut p, nd.a)
+        let b = self.lin(mut p, nd.b)
+        if nd.op == Op.Add {
+            if b.t == 0 and a.t >= 0 { return self.shift(mut p, a, b.c) }
+            if a.t == 0 and b.t >= 0 { return self.shift(mut p, b, a.c) }
+        }
+        if nd.op == Op.Sub and b.t == 0 and a.t >= 0 and b.c > 0 - INF { return self.shift(mut p, a, 0 - b.c) }
+        // derived values get a fresh term with the facts their operator guarantees
+        let t = p.term(0 - n - 1)
+        if t < 0 { return Lin{t: -1, c: 0} }
+        if nd.op == Op.Rem and b.t >= 0 and a.t >= 0 {
+            // 0 <= a, 1 <= b  =>  0 <= a % b < b, a % b <= a
+            if p.le(0, b.t, b.c - 1) and p.le(0, a.t, a.c) {
+                p.add(0, t, 0)
+                p.add(t, b.t, b.c - 1)
+                p.add(t, a.t, a.c)
+            }
+        } else if nd.op == Op.And and (b.t == 0 and b.c >= 0 or a.t == 0 and a.c >= 0) {
+            p.add(0, t, 0)
+            p.add(t, 0, if b.t == 0 and b.c >= 0 { b.c } else { a.c })
+        } else if (nd.op == Op.Div and b.t == 0 and b.c >= 1 or nd.op == Op.Shr and b.t == 0 and b.c >= 0 and b.c < 63) and a.t >= 0 and p.le(0, a.t, a.c) {
+            p.add(0, t, 0)
+            p.add(t, a.t, a.c)
+            // (x + y) / 2 lies between x and y
+            let s = self.nodes[nd.a]
+            if s.kind == NK.Bin and s.op == Op.Add and (nd.op == Op.Div and b.c == 2 or nd.op == Op.Shr and b.c == 1) {
+                let x = self.lin(mut p, s.a)
+                let y = self.lin(mut p, s.b)
+                if x.t >= 0 and y.t >= 0 and self.small(mut p, x) and self.small(mut p, y) {
+                    if p.le(x.t, y.t, y.c - x.c) { self.between(mut p, t, x, y) } else if p.le(y.t, x.t, x.c - y.c) { self.between(mut p, t, y, x) }
+                }
+            }
+        } else if nd.op == Op.Add and a.t >= 0 and b.t >= 0 and self.small(mut p, a) and self.small(mut p, b) {
+            // a + b with a known sign on one side, no wrap possible
+            if p.le(0, b.t, b.c) { p.add(a.t, t, 0 - a.c) }
+            if p.le(0, a.t, a.c) { p.add(b.t, t, 0 - b.c) }
+            let ub = p.bound(b.t, 0)
+            if ub < LEN_MAX { p.add(t, a.t, a.c + b.c + ub) }
+            let ua = p.bound(a.t, 0)
+            if ua < LEN_MAX { p.add(t, b.t, a.c + b.c + ua) }
+            // b <= n - a was established as b < n - a: see `assume`
+            self.sum_bound(mut p, nd.a, nd.b, t)
+        } else if nd.op == Op.Mul and a.t >= 0 and b.t >= 0 {
+            if b.t == 0 and b.c > 1 and b.c < 1 << 31 { self.scaled_quotient(mut p, a, b.c, t) }
+            if a.t == 0 and a.c > 1 and a.c < 1 << 31 { self.scaled_quotient(mut p, b, a.c, t) }
+            // interval product of two non-negative factors that cannot wrap
+            let la = 0 - p.bound(0, a.t) + a.c
+            let lb = 0 - p.bound(0, b.t) + b.c
+            let ua = p.bound(a.t, 0) + a.c
+            let ub = p.bound(b.t, 0) + b.c
+            if la >= 0 and lb >= 0 and la <= ua and lb <= ub and ua < 1 << 31 and ub < 1 << 31 {
+                p.add(t, 0, ua * ub)
+                p.add(0, t, 0 - la * lb)
+            }
+        } else if nd.op == Op.Sub and a.t >= 0 and b.t >= 0 and self.small(mut p, a) and self.small(mut p, b) {
+            // t = a - b.  b >= 0 => t <= a ;  a >= b + k => t >= k
+            if p.le(0, b.t, b.c) { p.add(t, a.t, a.c) }
+            let g = p.bound(b.t, a.t)
+            if g < INF { p.add(0, t, g + b.c - a.c) }
+        }
+        return Lin{t: t, c: 0}
+    }
+    if nd.kind == NK.IfExpr {
+        if self.mutates(nd.a) or self.mutates(nd.b) or self.mutates(nd.c) { return Lin{t: -1, c: 0} }
+        let a = self.lin(mut p, nd.b)
+        let b = self.lin(mut p, nd.c)
+        if a.t < 0 or b.t < 0 { return Lin{t: -1, c: 0} }
+        let t = p.term(0 - n - 1)
+        // bounds shared by both branches, checked against zero and each branch's own condition
+        let lo = max(p.bound(0, a.t) - a.c, p.bound(0, b.t) - b.c)
+        if lo < INF / 2 { p.add(0, t, lo) }
+        return Lin{t: t, c: 0}
+    }
+    if nd.kind == NK.Call and nd.flag == 0 { return self.lin_call(mut p, n, nd) }
+    return Lin{t: -1, c: 0}
+}
+// min and max from the standard library have known bounds
+fn Comp.lin_call(mut self, mut p: Prover, n: i64, nd: Node) -> Lin {
+    let s = self.fns[self.insts[nd.x].decl]
+    if self.files[s.file].is_std and (s.sym == self.s_min or s.sym == self.s_max) and nd.ty == self.t_i64 and not self.mutates(self.nodes[nd.b].next) {
+        let a = self.lin(mut p, nd.b)
+        let b = self.lin(mut p, self.nodes[nd.b].next)
+        let t = p.term(0 - n - 1)
+        if s.sym == self.s_min {
+            if a.t >= 0 { p.add(t, a.t, a.c) }
+            if b.t >= 0 { p.add(t, b.t, b.c) }
+            if a.t >= 0 and b.t >= 0 {
+                let lo = max(p.bound(0, a.t) - a.c, p.bound(0, b.t) - b.c)
+                if lo < INF / 2 { p.add(0, t, lo) }
+            }
+        } else {
+            if a.t >= 0 { p.add(a.t, t, 0 - a.c) }
+            if b.t >= 0 { p.add(b.t, t, 0 - b.c) }
+        }
+        return Lin{t: t, c: 0}
+    }
+    return Lin{t: -1, c: 0}
+}
+fn Comp.between(mut self, mut p: Prover, t: i64, lo: Lin, hi: Lin) {
+    p.add(lo.t, t, 0 - lo.c)
+    // strict on the right when lo < hi
+    let strict = p.le(lo.t, hi.t, hi.c - lo.c - 1)
+    p.add(t, hi.t, if strict { hi.c - 1 } else { hi.c })
+}
+fn Comp.small(mut self, mut p: Prover, a: Lin) -> bool {
+    return a.c < INF / 4 and a.c > 0 - INF / 4 and p.bound(a.t, 0) < INF / 4 and p.bound(0, a.t) < INF / 4
+}
+// a + c is exact only if it cannot wrap around
+fn Comp.shift(mut self, mut p: Prover, a: Lin, c: i64) -> Lin {
+    if c > INF / 4 or c < 0 - INF / 4 or a.c > INF / 4 or a.c < 0 - INF / 4 { return Lin{t: -1, c: 0} }
+    let r = Lin{t: a.t, c: a.c + c}
+    if a.t == 0 { return r }
+    if r.c > 0 {
+        // needs an upper bound at least r.c below the maximum
+        if self.headroom(mut p, a.t, r.c, true) { return r }
+        return Lin{t: -1, c: 0}
+    }
+    if r.c < 0 {
+        if self.headroom(mut p, a.t, 0 - r.c, false) { return r }
+        return Lin{t: -1, c: 0}
+    }
+    return r
+}
+fn Comp.headroom(mut self, mut p: Prover, t: i64, c: i64, up: bool) -> bool {
+    // any fact t <= y - k (k >= c) proves room, since y itself fits in 64 bits
+    for i in 0..p.facts.len {
+        let f = p.facts[i]
+        if up and f.x == t and f.c <= 0 - c { return true }
+        if not up and f.y == t and f.c <= 0 - c { return true }
+    }
+    if up { return p.bound(t, 0) < INF - c }
+    return p.bound(0, t) < INF - c
+}
+// If a <= n - b is a known fact about the same two operands, a + b <= n.
+fn Comp.sum_bound(mut self, mut p: Prover, a: i64, b: i64, t: i64) {
+    for i in 0..p.facts.len {
+        let f = p.facts[i]
+        // facts whose right side is the term of a subtraction node n - b
+        let k = p.tkey[f.y]
+        if k < 0 {
+            let sn = self.nodes[0 - k - 1]
+            if sn.kind == NK.Bin and sn.op == Op.Sub {
+                let la = self.lin_simple(mut p, a)
+                let lb = self.lin_simple(mut p, b)
+                let ln = self.lin_simple(mut p, sn.a)
+                let lm = self.lin_simple(mut p, sn.b)
+                // n - b must not have wrapped around (a and b are known to be small)
+                let known = ln.t >= 0 and lm.t >= 0
+                let up = known and (p.bound(ln.t, 0) < INF / 4 or p.le(0, lm.t, lm.c))
+                let down = known and (p.bound(0, ln.t) < INF / 4 or p.le(lm.t, 0, 0 - lm.c))
+                if up and down {
+                    if f.x == la.t and lm.t == lb.t { p.add(t, ln.t, ln.c + f.c + la.c + lb.c - lm.c) }
+                    if f.x == lb.t and lm.t == la.t { p.add(t, ln.t, ln.c + f.c + la.c + lb.c - lm.c) }
+                }
+            }
+        }
+    }
+}
+// t = a * c.  A fact a <= n / c - k gives t <= n - k * c, as long as nothing is negative.
+fn Comp.scaled_quotient(mut self, mut p: Prover, a: Lin, c: i64, t: i64) {
+    if not p.le(0, a.t, a.c) { return }
+    for i in 0..p.facts.len {
+        let f = p.facts[i]
+        let k = p.tkey[f.y]
+        if f.x == a.t and k < 0 {
+            let q = self.nodes[0 - k - 1]
+            if q.kind == NK.Bin and q.op == Op.Div and self.nodes[q.b].kind == NK.Int and self.nodes[q.b].x == c {
+                let qa = self.nodes[q.a]
+                let plain = qa.kind == NK.Bin and (qa.op == Op.Add or qa.op == Op.Sub) and self.nodes[qa.b].kind == NK.Int
+                let n = if plain { self.lin(mut p, q.a) } else { self.lin_simple(mut p, q.a) }
+                let slack = f.c + a.c
+                if n.t >= 0 and slack <= 0 and slack > -1048576 and p.le(0, n.t, n.c) {
+                    p.add(t, n.t, n.c + slack * c)
+                    p.add(0, t, 0)
+                }
+            }
+        }
+    }
+}
+fn Comp.lin_simple(mut self, mut p: Prover, n: i64) -> Lin {
+    let k = self.nodes[n].kind
+    if k == NK.Bin or k == NK.Call or k == NK.IfExpr { return Lin{t: -1, c: 0} }
+    return self.lin(mut p, n)
+}
+
+// Could evaluating `n` change a variable?
+fn Comp.mutates(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Str, .Bool, .None, .Local, .FnRef => { return false }
+        .Call => {
+            if nd.flag == 4 { return true }
+            var a = nd.b as i64
+            while a != 0 {
+                if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) or self.mutates(a) { return true }
+                a = self.nodes[a].next
+            }
+            return false
+        }
+        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .Slice, .OrElse => { return self.mutates(nd.a) or self.mutates(nd.b) or self.mutates(nd.c) }
+        else => { return true }
+    }
+    return true
+}
+
+fn neg_op(o: Op) -> Op {
+    match o {
+        .Lt => { return Op.Ge }
+        .Le => { return Op.Gt }
+        .Gt => { return Op.Le }
+        .Ge => { return Op.Lt }
+        .Eq => { return Op.Ne }
+        .Ne => { return Op.Eq }
+        else => { return o }
+    }
+    return o
+}
+fn Comp.assume(mut self, mut p: Prover, n: i64, yes: bool) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Un and nd.op == Op.Not {
+        self.assume(mut p, nd.a, not yes)
+        return
+    }
+    if nd.kind == NK.Seq and nd.a == 0 { self.assume(mut p, nd.b, yes) }
+    if nd.kind != NK.Bin { return }
+    if (nd.op == Op.LAnd and yes) or (nd.op == Op.LOr and not yes) {
+        // the left side only still holds if the right side changed nothing
+        if not self.mutates(nd.b) { self.assume(mut p, nd.a, yes) }
+        self.assume(mut p, nd.b, yes)
+        return
+    }
+    if not is_cmp(nd.op) or self.types[self.nodes[nd.a].ty].kind != TyK.Int { return }
+    let ut = self.types[self.nodes[nd.a].ty]
+    if not ut.signed and ut.bits == 64 { return }
+    if self.mutates(nd.b) { return }
+    let a = self.lin(mut p, nd.a)
+    let b = self.lin(mut p, nd.b)
+    if a.t < 0 or b.t < 0 { return }
+    let op = if yes { nd.op } else { neg_op(nd.op) }
+    let d = b.c - a.c
+    match op {
+        .Lt => { p.add(a.t, b.t, d - 1) }
+        .Le => { p.add(a.t, b.t, d) }
+        .Gt => { p.add(b.t, a.t, 0 - d - 1) }
+        .Ge => { p.add(b.t, a.t, 0 - d) }
+        .Eq => {
+            p.add(a.t, b.t, d)
+            p.add(b.t, a.t, 0 - d)
+        }
+        .Ne => {
+            // x != c sharpens a bound that already touches c
+            if p.le(b.t, a.t, 0 - d) { p.add(b.t, a.t, 0 - d - 1) } else if p.le(a.t, b.t, d) { p.add(a.t, b.t, d - 1) }
+        }
+        else => {}
+    }
+}
+fn Comp.holds(mut self, mut p: Prover, n: i64, yes: bool) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Bool { return (nd.x == 1) == yes }
+    if nd.kind == NK.Un and nd.op == Op.Not { return self.holds(mut p, nd.a, not yes) }
+    if nd.kind != NK.Bin { return false }
+    if (nd.op == Op.LAnd and yes) or (nd.op == Op.LOr and not yes) { return not self.mutates(nd.b) and self.holds(mut p, nd.a, yes) and self.holds(mut p, nd.b, yes) }
+    if nd.op == Op.LAnd or nd.op == Op.LOr {
+        if self.holds(mut p, nd.a, yes) { return true }
+        // a or b: b may assume that a is false
+        let mark = p.facts.len
+        self.assume(mut p, nd.a, not yes)
+        let r = self.holds(mut p, nd.b, yes)
+        p.facts.truncate(mark)
+        return r
+    }
+    if not is_cmp(nd.op) or self.types[self.nodes[nd.a].ty].kind != TyK.Int { return false }
+    let ut = self.types[self.nodes[nd.a].ty]
+    if not ut.signed and ut.bits == 64 { return false }
+    let a = self.lin(mut p, nd.a)
+    let b = self.lin(mut p, nd.b)
+    if a.t < 0 or b.t < 0 or self.mutates(nd.b) { return false }
+    let d = b.c - a.c
+    match if yes { nd.op } else { neg_op(nd.op) } {
+        .Lt => { return p.le(a.t, b.t, d - 1) }
+        .Le => { return p.le(a.t, b.t, d) }
+        .Gt => { return p.le(b.t, a.t, 0 - d - 1) }
+        .Ge => { return p.le(b.t, a.t, 0 - d) }
+        .Eq => { return p.le(a.t, b.t, d) and p.le(b.t, a.t, 0 - d) }
+        .Ne => { return p.le(a.t, b.t, d - 1) or p.le(b.t, a.t, 0 - d - 1) }
+        else => { return false }
+    }
+    return false
+}
+
+// Drop facts about local `l` (and everything derived from it).
+// What they implied about the remaining terms is kept: x <= t + a and t <= y + b give x <= y + a + b.
+fn Comp.kill(mut self, mut p: Prover, l: i64) {
+    var dying = List<i64>{}
+    for f in p.facts {
+        for t in [f.x, f.y] {
+            var seen = t == 0
+            for d in dying { if d == t { seen = true } }
+            if not seen and self.mentions(p.tkey[t], l) { dying.push(t) }
+        }
+    }
+    if dying.len == 0 { return }
+    for t in dying {
+        var ups = List<Fact>{}
+        var downs = List<Fact>{}
+        for f in p.facts {
+            if f.y == t { ups.push(f) }
+            if f.x == t { downs.push(f) }
+        }
+        if ups.len * downs.len <= 64 {
+            for u in ups {
+                for d in downs {
+                    let c = u.c + d.c
+                    if u.x != d.y and c < INF / 4 and c > 0 - INF / 4 {
+                        var known = false
+                        for f in p.facts { if f.x == u.x and f.y == d.y and f.c <= c { known = true } }
+                        if not known { p.facts.push(Fact{x: u.x, y: d.y, c: c}) }
+                    }
+                }
+            }
+        }
+    }
+    var j = 0
+    for i in 0..p.facts.len {
+        let f = p.facts[i]
+        if not self.mentions(p.tkey[f.x], l) and not self.mentions(p.tkey[f.y], l) {
+            p.facts[j] = f
+            j += 1
+        }
+    }
+    p.facts.truncate(j)
+}
+fn Comp.mentions(self, key: i64, l: i64) -> bool {
+    if key == 0 { return false }
+    if key > 0 { return key / 65536 == l }
+    return self.expr_mentions(0 - key - 1, l)
+}
+fn Comp.expr_mentions(self, n: i64, l: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local { return nd.x == l }
+    if self.expr_mentions(nd.a, l) or self.expr_mentions(nd.b, l) or self.expr_mentions(nd.c, l) { return true }
+    return nd.kind == NK.Call and self.expr_mentions(self.nodes[nd.b].next, l)
+}
+
+fn Comp.via_element(self, n: i64) -> bool {
+    var cur = n
+    while true {
+        let k = self.nodes[cur].kind
+        if k == NK.Index or k == NK.Deref { return self.types[self.nodes[self.nodes[cur].a].ty].kind != TyK.Array }
+        if k != NK.Field and k != NK.Retype { return false }
+        cur = self.nodes[cur].a
+    }
+    return false
+}
+// The same side-effect-free integer expression?
+fn Comp.same_expr(self, a: i64, b: i64) -> bool {
+    let x = self.nodes[a]
+    let y = self.nodes[b]
+    if x.kind != y.kind { return false }
+    if x.kind == NK.Local or x.kind == NK.Int { return x.x == y.x }
+    if x.kind == NK.Field { return x.x == y.x and self.same_expr(x.a, y.a) }
+    if x.kind == NK.Len { return self.same_expr(x.a, y.a) }
+    if x.kind == NK.Bin { return x.op == y.op and self.same_expr(x.a, y.a) and self.same_expr(x.b, y.b) }
+    return false
+}
+
+// Collect locals written anywhere under `n`. up[l] tracks direction: 1 only grows, 2 only shrinks, 3 both/unknown.
+fn Comp.writes(self, n: i64, mut out: Map<i64, i64>) {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Assign {
+            // (a `par for` total, flag 1, has no overflow check, so it may go either way)
+            // storing into an element changes no variable and no length that facts talk about
+            let r = if self.via_element(nd.a) { -1 } else { self.path_root(nd.a) }
+            if r >= 0 {
+                var dir = 3
+                let k = self.nodes[nd.b]
+                if nd.flag != 1 and self.nodes[nd.a].kind == NK.Local and self.nodes[nd.a].ty == self.t_i64 and k.kind == NK.Int and k.x >= 0 and k.x < 1048576 {
+                    if nd.op == Op.Add { dir = 1 }
+                    if nd.op == Op.Sub { dir = 2 }
+                }
+                out.set(r, (out.get(r) ?? 0) | dir)
+            }
+        }
+        if nd.kind == NK.Call {
+            var a = nd.b as i64
+            while a != 0 {
+                if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) {
+                    let r = self.path_root(a)
+                    if r >= 0 { out.set(r, 3) }
+                }
+                a = self.nodes[a].next
+            }
+        }
+        self.writes(nd.a, mut out)
+        self.writes(nd.b, mut out)
+        self.writes(nd.c, mut out)
+        if nd.kind == NK.ParFor { self.writes(nd.d, mut out) }
+        s = nd.next
+    }
+}
+fn Comp.loop_head(mut self, mut p: Prover, a: i64, b: i64) {
+    var w = Map<i64, i64>{}
+    self.writes(a, mut w)
+    self.writes(b, mut w)
+    for i in 0..w.keys.len {
+        let l = w.keys[i]
+        let dir = w.vals[i]
+        // `i += c` keeps lower bounds, `i -= c` keeps upper bounds
+        var keep = List<Fact>{}
+        if dir == 1 or dir == 2 {
+            let t = p.term(l * 65536)
+            let b0 = if dir == 1 { p.bound(0, t) } else { p.bound(t, 0) }
+            if b0 < INF / 4 { keep.push(if dir == 1 { Fact{x: 0, y: t, c: b0} } else { Fact{x: t, y: 0, c: b0} }) }
+            for f in p.facts {
+                let other = if dir == 1 { f.x } else { f.y }
+                let mine = if dir == 1 { f.y } else { f.x }
+                if mine == t and other != t and p.tkey[other] >= 0 {
+                    if not w.has(p.tkey[other] / 65536) or other == 0 { keep.push(f) }
+                }
+            }
+        }
+        self.kill(mut p, l)
+        for f in keep { p.facts.push(f) }
+    }
+}
+
+// Facts worth re-checking at the end of both arms of an `if`: those the arms might invalidate.
+fn Comp.join_set(self, mut p: Prover, a: i64, b: i64) -> List<Fact> {
+    var out = List<Fact>{}
+    var w = Map<i64, i64>{}
+    self.writes(a, mut w)
+    self.writes(b, mut w)
+    if w.len() == 0 { return out }
+    for f in p.cand { if p.tracking { out.push(f) } }
+    for f in p.facts {
+        let kx = p.tkey[f.x]
+        let ky = p.tkey[f.y]
+        if out.len < 40 and kx >= 0 and ky >= 0 and (w.has(kx / 65536) or w.has(ky / 65536)) { out.push(f) }
+    }
+    return out
+}
+fn Comp.keep_true(self, mut p: Prover, mut fs: List<Fact>) {
+    var j = 0
+    for i in 0..fs.len {
+        let f = fs[i]
+        if p.le(f.x, f.y, f.c) {
+            fs[j] = f
+            j += 1
+        }
+    }
+    fs.truncate(j)
+}
+// Does the current state still satisfy every guessed loop invariant? Drops the ones that fail.
+fn Comp.check_cands(mut self, mut p: Prover) {
+    if not p.tracking { return }
+    var j = 0
+    for i in 0..p.cand.len {
+        let f = p.cand[i]
+        if p.le(f.x, f.y, f.c) {
+            p.cand[j] = f
+            j += 1
+        } else { p.failed = true }
+    }
+    p.cand.truncate(j)
+}
+fn Comp.any_break(self, n: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Break or self.any_break(nd.a) or self.any_break(nd.b) or self.any_break(nd.c) { return true }
+        s = nd.next
+    }
+    return false
+}
+// Loop invariants by guess and check. Every bound that holds on entry for a variable the loop
+// assigns is a guess. The body is walked assuming all guesses; the ones that do not hold again at
+// each way back to the loop head are dropped, until the rest are inductive.
+// `cond` is a `while` condition, or 0 with `iv` the variable of a counting loop.
+fn Comp.guess(mut self, mut p: Prover, a: i64, b: i64) -> List<Fact> {
+    var out = List<Fact>{}
+    if p.spec > 0 or p.tkey.len > 200 { return out }
+    var w = Map<i64, i64>{}
+    self.writes(a, mut w)
+    self.writes(b, mut w)
+    for l in w.keys {
+        if self.locals[l].ty == self.t_i64 {
+            let t = p.term(l * 65536)
+            for y in 0..p.tkey.len {
+                let k = p.tkey[y]
+                if k >= 0 and y != t and (y == 0 or not w.has(k / 65536)) and out.len < 24 {
+                    let ub = p.bound(t, y)
+                    if ub < INF / 4 { out.push(Fact{x: t, y: y, c: ub}) }
+                    let lb = p.bound(y, t)
+                    if lb < INF / 4 { out.push(Fact{x: y, y: t, c: lb}) }
+                }
+            }
+        }
+    }
+    return out
+}
+// Called with the loop-head facts in `p`; pushes the invariants that survive.
+fn Comp.invariants(mut self, mut p: Prover, guesses: List<Fact>, cond: i64, body: i64) {
+    if guesses.len == 0 { return }
+    let head = self.snap(p)
+    let cand0 = p.cand
+    let track0 = p.tracking
+    p.cand = guesses
+    p.spec += 1
+    p.tracking = true
+    for round in 0..5 {
+        p.failed = false
+        self.restore(mut p, head)
+        for f in p.cand { p.facts.push(f) }
+        if cond != 0 {
+            self.pv(mut p, cond)
+            self.assume(mut p, cond, true)
+        }
+        self.pv_stmt(mut p, body)
+        self.check_cands(mut p)
+        if not p.failed { break }
+    }
+    self.restore(mut p, head)
+    if not p.failed { for f in p.cand { p.facts.push(f) } }
+    p.spec -= 1
+    p.cand = cand0
+    p.tracking = track0
+}
+fn Comp.prove_index(mut self, mut p: Prover, n: i64) {
+    let nd = self.nodes[n]
+    let bt = self.nodes[nd.a].ty as i64
+    if p.spec > 0 { return }
+    self.checks_total += 1
+    let i = self.lin(mut p, nd.b)
+    if i.t < 0 or not p.le(0, i.t, i.c) { return }
+    if self.types[bt].kind == TyK.Array {
+        if p.le(i.t, 0, self.types[bt].n - 1 - i.c) {
+            self.nodes[n].x = 1
+            self.checks_proven += 1
+        }
+        return
+    }
+    let l = self.len_term(mut p, nd.a)
+    if l >= 0 and p.le(i.t, l, -1 - i.c) {
+        self.nodes[n].x = 1
+        self.checks_proven += 1
+    }
+}
+
+// Walk an expression in evaluation order.
+fn Comp.pv(mut self, mut p: Prover, n: i64) {
+    if n == 0 { return }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Str, .Bool, .None, .Local, .FnRef => { return }
+        .Bin => {
+            self.pv(mut p, nd.a)
+            if nd.op == Op.LAnd or nd.op == Op.LOr {
+                let save = self.snap(p)
+                self.assume(mut p, nd.a, nd.op == Op.LAnd)
+                self.pv(mut p, nd.b)
+                self.restore(mut p, save)
+                self.kill_writes(mut p, nd.b)
+                return
+            }
+            self.pv(mut p, nd.b)
+            if (nd.op == Op.Div or nd.op == Op.Rem) and self.nodes[nd.b].kind != NK.Int and self.types[nd.ty].kind == TyK.Int {
+                let d = self.lin(mut p, nd.b)
+                if p.spec == 0 and d.t >= 0 and p.le(0, d.t, d.c - 1) { self.nodes[n].flag = 1 }
+            }
+        }
+        .IfExpr => {
+            self.pv(mut p, nd.a)
+            let save = self.snap(p)
+            self.assume(mut p, nd.a, true)
+            self.pv(mut p, nd.b)
+            self.restore(mut p, save)
+            self.assume(mut p, nd.a, false)
+            self.pv(mut p, nd.c)
+            self.restore(mut p, save)
+            self.kill_writes(mut p, nd.b)
+            self.kill_writes(mut p, nd.c)
+        }
+        // the right side may never run: nothing learned there counts afterwards
+        .OrElse => {
+            self.pv(mut p, nd.a)
+            let save = self.snap(p)
+            self.pv(mut p, nd.b)
+            self.restore(mut p, save)
+            self.kill_writes(mut p, nd.b)
+        }
+        .Index => {
+            self.pv(mut p, nd.a)
+            self.pv(mut p, nd.b)
+            self.prove_index(mut p, n)
+        }
+        .Slice => {
+            self.pv(mut p, nd.a)
+            self.pv(mut p, nd.b)
+            self.pv(mut p, nd.c)
+            if p.spec > 0 { return }
+            self.checks_total += 1
+            if nd.b == 0 and nd.c == 0 {
+                self.nodes[n].x = 1
+                self.checks_proven += 1
+                return
+            }
+            let l = self.len_term(mut p, nd.a)
+            let a = if nd.b == 0 { Lin{t: 0, c: 0} } else if self.mutates(nd.c) { Lin{t: -1, c: 0} } else { self.lin(mut p, nd.b) }
+            let b = if nd.c == 0 { Lin{t: l, c: 0} } else { self.lin(mut p, nd.c) }
+            if l >= 0 and a.t >= 0 and b.t >= 0 {
+                if p.le(0, a.t, a.c) and p.le(a.t, b.t, b.c - a.c) and p.le(b.t, l, 0 - b.c) {
+                    self.nodes[n].x = 1
+                    self.checks_proven += 1
+                }
+            }
+        }
+        .Call => {
+            var a = nd.b as i64
+            if nd.flag == 4 { self.pv(mut p, nd.a) }
+            while a != 0 {
+                self.pv(mut p, a)
+                a = self.nodes[a].next
+            }
+            a = nd.b
+            while a != 0 {
+                if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) {
+                    let r = self.path_root(a)
+                    if r >= 0 { self.kill(mut p, r) }
+                }
+                a = self.nodes[a].next
+            }
+        }
+        .Seq => {
+            self.pv_stmts(mut p, nd.a)
+            self.pv(mut p, nd.b)
+        }
+        .Match => {
+            self.pv(mut p, nd.a)
+            let save = self.snap(p)
+            var w = Map<i64, i64>{}
+            self.writes(nd.b, mut w)
+            var arm = nd.b as i64
+            while arm != 0 {
+                let ad = self.nodes[arm]
+                if self.nodes[ad.b].kind == NK.Block { self.pv_stmts(mut p, self.nodes[ad.b].a) } else { self.pv(mut p, ad.b) }
+                self.restore(mut p, save)
+                arm = ad.next
+            }
+            for l in w.keys { self.kill(mut p, l) }
+        }
+        .StructLit => {
+            var f = nd.b as i64
+            while f != 0 {
+                self.pv(mut p, self.nodes[f].a)
+                f = self.nodes[f].next
+            }
+        }
+        .Ctor => { self.pv_list(mut p, nd.b) }
+        .ArrayLit, .Intrin => { self.pv_list(mut p, nd.a) }
+        else => {
+            self.pv(mut p, nd.a)
+            self.pv(mut p, nd.b)
+        }
+    }
+}
+fn Comp.pv_list(mut self, mut p: Prover, n: i64) {
+    var a = n
+    while a != 0 {
+        self.pv(mut p, a)
+        a = self.nodes[a].next
+    }
+}
+fn Comp.has_call(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Call or nd.kind == NK.Seq or nd.kind == NK.Match { return true }
+    return self.has_call(nd.a) or self.has_call(nd.b) or self.has_call(nd.c)
+}
+fn Comp.snap(self, p: Prover) -> []Fact {
+    if p.facts.len == 0 { return [] }
+    return copy(p.facts.view())
+}
+fn Comp.restore(mut self, mut p: Prover, s: []Fact) {
+    p.facts.clear()
+    for f in s { p.facts.push(f) }
+}
+// After a branch: keep only the facts from before that no branch invalidated.
+fn Comp.kill_writes(mut self, mut p: Prover, n: i64) {
+    var w = Map<i64, i64>{}
+    self.writes(n, mut w)
+    for l in w.keys { self.kill(mut p, l) }
+}
+
+// The value just stored in local `l` equals expression `e`.
+fn Comp.bind_fact(mut self, mut p: Prover, l: i64, e: i64) {
+    let ty = self.types[self.locals[l].ty]
+    if ty.kind == TyK.Int {
+        let v = self.lin(mut p, e)
+        if v.t >= 0 {
+            let t = p.term(l * 65536)
+            p.add(t, v.t, v.c)
+            p.add(v.t, t, 0 - v.c)
+        }
+        return
+    }
+    if ty.kind == TyK.Slice or ty.kind == TyK.Str { self.bind_len(mut p, p.term(l * 65536 + 1), e) }
+    // struct literals: facts about each field
+    let nd = self.nodes[e]
+    if nd.kind == NK.StructLit and not self.is_list(nd.ty) {
+        var f = nd.b as i64
+        while f != 0 {
+            let fd = self.nodes[f]
+            let fk = l * 65536 + 2 + (fd.x - ty.fields)
+            let ft = self.types[self.fields[fd.x].ty]
+            // a later field's value may change the variables this one was made from
+            var later = fd.next as i64
+            while later != 0 and not self.mutates(self.nodes[later].a) { later = self.nodes[later].next }
+            if fd.x - ty.fields < 61 and later == 0 {
+                if ft.kind == TyK.Int {
+                    let v = self.lin(mut p, fd.a)
+                    if v.t >= 0 {
+                        let t = p.term(fk)
+                        p.add(t, v.t, v.c)
+                        p.add(v.t, t, 0 - v.c)
+                    }
+                } else if ft.kind == TyK.Slice or ft.kind == TyK.Str { self.bind_len(mut p, p.term((fk - l * 65536) * 64 + 1 + l * 65536), fd.a) }
+            }
+            f = fd.next
+        }
+    }
+}
+fn Comp.bind_len(mut self, mut p: Prover, t: i64, e: i64) {
+    let nd = self.nodes[e]
+    p.add(0, t, 0)
+    p.add(t, 0, LEN_MAX)
+    var v = Lin{t: -1, c: 0}
+    if nd.kind == NK.ArrayLit { v = Lin{t: 0, c: nd.x} } else if nd.kind == NK.Str { v = Lin{t: 0, c: self.strs[nd.x].len} } else if nd.kind == NK.ArrayRep { v = self.lin(mut p, nd.b) } else if nd.kind == NK.Retype {
+        self.bind_len(mut p, t, nd.a)
+        return
+    } else if nd.kind == NK.Slice {
+        let lt = self.len_term(mut p, nd.a)
+        if self.mutates(nd.b) or self.mutates(nd.c) { v = Lin{t: -1, c: 0} } else if nd.b == 0 { v = if nd.c == 0 { Lin{t: lt, c: 0} } else { self.lin(mut p, nd.c) } } else {
+            let a = self.lin(mut p, nd.b)
+            let b = if nd.c == 0 { Lin{t: lt, c: 0} } else { self.lin(mut p, nd.c) }
+            if a.t >= 0 and b.t >= 0 {
+                if a.t == b.t { v = Lin{t: 0, c: b.c - a.c} } else if a.t == 0 { v = Lin{t: b.t, c: b.c - a.c} }
+            }
+            // a..a+w has length w
+            if nd.c != 0 {
+                let s = self.nodes[nd.c]
+                if s.kind == NK.Bin and s.op == Op.Add {
+                    if self.same_expr(s.a, nd.b) { v = self.lin(mut p, s.b) } else if self.same_expr(s.b, nd.b) { v = self.lin(mut p, s.a) }
+                }
+            }
+        }
+        if lt >= 0 { p.add(t, lt, 0) }
+    } else {
+        let k = self.len_term(mut p, e)
+        v = Lin{t: k, c: 0}
+    }
+    if v.t >= 0 {
+        p.add(t, v.t, v.c)
+        p.add(v.t, t, 0 - v.c)
+    }
+}
+
+fn Comp.pv_stmts(mut self, mut p: Prover, first: i64) {
+    var s = first
+    while s != 0 {
+        self.pv_stmt(mut p, s)
+        s = self.nodes[s].next
+    }
+}
+fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
+    if n == 0 { return }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Block => { self.pv_stmts(mut p, nd.a) }
+        .Let => {
+            self.pv(mut p, nd.b)
+            if nd.c != 0 {
+                let save = self.snap(p)
+                self.pv_stmt(mut p, nd.c)
+                self.restore(mut p, save)
+                self.kill(mut p, nd.x)
+                return
+            }
+            self.kill(mut p, nd.x)
+            self.bind_fact(mut p, nd.x, nd.b)
+        }
+        .Assign => {
+            self.pv(mut p, nd.b)
+            self.pv(mut p, nd.a)
+            let r = if self.via_element(nd.a) { -1 } else { self.path_root(nd.a) }
+            if r < 0 { return }
+            let lhs = self.nodes[nd.a]
+            if lhs.kind == NK.Local and self.types[lhs.ty].kind == TyK.Int and (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag == 0 and lhs.ty == self.t_i64 {
+                let k = self.nodes[nd.b]
+                let t = p.term(lhs.x * 65536)
+                if k.kind == NK.Int and k.x > -1048576 and k.x < 1048576 {
+                    // x += c shifts every fact about x, if it cannot wrap
+                    let c = if nd.op == Op.Add { k.x } else { 0 - k.x }
+                    let ok = c == 0 or self.headroom(mut p, t, abs(c), c > 0)
+                    let lo = p.bound(0, t)
+                    var j = 0
+                    for i in 0..p.facts.len {
+                        var f = p.facts[i]
+                        let dx = p.tkey[f.x] < 0 and self.mentions(p.tkey[f.x], lhs.x)
+                        let dy = p.tkey[f.y] < 0 and self.mentions(p.tkey[f.y], lhs.x)
+                        if ok and not dx and not dy {
+                            if f.x == t { f.c += c }
+                            if f.y == t { f.c -= c }
+                            p.facts[j] = f
+                            j += 1
+                        } else if f.x != t and f.y != t and not dx and not dy {
+                            p.facts[j] = f
+                            j += 1
+                        }
+                    }
+                    p.facts.truncate(j)
+                    // if it might wrap, the generated code checks for overflow, so the old bound survives
+                    if not ok and p.spec == 0 { self.nodes[n].flag = 2 }
+                    if not ok and c > 0 and lo < INF / 4 { p.add(0, t, lo) }
+                    return
+                }
+            }
+            if lhs.kind == NK.Local and nd.op == Op.None and not self.expr_mentions(nd.b, lhs.x) {
+                self.kill(mut p, r)
+                self.bind_fact(mut p, r, nd.b)
+                return
+            }
+            if lhs.kind == NK.Local and nd.op == Op.None and self.types[lhs.ty].kind == TyK.Int {
+                // x = f(x): carry over what is known about the new value
+                let v = self.lin(mut p, nd.b)
+                var keep = List<Fact>{}
+                let t = p.term(r * 65536)
+                if v.t >= 0 {
+                    for y in 0..p.tkey.len {
+                        if p.tkey[y] >= 0 and not self.mentions(p.tkey[y], r) and p.tkey.len < 200 {
+                            let ub = p.bound(v.t, y)
+                            if ub < INF / 4 { keep.push(Fact{x: t, y: y, c: ub + v.c}) }
+                            let lb = p.bound(y, v.t)
+                            if lb < INF / 4 { keep.push(Fact{x: y, y: t, c: lb - v.c}) }
+                        }
+                    }
+                }
+                self.kill(mut p, r)
+                for f in keep { p.facts.push(f) }
+                return
+            }
+            self.kill(mut p, r)
+        }
+        .ExprStmt, .Print => { self.pv(mut p, nd.a) }
+        .If => {
+            self.pv(mut p, nd.a)
+            let save = self.snap(p)
+            let da = self.diverges(nd.b)
+            let db = nd.c != 0 and self.diverges(nd.c)
+            var both = self.join_set(mut p, nd.b, nd.c)
+            self.assume(mut p, nd.a, true)
+            self.pv_stmt(mut p, nd.b)
+            if not da { self.keep_true(mut p, mut both) }
+            self.restore(mut p, save)
+            self.assume(mut p, nd.a, false)
+            if nd.c != 0 { self.pv_stmt(mut p, nd.c) }
+            if not db { self.keep_true(mut p, mut both) }
+            self.restore(mut p, save)
+            // code after an `if` that always leaves knows the condition was false
+            if not da { self.kill_writes(mut p, nd.b) }
+            if nd.c != 0 and not db { self.kill_writes(mut p, nd.c) }
+            if da and nd.c == 0 { self.assume(mut p, nd.a, false) }
+            if db and not da {
+                var w = Map<i64, i64>{}
+                self.writes(nd.b, mut w)
+                if w.len() == 0 { self.assume(mut p, nd.a, true) }
+            }
+            if not (da and db) { for f in both { p.facts.push(f) } }
+        }
+        .IfLet => {
+            self.pv(mut p, nd.a)
+            let save = self.snap(p)
+            self.kill(mut p, nd.x)
+            self.pv_stmt(mut p, nd.b)
+            self.restore(mut p, save)
+            if nd.c != 0 { self.pv_stmt(mut p, nd.c) }
+            self.restore(mut p, save)
+            self.kill_writes(mut p, nd.b)
+            if nd.c != 0 { self.kill_writes(mut p, nd.c) }
+        }
+        .While => {
+            let g = self.guess(mut p, nd.a, nd.b)
+            let track = p.tracking
+            p.tracking = false
+            self.loop_head(mut p, nd.a, nd.b)
+            var save = self.snap(p)
+            self.invariants(mut p, g, nd.a, nd.b)
+            if not self.any_break(nd.b) { save = self.snap(p) }
+            self.pv(mut p, nd.a)
+            self.assume(mut p, nd.a, true)
+            self.pv_stmt(mut p, nd.b)
+            self.restore(mut p, save)
+            // the last look at the condition may change variables too
+            self.pv(mut p, nd.a)
+            if nd.flag == 0 { self.assume(mut p, nd.a, false) }
+            p.tracking = track
+        }
+        .ForRange => {
+            self.pv(mut p, nd.a)
+            self.pv(mut p, nd.b)
+            // bounds are evaluated once: capture them before the body changes anything
+            let i = p.term(nd.x * 65536)
+            self.kill(mut p, nd.x)
+            var a = self.lin(mut p, nd.a)
+            if self.mutates(nd.b) { a.t = -1 }
+            let b = self.lin(mut p, nd.b)
+            let save0 = self.snap(p)
+            if a.t >= 0 { p.add(a.t, i, 0 - a.c) }
+            if b.t >= 0 { p.add(i, b.t, b.c - 1) }
+            let g = self.guess(mut p, 0, nd.c)
+            let track = p.tracking
+            p.tracking = false
+            self.close_over(mut p, i, nd.c)
+            self.loop_head(mut p, 0, nd.c)
+            self.invariants(mut p, self.without(g, i), 0, nd.c)
+            self.pv_stmt(mut p, nd.c)
+            p.tracking = track
+            self.restore(mut p, save0)
+            self.kill_writes(mut p, nd.c)
+            self.kill(mut p, nd.x)
+        }
+        .ParFor => {
+            self.pv(mut p, nd.a)
+            self.pv(mut p, nd.b)
+            let save = self.snap(p)
+            let iv = nd.x & 4294967295
+            let row = nd.x >> 32
+            let i = p.term(iv * 65536)
+            p.add(0, i, 0)
+            if row != 0 {
+                let t = p.term(row * 65536 + 1)
+                let w = self.lin(mut p, nd.b)
+                p.add(0, t, 0)
+                p.add(t, 0, LEN_MAX)
+                if w.t >= 0 {
+                    p.add(t, w.t, w.c)
+                    p.add(w.t, t, 0 - w.c)
+                }
+            } else {
+                p.facts.truncate(p.facts.len - 1)
+                let a = self.lin(mut p, nd.a)
+                let b = self.lin(mut p, nd.b)
+                if a.t >= 0 { p.add(a.t, i, 0 - a.c) }
+                if b.t >= 0 { p.add(i, b.t, b.c - 1) }
+            }
+            let track = p.tracking
+            p.tracking = false
+            self.loop_head(mut p, 0, nd.c)
+            self.pv_stmt(mut p, nd.c)
+            p.tracking = track
+            self.restore(mut p, save)
+            self.kill_writes(mut p, nd.c)
+        }
+        .Return => { self.pv(mut p, nd.a) }
+        .Scratch => { self.pv_stmt(mut p, nd.a) }
+        .Continue => { self.check_cands(mut p) }
+        .Assert => {
+            if nd.flag != 2 { self.pv(mut p, nd.a) }
+            if nd.flag != 2 and p.spec == 0 {
+                let contract = nd.flag >= 3
+                if contract { self.contracts_total += 1 }
+                if self.holds(mut p, nd.a, true) {
+                    self.nodes[n].d = 1
+                    if contract { self.contracts_proven += 1 }
+                } else if nd.flag == 1 {
+                    self.err(nd.pos, "not-proven", "cannot prove this", "strengthen `requires`, add an `if`, or use `assert` to check it at run time")
+                }
+            }
+            self.assume(mut p, nd.a, true)
+        }
+        else => {}
+    }
+}
+// Loop bounds that mention variables the body assigns are re-expressed through unchanged terms.
+fn Comp.close_over(mut self, mut p: Prover, i: i64, body: i64) {
+    var w = Map<i64, i64>{}
+    self.writes(body, mut w)
+    if w.len() == 0 { return }
+    var keep = List<Fact>{}
+    for y in 0..p.tkey.len {
+        let k = p.tkey[y]
+        if k >= 0 and y != i and not w.has(k / 65536) and p.tkey.len < 200 {
+            let ub = p.bound(i, y)
+            if ub < INF / 4 { keep.push(Fact{x: i, y: y, c: ub}) }
+            let lb = p.bound(y, i)
+            if lb < INF / 4 { keep.push(Fact{x: y, y: i, c: lb}) }
+        }
+    }
+    for f in keep { p.facts.push(f) }
+}
+
+// guesses must not mention the loop variable, which moves on after the body
+fn Comp.without(self, g: List<Fact>, t: i64) -> List<Fact> {
+    var out = List<Fact>{}
+    for f in g { if f.x != t and f.y != t { out.push(f) } }
+    return out
+}
+fn Comp.prove_all(mut self) {
+    var p = Prover{}
+    for i in 1..self.insts.len {
+        p.facts.clear()
+        p.terms = Map<i64, i64>{}
+        p.tkey.clear()
+        p.term(0)
+        self.pv_stmt(mut p, self.insts[i].body)
+    }
+}

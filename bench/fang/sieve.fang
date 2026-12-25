@@ -1,0 +1,32 @@
+// Segmented sieve over odd numbers, one byte per number, 32 KiB blocks.
+fn main() {
+    let n = 100000000
+    let marked = [0 as u8; n + 1]
+    let nexts = [0; 5000]
+    for k in 0..nexts.len { nexts[k] = (2 * k + 3) * (2 * k + 3) }
+    var count = 1
+    var lo = 3
+    while lo <= n {
+        let hi = min(lo + 32768, n + 1)
+        for k in 0..nexts.len {
+            let p = 2 * k + 3
+            if p * p >= hi { break }
+            if marked[p] == 0 {
+                var j = nexts[k]
+                while j < hi {
+                    marked[j] = 1
+                    j += 2 * p
+                }
+                nexts[k] = j
+            }
+        }
+        let block = marked[lo..hi]
+        var i = 0
+        while i < block.len {
+            if block[i] == 0 { count += 1 }
+            i += 2
+        }
+        lo += 32768
+    }
+    print(count)
+}

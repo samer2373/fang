@@ -1,0 +1,38 @@
+struct P { x: i64, tags: List<str>, o: ?i64 }
+enum Shape { Dot, Circle(f64), Poly(List<P>, str) }
+fn find(k: str) -> ?str { return if k == "a" { "x" } else { none } }
+fn list<T>(xs: []T) -> List<T> {
+    var l = List<T>{}
+    for x in xs { l.push(x) }
+    return l
+}
+test "optionals" {
+    assert find("a") == "x" and "x" == find("a") and find("b") != "x" and find("b") == none and find("a") == find("a") and find("a") != find("b")
+    assert "12".parse_int() == 12 and "zz".parse_int() != 0
+}
+test "lists, slices and arrays" {
+    let a = list([1, 2, 3])
+    assert a == [1, 2, 3] and a == list([1, 2, 3]) and a != [1, 2] and a[1..] == [2, 3] and [1, 2] != a[..2][1..]
+    assert "a,b".split(',') == ["a", "b"]
+    let f: [3]i64 = [1, 2, 3]
+    let g: [3]i64 = [1, 2, 4]
+    assert f != g and f == f
+}
+test "maps, structs and enums" {
+    var m = Map<str, List<i64>>{}
+    m.set("a", list([1]))
+    m.set("b", list([2]))
+    var n = Map<str, List<i64>>{}
+    n.set("b", list([2]))
+    n.set("a", list([1]))
+    assert m == n
+    n.set("a", list([3]))
+    assert m != n
+    let p = P{x: 1, tags: list(["q"]), o: 2}
+    let q = P{x: 1, tags: list(["q"])}
+    assert p == p and p != q
+    assert Shape.Poly(list([p]), "n") == Shape.Poly(list([p]), "n") and Shape.Poly(list([p]), "n") != Shape.Poly(list([q]), "n")
+    assert Shape.Circle(1.5) == Shape.Circle(1.5) and Shape.Circle(1.5) != Shape.Dot and Shape.Dot == Shape.Dot
+    let r: ?Shape = Shape.Dot
+    assert r == Shape.Dot and r != Shape.Circle(0.0)
+}

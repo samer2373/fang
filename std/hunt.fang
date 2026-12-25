@@ -1,0 +1,386 @@
+// The run-time half of `fang hunt`: random inputs, isolated trials, and shrinking.
+// Every random decision is a number in a list that lives in memory shared with the trial process.
+// A failing list is made smaller number by number, which shrinks values of every type the same way.
+
+const __HMAX = 4000          // decisions remembered per trial
+const __HD = 16              // where they start in the shared slots
+// shared slots: 0 stage (0 making inputs, 1 calling, 9 finished), 1 decisions used, 2 trials, 3 trials that met `requires`, 4 seed
+
+struct HuntState_ {
+    s: [mut]i64, at: i64, n: i64, replay: bool, small: bool, show: bool, odd: bool, last_len: i64, depth: i64,
+    recent: [8]i64, nrecent: i64, consts: []i64, b: List<u8>, quiet: bool, json: bool, runs: i64, bugs: i64, msg: str, fd: i64,
+}
+
+fn HuntState_.reset(mut self) {
+    self.at = 0
+    self.last_len = -1
+    self.depth = 0
+    self.nrecent = 0
+}
+fn HuntState_.pick(mut self, n: i64) -> i64 {
+    if self.at >= __HMAX { return 0 }
+    var v = 0
+    if self.replay {
+        if self.at < self.n { v = self.s[__HD + self.at] % n }
+    } else {
+        let x = (self.s[4] as u64) +% 0x9E3779B97F4A7C15
+        self.s[4] = x as i64
+        let h = x *% 0x9E3779B97F4A7C15
+        v = ((h ^ (h >> 32)) >> 1) as i64 % n
+    }
+    self.s[__HD + self.at] = v
+    self.at += 1
+    self.s[1] = self.at
+    return v
+}
+// 0, 1, -1, 2, -2: small numbers are simple
+fn __zigzag(m: i64, lo: i64) -> i64 { return if lo == 0 { m } else if (m & 1) == 1 { m / 2 + 1 } else { 0 - m / 2 } }
+fn __near(v: i64, d: i64) -> i64 { return if d == 1 { v +% 1 } else if d == 2 { v -% 1 } else { v } }
+fn HuntState_.int(mut self, lo: i64, hi: i64) -> i64 {
+    let k = self.pick(20)
+    var v = 0
+    if k < 8 { v = __zigzag(self.pick(12), lo) } else if k < 12 { v = __zigzag(self.pick(200), lo) } else if k < 15 {
+        if self.nrecent > 0 { v = self.recent[self.pick(self.nrecent)] }
+        v = __near(v, self.pick(3))
+    } else if k < 17 {
+        if self.consts.len > 0 { v = self.consts[self.pick(self.consts.len)] }
+        v = __near(v, self.pick(3))
+    } else if self.small { v = __zigzag(self.pick(1000), lo) } else if k < 19 {
+        let m = self.pick(4611686018427387904)
+        v = __zigzag(m >> self.pick(56), lo)
+    } else {
+        let e = self.pick(4)
+        v = if e == 0 { hi } else if e == 1 { lo } else if e == 2 { hi - 1 } else { lo + 1 }
+    }
+    if self.small { v = min(max(v, -100000), 100000) }
+    v = min(max(v, lo), hi)
+    self.recent[self.nrecent & 7] = v
+    if self.nrecent < 8 { self.nrecent += 1 }
+    return v
+}
+fn HuntState_.float(mut self) -> f64 {
+    let k = self.pick(12)
+    if k == 11 and not self.small {
+        let e = [1e300, -1e300, 1e-300, 0.1, 1e16]
+        return e[self.pick(5)]
+    }
+    let v = __zigzag(self.pick(if k < 6 { 20 } else { 4000 }), -1) as f64
+    return if k < 5 { v } else { v / (1 + self.pick(9)) as f64 }
+}
+fn HuntState_.len(mut self) -> i64 {
+    if self.depth > 4 { return 0 }
+    let k = self.pick(12)
+    let n = if k >= 7 and k < 10 and self.last_len >= 0 { self.last_len } else { self.pick(if k < 10 { 6 } else { 40 }) }
+    self.last_len = n
+    return n
+}
+const __CHARS = "ab c,0-1.\n\"9z_Z\\/\t\{\}:"
+fn HuntState_.text(mut self) -> str {
+    let n = self.len()
+    var b = List<u8>{}
+    for i in 0..n {
+        let k = self.pick(24)
+        if k < 21 { b.push(__CHARS[min(k, __CHARS.len - 1)]) } else if k < 23 { b.push((32 + self.pick(95)) as u8) } else { b.add("é") }
+    }
+    return b.str()
+}
+
+fn __lit_str(mut b: List<u8>, s: str) {
+    b.push('"')
+    for c in s {
+        if c == '"' or c == '\\' or c == '{' or c == '}' {
+            b.push('\\')
+            b.push(c)
+        } else if c == '\n' { b.add("\\n") } else if c == '\t' { b.add("\\t") } else if c < 32 or c > 126 {
+            let d = "0123456789ABCDEF"
+            b.add("\\x")
+            b.push(d[c / 16])
+            b.push(d[c % 16])
+        } else { b.push(c) }
+    }
+    b.push('"')
+}
+
+// ---- processes ----
+// The kernel refuses everything but computing and printing from here on, for this process and its threads.
+// `allow`: 1 = may read files, 2 = may write files, 8 = may use the network.
+fn __lock(allow: i64) {
+    var p = List<i64>{}
+    let yes = 0x7FFF0000
+    p.push(__bpf(0x20, 0, 0, 4))                       // architecture
+    p.push(__bpf(0x15, 1, 0, 0xC000003E))
+    p.push(__bpf(0x06, 0, 0, 0x80000000))
+    p.push(__bpf(0x20, 0, 0, 0))                       // system call number
+    __permit(mut p, [0, 1, 3, 7, 9, 10, 11, 28, 35, 38, 39, 60, 158, 202, 204, 228, 231, 318])
+    p.push(__bpf(0x15, 0, 4, 56))                      // clone: only threads of this program
+    p.push(__bpf(0x20, 0, 0, 16))
+    p.push(__bpf(0x45, 0, 1, 0x10000))
+    p.push(__bpf(0x06, 0, 0, yes))
+    p.push(__bpf(0x06, 0, 0, 0x50001))
+    if (allow & 3) != 0 { __permit(mut p, [4, 5, 8]) }
+    if (allow & 1) != 0 { __permit(mut p, [217]) }
+    if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
+    if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 54, 232, 233, 288, 291]) }
+    if (allow & 3) == 3 { __permit(mut p, [2]) } else if (allow & 3) != 0 {
+        // open: by whether its flags ask to write (1 and 2: access, 0x440: create or append, 0x200: empty)
+        p.push(__bpf(0x15, 0, 4, 2))
+        p.push(__bpf(0x20, 0, 0, 24))
+        p.push(__bpf(0x54, 0, 0, if (allow & 1) != 0 { 0x643 } else { 3 }))
+        p.push(__bpf(0x15, 0, 1, if (allow & 1) != 0 { 0 } else { 1 }))
+        p.push(__bpf(0x06, 0, 0, yes))
+    }
+    p.push(__bpf(0x06, 0, 0, 0x50001))                 // anything else: "not permitted"
+    let prog = [p.len, __ptr(p.items)]
+    __syscall(157, 38, 1, 0, 0, 0, 0)
+    let r = __syscall(157, 22, 2, __ptr(prog), 0, 0, 0)
+    if r != 0 {
+        eprint("fang: this kernel cannot enforce --allow")
+        exit(3)
+    }
+}
+fn __permit(mut p: List<i64>, calls: []i64) {
+    for nr in calls {
+        p.push(__bpf(0x15, 0, 1, nr))
+        p.push(__bpf(0x06, 0, 0, 0x7FFF0000))
+    }
+}
+fn __bpf(code: i64, t: i64, f: i64, k: i64) -> i64 { return code | t << 16 | f << 24 | k << 32 }
+
+fn __shared(n: i64) -> [mut]i64 {
+    let p = __syscall(9, 0, n * 8 + 64, 3, 0x21, -1, 0)
+    let cur = __slot(0)
+    let end = __slot(1)
+    __set_slot(0, p)
+    __set_slot(1, p + n * 8 + 64)
+    let s = [0; n]
+    __set_slot(0, cur)
+    __set_slot(1, end)
+    return s
+}
+fn __timer(ms: i64) {
+    let t = [0, 0, ms / 1000, ms % 1000 * 1000]
+    __syscall(38, 1, __ptr(t), 0, 0, 0, 0)
+}
+
+// Runs trials in a child until one stops the program. 0 = all fine, 101 = trap, 128+ = signal.
+fn HuntState_.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
+    flush()
+    __syscall(77, self.fd, 0, 0, 0, 0, 0)
+    __syscall(8, self.fd, 0, 0, 0, 0, 0)
+    self.s[0] = 0
+    let pid = __syscall(57, 0, 0, 0, 0, 0, 0)
+    if pid == 0 {
+        let null = __syscall(2, __cstr("/dev/null"), 1, 0, 0, 0, 0)
+        __syscall(33, null, 1, 0, 0, 0, 0)
+        __syscall(33, self.fd, 2, 0, 0, 0, 0)
+        __set_slot(1, __slot(0) + 268435456)
+        __lock(0)
+        let t0 = clock_ns()
+        for t in 0..trials {
+            scratch {
+                __timer(ms)
+                self.s[0] = 0
+                var h = self
+                h.reset()
+                __trial(k, mut h)
+                self.s[2] += 1
+            }
+            if (t & 63) == 63 and clock_ns() - t0 > 1000000000 { break }
+        }
+        self.s[0] = 9
+        __syscall(231, 0, 0, 0, 0, 0, 0)
+    }
+    if pid < 0 {
+        eprint("fang: cannot start a process")
+        exit(3)
+    }
+    let st = [0]
+    __syscall(61, pid, __ptr(st), 0, 0, 0, 0)
+    let s = st[0] & 0xFFFF
+    if (s & 127) != 0 { return 128 + (s & 127) }
+    if s == 0 and self.s[0] != 9 { return 256 }
+    return s >> 8
+}
+fn HuntState_.message(self, code: i64) -> str {
+    if code == 154 { return "still running after 0.4 s of CPU time: an endless loop?" }
+    if code == 139 { return "crashed: most likely unlimited recursion" }
+    if code > 128 and code < 256 { return "killed by signal {code - 128}" }
+    if code != 101 { return "ended the whole program with `exit`" }
+    __syscall(8, self.fd, 0, 0, 0, 0, 0)
+    var t = (__read_fd(self.fd) ?? "").trim()
+    if t.starts_with("fang: trap at ") { t = t[14..t.len] }
+    return t
+}
+// Two failures count as the same bug if they stop at the same place.
+fn __where(m: str) -> str { return m[0..m.index(' ') ?? m.len] }
+fn __costly(code: i64, m: str) -> bool { return code == 154 or m.contains("out of memory") or m.contains("invalid array length") }
+
+fn HuntState_.fails(mut self, k: i64, c: List<i64>, at: str, ms: i64) -> bool {
+    for i in 0..c.len { self.s[__HD + i] = c[i] }
+    self.replay = true
+    self.n = c.len
+    self.s[1] = 0
+    let code = self.child(k, 1, ms)
+    self.replay = false
+    if code == 0 or self.s[0] != 1 { return false }
+    let m = self.message(code)
+    if __where(m) != at { return false }
+    self.msg = m
+    return true
+}
+fn HuntState_.taken(self) -> List<i64> {
+    var c = List<i64>{}
+    for i in 0..self.s[1] { c.push(self.s[__HD + i]) }
+    return c
+}
+fn __without(c: List<i64>, i: i64, n: i64) -> List<i64> {
+    var r = List<i64>{}
+    for j in 0..c.len { if j < i or j >= i + n { r.push(c[j]) } }
+    return r
+}
+fn HuntState_.shrink(mut self, k: i64, first: List<i64>, slow: bool) -> List<i64> {
+    var best = first
+    let at = __where(self.msg)
+    var left = if slow { 25 } else { 2500 }
+    let ms = if slow { 100 } else { 400 }
+    var again = true
+    while again and left > 0 {
+        again = false
+        var i = 0
+        while i < best.len and left > 0 {
+            // simpler number
+            if best[i] > 0 {
+                var c = __without(best, 0, 0)
+                c.items[i] = 0
+                left -= 1
+                if self.fails(k, c, at, ms) {
+                    best = self.taken()
+                    again = true
+                } else {
+                    var lo = 0
+                    while i < best.len and lo + 1 < best[i] and left > 0 {
+                        let mid = lo + (best[i] - lo) / 2
+                        c = __without(best, 0, 0)
+                        c.items[i] = mid
+                        left -= 1
+                        if self.fails(k, c, at, ms) and self.s[1] <= best.len {
+                            best = self.taken()
+                            again = true
+                        } else { lo = mid }
+                    }
+                }
+            }
+            // fewer elements: a smaller count here and a few decisions less further on
+            if i < best.len and best[i] > 0 and best[i] <= 40 {
+                var j = i + 1
+                while j < best.len and j < i + 60 and left > 0 {
+                    var hit = false
+                    for n in 1..5 {
+                        if hit or left <= 0 or i >= best.len or best[i] == 0 or j + n > best.len { break }
+                        let c = __without(best, j, n)
+                        c.items[i] = best[i] - 1
+                        left -= 1
+                        if self.fails(k, c, at, ms) and self.s[1] < best.len {
+                            best = self.taken()
+                            again = true
+                            hit = true
+                        }
+                    }
+                    if not hit { j += 1 }
+                }
+            }
+            i += 1
+        }
+    }
+    self.fails(k, best, at, 400)
+    return best
+}
+
+fn __json(mut b: List<u8>, s: str) {
+    b.push('"')
+    for c in s {
+        if c == '"' or c == '\\' {
+            b.push('\\')
+            b.push(c)
+        } else if c == '\n' { b.add("\\n") } else if c < 32 { b.push(' ') } else { b.push(c) }
+    }
+    b.push('"')
+}
+fn HuntState_.say(self, status: str, name: str, at: str, text: str, input: str) {
+    if self.quiet { return }
+    if self.json {
+        var b = List<u8>{}
+        b.add("\{\"function\":")
+        __json(mut b, name)
+        b.add(",\"at\":")
+        __json(mut b, at)
+        b.add(",\"status\":\"{status}\",\"trials\":{self.s[2]},\"tried\":{self.s[3]},\"message\":")
+        __json(mut b, text)
+        b.add(",\"test\":")
+        __json(mut b, input)
+        b.add("\}\n")
+        write_out(b.str())
+        return
+    }
+    let mark = if status == "ok" { "\e[32m  ok \e[0m" } else if status == "bug" { "\e[1;31m BUG \e[0m" } else { "\e[33m  ?  \e[0m" }
+    print("{mark} \e[1m{name}\e[0m  \e[34m{at}\e[0m  {text}")
+    if input.len > 0 {
+        print("        smallest input that breaks it, as a test to keep:\n")
+        for l in input.lines() { print("        {l}") }
+        print("")
+    }
+}
+
+fn HuntState_.hunt(mut self, k: i64, name: str, at: str) {
+    for i in 0..4 { self.s[i] = 0 }
+    self.s[4] = __checksum(name) as i64
+    self.small = false
+    var stops = 0
+    let ms = if self.quiet { 100 } else { 400 }
+    let t0 = clock_ns()
+    while self.s[2] < self.runs and clock_ns() - t0 < 1500000000 {
+        let code = self.child(k, self.runs - self.s[2], ms)
+        if code == 0 { break }
+        self.s[2] += 1
+        stops += 1
+        if stops > 1000 { break }
+        if self.s[0] != 1 { continue }              // the input could not even be judged by `requires`
+        let m = self.message(code)
+        self.msg = m
+        var first = self.taken()
+        var slow = code == 154
+        if __costly(code, m) {
+            // Huge inputs may rightly take huge time or memory. It is a bug if modest ones do too.
+            let was = self.small
+            self.small = true
+            if not was and not self.fails(k, first, __where(m), ms) { continue }
+            if not was { first = self.taken() }
+        }
+        self.bugs += 1
+        if self.quiet { return }
+        let trials = self.s[2]
+        let tried = self.s[3]
+        let best = self.shrink(k, first, slow)
+        for i in 0..best.len { self.s[__HD + i] = best[i] }
+        self.n = best.len
+        self.replay = true
+        self.show = true
+        self.odd = false
+        self.b.clear()
+        self.reset()
+        __trial(k, mut self)
+        self.replay = false
+        self.show = false
+        self.s[2] = trials
+        self.s[3] = tried
+        self.say("bug", name, at, "after {tried} inputs: {self.msg}", self.b.str())
+        return
+    }
+    if self.s[3] < min(20, self.runs) { self.say("unclear", name, at, "only {self.s[3]} of {self.s[2]} random inputs met `requires`, too few to judge", "") } else {
+        self.say("ok", name, at, "{self.s[3]} inputs, every contract held", "")
+    }
+}
+fn __hunt_new(runs: i64, quiet: bool, json: bool, consts: []i64) -> HuntState_ {
+    let s = __shared(__HD + __HMAX + 8)
+    return HuntState_{s: s, runs: runs, quiet: quiet, json: json, consts: consts, fd: __syscall(319, __cstr("hunt"), 0, 0, 0, 0, 0)}
+}

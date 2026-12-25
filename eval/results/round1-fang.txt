@@ -1,0 +1,13 @@
+calc     final 40/40  first try built  40/40  builds 1  
+words    final 40/40  first try failed  0/40  builds 3  
+paths    final 40/40  first try failed  0/40  builds 2  
+lru      final 40/40  first try failed  0/40  builds 3  
+csv      final 40/40  first try failed  0/40  builds 2  
+merge    final  7/40  first try failed  0/40  builds 2  in='7 9\n21 30\n-36 -33\n' want='-36 -33\n7 9\n21 30' got='7 9\n21 30\n36 33\n' ''
+bigmul   final 40/40  first try failed  0/40  builds 4  
+depth    final 40/40  first try built  40/40  builds 1  
+edit     final 40/40  first try failed  0/40  builds 2  
+topo     final 40/40  first try failed  0/40  builds 2  
+kv       final 12/40  first try failed  0/40  builds 2  in='SET b 35\nGET a\nGET a\nGET c\nCOMMIT\nGET c\nROLLBACK\nSET c 9\nGET a\nSET b 80\nBEGIN\nSET a 30\nCOMMIT\nGET c\nGET a\nROLLBACK\nROLLBACK\nGET b\nROLLBACK\nSET b 78\nGET c\nSET c 20\nSET b 86\nBEGIN\nGET a\n' want='NULL\nNULL\nNULL\nNO TRANSACTION\nNULL\nNO TRANSACTION\nNULL\n9\n30\nNO TRANSAC
+life     final 40/40  first try failed  0/40  builds 2  
+fang {'final': 10, 'first_build': 2, 'first_all': 2, 'builds': 26}

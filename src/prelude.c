@@ -1,0 +1,297 @@
+// Fang release runtime: freestanding x86-64 Linux. No libc.
+typedef signed char i8; typedef short i16; typedef int i32; typedef long i64;
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64;
+typedef float f32; typedef double f64; typedef _Bool b8;
+#define INL static inline __attribute__((always_inline))
+#define COLD __attribute__((cold, noinline, noreturn))
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+typedef struct { u8 *p; i64 n; } str;
+typedef struct { void *p; i64 n; } anyslice;
+#define NOIDIOM __attribute__((no_builtin("memcpy", "memset", "memmove", "memcmp")))
+typedef long long v32 __attribute__((vector_size(32), aligned(1), may_alias));
+typedef u64 u64u __attribute__((aligned(1), may_alias));
+typedef i64 i64u __attribute__((aligned(1), may_alias));
+NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restrict s, u64 n) {
+  u8 *a = d; const u8 *b = s;
+  if (n >= 2048) { __asm__ volatile("rep movsb" : "+D"(a), "+S"(b), "+c"(n)::"memory"); return d; }
+  while (n >= 32) { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; n -= 32; }
+  while (n >= 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
+  while (n) { *a++ = *b++; n--; __asm__ volatile("" ::: "memory"); }
+  return d;
+}
+NOIDIOM __attribute__((used)) void *memset(void *d, int c, u64 n) {
+  u8 *a = d;
+  if (n >= 2048) { __asm__ volatile("rep stosb" : "+D"(a), "+c"(n) : "a"(c) : "memory"); return d; }
+  u64 w = (u8)c * 0x0101010101010101ul; v32 v = {w, w, w, w};
+  while (n >= 32) { *(v32 *)a = v; a += 32; n -= 32; }
+  while (n >= 8) { *(u64u *)a = w; a += 8; n -= 8; }
+  while (n) { *a++ = (u8)c; n--; __asm__ volatile("" ::: "memory"); }
+  return d;
+}
+NOIDIOM __attribute__((used)) void *memmove(void *d, const void *s, u64 n) {
+  u8 *a = d; const u8 *b = s;
+  if ((u64)(a - b) >= n) return memcpy(d, s, n);
+  while (n >= 8) { n -= 8; *(u64u *)(a + n) = *(const u64u *)(b + n); }
+  while (n) { n--; a[n] = b[n]; __asm__ volatile("" ::: "memory"); }
+  return d;
+}
+NOIDIOM __attribute__((used)) int memcmp(const void *x, const void *y, u64 n) {
+  const u8 *a = x, *b = y;
+  while (n >= 8 && *(const u64u *)a == *(const u64u *)b) { a += 8; b += 8; n -= 8; }
+  while (n) { if (*a != *b) return *a - *b; a++; b++; n--; }
+  return 0;
+}
+__attribute__((used)) int bcmp(const void *x, const void *y, u64 n) { return memcmp(x, y, n); }
+// What clang may call for by itself: it turns some loops into strlen or a closed form with a 128-bit division.
+NOIDIOM __attribute__((used)) u64 strlen(const char *s) { u64 n = 0; while (s[n]) { n++; __asm__ volatile("" ::: "memory"); } return n; }
+typedef unsigned __int128 u128;
+static u128 rt_divmod(u128 a, u128 b, u128 *rem) {
+  u128 q = 0, r = 0;
+  if (!(u64)(b >> 64) && (u64)(a >> 64) < (u64)b) {
+    u64 lo, hi; __asm__("divq %4" : "=a"(lo), "=d"(hi) : "a"((u64)a), "d"((u64)(a >> 64)), "r"((u64)b) : "cc");
+    *rem = hi; return lo;
+  }
+  for (int i = 127; i >= 0; i--) { r = r << 1 | (a >> i & 1); if (r >= b) { r -= b; q |= (u128)1 << i; } }
+  *rem = r; return q;
+}
+__attribute__((used)) u128 __udivti3(u128 a, u128 b) { u128 r; return rt_divmod(a, b, &r); }
+__attribute__((used)) u128 __umodti3(u128 a, u128 b) { u128 r; rt_divmod(a, b, &r); return r; }
+__attribute__((used)) __int128 __divti3(__int128 a, __int128 b) { u128 r, q = rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return (a < 0) != (b < 0) ? -q : q; }
+__attribute__((used)) __int128 __modti3(__int128 a, __int128 b) { u128 r; rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return a < 0 ? -r : r; }
+INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  register i64 r10 __asm__("r10") = d; register i64 r8 __asm__("r8") = e; register i64 r9 __asm__("r9") = f; i64 r;
+  __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+  return r;
+}
+// ---- per-thread runtime slots, addressed through %fs ----
+typedef struct rt_thread { struct rt_thread *self; i64 slot[31]; } rt_thread;
+#define RT_MAXT 256
+static rt_thread rt_t[RT_MAXT];
+#define RT_SELF (*(rt_thread * __seg_fs *)0)
+INL i64 rt_get(i64 i) { return ((i64 __seg_fs *)8)[i]; }
+INL void rt_set(i64 i, i64 v) { ((i64 __seg_fs *)8)[i] = v; }
+// slots: 0 arena cur, 1 arena end, 2 dirty high-water, 3 initial sp, 4.. stdout buffer, 10 worker id, 11 in-parallel
+COLD static void rt_oom(void);
+// one object: the common case of an allocation is an add and a compare
+INL void *rt_new(i64 n) {
+  i64 p = rt_get(0), e = p + ((n + 15) & -16);
+  if (UNLIKELY(e > rt_get(1))) rt_oom();
+  rt_set(0, e); return (void *)p;
+}
+// a number from the environment
+static i64 rt_env(const char *name, i64 other) {
+  i64 *sp = (i64 *)rt_t[0].slot[3]; char **env = (char **)(sp + 1 + *sp + 1);
+  for (; *env; env++) {
+    const char *k = name, *e = *env; while (*k && *k == *e) k++, e++;
+    if (!*k) { i64 v = 0; while (*e >= '0' && *e <= '9') v = v * 10 + (*e++ - '0'); return v; }
+  }
+  return other;
+}
+INL b8 str_eq(str a, str b) { return a.n == b.n && (a.p == b.p || !memcmp(a.p, b.p, a.n)); }
+#ifndef FANG_STRICT
+#pragma clang fp contract(on)
+#define RED_FREE _Pragma("clang fp reassociate(on)")
+#else
+#define RED_FREE
+#endif
+INL f64 red_add_f64(f64 a, f64 b) {
+  RED_FREE
+  return a + b; }
+INL f32 red_add_f32(f32 a, f32 b) {
+  RED_FREE
+  return a + b; }
+INL f64 red_mul_f64(f64 a, f64 b) {
+  RED_FREE
+  return a * b; }
+INL f32 red_mul_f32(f32 a, f32 b) {
+  RED_FREE
+  return a * b; }
+static void fang_main(void);
+#define RT_ARENA (1l << 38)
+static i64 rt_arena;
+static b8 rt_arena_init(rt_thread *t, i64 size);
+#ifdef FANG_PAR
+// ---- fork/join pool: work is cut into a fixed number of chunks (independent of the
+// thread count) so reductions give bit-identical results on any machine.
+typedef void (*rt_body)(void *ctx, i64 chunk, i64 lo, i64 hi);
+static struct { rt_body fn; void *ctx; i64 lo, n, chunks; } rt_job;
+static i64 rt_next __attribute__((aligned(64))), rt_left __attribute__((aligned(64)));
+static i32 rt_epoch __attribute__((aligned(64))), rt_sleepers __attribute__((aligned(64)));
+static i64 rt_nthreads;
+static i32 rt_started, rt_ready;
+INL void rt_chunk(i64 c) {
+  i64 n = rt_job.n, k = rt_job.chunks, q = n / k, r = n % k;
+  i64 lo = c * q + (c < r ? c : r), hi = lo + q + (c < r);
+  rt_job.fn(rt_job.ctx, c, rt_job.lo + lo, rt_job.lo + hi);
+}
+static void rt_drain(void) {
+  for (;;) {
+    i64 c = __atomic_fetch_add(&rt_next, 1, __ATOMIC_ACQ_REL);
+    if (c >= rt_job.chunks) return;
+    rt_chunk(c);
+    __atomic_fetch_sub(&rt_left, 1, __ATOMIC_ACQ_REL);
+  }
+}
+static i32 rt_active; // workers currently inside a job
+__attribute__((noreturn, used)) static void rt_worker(i64 id) {
+  rt_thread *t = &rt_t[id];
+  rt_syscall(158, 0x1002, (i64)t, 0, 0, 0, 0);
+  i32 seen = 0;
+  __atomic_fetch_add(&rt_ready, 1, __ATOMIC_ACQ_REL);
+  for (;;) {
+    i32 e; i64 spins = 0;
+    while ((e = __atomic_load_n(&rt_epoch, __ATOMIC_ACQUIRE)) == seen) {
+      if (++spins < 4000) { __builtin_ia32_pause(); continue; }
+      __atomic_fetch_add(&rt_sleepers, 1, __ATOMIC_SEQ_CST);
+      rt_syscall(202, (i64)&rt_epoch, 128, seen, 0, 0, 0);
+      __atomic_fetch_sub(&rt_sleepers, 1, __ATOMIC_SEQ_CST);
+    }
+    seen = e;
+    __atomic_fetch_add(&rt_active, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) rt_drain();
+    __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
+  }
+}
+i64 rt_clone(i64 flags, void *stack, i64 id);
+__asm__(".text\nrt_clone:\n mov %rdx,%r12\n xor %edx,%edx\n xor %r10d,%r10d\n xor %r8d,%r8d\n mov $56,%eax\n syscall\n"
+        " test %rax,%rax\n jnz 1f\n xor %ebp,%ebp\n mov %r12,%rdi\n and $-16,%rsp\n call rt_worker_entry\n1: ret\n");
+__attribute__((noreturn, used)) void rt_worker_entry(i64 id) { rt_worker(id); }
+static void rt_pool_start(void) {
+  rt_started = 1;
+  u64 mask[16] = {0}; i64 r = rt_syscall(204, 0, sizeof mask, (i64)mask, 0, 0, 0), n = 0;
+  for (i64 i = 0; i < r / 8; i++) n += __builtin_popcountl(mask[i]);
+  i64 v = rt_env("FANG_THREADS=", 0); if (v > 0) n = v;
+  if (n < 1) n = 1;
+  if (n > RT_MAXT) n = RT_MAXT;
+  rt_nthreads = n;
+  for (i64 i = 1; i < n; i++) {
+    rt_t[i].self = &rt_t[i];
+    if (!rt_arena_init(&rt_t[i], rt_arena == RT_ARENA ? RT_ARENA : rt_arena / n)) { rt_nthreads = i; break; }
+    rt_t[i].slot[20] = rt_t[0].slot[20]; rt_t[i].slot[10] = i; rt_t[i].slot[11] = 1;
+    i64 sz = 64l << 20, m = rt_syscall(9, 0, sz, 3, 0x4022, -1, 0);
+    i64 tid = m < 0 && m > -4096 ? -1 : 0; i64 fl = 0x50f00;
+    if (!tid) rt_syscall(10, m, 65536, 0, 0, 0, 0); // guard pages below the stack
+    if (!tid) {
+      i64 arg = i; // rt_clone overwrites rdx; step over the red zone before `call`
+      __asm__ volatile("sub $128,%%rsp\n call rt_clone\n add $128,%%rsp" : "=a"(tid), "+d"(arg) : "D"(fl), "S"(m + sz - 64) : "rcx", "r8", "r10", "r11", "r12", "memory"); }
+    if (tid < 0) { rt_nthreads = i; break; }
+  }
+}
+// What each loop did last time (by address; a clash only costs time): 1 = too cheap to share.
+static u8 rt_cheap[256];
+// Runs `fn` over [lo,hi). Returns the number of chunks used (for reductions).
+static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
+  if (hi <= lo) return 0;
+  i64 n = (i64)((u64)hi - (u64)lo); if (n <= 0) n = (i64)(~0ul >> 1); // a longer loop would never end anyway
+  i64 k = n < maxchunks ? n : maxchunks;
+  if (rt_get(11)) { // nested: run inline, same chunking
+    i64 q = n / k, r = n % k, a = lo;
+    for (i64 c = 0; c < k; c++) { i64 b = a + q + (c < r); fn(ctx, c, a, b); a = b; }
+    return k;
+  }
+  i64 q = n / k, r = n % k, a = lo, c = 0, spent = 0;
+  // Run chunks inline until there is evidence that waking threads pays for itself.
+  // A loop with few, possibly heavy, chunks is shared at once unless it proved cheap before.
+  u64 t0 = __builtin_ia32_rdtsc(); u8 *cheap = &rt_cheap[((u64)fn >> 4) & 255];
+  if (k > 64 || *cheap) while (c < k) {
+    i64 b = a + q + (c < r); rt_set(11, 1); fn(ctx, c, a, b); rt_set(11, 0); a = b; c++;
+    spent = __builtin_ia32_rdtsc() - t0;
+    if (spent / c * (k - c) > 60000) break;
+  }
+  if (c == k) return k;
+  if (!rt_started) rt_pool_start();
+  if (rt_nthreads == 1) { rt_set(11, 1); while (c < k) { i64 b = a + q + (c < r); fn(ctx, c, a, b); a = b; c++; } rt_set(11, 0); return k; }
+  // epoch odd = closed for joining; wait for stragglers of the previous job, then publish
+  __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
+  while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) __builtin_ia32_pause();
+  rt_job.fn = fn; rt_job.ctx = ctx; rt_job.lo = lo; rt_job.n = n; rt_job.chunks = k;
+  rt_left = k - c; __atomic_store_n(&rt_next, c, __ATOMIC_RELEASE);
+  __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&rt_sleepers, __ATOMIC_SEQ_CST)) rt_syscall(202, (i64)&rt_epoch, 129, 0x7fffffff, 0, 0, 0);
+  rt_set(11, 1); rt_drain(); rt_set(11, 0);
+  while (__atomic_load_n(&rt_left, __ATOMIC_ACQUIRE) > 0) __builtin_ia32_pause();
+  *cheap = __builtin_ia32_rdtsc() - t0 < 200000;
+  return k;
+}
+#endif
+COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0, 0); rt_syscall(231, 1, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+static b8 rt_arena_init(rt_thread *t, i64 size) {
+  i64 p = rt_syscall(9, 0, size, 3, 0x4022, -1, 0);
+  if (p < 0 && p > -4096) return 0;
+  if (size > (64l << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4l << 20)) & -(2l << 20)), size - (6l << 20), 14, 0, 0, 0); // huge pages past the first MBs
+  t->slot[0] = t->slot[2] = t->slot[6] = p + 64; i64 most = rt_env("FANG_MEMORY=", 0); // megabytes, for each thread
+  t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
+  return 1;
+}
+// Address space is only reserved. Where that is limited (ulimit -v), take what fits and leave as much for threads.
+static void rt_arena_main(void) {
+  rt_arena = RT_ARENA;
+  if (rt_arena_init(&rt_t[0], rt_arena)) return;
+  while ((rt_arena >>= 1) >= (1l << 22)) {
+    i64 p = rt_syscall(9, 0, rt_arena, 0, 0x4022, -1, 0);
+    if (p < 0 && p > -4096) continue;
+    rt_syscall(11, p, rt_arena, 0, 0, 0, 0);
+    rt_arena >>= 1;
+    if (rt_arena_init(&rt_t[0], rt_arena)) return;
+  }
+  rt_die("fang: cannot reserve memory\n", 28);
+}
+__attribute__((used, noreturn)) void rt_start(i64 *sp) {
+  rt_t[0].self = &rt_t[0]; rt_t[0].slot[3] = (i64)sp;
+  rt_syscall(158, 0x1002, (i64)&rt_t[0], 0, 0, 0, 0);
+  rt_arena_main();
+  i64 *a = sp + 1 + *sp + 1; while (*a) a++; // past the environment: what the system tells every program
+  for (a++; *a; a += 2) if (*a == 25) __builtin_memcpy(&rt_t[0].slot[20], (void *)a[1], 8);
+  // a closed input or output would give its number to the next file, which would then receive what is printed
+  i64 std[3] = {0, 1, 2};
+  if (rt_syscall(7, (i64)std, 3, 0, 0, 0, 0) > 0) for (i64 i = 0; i < 3; i++) if (std[i] >> 48 & 32) rt_syscall(2, (i64)"/dev/null", 2, 0, 0, 0, 0);
+  fang_main();
+  __builtin_unreachable();
+}
+__asm__(".globl _start\n_start:\n xor %ebp,%ebp\n mov %rsp,%rdi\n and $-16,%rsp\n call rt_start\n");
+// scratch blocks: a mark covers this thread and (outside par) every worker's arena
+INL i64 rt_mark_get(void) { return rt_get(0); }
+#ifdef FANG_POISON // testing aid: given-back memory is overwritten, so a value that outlives its block shows
+#define RT_POISON(from, to) __builtin_memset((void *)(from), 0xDD, (to) - (from))
+#else
+#define RT_POISON(from, to) (void)0
+#endif
+INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); }
+//GLUE
+COLD static void rt_oob(str at, i64 i, i64 n) { F@0(at, i, n); __builtin_unreachable(); }
+COLD static void rt_trap(str at, str m) { F@1(at, m); __builtin_unreachable(); }
+COLD static void rt_oom(void) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
+COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
+INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ul << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
+INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
+INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }
+INL void rt_zero(i64 d, i64 n) { __builtin_memset((void *)d, 0, n); }
+INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzl(x) : 64; }
+INL i64 rt_clz(u64 x) { return x ? __builtin_clzl(x) : 64; }
+INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }
+INL f64 rt_bits_f64(u64 x) { f64 r; __builtin_memcpy(&r, &x, 8); return r; }
+INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r; }
+INL f32 rt_bits_f32(u32 x) { f32 r; __builtin_memcpy(&r, &x, 4); return r; }
+INL b8 rt_overlap(void *a, i64 an, void *b, i64 bn) { return an > 0 && bn > 0 && (u8 *)a < (u8 *)b + bn && (u8 *)b < (u8 *)a + an; }
+typedef struct { i64 cur;
+#ifdef FANG_PAR
+  i64 n, w[RT_MAXT];
+#endif
+} rt_scratch;
+INL void rt_scratch_begin(rt_scratch *m) { m->cur = rt_mark_get();
+#ifdef FANG_PAR
+  m->n = rt_get(11) ? -1 : rt_started ? rt_nthreads : 0;
+  for (i64 i = 1; i < m->n; i++) m->w[i] = rt_t[i].slot[0];
+#endif
+}
+INL void rt_scratch_end(rt_scratch *m) { rt_mark_put(m->cur);
+#ifdef FANG_PAR
+  if (m->n >= 0 && rt_started) for (i64 i = 1; i < rt_nthreads; i++) {
+    i64 to = i < m->n ? m->w[i] : rt_t[i].slot[6], c = rt_t[i].slot[0];
+    if (c > rt_t[i].slot[2]) rt_t[i].slot[2] = c;
+    RT_POISON(to, c);
+    rt_t[i].slot[0] = to;
+  }
+#endif
+}

@@ -1,0 +1,44 @@
+priv fn rows(a: [f64], mut dest: [f64], start: u64, transpose: bool) {
+    for k in 0..dest.len() {
+        let i = (start + k).to_f64()
+        let sums: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for block in 0..375 {
+            for lane in 0..8 {
+                let j = block * 8 + lane
+                let d = i + j.to_f64()
+                let offset = if transpose { j.to_f64() } else { i }
+                sums[lane] += a[j] / (d * (d + 1.0) * 0.5 + offset + 1.0)
+            }
+        }
+        let sum: f64 = 0.0
+        for v in sums { sum += v }
+        dest[k] = sum
+    }
+}
+
+priv fn apply(a: [f64], mut dest: [f64], transpose: bool) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut dest, 100) { k, mut chunk =>
+        rows(a, mut chunk, k * 100, transpose)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let u = Vec.filled<f64>(3000, 1.0)
+        let v = Vec.filled<f64>(3000, 0.0)
+        let t = Vec.filled<f64>(3000, 0.0)
+        for _ in 0..10 {
+            apply(u, mut t.view_of_mut(), false)
+            apply(t, mut v.view_of_mut(), true)
+            apply(v, mut t.view_of_mut(), false)
+            apply(t, mut u.view_of_mut(), true)
+        }
+        let uv: f64 = 0.0
+        let vv: f64 = 0.0
+        for i in 0..3000 {
+            uv += u[i] * v[i]
+            vv += v[i] * v[i]
+        }
+        std.sys.Stdio.write_out("${std.text.fmt_f64_fixed((uv / vv).sqrt(), 9)}\n")?
+    }
+}

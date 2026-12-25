@@ -1,0 +1,17 @@
+{
+  "name": "fang",
+  "displayName": "Fang",
+  "description": "Colours, errors as you save, and formatting for the Fang language",
+  "version": "0.2.0",
+  "publisher": "fang",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:fang"],
+  "contributes": {
+    "languages": [{ "id": "fang", "aliases": ["Fang"], "extensions": [".fang"], "configuration": "./language.json" }],
+    "grammars": [{ "language": "fang", "scopeName": "source.fang", "path": "./syntaxes/fang.json" }],
+    "commands": [{ "command": "fang.run", "title": "Fang: Run this file" }, { "command": "fang.test", "title": "Fang: Test this file" }],
+    "configuration": { "title": "Fang", "properties": { "fang.path": { "type": "string", "default": "fang", "scope": "machine", "description": "The fang program" } } }
+  }
+}

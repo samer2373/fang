@@ -1,0 +1,63 @@
+struct Rec { k: str, v: str, dead: bool }
+
+fn fields(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p.len > 0 {
+            out.push(p)
+        }
+    }
+    return out
+}
+
+fn main() {
+    let text = read_stdin()
+    var recs: List<Rec> = []
+    var starts: List<i64> = []
+    for line in text.lines() {
+        let p = fields(line)
+        if p.len == 0 {
+            continue
+        }
+        let cmd = p[0]
+        if cmd == "SET" {
+            recs.push(Rec{k: p[1], v: p[2], dead: false})
+        } else if cmd == "DEL" {
+            recs.push(Rec{k: p[1], v: "", dead: true})
+        } else if cmd == "GET" {
+            var found = false
+            var i = recs.len - 1
+            while i >= 0 {
+                if recs[i].k == p[1] {
+                    found = true
+                    if recs[i].dead {
+                        print("NULL")
+                    } else {
+                        print(recs[i].v)
+                    }
+                    break
+                }
+                i -= 1
+            }
+            if not found {
+                print("NULL")
+            }
+        } else if cmd == "BEGIN" {
+            starts.push(recs.len)
+        } else if cmd == "COMMIT" {
+            if starts.len == 0 {
+                print("NO TRANSACTION")
+            } else {
+                starts.pop()
+            }
+        } else if cmd == "ROLLBACK" {
+            if starts.len == 0 {
+                print("NO TRANSACTION")
+            } else {
+                let s0 = starts[starts.len - 1]
+                recs.truncate(s0)
+                starts.pop()
+            }
+        }
+    }
+}

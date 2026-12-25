@@ -1,0 +1,8 @@
+struct Attachment { id: i64 }
+enum Kind { Big(Attachment), Small }
+enum Plain { A, B }
+struct Deep { f: fn(Kind) -> Other, k: ?&Kind, p: List<Plain>, m: Map<str, Third> }
+struct Third { n: i64, next: List<Third> }
+struct Other { x: ?Third }
+struct Note { title: str, files: List<Attachment>, k: List<Kind>, r: ?&Other, d: List<Deep>, q: List<?Third>, z: List<List<Deep>> }
+test "types that are only mentioned" { assert Note{title: "x"}.title == "x" }

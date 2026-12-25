@@ -1,0 +1,461 @@
+// Type interning, layout and predicates.
+fn Comp.mk_type(mut self, t: Ty) -> i64 {
+    var h = hash_int((t.kind as i64 + t.elem as i64 * 64 + t.bits as i64 * 4294967296) as u64)
+    h = hash_int(h ^ (t.n *% 31 + t.decl as i64 * 1048576) as u64)
+    if t.mutable { h = h ^ 0x55555 }
+    if t.signed { h = h ^ 0xAAAAA0 }
+    for i in 0..t.nargs { h = hash_int(h +% self.tylist[t.args + i] as u64) }
+    var key = (h >> 1) as i64
+    while true {
+        let e = self.tymap.get(key) ?? -1
+        if e < 0 { break }
+        let o = self.types[e]
+        if o.kind == t.kind and o.elem == t.elem and (o.bits == t.bits or t.kind == TyK.Enum) and o.signed == t.signed and o.mutable == t.mutable and o.n == t.n and o.decl == t.decl and o.nargs == t.nargs {
+            var same = true
+            for i in 0..t.nargs { if self.tylist[o.args + i] != self.tylist[t.args + i] { same = false } }
+            if same { return e }
+        }
+        key += 1
+    }
+    let id = self.types.len
+    self.types.push(t)
+    self.tymap.set(key, id)
+    return id
+}
+fn Comp.basic(mut self, name: str, kind: TyK, bits: i64, signed: bool) -> i64 {
+    let sz = (if kind == TyK.Str { 16 } else { bits / 8 }) as i32
+    let t = self.mk_type(Ty{kind: kind, bits: bits as i32, signed: signed, size: sz, align: min(max(sz, 1), 8), done: true})
+    let s = self.intern(name)
+    self.bind_sym.push(s as i32)
+    self.bind_ty.push(t as i32)
+    return t
+}
+fn Comp.slice_of(mut self, e: i64, m: bool) -> i64 { return self.mk_type(Ty{kind: TyK.Slice, elem: e as i32, mutable: m, size: 16, align: 8, done: true}) }
+fn Comp.ref_to(mut self, e: i64, m: bool) -> i64 { return self.mk_type(Ty{kind: TyK.Ref, elem: e as i32, mutable: m, size: 8, align: 8, done: true}) }
+fn Comp.opt_of(mut self, e: i64) -> i64 { return self.mk_type(Ty{kind: TyK.Opt, elem: e as i32}) }
+
+fn Comp.lookup_bind(self, sym: i64) -> i64 {
+    var i = self.bind_base
+    while i < self.bind_sym.len {
+        if self.bind_sym[i] == sym { return self.bind_ty[i] }
+        i += 1
+    }
+    i = 0
+    while i < 12 {
+        if self.bind_sym[i] == sym { return self.bind_ty[i] }
+        i += 1
+    }
+    return 0
+}
+
+// Resolve a type node under the current bindings. Returns 0 if it mentions an unbound parameter and `soft`.
+fn Comp.resolve(mut self, n: i64, soft: bool) -> i64 {
+    if n == 0 { return self.t_void }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .TName => {
+            let b = self.lookup_bind(nd.sym)
+            if b != 0 { return b }
+            let d = self.sym_type[nd.sym] as i64
+            if d == 0 {
+                if soft { return 0 }
+                let nm = self.syms[nd.sym]
+                self.err(nd.pos, "unknown-type", "unknown type `{nm}`", self.suggest_type(nm))
+                return self.t_err
+            }
+            let td = self.tdecls[d]
+            var args = List<i32>{}
+            var a = nd.a as i64
+            while a != 0 {
+                let t = self.resolve(a, soft)
+                if t == 0 { return 0 }
+                args.push(t as i32)
+                a = self.nodes[a].next
+            }
+            if args.len != td.ntparams {
+                self.err(nd.pos, "type-args", "`{self.syms[nd.sym]}` takes {td.ntparams} type argument(s), got {args.len}", "")
+                return self.t_err
+            }
+            return self.named_type(d, args)
+        }
+        .TSlice => {
+            let e = self.resolve(nd.a, soft)
+            if e == 0 { return 0 }
+            return self.slice_of(e, nd.flag == 1)
+        }
+        .TRef => {
+            let e = self.resolve(nd.a, soft)
+            if e == 0 { return 0 }
+            return self.ref_to(e, nd.flag == 1)
+        }
+        .TOpt => {
+            let e = self.resolve(nd.a, soft)
+            if e == 0 { return 0 }
+            return self.opt_of(e)
+        }
+        .TArray => {
+            let e = self.resolve(nd.a, soft)
+            if e == 0 { return 0 }
+            if self.runs_code(nd.b) {
+                self.err(nd.pos, "array-len", "array length must be a constant between 0 and 16777216", "use a slice `[]T` for run-time lengths")
+                return self.t_err
+            }
+            let c = self.clone(nd.b)
+            self.check(c, self.t_i64)
+            if self.nodes[c].kind != NK.Int or self.nodes[c].x < 0 or self.nodes[c].x > 1 << 24 {
+                self.err(nd.pos, "array-len", "array length must be a constant between 0 and 16777216", "use a slice `[]T` for run-time lengths")
+                return self.t_err
+            }
+            return self.mk_type(Ty{kind: TyK.Array, elem: e as i32, n: self.nodes[c].x})
+        }
+        .TFn => {
+            var args = List<i32>{}
+            var a = nd.a as i64
+            while a != 0 {
+                let t = self.resolve(a, soft)
+                if t == 0 { return 0 }
+                args.push(t as i32)
+                a = self.nodes[a].next
+            }
+            let r = self.resolve(nd.b, soft)
+            if r == 0 { return 0 }
+            return self.fn_type(args, r)
+        }
+        else => { return self.t_err }
+    }
+    return self.t_err
+}
+fn Comp.fn_type(mut self, args: List<i32>, r: i64) -> i64 {
+    let at = self.tylist.len
+    for t in args { self.tylist.push(t) }
+    return self.mk_type(Ty{kind: TyK.Fn, elem: r as i32, args: at as i32, nargs: args.len as i32, size: 8, align: 8, done: true})
+}
+fn Comp.named_type(mut self, d: i64, args: List<i32>) -> i64 {
+    let at = self.tylist.len
+    for t in args { self.tylist.push(t) }
+    return self.mk_type(Ty{kind: if self.tdecls[d].is_enum { TyK.Enum } else { TyK.Struct }, decl: d as i32, args: at as i32, nargs: args.len as i32})
+}
+
+// Fill in fields, size and alignment.
+fn Comp.layout(mut self, t: i64) {
+    let ty = self.types[t]
+    if ty.done { return }
+    if ty.size == -1 {
+        self.err(if ty.decl != 0 { self.tdecls[ty.decl].pos } else { 0 }, "recursive-type", "type contains itself by value", "store it behind a reference: `?&T`")
+        self.bad_layout = true
+        self.types[t].size = 8
+        self.types[t].done = true
+        return
+    }
+    self.types[t].size = -1
+    var size = 0
+    var align = 1
+    if ty.kind == TyK.Array {
+        self.layout(ty.elem)
+        let e = self.types[ty.elem]
+        size = e.size * ty.n
+        align = e.align
+    } else if ty.kind == TyK.Opt {
+        self.layout(ty.elem)
+        let e = self.types[ty.elem]
+        if e.kind == TyK.Ref { size = 8 } else { size = 8 + e.size }
+        align = 8
+    } else if ty.kind == TyK.Struct or ty.kind == TyK.Enum {
+        let td = self.tdecls[ty.decl]
+        let save = self.bind_base
+        let top = self.bind_sym.len
+        for i in 0..td.ntparams {
+            self.bind_sym.push(self.tpsyms[td.tparams + i])
+            self.bind_ty.push(self.tylist[ty.args + i])
+        }
+        self.bind_base = top
+        let at = self.fields.len
+        for i in 0..td.nfields { self.fields.push(self.fields[td.fields + i]) }
+        self.types[t].fields = at as i32
+        self.types[t].nfields = td.nfields
+        if ty.kind == TyK.Struct {
+            for i in 0..td.nfields {
+                let ft = self.resolve(self.fields[at + i].node, false)
+                self.layout(ft)
+                let fl = self.types[ft]
+                let al = max(fl.align, 1) as i64
+                size = (size + al - 1) & (0 - al)
+                self.fields[at + i].ty = ft as i32
+                self.fields[at + i].off = size as i32
+                size += fl.size
+                align = max(align, al)
+            }
+        } else {
+            for i in 0..td.nfields {
+                var p = self.fields[at + i].node as i64
+                var tys = List<i32>{}
+                var off = 8
+                while p != 0 {
+                    let ft = self.resolve(p, false)
+                    self.layout(ft)
+                    let fl = self.types[ft]
+                    let al = max(fl.align, 1) as i64
+                    off = (off + al - 1) & (0 - al)
+                    tys.push(ft as i32)
+                    tys.push(off as i32)
+                    off += fl.size
+                    p = self.nodes[p].next
+                }
+                self.fields[at + i].ptys = self.tylist.len as i32
+                self.fields[at + i].nptys = (tys.len / 2) as i32
+                for q in tys { self.tylist.push(q) }
+                if tys.len > 0 { size = max(size, off) }
+            }
+            // payload-free enums are plain integers
+            if size == 0 {
+                size = 4
+                align = 4
+                self.types[t].bits = 32
+            } else { align = 8 }
+        }
+        self.bind_sym.truncate(top)
+        self.bind_ty.truncate(top)
+        self.bind_base = save
+    }
+    self.types[t].size = ((size + align - 1) & (0 - align)) as i32
+    self.types[t].align = align as i32
+    self.types[t].done = true
+}
+
+// Does this expression do more than compute with numbers and constants?
+fn Comp.runs_code(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Name { return self.sym_const[nd.sym] == 0 }
+    if nd.kind == NK.Int { return false }
+    if nd.kind == NK.Bin or nd.kind == NK.Un or nd.kind == NK.Cast { return self.runs_code(nd.a) or nd.kind != NK.Cast and self.runs_code(nd.b) }
+    return true
+}
+fn Comp.is_scalar(self, t: i64) -> bool {
+    let ty = self.types[t]
+    match ty.kind {
+        .Int, .Float, .Bool, .Ref, .Fn => { return true }
+        .Enum => { return ty.bits == 32 }
+        .Opt => { return self.types[ty.elem].kind == TyK.Ref }
+        else => { return false }
+    }
+    return false
+}
+fn Comp.is_num(self, t: i64) -> bool { return self.types[t].kind == TyK.Int or self.types[t].kind == TyK.Float }
+fn Comp.is_list(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.tdecls[self.types[t].decl].sym == self.s_List }
+
+// mode 0: contains any pointer; 1: contains a pointer that permits writes; 2: permits storing pointers through it
+fn Comp.is_map(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.files[0].is_std and self.syms[self.tdecls[self.types[t].decl].sym] == "Map" }
+// Does a value of this type contain a List or Map directly, so that copying it means copying their elements?
+fn Comp.listy(mut self, t: i64) -> bool {
+    if t == 0 { return false }
+    self.layout(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Array, .Opt => { return self.listy(ty.elem) }
+        .Struct => {
+            if self.is_list(t) { return true }
+            if self.bad_layout { return false }
+            for i in 0..ty.nfields { if self.listy(self.fields[ty.fields + i].ty) { return true } }
+            return false
+        }
+        .Enum => {
+            if self.bad_layout { return false }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { if self.listy(self.tylist[f.ptys + j * 2]) { return true } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+fn Comp.has_ptr(mut self, t: i64, mode: i64) -> bool {
+    self.holds_now.clear()
+    return self.has_ptr_in(t, mode, 0)
+}
+fn Comp.has_ptr_in(mut self, t: i64, mode: i64, depth: i64) -> bool {
+    self.layout(t)
+    let ty = self.types[t]
+    if depth > 200 { return true }
+    match ty.kind {
+        .Str => { return mode == 0 }
+        .Slice, .Ref => {
+            if mode == 0 { return true }
+            if ty.mutable {
+                if mode == 1 { return true }
+                if self.has_ptr_in(ty.elem, 0, depth + 1) { return true }
+            }
+            return self.has_ptr_in(ty.elem, mode, depth + 1)
+        }
+        .Array, .Opt => { return self.has_ptr_in(ty.elem, mode, depth) }
+        .Struct => {
+            // lists and maps are values: nobody can change them through a copy, so only their elements matter
+            if self.is_list(t) or self.is_map(t) {
+                if mode == 0 { return true }
+                for h in self.holds_now { if h == t { return false } }
+                self.holds_now.push(t as i32)
+                for i in 0..ty.nargs { if self.has_ptr_in(self.tylist[ty.args + i], mode, depth + 1) { return true } }
+                return false
+            }
+            for i in 0..ty.nfields { if self.has_ptr_in(self.fields[ty.fields + i].ty, mode, depth + 1) { return true } }
+            return false
+        }
+        .Enum => {
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { if self.has_ptr_in(self.tylist[f.ptys + j * 2], mode, depth + 1) { return true } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+// Can a slice with element type `e` be reached from a value of type `t`?
+fn Comp.reaches(mut self, t: i64, e: i64, depth: i64) -> bool {
+    self.layout(t)
+    let ty = self.types[t]
+    if depth > 12 { return true }
+    match ty.kind {
+        .Str => { return e == self.t_u8 }
+        .Slice => { return ty.elem == e or self.reaches(ty.elem, e, depth + 1) }
+        .Ref, .Array, .Opt => { return self.reaches(ty.elem, e, depth + 1) }
+        .Struct => {
+            for i in 0..ty.nfields { if self.reaches(self.fields[ty.fields + i].ty, e, depth + 1) { return true } }
+            return false
+        }
+        .Enum => {
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { if self.reaches(self.tylist[f.ptys + j * 2], e, depth + 1) { return true } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+// Is the all-zero bit pattern a valid value?
+fn Comp.zeroable(mut self, t: i64) -> bool {
+    self.layout(t)
+    if self.bad_layout { return true }
+    let ty = self.types[t]
+    match ty.kind {
+        .Ref, .Fn => { return false }
+        .Array => { return self.zeroable(ty.elem) }
+        .Struct => {
+            for i in 0..ty.nfields { if not self.zeroable(self.fields[ty.fields + i].ty) { return false } }
+            return true
+        }
+        .Enum => {
+            if ty.nfields == 0 { return true }
+            let f = self.fields[ty.fields]
+            for j in 0..f.nptys { if not self.zeroable(self.tylist[f.ptys + j * 2]) { return false } }
+            return true
+        }
+        else => { return true }
+    }
+    return true
+}
+
+fn Comp.type_name(self, t: i64) -> str {
+    let ty = self.types[t]
+    match ty.kind {
+        .Err => { return "<error>" }
+        .Void => { return "nothing" }
+        .Int => { return if ty.signed { "i{ty.bits}" } else { "u{ty.bits}" } }
+        .Float => { return "f{ty.bits}" }
+        .Bool => { return "bool" }
+        .Str => { return "str" }
+        .Slice => {
+            let e = self.type_name(ty.elem)
+            return if ty.mutable { "[mut]{e}" } else { "[]{e}" }
+        }
+        .Array => {
+            let e = self.type_name(ty.elem)
+            return "[{ty.n}]{e}"
+        }
+        .Ref => {
+            let e = self.type_name(ty.elem)
+            return if ty.mutable { "&mut {e}" } else { "&{e}" }
+        }
+        .Opt => {
+            let e = self.type_name(ty.elem)
+            return "?{e}"
+        }
+        .Struct, .Enum => {
+            var b = List<u8>{}
+            b.add(self.syms[self.tdecls[ty.decl].sym])
+            if ty.nargs > 0 {
+                b.add("<")
+                for i in 0..ty.nargs {
+                    if i > 0 { b.add(", ") }
+                    b.add(self.type_name(self.tylist[ty.args + i]))
+                }
+                b.add(">")
+            }
+            return b.str()
+        }
+        .Fn => {
+            var b = List<u8>{}
+            b.add("fn(")
+            for i in 0..ty.nargs {
+                if i > 0 { b.add(", ") }
+                b.add(self.type_name(self.tylist[ty.args + i]))
+            }
+            b.add(")")
+            if ty.elem != self.t_void {
+                b.add(" -> ")
+                b.add(self.type_name(ty.elem))
+            }
+            return b.str()
+        }
+        else => { return "?" }
+    }
+    return "?"
+}
+
+// ---- "did you mean" ----
+fn edit_distance(a: str, b: str) -> i64 {
+    if abs(a.len - b.len) > 3 { return 99 }
+    var row = [0; b.len + 1]
+    for j in 0..b.len + 1 { row[j] = j }
+    for i in 0..a.len {
+        var diag = row[0]
+        row[0] = i + 1
+        for j in 0..b.len {
+            let c = if a[i] == b[j] { diag } else { diag + 1 }
+            diag = row[j + 1]
+            row[j + 1] = min(c, min(row[j + 1], row[j]) + 1)
+        }
+    }
+    return row[b.len]
+}
+fn Comp.suggest(self, name: str, kind: i64) -> str {
+    var best = ""
+    var bd = if name.len <= 3 { 2 } else { 3 }
+    for i in 1..self.syms.len {
+        var ok = false
+        if kind == 0 { ok = self.sym_type[i] != 0 }
+        if kind == 1 { ok = self.sym_fn[i] != 0 or self.sym_const[i] != 0 or self.sym_local[i] != 0 }
+        if ok and not self.syms[i].starts_with("__") {
+            let d = edit_distance(name, self.syms[i])
+            if d < bd {
+                bd = d
+                best = self.syms[i]
+            }
+        }
+    }
+    if best.len == 0 { return "" }
+    return "did you mean `{best}`?"
+}
+fn Comp.suggest_type(self, name: str) -> str {
+    if name == "int" or name == "isize" or name == "usize" or name == "size_t" { return "use `i64`" }
+    if name == "float" or name == "double" { return "use `f64`" }
+    if name == "String" or name == "string" { return "use `str`" }
+    if name == "Vec" { return "use `List<T>`" }
+    if name == "HashMap" { return "use `Map<K, V>`" }
+    return self.suggest(name, 0)
+}

@@ -1,0 +1,35 @@
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sums: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for _ in 0..50 {
+        for k in 0..a.len() / 8 {
+            for j in 0..8 {
+                sums[j] += a[8 * k + j] * b[8 * k + j]
+            }
+        }
+    }
+    let sum: f64 = 0.0
+    for v in sums { sum += v }
+    sum
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = Vec.filled<f64>(10000000, 0.0)
+        let b = Vec.filled<f64>(10000000, 0.0)
+        std.tasks.par_for_chunks_mut(mut a.view_of_mut(), 625000) { k, mut chunk =>
+            for j in 0..chunk.len() { chunk[j] = (k * 625000 + j).to_f64() * 0.5 }
+        }
+        std.tasks.par_for_chunks_mut(mut b.view_of_mut(), 625000) { k, mut chunk =>
+            for j in 0..chunk.len() { chunk[j] = 1.0 / (k * 625000 + j + 1).to_f64() }
+        }
+        let sums = Vec.filled<f64>(16, 0.0)
+        std.tasks.par_for_chunks_mut(mut sums.view_of_mut(), 1) { i, mut chunk =>
+            let lo = i * 625000
+            let hi = lo + 625000
+            chunk[0] = dot(a[lo..hi], b[lo..hi])
+        }
+        let total: f64 = 0.0
+        for v in sums { total += v }
+        std.sys.Stdio.write_out("${std.text.fmt_f64_fixed(total, 9)}\n")?
+    }
+}

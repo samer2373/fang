@@ -1,0 +1,44 @@
+// `break`, `continue` and `return` out of `scratch` give the memory back, in both backends.
+fn find(n: i64) -> i64 {
+    for i in 0..n {
+        scratch {
+            let s = "row {i} {"x".repeat(1000)}"
+            if s.len % 2 == 0 { continue }
+            scratch {
+                let t = "{s}{s}"
+                if i == n - 1 { return t.len }
+                if i % 3 == 0 { continue }
+            }
+            if i > 300000 { break }
+        }
+    }
+    return -1
+}
+fn loop_forever() -> i64 {
+    var i = 0
+    while true {
+        scratch {
+            i += 1
+            let s = "{i}".repeat(50)
+            if s.len > 340 { break }
+        }
+    }
+    return i
+}
+test "leaving scratch" {
+    assert find(11) == 2014 and find(10) == -1
+    assert find(400000) == -1 and loop_forever() == 1000000
+    var out = [0; 100]
+    par for i in 0..100 {
+        scratch {
+            let s = "{i}"
+            if s.len == 1 { continue }
+            out[i] = s.len
+        }
+    }
+    assert sum(out) == 180
+}
+test "memory stays flat" {
+    let line = (read_file("/proc/self/statm") ?? "0 0").split(' ')
+    assert line[1].parse_int()! * 4 < 60000
+}

@@ -1,0 +1,14 @@
+// The ten most common words on standard input.  fang run examples/wordcount.fang < file
+struct Count { word: str, n: i64 }
+fn main() {
+    var counts = Map<str, i64>{}
+    for line in read_stdin().lines() {
+        for w in line.split(' ') {
+            if w.len > 0 { counts.bump(w, 1) }
+        }
+    }
+    var all = List<Count>{}
+    for i in 0..counts.len() { all.push(Count{word: counts.keys[i], n: counts.vals[i]}) }
+    all.view_mut().sort_by(|a, b| a.n > b.n)
+    for c in all.view()[..min(10, all.len)] { print("{c.n:8} {c.word}") }
+}

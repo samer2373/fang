@@ -1,0 +1,88 @@
+struct S { a: f64, b: f32 }
+fn into_sum(xs: []f64, mut t: f64, mut p: f32) {
+    par for i in 0..xs.len {
+        if i % 7 == 3 { continue }
+        t += xs[i]
+        p *= 1.0 + (xs[i] as f32) * 0.00001
+    }
+}
+fn nested(xs: []f64, n: i64) -> f64 {
+    var t = 0.1
+    par for i in 0..n {
+        var u = 0.3
+        par for j in 0..n + i { u += xs[j] * 0.7 }
+        for j in 0..3 { u += 0.1 }
+        t += u
+    }
+    return t
+}
+fn main() {
+    var many = List<i64>{}
+    for n in 0..20 { many.push(n) }
+    for n in [100, 255, 256, 257, 511, 512, 513, 1000, 4097, 30000] { many.push(n) }
+    for n in many {
+        var xs = [0.0; n * 2]
+        for i in 0..n * 2 { xs[i] = i as f64 * 0.1 + 1.0 / (i + 1) as f64 }
+        var s = -0.0
+        par for i in 0..n { s += xs[i] }
+        var q = 0.5
+        var c = 0
+        var m = -1.0e9
+        par for i in 5..n {
+            q += xs[i] * 1.1
+            c += 1
+            m = max(m, xs[i])
+        }
+        var r = 1.0
+        let part = xs[0..n / 3 * 3]
+        par for k, row in rows(part, 3) { r += row[0] / (row[2] + 0.1) }
+        var t = 0.7
+        var p: f32 = 1.5
+        into_sum(xs, mut t, mut p)
+        print("{n} {s} {q} {c} {m} {r} {t} {p} {if n < 600 { nested(xs, n / 2) } else { 0.0 }}")
+        if n % 5 == 0 {
+            // many locals, so that some live in memory
+            var a = 1.0
+            var b = 1.0
+            var d = 1.0
+            var e = 1.0
+            var f = 1.0
+            var g = 1.0
+            var h: f32 = 1.0
+            par for i in 0..n {
+                let z = xs[i]
+                a += z * 0.1
+                b += z * 0.3
+                d += z * 0.7
+                e *= 1.0 + z * 1.0e-9
+                f += z / 3.0
+                g += z / 7.0
+                h += (z / 9.0) as f32
+            }
+            print("{a} {b} {d} {e} {f} {g} {h}")
+        }
+    }
+    // not-a-number is ignored by min and max, wherever it stands
+    let nan = 0.0 / (args().len - args().len) as f64
+    assert max(nan, 1.0) == 1.0 and max(1.0, nan) == 1.0 and min(nan, 1.0) == 1.0 and min(1.0, nan) == 1.0 and "{max(nan, nan)}" == "nan"
+    for n in [1, 3, 100, 256, 700, 5000] {
+        var xs = [nan; n]
+        for i in 0..n { if i % 7 != 0 { xs[i] = ((i * 37) % 101) as f64 } }
+        var a = 0.0
+        var b = nan
+        var c: f32 = 3.5
+        par for i in 0..n {
+            a = max(a, xs[i])
+            b = min(b, xs[i])
+            c = max(c, xs[i] as f32)
+        }
+        var d = 0.0
+        var e = nan
+        for x in xs {
+            d = max(d, x)
+            e = min(e, x)
+        }
+        assert a == d and "{b}" == "{e}" and c == max(d, 3.5) as f32
+        print("{a} {b} {c}")
+    }
+}

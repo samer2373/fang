@@ -1,0 +1,32 @@
+fn expand(s: str, mut pos: i64) -> str {
+    var b: List<u8> = []
+    while pos < s.len and s[pos] != ']' {
+        let c = s[pos]
+        if c >= '0' and c <= '9' {
+            var n: i64 = 0
+            while s[pos] >= '0' and s[pos] <= '9' {
+                n = n * 10 + (s[pos] - '0') as i64
+                pos += 1
+            }
+            pos += 1
+            let inner = expand(s, mut pos)
+            pos += 1
+            for k in 0..n {
+                b.add(inner)
+            }
+        } else {
+            b.push(c)
+            pos += 1
+        }
+    }
+    return b.str()
+}
+
+fn main() {
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t.len == 0 { continue }
+        var p: i64 = 0
+        print(expand(t, mut p))
+    }
+}

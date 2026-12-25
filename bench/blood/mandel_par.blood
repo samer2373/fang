@@ -1,0 +1,32 @@
+priv fn row(y: u64) -> u64 {
+    let cy = 2.0 * y.to_f64() / 2000.0 - 1.0
+    let sum: u64 = 0
+    for x in 0..2000 {
+        let cx = 2.0 * x.to_f64() / 2000.0 - 1.5
+        let r: f64 = 0.0
+        let i: f64 = 0.0
+        let rr: f64 = 0.0
+        let ii: f64 = 0.0
+        let n: u64 = 0
+        while n < 200 && rr + ii <= 4.0 {
+            i = 2.0 * r * i + cy
+            r = rr - ii + cx
+            rr = r * r
+            ii = i * i
+            n += 1
+        }
+        sum += n
+    }
+    sum
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let total: u64 = 0
+        let ys: Vec<u64> = Vec.with_capacity(2000)
+        for y in 0..2000 { ys.push(y) }
+        let sums = std.tasks.par_map_dynamic(ys, 8, row)
+        for v in sums { total += v }
+        std.sys.Stdio.write_out("$total\n")?
+    }
+}

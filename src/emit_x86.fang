@@ -1,0 +1,2580 @@
+// Dev backend: typed core -> x86-64 machine code -> ELF executable, in one pass.
+// No assembler, linker or libc. Integers live in rax, floats in xmm0; the most used
+// locals get callee-saved registers. Aggregates are always in memory.
+
+const RAX = 0
+const RCX = 1
+const RDX = 2
+const RBX = 3
+const RSP = 4
+const RBP = 5
+const RSI = 6
+const RDI = 7
+const IMAGE = 0x400000
+const SLOTS = 0x10000000
+
+// memory operand: [base + idx*scale + disp]; base -1 = absolute, -2 = read-only data
+struct AM { base: i64, idx: i64, scale: i64, disp: i64 }
+
+fn mem(base: i64, disp: i64) -> AM { return AM{base: base, idx: -1, scale: 1, disp: disp} }
+fn AM.plus(self, d: i64) -> AM { return AM{base: self.base, idx: self.idx, scale: self.scale, disp: self.disp + d} }
+// still valid after rax, rcx, rdx are overwritten?
+fn AM.stable(self) -> bool { return self.idx < 0 and (self.base == RBP or self.base < 0 or self.base == RBX or self.base >= 12) }
+
+fn Comp.b(mut self, x: i64) { self.code.push((x & 255) as u8) }
+fn Comp.d32(mut self, x: i64) {
+    self.b(x)
+    self.b(x >> 8)
+    self.b(x >> 16)
+    self.b(x >> 24)
+}
+fn put32(mut c: List<u8>, at: i64, x: i64) {
+    let v = c.view_mut()
+    for i in 0..4 { v[at + i] = ((x >> (i * 8)) & 255) as u8 }
+}
+// opcode: up to 3 bytes, highest first; pre: mandatory prefix byte or 0
+fn Comp.opbytes(mut self, op: i64) {
+    if op > 0xFFFF { self.b(op >> 16) }
+    if op > 0xFF { self.b(op >> 8) }
+    self.b(op)
+}
+fn Comp.rr(mut self, pre: i64, w: i64, op: i64, reg: i64, rm: i64) {
+    if pre != 0 { self.b(pre) }
+    let rex = 0x40 | (w << 3) | ((reg >> 3) << 2) | (rm >> 3)
+    if rex != 0x40 or w == 2 { self.b(rex) }
+    self.opbytes(op)
+    self.b(0xC0 | ((reg & 7) << 3) | (rm & 7))
+}
+// byte: the register operand is an 8-bit register, which needs REX to reach sil/dil
+fn Comp.rm(mut self, pre: i64, w: i64, op: i64, reg: i64, m: AM, byte: bool) {
+    if pre != 0 { self.b(pre) }
+    let bh = if m.base > 7 { 1 } else { 0 }
+    let xh = if m.idx > 7 { 2 } else { 0 }
+    let rex = 0x40 | (w << 3) | ((reg >> 3) << 2) | xh | bh
+    if rex != 0x40 or (byte and reg > 3) { self.b(rex) }
+    self.opbytes(op)
+    let r = (reg & 7) << 3
+    if m.base < 0 {
+        self.b(r | 4)
+        self.b(0x25)
+        if m.base == -2 { self.rofix.push(self.code.len) }
+        self.d32(m.disp)
+        return
+    }
+    let bl = m.base & 7
+    var md = 0x80
+    if m.disp == 0 and bl != 5 { md = 0 } else if m.disp >= -128 and m.disp < 128 { md = 0x40 }
+    if m.idx >= 0 or bl == 4 {
+        self.b(md | r | 4)
+        let sc = if m.scale == 8 { 3 } else if m.scale == 4 { 2 } else if m.scale == 2 { 1 } else { 0 }
+        let ix = if m.idx >= 0 { m.idx & 7 } else { 4 }
+        self.b((sc << 6) | (ix << 3) | bl)
+    } else { self.b(md | r | bl) }
+    if md == 0x40 { self.b(m.disp) } else if md == 0x80 { self.d32(m.disp) }
+}
+fn Comp.mov(mut self, d: i64, s: i64) { if d != s { self.rr(0, 1, 0x8B, d, s) } }
+fn Comp.movi(mut self, r: i64, v: i64) {
+    if v == 0 { self.rr(0, 0, 0x33, r, r) } else if v > 0 and v < 4294967296 {
+        if r > 7 { self.b(0x41) }
+        self.b(0xB8 + (r & 7))
+        self.d32(v)
+    } else if v >= -2147483648 and v < 0 {
+        self.rr(0, 1, 0xC7, 0, r)
+        self.d32(v)
+    } else {
+        self.b(0x48 | (r >> 3))
+        self.b(0xB8 + (r & 7))
+        self.d32(v)
+        self.d32(v >> 32)
+    }
+}
+// op: 0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp
+fn Comp.alu_i(mut self, op: i64, r: i64, v: i64) {
+    if v >= -128 and v < 128 {
+        self.rr(0, 1, 0x83, op, r)
+        self.b(v)
+    } else {
+        self.rr(0, 1, 0x81, op, r)
+        self.d32(v)
+    }
+}
+fn Comp.lea(mut self, r: i64, m: AM) {
+    if m.idx < 0 and m.disp == 0 and m.base >= 0 { self.mov(r, m.base) } else { self.rm(0, 1, 0x8D, r, m, false) }
+}
+fn Comp.load(mut self, r: i64, m: AM) { self.rm(0, 1, 0x8B, r, m, false) }
+fn Comp.store(mut self, m: AM, r: i64) { self.rm(0, 1, 0x89, r, m, false) }
+
+// ---- labels ----
+fn Comp.label(mut self) -> i64 {
+    self.labels.push(-1)
+    return self.labels.len - 1
+}
+fn Comp.bind(mut self, l: i64) { self.labels.view_mut()[l] = self.code.len }
+fn Comp.jmp(mut self, l: i64) {
+    self.b(0xE9)
+    self.labfix.push(self.code.len)
+    self.labfix.push(l)
+    self.d32(0)
+}
+fn Comp.jcc(mut self, cc: i64, l: i64) {
+    self.b(0x0F)
+    self.b(0x80 + cc)
+    self.labfix.push(self.code.len)
+    self.labfix.push(l)
+    self.d32(0)
+}
+const CC_O = 0
+const CC_B = 2
+const CC_AE = 3
+const CC_E = 4
+const CC_NE = 5
+const CC_BE = 6
+const CC_A = 7
+const CC_P = 10
+const CC_NP = 11
+const CC_L = 12
+const CC_GE = 13
+const CC_LE = 14
+const CC_G = 15
+
+// Jump to an out-of-line trap when condition `cc` holds.
+fn Comp.trap_if(mut self, cc: i64, pos: i64, msg: str) {
+    let l = self.label()
+    self.jcc(cc, l)
+    self.stubs.push(Stub{label: l, pos: pos, msg: msg})
+}
+fn Comp.oob_if(mut self, cc: i64, pos: i64) {
+    let l = self.label()
+    self.jcc(cc, l)
+    self.stubs.push(Stub{label: l, pos: pos, kind: 1})
+}
+
+// ---- read-only data ----
+fn Comp.ro64(mut self, x: i64) { for i in 0..8 { self.ro.push(((x >> (i * 8)) & 255) as u8) } }
+// address (offset in rodata) of a 16-byte {ptr, len} for a string
+fn Comp.str_ro(mut self, s: str) -> AM {
+    let k = self.strtab.get(s) ?? -1
+    if k >= 0 { return mem(-2, k) }
+    while self.ro.len & 7 != 0 { self.ro.push(0) }
+    let at = self.ro.len
+    self.ro64(at + 16)
+    self.ro64(s.len)
+    self.ro.add(s)
+    self.strtab.set(s, at)
+    return mem(-2, at)
+}
+
+// ---- frame temporaries (stack discipline: callers save and restore self.frame) ----
+fn Comp.slot(mut self, size: i64) -> i64 {
+    self.frame += (size + 7) & -8
+    self.frame_max = max(self.frame_max, self.frame)
+    return 0 - self.frame
+}
+
+fn Comp.is_fl(self, t: i64) -> bool { return self.types[t].kind == TyK.Float }
+fn Comp.is_unsigned(self, t: i64) -> bool {
+    let ty = self.types[t]
+    return ty.kind != TyK.Int or not ty.signed
+}
+// A local whose home holds a pointer to the value rather than the value.
+fn Comp.is_indirect(self, l: i64) -> bool {
+    let v = self.locals[l]
+    return v.by_ref or (v.is_param and not self.is_scalar(v.ty))
+}
+
+// load scalar of type t from memory into rax / xmm0 (or the given register)
+fn Comp.load_ty(mut self, t: i64, r: i64, m: AM) {
+    let ty = self.types[t]
+    if ty.kind == TyK.Float {
+        self.rm(if ty.bits == 32 { 0xF3 } else { 0xF2 }, 0, 0x0F10, r, m, false)
+        return
+    }
+    if ty.size == 8 { self.load(r, m) } else if ty.size == 4 {
+        if ty.kind == TyK.Int and ty.signed { self.rm(0, 1, 0x63, r, m, false) } else { self.rm(0, 0, 0x8B, r, m, false) }
+    } else if ty.size == 2 { self.rm(0, 1, if ty.signed { 0x0FBF } else { 0x0FB7 }, r, m, false) } else { self.rm(0, 1, if ty.signed { 0x0FBE } else { 0x0FB6 }, r, m, false) }
+}
+fn Comp.store_ty(mut self, t: i64, m: AM, r: i64) {
+    let ty = self.types[t]
+    if ty.kind == TyK.Float {
+        self.rm(if ty.bits == 32 { 0xF3 } else { 0xF2 }, 0, 0x0F11, r, m, false)
+        return
+    }
+    if ty.size == 8 { self.store(m, r) } else if ty.size == 4 { self.rm(0, 0, 0x89, r, m, false) } else if ty.size == 2 { self.rm(0x66, 0, 0x89, r, m, false) } else { self.rm(0, 0, 0x88, r, m, true) }
+}
+fn Comp.movf(mut self, d: i64, s: i64) { if d != s { self.rr(0, 0, 0x0F28, d, s) } }
+
+// Copy an aggregate. Uses xmm0 and rdx, or rsi/rdi/rcx when large.
+fn Comp.copy_mem(mut self, d: AM, s: AM, size: i64) {
+    if size > 128 {
+        self.lea(RSI, s)
+        self.lea(RDI, d)
+        self.movi(RCX, size)
+        self.b(0xF3)
+        self.b(0xA4)
+        return
+    }
+    var i = 0
+    while i + 16 <= size {
+        self.rm(0, 0, 0x0F10, 0, s.plus(i), false)
+        self.rm(0, 0, 0x0F11, 0, d.plus(i), false)
+        i += 16
+    }
+    // pick a scratch register that is not part of either address
+    var r = RDX
+    if d.base == RDX or d.idx == RDX or s.base == RDX or s.idx == RDX { r = RSI }
+    while i + 8 <= size {
+        self.load(r, s.plus(i))
+        self.store(d.plus(i), r)
+        i += 8
+    }
+    if i + 4 <= size {
+        self.rm(0, 0, 0x8B, r, s.plus(i), false)
+        self.rm(0, 0, 0x89, r, d.plus(i), false)
+        i += 4
+    }
+    while i < size {
+        self.rm(0, 0, 0x0FB6, r, s.plus(i), false)
+        self.rm(0, 0, 0x88, r, d.plus(i), true)
+        i += 1
+    }
+}
+fn Comp.zero_mem(mut self, off: i64, size: i64) {
+    if size > 256 {
+        self.lea(RDI, mem(RBP, off))
+        self.movi(RAX, 0)
+        self.movi(RCX, size)
+        self.b(0xF3)
+        self.b(0xAA)
+        return
+    }
+    self.rr(0, 0, 0x0F57, 0, 0)
+    var i = 0
+    while i + 16 <= size {
+        self.rm(0, 0, 0x0F11, 0, mem(RBP, off + i), false)
+        i += 16
+    }
+    while i + 8 <= size {
+        self.rm(0, 1, 0xC7, 0, mem(RBP, off + i), false)
+        self.d32(0)
+        i += 8
+    }
+    while i < size {
+        self.rm(0, 0, 0xC6, 0, mem(RBP, off + i), false)
+        self.b(0)
+        i += 1
+    }
+}
+
+// Safe to evaluate without touching anything but rax/rcx/rdx, xmm0/xmm1 and the temp pools?
+fn Comp.callfree(self, n: i64) -> bool {
+    if n == 0 { return true }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Bool, .Local => { return true }
+        .Bin => {
+            if self.types[self.nodes[nd.a].ty].kind == TyK.Str { return false }
+            return self.callfree(nd.a) and self.callfree(nd.b)
+        }
+        .Un, .Field, .Len, .Deref, .Retype => { return self.callfree(nd.a) }
+        .Index => { return self.callfree(nd.a) and self.callfree(nd.b) }
+        .Cast => { return self.types[nd.ty].kind != TyK.Enum and self.callfree(nd.a) }
+        else => { return false }
+    }
+    return false
+}
+
+// ---- addresses ----
+fn Comp.local_mode(mut self, l: i64) -> AM {
+    let v = self.locals[l]
+    if self.is_indirect(l) {
+        if v.reg >= 0 { return mem(v.reg, 0) }
+        self.load(RCX, mem(RBP, v.off))
+        return mem(RCX, 0)
+    }
+    return mem(RBP, v.off)
+}
+// Can the address of `n` be formed from stable registers alone?
+fn Comp.stable_mode(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local {
+        if self.is_indirect(nd.x) { return self.locals[nd.x].reg >= 0 }
+        return self.locals[nd.x].reg < 0
+    }
+    if nd.kind == NK.Field or nd.kind == NK.Retype { return self.stable_mode(nd.a) }
+    if nd.kind == NK.Deref {
+        let p = self.nodes[nd.a]
+        return p.kind == NK.Local and self.locals[p.x].reg >= 0 and not self.is_indirect(p.x)
+    }
+    return nd.kind == NK.Str
+}
+// Memory operand for a value; non-places are first evaluated into the frame.
+fn Comp.mode(mut self, n: i64) -> AM {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Local => {
+            if self.locals[nd.x].reg < 0 or self.is_indirect(nd.x) { return self.local_mode(nd.x) }
+        }
+        .Str => { return self.str_ro(self.strs[nd.x]) }
+        .Field => {
+            let m = self.mode(nd.a)
+            return m.plus(self.fields[nd.x].off)
+        }
+        .Payload => {
+            let m = self.mode(nd.a)
+            let f = self.fields[self.types[self.nodes[nd.a].ty].fields + nd.x / 65536]
+            return m.plus(self.tylist[f.ptys + (nd.x % 65536) * 2 + 1])
+        }
+        .Retype => { if not self.is_scalar(nd.ty) { return self.mode(nd.a) } }
+        .Deref => {
+            let p = self.nodes[nd.a]
+            if p.kind == NK.Local and self.locals[p.x].reg >= 0 and not self.is_indirect(p.x) { return mem(self.locals[p.x].reg, 0) }
+            self.gen(nd.a)
+            self.mov(RCX, RAX)
+            return mem(RCX, 0)
+        }
+        .Index => { return self.index_mode(nd) }
+        else => {}
+    }
+    let size = max(self.types[nd.ty].size, 8)
+    let t = self.slot(size)
+    self.into(n, t)
+    return mem(RBP, t)
+}
+fn Comp.len_off(self, t: i64) -> i64 { return if self.is_list(t) { 16 } else { 8 } }
+
+fn Comp.index_mode(mut self, nd: Node) -> AM {
+    let bt = self.nodes[nd.a].ty as i64
+    let es = self.types[nd.ty].size as i64
+    let arr = self.types[bt].kind == TyK.Array
+    let ix = self.nodes[nd.b]
+    if self.impure(nd.b) and not self.impure(nd.a) {
+        // an index with side effects runs first; the place it indexes is read afterwards
+        let t = self.slot(8)
+        self.gen(nd.b)
+        self.store(mem(RBP, t), RAX)
+        let m0 = self.mode(nd.a)
+        if arr {
+            self.lea(RCX, m0)
+            self.movi(RDX, self.types[bt].n)
+        } else {
+            self.load(RDX, m0.plus(self.len_off(bt)))
+            self.load(RCX, m0)
+        }
+        self.load(RAX, mem(RBP, t))
+        if nd.x != 1 {
+            self.rr(0, 1, 0x3B, RAX, RDX)
+            self.oob_if(CC_AE, nd.pos)
+        }
+        return self.scaled(mem(RCX, 0), es)
+    }
+    if arr {
+        if ix.kind == NK.Int and ix.x >= 0 and ix.x < self.types[bt].n {
+            let m = self.mode(nd.a)
+            return m.plus(ix.x * es)
+        }
+        var m = mem(0, 0)
+        if self.stable_mode(nd.a) {
+            self.gen(nd.b)
+            m = self.mode(nd.a)
+        } else {
+            let m0 = self.mode(nd.a)
+            self.lea(RAX, m0)
+            let t = self.slot(8)
+            self.store(mem(RBP, t), RAX)
+            self.gen(nd.b)
+            self.load(RCX, mem(RBP, t))
+            m = mem(RCX, 0)
+        }
+        if nd.x != 1 {
+            self.movi(RDX, self.types[bt].n)
+            self.rr(0, 1, 0x3B, RAX, RDX)
+            self.oob_if(CC_AE, nd.pos)
+        }
+        return self.scaled(m, es)
+    }
+    // slices, strings and lists: pointer at +0, length at len_off
+    var m = mem(0, 0)
+    let lo = self.len_off(bt)
+    if self.stable_mode(nd.a) {
+        self.gen(nd.b)
+        m = self.mode(nd.a)
+    } else {
+        let leaf = ix.kind == NK.Int or (ix.kind == NK.Local and self.locals[ix.x].reg >= 0 and not self.is_indirect(ix.x))
+        let m0 = self.mode(nd.a)
+        if leaf {
+            self.load(RDX, m0.plus(lo))
+            self.load(RCX, m0)
+            self.gen(nd.b)
+            if nd.x != 1 {
+                self.rr(0, 1, 0x3B, RAX, RDX)
+                self.oob_if(CC_AE, nd.pos)
+            }
+            return self.scaled(mem(RCX, 0), es)
+        }
+        let t = self.slot(24)
+        self.load(RDX, m0.plus(lo))
+        self.load(RAX, m0)
+        self.store(mem(RBP, t), RAX)
+        self.store(mem(RBP, t + lo), RDX)
+        self.gen(nd.b)
+        m = mem(RBP, t)
+    }
+    if nd.x != 1 {
+        self.load(RDX, m.plus(lo))
+        self.rr(0, 1, 0x3B, RAX, RDX)
+        self.oob_if(CC_AE, nd.pos)
+    }
+    self.load(RCX, m)
+    return self.scaled(mem(RCX, 0), es)
+}
+// index in rax
+fn Comp.scaled(mut self, m: AM, es: i64) -> AM {
+    if es == 1 or es == 2 or es == 4 or es == 8 { return AM{base: m.base, idx: RAX, scale: es, disp: m.disp} }
+    if es == 16 {
+        self.rr(0, 1, 0xC1, 4, RAX)
+        self.b(4)
+    } else {
+        self.rr(0, 1, 0x69, RAX, RAX)
+        self.d32(es)
+    }
+    return AM{base: m.base, idx: RAX, scale: 1, disp: m.disp}
+}
+
+// ---- scalar expressions: result in rax or xmm0 ----
+// Second operand usable directly in an instruction: 0 no, 1 imm32, 2 register, 3 memory
+fn Comp.leaf(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Int or nd.kind == NK.Bool { return if nd.x >= -2147483648 and nd.x < 2147483648 { 1 } else { 0 } }
+    if nd.kind == NK.Local and not self.is_indirect(nd.x) and self.locals[nd.x].reg >= 0 { return 2 }
+    if (nd.kind == NK.Local or nd.kind == NK.Field) and self.stable_mode(n) and (self.types[nd.ty].size == 8 or self.is_fl(nd.ty)) { return 3 }
+    if nd.kind == NK.Len and self.stable_mode(nd.a) { return 3 }
+    return 0
+}
+fn Comp.leaf_mode(mut self, n: i64) -> AM {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Len {
+        let m = self.mode(nd.a)
+        return m.plus(8)
+    }
+    return self.mode(n)
+}
+
+// Evaluate a and b; leaves a in rax and b either as leaf or in rcx. Returns the leaf kind (2 = rcx or home register).
+fn Comp.two(mut self, a: i64, b: i64) -> i64 {
+    let k = self.leaf(b)
+    if k != 0 {
+        self.gen(a)
+        return k
+    }
+    let ka = self.leaf(a)
+    if ka != 0 and self.callfree(b) {
+        self.gen(b)
+        self.mov(RCX, RAX)
+        self.gen(a)
+        return 0
+    }
+    self.gen(a)
+    if self.itmp < 4 and self.callfree(b) {
+        let r = 8 + self.itmp
+        self.itmp += 1
+        self.mov(r, RAX)
+        self.gen(b)
+        self.mov(RCX, RAX)
+        self.mov(RAX, r)
+        self.itmp -= 1
+        return 0
+    }
+    let save = self.frame
+    let t = self.slot(8)
+    self.store(mem(RBP, t), RAX)
+    let it = self.itmp
+    self.gen(b)
+    self.itmp = it
+    self.mov(RCX, RAX)
+    self.load(RAX, mem(RBP, t))
+    self.frame = save
+    return 0
+}
+// op rax, <operand>
+fn Comp.alu(mut self, op: i64, k: i64, b: i64) {
+    if k == 1 { self.alu_i(op, RAX, self.nodes[b].x) } else if k == 2 { self.rr(0, 1, op * 8 + 3, RAX, self.locals[self.nodes[b].x].reg) } else if k == 3 {
+        let m = self.leaf_mode(b)
+        self.rm(0, 1, op * 8 + 3, RAX, m, false)
+    } else { self.rr(0, 1, op * 8 + 3, RAX, RCX) }
+}
+// bring the right operand into rcx
+fn Comp.to_rcx(mut self, k: i64, b: i64) {
+    if k == 1 { self.movi(RCX, self.nodes[b].x) } else if k == 2 { self.mov(RCX, self.locals[self.nodes[b].x].reg) } else if k == 3 {
+        let m = self.leaf_mode(b)
+        self.load(RCX, m)
+    }
+}
+// a in xmm0, b in xmm1 (or a register / memory operand)
+fn Comp.two_f(mut self, a: i64, b: i64) -> i64 {
+    let k = self.leaf(b)
+    if k > 1 {
+        self.gen(a)
+        return k
+    }
+    self.gen(a)
+    if self.ftmp < 6 and self.callfree(b) {
+        let r = 2 + self.ftmp
+        self.ftmp += 1
+        self.movf(r, 0)
+        self.gen(b)
+        self.movf(1, 0)
+        self.movf(0, r)
+        self.ftmp -= 1
+        return 0
+    }
+    let save = self.frame
+    let t = self.slot(8)
+    self.rm(0xF2, 0, 0x0F11, 0, mem(RBP, t), false)
+    let ft = self.ftmp
+    self.gen(b)
+    self.ftmp = ft
+    self.movf(1, 0)
+    self.rm(0xF2, 0, 0x0F10, 0, mem(RBP, t), false)
+    self.frame = save
+    return 0
+}
+fn Comp.fop(mut self, pre: i64, op: i64, k: i64, b: i64) {
+    if k == 2 { self.rr(pre, 0, op, 0, self.locals[self.nodes[b].x].reg) } else if k == 3 {
+        let m = self.leaf_mode(b)
+        self.rm(pre, 0, op, 0, m, false)
+    } else { self.rr(pre, 0, op, 0, 1) }
+}
+
+// Re-establish the invariant that rax holds the value extended to 64 bits.
+fn Comp.norm(mut self, t: i64) {
+    let ty = self.types[t]
+    if ty.kind != TyK.Int or ty.bits == 64 { return }
+    if ty.bits == 32 { if ty.signed { self.rr(0, 1, 0x63, RAX, RAX) } else { self.rr(0, 0, 0x8B, RAX, RAX) } } else if ty.bits == 16 { self.rr(0, 1, if ty.signed { 0x0FBF } else { 0x0FB7 }, RAX, RAX) } else { self.rr(0, 1, if ty.signed { 0x0FBE } else { 0x0FB6 }, RAX, RAX) }
+}
+fn Comp.checked(mut self, t: i64, op: Op, pos: i64) {
+    let ty = self.types[t]
+    if ty.bits == 64 {
+        if ty.signed { self.trap_if(CC_O, pos, "integer overflow") } else if op != Op.Mul { self.trap_if(CC_B, pos, "integer overflow") }
+        return
+    }
+    self.mov(RDX, RAX)
+    self.norm(t)
+    self.rr(0, 1, 0x3B, RDX, RAX)
+    self.trap_if(CC_NE, pos, "integer overflow")
+}
+
+// integer operation with a in rax and b described by k
+fn Comp.int_op(mut self, op: Op, t: i64, k: i64, b: i64, pos: i64, safe: bool) {
+    let ty = self.types[t]
+    match op {
+        .Add, .WAdd => { self.alu(0, k, b) }
+        .Sub, .WSub => { self.alu(5, k, b) }
+        .And => { self.alu(4, k, b) }
+        .Or => { self.alu(1, k, b) }
+        .Xor => { self.alu(6, k, b) }
+        .Mul, .WMul => {
+            if k == 1 {
+                self.rr(0, 1, 0x69, RAX, RAX)
+                self.d32(self.nodes[b].x)
+            } else {
+                self.to_rcx(k, b)
+                self.rr(0, 1, 0x0FAF, RAX, RCX)
+            }
+        }
+        .Shl, .Shr => {
+            let shl = op == Op.Shl
+            let ext = if shl { 4 } else if ty.signed { 7 } else { 5 }
+            if k == 1 {
+                self.rr(0, 1, 0xC1, ext, RAX)
+                self.b(self.nodes[b].x & (ty.bits - 1))
+            } else {
+                self.to_rcx(k, b)
+                if ty.bits < 64 { self.alu_i(4, RCX, ty.bits - 1) }
+                self.rr(0, 1, 0xD3, ext, RAX)
+            }
+        }
+        .Div, .Rem => {
+            // unsigned power-of-two shortcuts
+            if k == 1 and not ty.signed {
+                let v = self.nodes[b].x
+                if v > 0 and v & (v - 1) == 0 {
+                    if op == Op.Rem { self.alu_i(4, RAX, v - 1) } else {
+                        self.rr(0, 1, 0xC1, 5, RAX)
+                        self.b(ctz(v as u64))
+                    }
+                    return
+                }
+            }
+            self.to_rcx(k, b)
+            let v = if k == 1 { self.nodes[b].x } else { 0 }
+            if v == 0 and not safe {
+                self.rr(0, 1, 0x85, RCX, RCX)
+                self.trap_if(CC_E, pos, "division by zero")
+            }
+            if ty.signed {
+                let l1 = self.label()
+                let l2 = self.label()
+                if v == 0 or v == -1 {
+                    self.alu_i(7, RCX, -1)
+                    self.jcc(CC_E, l1)
+                }
+                self.b(0x48)
+                self.b(0x99)
+                self.rr(0, 1, 0xF7, 7, RCX)
+                if op == Op.Rem { self.mov(RAX, RDX) }
+                if v == 0 or v == -1 {
+                    self.jmp(l2)
+                    self.bind(l1)
+                    if op == Op.Rem { self.movi(RAX, 0) } else { self.rr(0, 1, 0xF7, 3, RAX) }
+                    self.bind(l2)
+                }
+            } else {
+                self.rr(0, 0, 0x33, RDX, RDX)
+                self.rr(0, 1, 0xF7, 6, RCX)
+                if op == Op.Rem { self.mov(RAX, RDX) }
+            }
+        }
+        .Min, .Max => {
+            self.to_rcx(k, b)
+            self.rr(0, 1, 0x3B, RCX, RAX)
+            let lt = if ty.signed { CC_L } else { CC_B }
+            let gt = if ty.signed { CC_G } else { CC_A }
+            self.rr(0, 1, 0x0F40 + (if op == Op.Min { lt } else { gt }), RAX, RCX)
+        }
+        else => {}
+    }
+    if op == Op.Add or op == Op.Sub or op == Op.Mul { self.checked(t, op, pos) } else if op != Op.And and op != Op.Or and op != Op.Xor and op != Op.Rem { self.norm(t) }
+}
+fn fl_op(op: Op) -> i64 {
+    match op {
+        .Add => { return 0x0F58 }
+        .Sub => { return 0x0F5C }
+        .Mul => { return 0x0F59 }
+        .Div => { return 0x0F5E }
+        .Min => { return 0x0F5D }
+        .Max => { return 0x0F5F }
+        else => { return 0x0F58 }
+    }
+    return 0
+}
+
+fn cc_int(op: Op, uns: bool) -> i64 {
+    match op {
+        .Eq => { return CC_E }
+        .Ne => { return CC_NE }
+        .Lt => { return if uns { CC_B } else { CC_L } }
+        .Le => { return if uns { CC_BE } else { CC_LE } }
+        .Gt => { return if uns { CC_A } else { CC_G } }
+        else => { return if uns { CC_AE } else { CC_GE } }
+    }
+    return 0
+}
+
+// Jump to `l` when the truth of `n` equals `want`; otherwise fall through.
+fn Comp.branch(mut self, n: i64, want: bool, l: i64) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Bool {
+        if (nd.x == 1) == want { self.jmp(l) }
+        return
+    }
+    if nd.kind == NK.Un and nd.op == Op.Not {
+        self.branch(nd.a, not want, l)
+        return
+    }
+    if nd.kind == NK.Bin {
+        if nd.op == Op.LAnd or nd.op == Op.LOr {
+            if (nd.op == Op.LOr) == want {
+                self.branch(nd.a, want, l)
+                self.branch(nd.b, want, l)
+            } else {
+                let skip = self.label()
+                self.branch(nd.a, not want, skip)
+                self.branch(nd.b, want, l)
+                self.bind(skip)
+            }
+            return
+        }
+        let at = self.nodes[nd.a].ty as i64
+        if is_cmp(nd.op) and self.types[at].kind != TyK.Str {
+            if self.is_fl(at) {
+                self.fcmp(nd, want, l)
+                return
+            }
+            let k = self.two(nd.a, nd.b)
+            if k == 1 and self.nodes[nd.b].x == 0 { self.rr(0, 1, 0x85, RAX, RAX) } else { self.alu(7, k, nd.b) }
+            let cc = cc_int(nd.op, self.is_unsigned(at))
+            self.jcc(if want { cc } else { cc ^ 1 }, l)
+            return
+        }
+    }
+    self.gen(n)
+    self.rr(0, 0, 0x85, RAX, RAX)
+    self.jcc(if want { CC_NE } else { CC_E }, l)
+}
+fn Comp.fcmp(mut self, nd: Node, want: bool, l: i64) {
+    // a < b is tested as b > a so that NaN compares false
+    let swap = nd.op == Op.Lt or nd.op == Op.Le
+    let p = if self.types[self.nodes[nd.a].ty].bits == 32 { 0 } else { 0x66 }
+    let k = self.two_f(nd.a, nd.b)
+    if swap {
+        if k == 2 { self.rr(p, 0, 0x0F2E, self.locals[self.nodes[nd.b].x].reg, 0) } else {
+            if k == 3 {
+                let m = self.leaf_mode(nd.b)
+                self.load_ty(self.nodes[nd.b].ty, 1, m)
+            }
+            self.rr(p, 0, 0x0F2E, 1, 0)
+        }
+    } else { self.fop(p, 0x0F2E, k, nd.b) }
+    if nd.op == Op.Eq or nd.op == Op.Ne {
+        if (nd.op == Op.Eq) == want {
+            let skip = self.label()
+            self.jcc(CC_P, skip)
+            self.jcc(CC_E, l)
+            self.bind(skip)
+        } else {
+            self.jcc(CC_P, l)
+            self.jcc(CC_NE, l)
+        }
+        return
+    }
+    let strict = nd.op == Op.Lt or nd.op == Op.Gt
+    if want { self.jcc(if strict { CC_A } else { CC_AE }, l) } else { self.jcc(if strict { CC_BE } else { CC_B }, l) }
+}
+fn Comp.gen_bool(mut self, n: i64) {
+    let l = self.label()
+    let e = self.label()
+    self.branch(n, false, l)
+    self.movi(RAX, 1)
+    self.jmp(e)
+    self.bind(l)
+    self.movi(RAX, 0)
+    self.bind(e)
+}
+
+fn Comp.gen(mut self, n: i64) {
+    let nd = self.nodes[n]
+    let fl = self.is_fl(nd.ty)
+    match nd.kind {
+        .Int, .Bool => { self.movi(RAX, nd.x) }
+        .Float => {
+            let v = self.strs[nd.x].parse_float() ?? 0.0
+            if self.types[nd.ty].bits == 32 {
+                self.movi(RAX, f32_bits(v as f32) as i64)
+                self.rr(0x66, 0, 0x0F6E, 0, RAX)
+            } else if v == 0.0 { self.rr(0, 0, 0x0F57, 0, 0) } else {
+                self.movi(RAX, f64_bits(v) as i64)
+                self.rr(0x66, 1, 0x0F6E, 0, RAX)
+            }
+        }
+        .None => { self.movi(RAX, 0) }
+        .Local => {
+            let v = self.locals[nd.x]
+            if v.reg >= 0 and not v.by_ref {
+                if fl { self.movf(0, v.reg) } else { self.mov(RAX, v.reg) }
+                return
+            }
+            let m = self.local_mode(nd.x)
+            self.load_ty(nd.ty, 0, m)
+        }
+        .FnRef => {
+            self.b(0xB8)
+            self.callfix.push(0 - self.code.len)
+            self.callfix.push(nd.x)
+            self.d32(0)
+        }
+        .Field, .Index, .Payload, .Deref => {
+            let save = self.frame
+            let m = self.mode(n)
+            self.load_ty(nd.ty, 0, m)
+            self.frame = save
+        }
+        .Len => {
+            let save = self.frame
+            let m = self.mode(nd.a)
+            self.load(RAX, m.plus(8))
+            self.frame = save
+        }
+        .Retype, .Wrap => { self.gen(nd.a) }
+        .Bin => {
+            if nd.op == Op.LAnd or nd.op == Op.LOr or (is_cmp(nd.op) and self.types[self.nodes[nd.a].ty].kind != TyK.Str) {
+                self.gen_bool(n)
+                return
+            }
+            if self.types[self.nodes[nd.a].ty].kind == TyK.Str {
+                self.gen_streq(nd)
+                return
+            }
+            if fl {
+                let k = self.two_f(nd.a, nd.b)
+                self.fop(if self.types[nd.ty].bits == 32 { 0xF3 } else { 0xF2 }, fl_op(nd.op), k, nd.b)
+                return
+            }
+            let k = self.two(nd.a, nd.b)
+            self.int_op(nd.op, nd.ty, k, nd.b, nd.pos, nd.flag == 1)
+        }
+        .Un => {
+            if nd.op == Op.Not {
+                self.gen(nd.a)
+                self.rr(0, 0, 0x83, 6, RAX)
+                self.b(1)
+                return
+            }
+            self.gen(nd.a)
+            if fl {
+                // flip the sign bit
+                let w = if self.types[nd.ty].bits == 32 { 0 } else { 1 }
+                self.movi(RAX, if w == 1 { 1 << 63 } else { 0x80000000 })
+                self.rr(0x66, w, 0x0F6E, 1, RAX)
+                self.rr(0, 0, 0x0F57, 0, 1)
+            } else {
+                self.rr(0, 1, 0xF7, 3, RAX)
+                self.norm(nd.ty)
+            }
+        }
+        .Cast => { self.gen_cast(nd) }
+        .Call => { self.gen_call(nd, 0) }
+        .New => {
+            let save = self.frame
+            let e = self.nodes[nd.a].ty as i64
+            let sz = self.types[e].size as i64
+            let t = self.slot(max(sz, 8))
+            self.put(nd.a, t)
+            self.alloc(sz)
+            self.copy_mem(mem(RAX, 0), mem(RBP, t), sz)
+            self.frame = save
+        }
+        .Has => {
+            if self.is_scalar(self.nodes[nd.a].ty) { self.gen(nd.a) } else {
+                let save = self.frame
+                let m = self.mode(nd.a)
+                self.rm(0, 0, 0x0FB6, RAX, m, false)
+                self.frame = save
+            }
+            self.rr(0, 1, 0x85, RAX, RAX)
+            self.rr(0, 0, 0x0F95, 0, RAX)
+            self.rr(0, 0, 0x0FB6, RAX, RAX)
+        }
+        .Unwrap => {
+            let ot = self.nodes[nd.a].ty as i64
+            if self.is_scalar(ot) {
+                self.gen(nd.a)
+                self.rr(0, 1, 0x85, RAX, RAX)
+                self.trap_if(CC_E, nd.pos, "unwrapped `none`")
+                return
+            }
+            let save = self.frame
+            let m = self.mode(nd.a)
+            self.rm(0, 0, 0x80, 7, m, false)
+            self.b(0)
+            self.trap_if(CC_E, nd.pos, "unwrapped `none`")
+            self.load_ty(nd.ty, 0, m.plus(8))
+            self.frame = save
+        }
+        .OrElse => {
+            let ot = self.nodes[nd.a].ty as i64
+            let l = self.label()
+            if self.is_scalar(ot) {
+                self.gen(nd.a)
+                self.rr(0, 1, 0x85, RAX, RAX)
+                self.jcc(CC_NE, l)
+                self.gen(nd.b)
+                self.bind(l)
+                return
+            }
+            let save = self.frame
+            let e = self.label()
+            let m = self.mode(nd.a)
+            self.rm(0, 0, 0x80, 7, m, false)
+            self.b(0)
+            self.jcc(CC_E, l)
+            self.load_ty(nd.ty, 0, m.plus(8))
+            self.jmp(e)
+            self.bind(l)
+            self.gen(nd.b)
+            self.bind(e)
+            self.frame = save
+        }
+        .Try => {
+            let save = self.frame
+            self.gen_try(nd, 0, true)
+            self.frame = save
+        }
+        .IfExpr => {
+            let l = self.label()
+            let e = self.label()
+            self.branch(nd.a, false, l)
+            self.gen(nd.b)
+            self.jmp(e)
+            self.bind(l)
+            self.gen(nd.c)
+            self.bind(e)
+        }
+        .Seq => {
+            let save = self.frame
+            self.stmts_x(nd.a)
+            if nd.b != 0 { self.gen(nd.b) }
+            self.frame = save
+        }
+        .Match => { self.gen_match(nd, 0) }
+        .Ctor => { self.movi(RAX, nd.x) }
+        .Intrin => { self.gen_intrin(nd, 0) }
+        else => {
+            // aggregate evaluated for its effects only
+            if nd.ty != self.t_void {
+                let save = self.frame
+                let t = self.slot(self.types[nd.ty].size)
+                self.into(n, t)
+                self.frame = save
+            }
+        }
+    }
+}
+
+// any value into the frame
+fn Comp.put(mut self, n: i64, off: i64) {
+    let t = self.nodes[n].ty as i64
+    if self.is_scalar(t) {
+        self.gen(n)
+        self.store_ty(t, mem(RBP, off), 0)
+    } else { self.into(n, off) }
+}
+fn Comp.call_inst(mut self, i: i64) {
+    self.b(0xE8)
+    self.callfix.push(self.code.len)
+    self.callfix.push(i)
+    self.d32(0)
+}
+fn Comp.alloc(mut self, size: i64) {
+    self.movi(RDI, size)
+    self.call_inst(self.rt[1])
+}
+
+fn Comp.gen_streq(mut self, nd: Node) {
+    let save = self.frame
+    let a = self.slot(16)
+    self.into(nd.a, a)
+    var m = mem(0, 0)
+    if self.stable_mode(nd.b) { m = self.mode(nd.b) } else {
+        let b = self.slot(16)
+        self.into(nd.b, b)
+        m = mem(RBP, b)
+    }
+    let ne = self.label()
+    let e = self.label()
+    self.load(RCX, mem(RBP, a + 8))
+    self.rm(0, 1, 0x3B, RCX, m.plus(8), false)
+    self.jcc(CC_NE, ne)
+    self.load(RSI, mem(RBP, a))
+    self.load(RDI, m)
+    // compare 8 bytes at a time, then the tail
+    let top = self.label()
+    let tail = self.label()
+    let tl = self.label()
+    let yes = self.label()
+    self.bind(top)
+    self.alu_i(7, RCX, 8)
+    self.jcc(CC_L, tail)
+    self.load(RAX, mem(RSI, 0))
+    self.rm(0, 1, 0x3B, RAX, mem(RDI, 0), false)
+    self.jcc(CC_NE, ne)
+    self.alu_i(0, RSI, 8)
+    self.alu_i(0, RDI, 8)
+    self.alu_i(5, RCX, 8)
+    self.jmp(top)
+    self.bind(tail)
+    self.rr(0, 1, 0x85, RCX, RCX)
+    self.jcc(CC_E, yes)
+    self.bind(tl)
+    self.rm(0, 0, 0x0FB6, RAX, AM{base: RSI, idx: RCX, scale: 1, disp: -1}, false)
+    self.rm(0, 0, 0x3A, RAX, AM{base: RDI, idx: RCX, scale: 1, disp: -1}, true)
+    self.jcc(CC_NE, ne)
+    self.alu_i(5, RCX, 1)
+    self.jcc(CC_NE, tl)
+    self.bind(yes)
+    self.movi(RAX, if nd.op == Op.Eq { 1 } else { 0 })
+    self.jmp(e)
+    self.bind(ne)
+    self.movi(RAX, if nd.op == Op.Eq { 0 } else { 1 })
+    self.bind(e)
+    self.frame = save
+}
+
+fn Comp.gen_cast(mut self, nd: Node) {
+    let h = self.types[self.nodes[nd.a].ty]
+    let w = self.types[nd.ty]
+    self.gen(nd.a)
+    if h.kind == TyK.Float and w.kind == TyK.Float {
+        if h.bits != w.bits { self.rr(if h.bits == 32 { 0xF3 } else { 0xF2 }, 0, 0x0F5A, 0, 0) }
+        return
+    }
+    if w.kind == TyK.Float {
+        let p = if w.bits == 32 { 0xF3 } else { 0xF2 }
+        if h.kind == TyK.Int and not h.signed and h.bits == 64 {
+            // halve (keeping the lost bit sticky), convert, double
+            let big = self.label()
+            let e = self.label()
+            self.rr(0, 1, 0x85, RAX, RAX)
+            self.jcc(8, big)
+            self.rr(p, 1, 0x0F2A, 0, RAX)
+            self.jmp(e)
+            self.bind(big)
+            self.mov(RCX, RAX)
+            self.alu_i(4, RCX, 1)
+            self.rr(0, 1, 0xD1, 5, RAX)
+            self.rr(0, 1, 0x0B, RAX, RCX)
+            self.rr(p, 1, 0x0F2A, 0, RAX)
+            self.rr(p, 0, 0x0F58, 0, 0)
+            self.bind(e)
+            return
+        }
+        self.rr(p, 1, 0x0F2A, 0, RAX)
+        return
+    }
+    if h.kind == TyK.Float {
+        // the nearest value the type can hold; not-a-number gives 0
+        if h.bits == 32 { self.rr(0xF3, 0, 0x0F5A, 0, 0) }
+        let done = self.label()
+        // the limits, as the bits of a float: minus and plus a power of two
+        let lo = if w.signed { 1 << 63 | (1022 + w.bits as i64) << 52 } else { 0 }
+        let hi = (w.bits as i64 + if w.signed { 1022 } else { 1023 }) << 52
+        self.movi(RAX, 0)
+        self.rr(0x66, 0, 0x0F2E, 0, 0)
+        self.jcc(10, done)                       // unordered with itself: NaN
+        self.movi(RAX, hi)
+        self.rr(0x66, 1, 0x0F6E, 1, RAX)
+        self.movi(RAX, if w.signed { if w.bits == 64 { 0x7FFFFFFFFFFFFFFF } else { (1 << (w.bits - 1)) - 1 } } else if w.bits == 64 { -1 } else { (1 << w.bits) - 1 })
+        self.rr(0x66, 0, 0x0F2E, 0, 1)
+        self.jcc(CC_AE, done)
+        self.movi(RAX, lo)
+        self.rr(0x66, 1, 0x0F6E, 1, RAX)
+        self.movi(RAX, if w.signed { if w.bits == 64 { 1 << 63 } else { 0 - (1 << (w.bits - 1)) } } else { 0 })
+        self.rr(0x66, 0, 0x0F2E, 0, 1)
+        self.jcc(CC_B, done)
+        let p = 0xF2
+        if not w.signed and w.bits == 64 {
+            let small = self.label()
+            let e = self.label()
+            self.movi(RAX, 0x43E0000000000000)
+            self.rr(0x66, 1, 0x0F6E, 1, RAX)
+            self.rr(0x66, 0, 0x0F2E, 0, 1)
+            self.jcc(CC_B, small)
+            self.rr(0xF2, 0, 0x0F5C, 0, 1)
+            self.rr(0xF2, 1, 0x0F2C, RAX, 0)
+            self.movi(RCX, 1 << 63)
+            self.rr(0, 1, 0x33, RAX, RCX)
+            self.jmp(e)
+            self.bind(small)
+            self.rr(0xF2, 1, 0x0F2C, RAX, 0)
+            self.bind(e)
+            self.bind(done)
+            return
+        }
+        self.rr(p, 1, 0x0F2C, RAX, 0)
+        self.norm(nd.ty)
+        self.bind(done)
+        return
+    }
+    if w.kind == TyK.Enum {
+        self.movi(RCX, w.nfields)
+        self.rr(0, 1, 0x3B, RAX, RCX)
+        self.trap_if(CC_AE, nd.pos, "number is not a valid enum value")
+        return
+    }
+    self.norm(nd.ty)
+}
+
+fn arg_reg(i: i64) -> i64 {
+    return if i == 0 { RDI } else if i == 1 { RSI } else if i == 2 { RDX } else if i == 3 { RCX } else { 8 + i - 4 }
+}
+// Arguments are positional: integer-class i in arg_reg(i), floats in xmm_i, the ninth and later on the stack.
+fn Comp.gen_call(mut self, nd: Node, ret: i64) {
+    let save = self.frame
+    var modes = List<AM>{}
+    var kinds = List<i64>{}
+    // are any arguments `mut`? then by-value aggregates must be copied
+    var anymut = false
+    var a = nd.b as i64
+    var cnt = 0
+    while a != 0 {
+        if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) { anymut = true }
+        cnt += 1
+        a = self.nodes[a].next
+    }
+    var callee = 0
+    if nd.flag == 4 {
+        self.gen(nd.a)
+        callee = self.slot(8)
+        self.store(mem(RBP, callee), RAX)
+    }
+    a = nd.b
+    while a != 0 {
+        let ad = self.nodes[a]
+        let last = ad.next == 0
+        if ad.flag == 1 and is_path(ad.kind) {
+            if ad.kind == NK.Local and self.stable_mode(a) {
+                modes.push(self.mode(a))
+                kinds.push(1)
+            } else {
+                let s2 = self.frame
+                let t = self.slot(8)
+                let m = self.mode(a)
+                self.lea(RAX, m)
+                self.store(mem(RBP, t), RAX)
+                modes.push(mem(RBP, t))
+                kinds.push(2)
+            }
+        } else if self.is_scalar(ad.ty) {
+            let k = self.leaf(a)
+            let isf = self.is_fl(ad.ty)
+            let fixed = k == 1 or (k != 0 and not anymut and (last or self.rest_pure(ad.next)))
+            if fixed and k == 1 {
+                modes.push(mem(0, ad.x))
+                kinds.push(3)
+            } else if fixed and k == 2 {
+                modes.push(mem(self.locals[ad.x].reg, 0))
+                kinds.push(if isf { 5 } else { 4 })
+            } else {
+                let t = self.slot(8)
+                self.gen(a)
+                self.store_ty(ad.ty, mem(RBP, t), 0)
+                if not isf and self.types[ad.ty].size < 8 { self.store(mem(RBP, t), RAX) }
+                modes.push(mem(RBP, t))
+                kinds.push(if isf { if self.types[ad.ty].bits == 32 { 7 } else { 6 } } else { 2 })
+            }
+        } else {
+            let direct = not anymut and self.rest_pure(ad.next) and self.stable_mode(a) and self.path_in_frame(a)
+            if direct { modes.push(self.mode(a)) } else {
+                let t = self.slot(max(self.types[ad.ty].size, 8))
+                self.into(a, t)
+                modes.push(mem(RBP, t))
+            }
+            kinds.push(1)
+        }
+        a = ad.next
+    }
+    for i0 in 0..cnt {
+        // those on the stack go first: they pass through registers that carry the others
+        let i = if i0 < cnt - 8 { i0 + 8 } else if cnt > 8 { i0 - (cnt - 8) } else { i0 }
+        let m = modes[i]
+        let k = kinds[i]
+        let r = if i < 8 { arg_reg(i) } else { RAX }
+        if k == 1 { self.lea_any(r, m) } else if k == 2 { self.load(r, m) } else if k == 3 { self.movi(r, m.disp) } else if k == 4 { self.mov(r, m.base) } else if k == 5 { self.movf(if i < 8 { i } else { 0 }, m.base) } else { self.rm(if k == 7 { 0xF3 } else { 0xF2 }, 0, 0x0F10, if i < 8 { i } else { 0 }, m, false) }
+        if i >= 8 {
+            self.outargs = max(self.outargs, i - 7)
+            if k >= 5 { self.rm(0xF2, 0, 0x0F11, 0, mem(RSP, (i - 8) * 8), false) } else { self.store(mem(RSP, (i - 8) * 8), RAX) }
+        }
+    }
+    if ret != 0 { self.lea(RAX, mem(RBP, ret)) }
+    if nd.flag == 4 {
+        self.rm(0, 0, 0xFF, 2, mem(RBP, callee), false)
+    } else { self.call_inst(nd.x) }
+    self.frame = save
+}
+fn Comp.lea_any(mut self, r: i64, m: AM) { self.lea(r, m) }
+fn Comp.rest_pure(self, n: i64) -> bool {
+    var a = n
+    while a != 0 {
+        if self.impure(a) { return false }
+        a = self.nodes[a].next
+    }
+    return true
+}
+// Is this aggregate stored in our own frame (or passed to us by pointer), i.e. unreachable for the callee?
+fn Comp.path_in_frame(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Str { return true }
+    if nd.kind == NK.Local { return not self.locals[nd.x].by_ref }
+    if nd.kind == NK.Field or nd.kind == NK.Retype { return self.path_in_frame(nd.a) }
+    return false
+}
+
+// slice/list base, evaluated so that ptr/len can be read from the returned mode
+fn Comp.slice_base(mut self, a: i64, lo: i64, base: i64) {
+    let m0 = self.mode(a)
+    self.load(RDX, m0.plus(lo))
+    self.load(RAX, m0)
+    self.store(mem(RBP, base), RAX)
+    self.store(mem(RBP, base + 8), RDX)
+}
+fn Comp.slice_into(mut self, nd: Node, off: i64) {
+    let bt = self.nodes[nd.a].ty as i64
+    let lo = self.len_off(bt)
+    let es = max(self.types[self.elem_of(bt)].size, 1) as i64
+    let base = self.slot(24)
+    let st = self.slot(8)
+    let first = (self.impure(nd.b) or self.impure(nd.c)) and not self.impure(nd.a)
+    if not first { self.slice_base(nd.a, lo, base) }
+    if nd.b != 0 {
+        self.gen(nd.b)
+        self.store(mem(RBP, st), RAX)
+    }
+    if nd.c != 0 { self.gen(nd.c) }
+    if first {
+        let en = self.slot(8)
+        self.store(mem(RBP, en), RAX)
+        self.slice_base(nd.a, lo, base)
+        self.load(RAX, mem(RBP, en))
+    }
+    if nd.c == 0 { self.load(RAX, mem(RBP, base + 8)) }
+    // rax = end, rcx = start
+    if nd.b != 0 { self.load(RCX, mem(RBP, st)) } else { self.movi(RCX, 0) }
+    if nd.x != 1 {
+        self.load(RDX, mem(RBP, base + 8))
+        self.rr(0, 1, 0x3B, RAX, RDX)
+        self.oob_if(CC_A, nd.pos)
+        self.rr(0, 1, 0x3B, RCX, RAX)
+        self.trap_if(CC_A, nd.pos, "slice start is past its end")
+    }
+    self.rr(0, 1, 0x2B, RAX, RCX)
+    self.store(mem(RBP, off + 8), RAX)
+    if es != 1 {
+        self.rr(0, 1, 0x69, RCX, RCX)
+        self.d32(es)
+    }
+    self.rm(0, 1, 0x03, RCX, mem(RBP, base), false)
+    self.store(mem(RBP, off), RCX)
+}
+
+fn Comp.gen_try(mut self, nd: Node, off: i64, scalar: bool) {
+    let ot = self.nodes[nd.a].ty as i64
+    let ty = self.types[ot]
+    let ok = self.label()
+    if ty.kind == TyK.Enum {
+        let t = self.slot(ty.size)
+        self.into(nd.a, t)
+        self.rm(0, 1, 0x83, 7, mem(RBP, t), false)
+        self.b(0)
+        self.jcc(CC_E, ok)
+        // rebuild Err(e) in the caller's result
+        let rt = self.types[self.cur_ret]
+        let ef = self.fields[ty.fields + 1]
+        let rf = self.fields[rt.fields + 1]
+        self.load(RAX, mem(RBP, self.retslot))
+        self.movi(RCX, 1)
+        self.store(mem(RAX, 0), RCX)
+        self.copy_mem(mem(RAX, self.tylist[rf.ptys + 1]), mem(RBP, t + self.tylist[ef.ptys + 1]), self.types[self.tylist[ef.ptys]].size)
+        self.jmp(self.retlabel)
+        self.bind(ok)
+        let vo = t + self.tylist[self.fields[ty.fields].ptys + 1]
+        if scalar { self.load_ty(nd.ty, 0, mem(RBP, vo)) } else { self.copy_mem(mem(RBP, off), mem(RBP, vo), self.types[nd.ty].size) }
+        return
+    }
+    if self.is_scalar(ot) {
+        self.gen(nd.a)
+        self.rr(0, 1, 0x85, RAX, RAX)
+        self.jcc(CC_NE, ok)
+        self.ret_none()
+        self.bind(ok)
+        return
+    }
+    let t = self.slot(ty.size)
+    self.into(nd.a, t)
+    self.rm(0, 0, 0x80, 7, mem(RBP, t), false)
+    self.b(0)
+    self.jcc(CC_NE, ok)
+    self.ret_none()
+    self.bind(ok)
+    if scalar { self.load_ty(nd.ty, 0, mem(RBP, t + 8)) } else { self.copy_mem(mem(RBP, off), mem(RBP, t + 8), self.types[nd.ty].size) }
+}
+fn Comp.ret_none(mut self) {
+    if self.is_scalar(self.cur_ret) { self.movi(RAX, 0) } else {
+        self.load(RAX, mem(RBP, self.retslot))
+        self.movi(RCX, 0)
+        self.store(mem(RAX, 0), RCX)
+    }
+    self.jmp(self.retlabel)
+}
+
+fn Comp.gen_match(mut self, nd: Node, off: i64) {
+    let st = self.nodes[nd.a].ty as i64
+    let sk = self.types[st].kind
+    let agg = nd.ty != self.t_void and not self.is_scalar(nd.ty)
+    let end = self.label()
+    let save = self.frame
+    if sk == TyK.Str {
+        let s = self.slot(16)
+        self.into(nd.a, s)
+    } else {
+        if self.is_scalar(st) { self.gen(nd.a) } else {
+            let m = self.mode(nd.a)
+            self.load(RAX, m)
+        }
+        // keep the tag in a frame slot: arm patterns are plain compares against rax
+    }
+    // dispatch
+    var labs = List<i64>{}
+    var arm = nd.b as i64
+    var els = -1
+    while arm != 0 {
+        let l = self.label()
+        labs.push(l)
+        var p = self.nodes[arm].a as i64
+        while p != 0 {
+            let pd = self.nodes[p]
+            if pd.b != 0 {
+                if sk == TyK.Str {
+                    let cmp = self.tnode(NK.Bin, pd.pos, nd.a, pd.b, self.t_bool)
+                    self.nodes[cmp].op = Op.Eq
+                    self.gen_streq(self.nodes[cmp])
+                    self.rr(0, 0, 0x85, RAX, RAX)
+                    self.jcc(CC_NE, l)
+                } else {
+                    let v = self.nodes[pd.b].x
+                    if v >= -2147483648 and v < 2147483648 { self.alu_i(7, RAX, v) } else {
+                        self.movi(RCX, v)
+                        self.rr(0, 1, 0x3B, RAX, RCX)
+                    }
+                    self.jcc(CC_E, l)
+                }
+            } else if pd.x == -1 { els = l } else {
+                self.alu_i(7, RAX, pd.x)
+                self.jcc(CC_E, l)
+            }
+            p = pd.next
+        }
+        arm = self.nodes[arm].next
+    }
+    if els >= 0 { self.jmp(els) } else {
+        self.b(0x0F)
+        self.b(0x0B)
+    }
+    self.frame = save
+    arm = nd.b
+    var i = 0
+    while arm != 0 {
+        let ad = self.nodes[arm]
+        self.bind(labs[i])
+        if ad.flag == 1 {
+            if agg { self.into(ad.b, off) } else { self.gen(ad.b) }
+        } else { self.stmts_x(self.nodes[ad.b].a) }
+        self.frame = save
+        if ad.next != 0 { self.jmp(end) }
+        i += 1
+        arm = ad.next
+    }
+    self.bind(end)
+}
+
+// ---- aggregates into fresh frame memory ----
+fn Comp.into(mut self, n: i64, off: i64) {
+    let nd = self.nodes[n]
+    let ty = self.types[nd.ty]
+    let save = self.frame
+    match nd.kind {
+        .None => { self.zero_mem(off, ty.size) }
+        .Local, .Str, .Field, .Index, .Payload, .Deref => {
+            let m = self.mode(n)
+            self.copy_mem(mem(RBP, off), m, ty.size)
+        }
+        .Retype => { self.into(nd.a, off) }
+        .Call => { self.gen_call(nd, off) }
+        .Slice => { self.slice_into(nd, off) }
+        .StructLit => {
+            var cnt = 0
+            var f = nd.b as i64
+            while f != 0 {
+                cnt += 1
+                f = self.nodes[f].next
+            }
+            if cnt < ty.nfields { self.zero_mem(off, ty.size) }
+            f = nd.b
+            while f != 0 {
+                let fd = self.nodes[f]
+                self.put(fd.a, off + self.fields[fd.x].off)
+                self.frame = save
+                f = fd.next
+            }
+        }
+        .Ctor => {
+            let f = self.fields[ty.fields + nd.x]
+            var a = nd.b as i64
+            var i = 0
+            while a != 0 {
+                self.put(a, off + self.tylist[f.ptys + i * 2 + 1])
+                i += 1
+                a = self.nodes[a].next
+            }
+            self.rm(0, 1, 0xC7, 0, mem(RBP, off), false)
+            self.d32(nd.x)
+        }
+        .Wrap => {
+            self.put(nd.a, off + 8)
+            self.rm(0, 1, 0xC7, 0, mem(RBP, off), false)
+            self.d32(1)
+        }
+        .Unwrap => {
+            let m = self.mode(nd.a)
+            self.rm(0, 0, 0x80, 7, m, false)
+            self.b(0)
+            self.trap_if(CC_E, nd.pos, "unwrapped `none`")
+            self.copy_mem(mem(RBP, off), m.plus(8), ty.size)
+        }
+        .OrElse => {
+            let ot = self.nodes[nd.a].ty as i64
+            let t = self.slot(self.types[ot].size)
+            self.into(nd.a, t)
+            let l = self.label()
+            let e = self.label()
+            self.rm(0, 0, 0x80, 7, mem(RBP, t), false)
+            self.b(0)
+            self.jcc(CC_E, l)
+            self.copy_mem(mem(RBP, off), mem(RBP, if nd.ty == ot { t } else { t + 8 }), ty.size)
+            self.jmp(e)
+            self.bind(l)
+            self.into(nd.b, off)
+            self.bind(e)
+        }
+        .Try => { self.gen_try(nd, off, false) }
+        .IfExpr => {
+            let l = self.label()
+            let e = self.label()
+            self.branch(nd.a, false, l)
+            self.into(nd.b, off)
+            self.jmp(e)
+            self.bind(l)
+            self.into(nd.c, off)
+            self.bind(e)
+        }
+        .Seq => {
+            self.stmts_x(nd.a)
+            self.into(nd.b, off)
+        }
+        .Match => { self.gen_match(nd, off) }
+        .Intrin => { self.gen_intrin(nd, off) }
+        .ArrayLit => {
+            let es = self.types[ty.elem].size as i64
+            if ty.kind == TyK.Array {
+                var a = nd.a as i64
+                var i = 0
+                while a != 0 {
+                    self.put(a, off + i * es)
+                    self.frame = save
+                    i += 1
+                    a = self.nodes[a].next
+                }
+                return
+            }
+            let p = self.slot(8)
+            if nd.x == 0 { self.movi(RAX, 0) } else { self.alloc(nd.x * es) }
+            self.store(mem(RBP, p), RAX)
+            let s2 = self.frame
+            var a = nd.a as i64
+            var i = 0
+            while a != 0 {
+                if self.is_scalar(ty.elem) {
+                    self.gen(a)
+                    self.load(RCX, mem(RBP, p))
+                    self.store_ty(ty.elem, mem(RCX, i * es), 0)
+                } else {
+                    let t = self.slot(es)
+                    self.into(a, t)
+                    self.load(RAX, mem(RBP, p))
+                    self.copy_mem(mem(RAX, i * es), mem(RBP, t), es)
+                }
+                self.frame = s2
+                i += 1
+                a = self.nodes[a].next
+            }
+            self.load(RAX, mem(RBP, p))
+            self.store(mem(RBP, off), RAX)
+            self.movi(RAX, nd.x)
+            self.store(mem(RBP, off + 8), RAX)
+        }
+        .ArrayRep => { self.array_rep(nd, off) }
+        else => {
+            self.b(0x0F)
+            self.b(0x0B)
+        }
+    }
+    self.frame = save
+}
+fn Comp.array_rep(mut self, nd: Node, off: i64) {
+    let ty = self.types[nd.ty]
+    let es = max(self.types[ty.elem].size, 1) as i64
+    let zero = self.is_zero(nd.a)
+    if ty.kind == TyK.Array and zero {
+        self.zero_mem(off, ty.size)
+        return
+    }
+    let v = self.slot(max(es, 8))
+    let n = self.slot(8)
+    let p = self.slot(8)
+    self.put(nd.a, v)
+    if ty.kind == TyK.Array {
+        self.movi(RAX, ty.n)
+        self.store(mem(RBP, n), RAX)
+        self.lea(RAX, mem(RBP, off))
+        self.store(mem(RBP, p), RAX)
+    } else {
+        self.gen(nd.b)
+        self.store(mem(RBP, n), RAX)
+        self.movi(RCX, 1 << 40)
+        self.rr(0, 1, 0x3B, RAX, RCX)
+        self.trap_if(CC_A, nd.pos, "invalid array length")
+        self.rr(0, 1, 0x69, RDI, RAX)
+        self.d32(es)
+        self.call_inst(if zero { self.rt[2] } else { self.rt[1] })
+        self.store(mem(RBP, p), RAX)
+        self.store(mem(RBP, off), RAX)
+        self.load(RAX, mem(RBP, n))
+        self.store(mem(RBP, off + 8), RAX)
+    }
+    if not zero { self.fill(v, p, n, es) }
+}
+// for i in 0..[n] { [p][i] = v }   (all operands are frame slots)
+fn Comp.fill(mut self, v: i64, p: i64, n: i64, es: i64) {
+    let top = self.label()
+    let end = self.label()
+    self.load(RDI, mem(RBP, p))
+    self.load(8, mem(RBP, n))
+    self.bind(top)
+    self.rr(0, 1, 0x85, 8, 8)
+    self.jcc(CC_LE, end)
+    if es == 1 or es == 2 or es == 4 {
+        self.load(RAX, mem(RBP, v))
+        if es == 1 { self.rm(0, 0, 0x88, RAX, mem(RDI, 0), true) } else { self.rm(if es == 2 { 0x66 } else { 0 }, 0, 0x89, RAX, mem(RDI, 0), false) }
+        self.alu_i(0, RDI, es)
+    } else if es > 128 {
+        self.lea(RSI, mem(RBP, v))
+        self.movi(RCX, es)
+        self.b(0xF3)
+        self.b(0xA4)
+    } else {
+        self.copy_mem(mem(RDI, 0), mem(RBP, v), es)
+        self.alu_i(0, RDI, es)
+    }
+    self.alu_i(5, 8, 1)
+    self.jmp(top)
+    self.bind(end)
+}
+
+fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
+    let k = nd.x as IN
+    let save = self.frame
+    match k {
+        .Ptr => {
+            let m = self.mode(nd.a)
+            self.load(RAX, m)
+        }
+        .Str => { self.into(nd.a, off) }
+        .Mem => {
+            self.gen(nd.a)
+            self.store(mem(RBP, off), RAX)
+            self.gen(self.nodes[nd.a].next)
+            self.store(mem(RBP, off + 8), RAX)
+        }
+        .Load => {
+            self.gen(nd.a)
+            self.load(RAX, mem(RAX, 0))
+        }
+        .Slot => {
+            self.gen(nd.a)
+            self.rr(0, 1, 0xC1, 4, RAX)
+            self.b(3)
+            self.load(RAX, mem(RAX, SLOTS))
+        }
+        .Store => {
+            let t = self.slot(8)
+            self.gen(nd.a)
+            self.store(mem(RBP, t), RAX)
+            self.gen(self.nodes[nd.a].next)
+            self.load(RCX, mem(RBP, t))
+            self.store(mem(RCX, 0), RAX)
+        }
+        .SetSlot => {
+            let t = self.slot(8)
+            self.gen(nd.a)
+            self.store(mem(RBP, t), RAX)
+            self.gen(self.nodes[nd.a].next)
+            self.load(RCX, mem(RBP, t))
+            self.rr(0, 1, 0xC1, 4, RCX)
+            self.b(3)
+            self.store(mem(RCX, SLOTS), RAX)
+        }
+        .Syscall => {
+            var a = nd.a as i64
+            let t = self.slot(56)
+            var i = 0
+            while a != 0 {
+                self.gen(a)
+                self.store(mem(RBP, t + i * 8), RAX)
+                i += 1
+                a = self.nodes[a].next
+            }
+            self.load(RAX, mem(RBP, t))
+            self.load(RDI, mem(RBP, t + 8))
+            self.load(RSI, mem(RBP, t + 16))
+            self.load(RDX, mem(RBP, t + 24))
+            self.load(10, mem(RBP, t + 32))
+            self.load(8, mem(RBP, t + 40))
+            self.load(9, mem(RBP, t + 48))
+            self.b(0x0F)
+            self.b(0x05)
+        }
+        .Copy, .Zero => {
+            var a = nd.a as i64
+            let t = self.slot(24)
+            var i = 0
+            while a != 0 {
+                self.gen(a)
+                self.store(mem(RBP, t + i * 8), RAX)
+                i += 1
+                a = self.nodes[a].next
+            }
+            self.load(RDI, mem(RBP, t))
+            if k == IN.Copy {
+                self.load(RSI, mem(RBP, t + 8))
+                self.load(RCX, mem(RBP, t + 16))
+                // short copies avoid the start-up cost of rep movsb
+                let big = self.label()
+                let e = self.label()
+                let top = self.label()
+                self.alu_i(7, RCX, 24)
+                self.jcc(CC_A, big)
+                self.bind(top)
+                self.rr(0, 1, 0x85, RCX, RCX)
+                self.jcc(CC_E, e)
+                self.rm(0, 0, 0x0FB6, RAX, AM{base: RSI, idx: RCX, scale: 1, disp: -1}, false)
+                self.rm(0, 0, 0x88, RAX, AM{base: RDI, idx: RCX, scale: 1, disp: -1}, true)
+                self.alu_i(5, RCX, 1)
+                self.jmp(top)
+                self.bind(big)
+                self.b(0xF3)
+                self.b(0xA4)
+                self.bind(e)
+            } else {
+                self.load(RCX, mem(RBP, t + 8))
+                self.movi(RAX, 0)
+                self.b(0xF3)
+                self.b(0xAA)
+            }
+        }
+        .Grow => {
+            // {p, n} old; new length m; __regrow(p, n*es, m*es)
+            let el = self.types[nd.ty].elem as i64
+            let es = max(self.types[el].size, 1) as i64
+            let nn = self.nodes[nd.a].next as i64
+            let old = self.slot(16)
+            let m = self.slot(8)
+            self.into(nd.a, old)
+            self.gen(nn)
+            self.store(mem(RBP, m), RAX)
+            var v = 0
+            let fillit = not self.zeroable(el)
+            if fillit {
+                v = self.slot(max(es, 8))
+                self.put(self.nodes[nn].next, v)
+            }
+            self.load(RDI, mem(RBP, old))
+            self.rm(0, 1, 0x69, RSI, mem(RBP, old + 8), false)
+            self.d32(es)
+            self.rm(0, 1, 0x69, RDX, mem(RBP, m), false)
+            self.d32(es)
+            self.call_inst(self.rt[3])
+            self.store(mem(RBP, off), RAX)
+            self.load(RCX, mem(RBP, m))
+            self.store(mem(RBP, off + 8), RCX)
+            if fillit {
+                let p = self.slot(8)
+                let c = self.slot(8)
+                self.rm(0, 1, 0x69, RDX, mem(RBP, old + 8), false)
+                self.d32(es)
+                self.rr(0, 1, 0x03, RAX, RDX)
+                self.store(mem(RBP, p), RAX)
+                self.rm(0, 1, 0x2B, RCX, mem(RBP, old + 8), false)
+                self.store(mem(RBP, c), RCX)
+                self.fill(v, p, c, es)
+            }
+        }
+        .Sqrt => {
+            self.gen(nd.a)
+            self.rr(if self.types[nd.ty].bits == 32 { 0xF3 } else { 0xF2 }, 0, 0x0F51, 0, 0)
+        }
+        .Floor => {
+            self.gen(nd.a)
+            self.rr(0x66, 0, if self.types[nd.ty].bits == 32 { 0x0F3A0A } else { 0x0F3A0B }, 0, 0)
+            self.b(9)
+        }
+        .Popcount => {
+            self.gen(nd.a)
+            self.rr(0xF3, 1, 0x0FB8, RAX, RAX)
+        }
+        .Ctz => {
+            self.gen(nd.a)
+            self.rr(0xF3, 1, 0x0FBC, RAX, RAX)
+        }
+        .Clz => {
+            self.gen(nd.a)
+            self.rr(0xF3, 1, 0x0FBD, RAX, RAX)
+        }
+        .F64Bits => {
+            self.gen(nd.a)
+            self.rr(0x66, 1, 0x0F7E, 0, RAX)
+        }
+        .BitsF64 => {
+            self.gen(nd.a)
+            self.rr(0x66, 1, 0x0F6E, 0, RAX)
+        }
+        .F32Bits => {
+            self.gen(nd.a)
+            self.rr(0x66, 0, 0x0F7E, 0, RAX)
+        }
+        .BitsF32 => {
+            self.gen(nd.a)
+            self.rr(0x66, 0, 0x0F6E, 0, RAX)
+        }
+        else => {}
+    }
+    self.frame = save
+}
+// ---- statements ----
+fn Comp.stmts_x(mut self, first: i64) {
+    var s = first
+    while s != 0 {
+        let save = self.frame
+        self.st_x(s)
+        // locals declared here keep their slots; temporaries are released
+        if self.nodes[s].kind != NK.Let { self.frame = save }
+        s = self.nodes[s].next
+    }
+}
+fn Comp.init_local(mut self, l: i64) {
+    // value in rax / xmm0
+    let v = self.locals[l]
+    if v.reg >= 0 { if self.is_fl(v.ty) { self.movf(v.reg, 0) } else { self.mov(v.reg, RAX) } } else { self.store_ty(v.ty, mem(RBP, v.off), 0) }
+}
+fn Comp.home(mut self, l: i64) {
+    if self.locals[l].reg < 0 { self.locals[l].off = self.slot(max(self.types[self.locals[l].ty].size, 8)) as i32 }
+}
+fn Comp.scratch_end_x(mut self, m: i64) {
+    // slot2 = max(slot2, slot0); slot0 = mark
+    self.load(RCX, mem(-1, SLOTS))
+    self.rm(0, 1, 0x3B, RCX, mem(-1, SLOTS + 16), false)
+    let l = self.label()
+    self.jcc(CC_BE, l)
+    self.store(mem(-1, SLOTS + 16), RCX)
+    self.bind(l)
+    self.load(RCX, mem(RBP, m))
+    self.store(mem(-1, SLOTS), RCX)
+}
+
+fn Comp.st_x(mut self, n: i64) {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Block => {
+            let save = self.frame
+            self.stmts_x(nd.a)
+            self.frame = save
+        }
+        .Let => {
+            self.home(nd.x)
+            let l = self.locals[nd.x]
+            let save = self.frame
+            if nd.c != 0 {
+                let ot = self.nodes[nd.b].ty as i64
+                let ok = self.label()
+                if self.is_scalar(ot) {
+                    self.gen(nd.b)
+                    self.rr(0, 1, 0x85, RAX, RAX)
+                    self.jcc(CC_NE, ok)
+                    self.st_x(nd.c)
+                    self.bind(ok)
+                    self.init_local(nd.x)
+                } else {
+                    let m = self.mode(nd.b)
+                    var mm = m
+                    if not m.stable() {
+                        let t = self.slot(self.types[ot].size)
+                        self.copy_mem(mem(RBP, t), m, self.types[ot].size)
+                        mm = mem(RBP, t)
+                    }
+                    self.rm(0, 0, 0x80, 7, mm, false)
+                    self.b(0)
+                    self.jcc(CC_NE, ok)
+                    self.st_x(nd.c)
+                    self.bind(ok)
+                    if self.is_scalar(l.ty) {
+                        self.load_ty(l.ty, 0, mm.plus(8))
+                        self.init_local(nd.x)
+                    } else { self.copy_mem(mem(RBP, l.off), mm.plus(8), self.types[l.ty].size) }
+                }
+                self.frame = save
+                return
+            }
+            if self.is_scalar(l.ty) {
+                self.gen(nd.b)
+                self.init_local(nd.x)
+            } else if l.ty != self.t_err { self.into(nd.b, l.off) }
+            self.frame = save
+        }
+        .Assign => { self.assign_x(nd) }
+        .ExprStmt => {
+            let save = self.frame
+            let t = self.nodes[nd.a].ty as i64
+            // an ignored struct, optional or string still needs a place to be written to
+            if t != 0 and t != self.t_void and self.types[t].size > 0 and not self.is_scalar(t) { self.into(nd.a, self.slot(max(self.types[t].size, 8))) } else { self.gen(nd.a) }
+            self.frame = save
+        }
+        .If => {
+            let l = self.label()
+            self.branch(nd.a, false, l)
+            self.st_x(nd.b)
+            if nd.c != 0 {
+                let e = self.label()
+                if not self.diverges(nd.b) { self.jmp(e) }
+                self.bind(l)
+                self.st_x(nd.c)
+                self.bind(e)
+            } else { self.bind(l) }
+        }
+        .IfLet => {
+            let save = self.frame
+            self.home(nd.x)
+            let l = self.locals[nd.x]
+            let els = self.label()
+            let ot = self.nodes[nd.a].ty as i64
+            if self.is_scalar(ot) {
+                self.gen(nd.a)
+                self.rr(0, 1, 0x85, RAX, RAX)
+                self.jcc(CC_E, els)
+                self.init_local(nd.x)
+            } else {
+                let m = self.mode(nd.a)
+                self.rm(0, 0, 0x80, 7, m, false)
+                self.b(0)
+                self.jcc(CC_E, els)
+                if self.is_scalar(l.ty) {
+                    self.load_ty(l.ty, 0, m.plus(8))
+                    self.init_local(nd.x)
+                } else { self.copy_mem(mem(RBP, l.off), m.plus(8), self.types[l.ty].size) }
+            }
+            self.st_x(nd.b)
+            if nd.c != 0 {
+                let e = self.label()
+                self.jmp(e)
+                self.bind(els)
+                self.st_x(nd.c)
+                self.bind(e)
+            } else { self.bind(els) }
+            self.frame = save
+        }
+        .While => {
+            // rotated loop: one jump per iteration
+            let top = self.label()
+            let cond = self.label()
+            let end = self.label()
+            self.brk.push(end)
+            self.loop_marks.push(self.scr.len)
+            self.cont.push(cond)
+            self.jmp(cond)
+            self.bind(top)
+            self.st_x(nd.b)
+            self.bind(cond)
+            self.branch(nd.a, true, top)
+            self.bind(end)
+            self.brk.truncate(self.brk.len - 1)
+            self.loop_marks.pop()
+            self.cont.truncate(self.cont.len - 1)
+        }
+        .ForRange => { self.for_x(nd.x, nd.a, nd.b, nd.c, 0, 0, nd.pos, -1) }
+        .ParFor => {
+            // dev builds run parallel loops serially; the race rules make the result the same
+            self.overlap_x(nd)
+            self.for_x(nd.x & 4294967295, nd.a, nd.b, nd.c, nd.x >> 32, nd.d, nd.pos, nd.flag)
+        }
+        .Break, .Continue => {
+            let m = self.loop_marks[self.loop_marks.len - 1]
+            if self.scr.len > m { self.scratch_end_x(self.scr[m]) }
+            self.jmp(if nd.kind == NK.Break { self.brk[self.brk.len - 1] } else { self.cont[self.cont.len - 1] })
+        }
+        .Return => {
+            if nd.a != 0 {
+                let save = self.frame
+                if self.is_scalar(self.cur_ret) {
+                    self.gen(nd.a)
+                    if self.scr.len > 0 {
+                        // rcx is free to use; rax/xmm0 hold the result
+                        self.scratch_end_x(self.scr[0])
+                    }
+                } else {
+                    let sz = self.types[self.cur_ret].size as i64
+                    let t = self.slot(sz)
+                    self.into(nd.a, t)
+                    if self.scr.len > 0 { self.scratch_end_x(self.scr[0]) }
+                    self.load(RAX, mem(RBP, self.retslot))
+                    self.copy_mem(mem(RAX, 0), mem(RBP, t), sz)
+                }
+                self.frame = save
+            } else if self.scr.len > 0 { self.scratch_end_x(self.scr[0]) }
+            self.jmp(self.retlabel)
+        }
+        .Scratch => {
+            let save = self.frame
+            let m = self.slot(8)
+            self.load(RAX, mem(-1, SLOTS))
+            self.store(mem(RBP, m), RAX)
+            self.scr.push(m)
+            self.st_x(nd.a)
+            self.scr.truncate(self.scr.len - 1)
+            self.scratch_end_x(m)
+            self.frame = save
+        }
+        .Assert => {
+            if nd.d == 1 or nd.flag == 2 { return }
+            let save = self.frame
+            let l = self.label()
+            self.branch(nd.a, false, l)
+            self.stubs.push(Stub{label: l, pos: nd.pos, msg: self.assert_text(nd)})
+            self.frame = save
+        }
+        .Print => {
+            let save = self.frame
+            let e = self.nodes[nd.a]
+            let rel = e.kind == NK.Seq and self.self_contained(nd.a, self.nodes[e.a].x)
+            let m = self.slot(8)
+            if rel {
+                self.load(RAX, mem(-1, SLOTS))
+                self.store(mem(RBP, m), RAX)
+            }
+            let am = self.mode(nd.a)
+            self.lea(RDI, am)
+            self.movi(RSI, nd.flag)
+            self.call_inst(self.rt[0])
+            if rel { self.scratch_end_x(m) }
+            self.frame = save
+        }
+        else => {}
+    }
+}
+
+fn Comp.for_x(mut self, iv: i64, a: i64, b: i64, body: i64, row: i64, base: i64, pos: i64, rg: i64) {
+    let save = self.frame
+    let ch = self.sums_x(rg)
+    self.home(iv)
+    let v = self.locals[iv]
+    let hi = self.slot(8)
+    let bs = self.slot(16)
+    let w = self.slot(8)
+    var konst = false
+    if row != 0 {
+        self.home(row)
+        self.into(base, bs)
+        self.gen(b)
+        self.store(mem(RBP, w), RAX)
+        self.mov(RCX, RAX)
+        self.rr(0, 1, 0x85, RCX, RCX)
+        self.trap_if(CC_LE, pos, "slice length is not a multiple of the row width")
+        self.load(RAX, mem(RBP, bs + 8))
+        self.b(0x48)
+        self.b(0x99)
+        self.rr(0, 1, 0xF7, 7, RCX)
+        self.rr(0, 1, 0x85, RDX, RDX)
+        self.trap_if(CC_NE, pos, "slice length is not a multiple of the row width")
+        self.store(mem(RBP, hi), RAX)
+        self.movi(RAX, 0)
+    } else {
+        konst = self.nodes[b].kind == NK.Int and self.leaf(b) == 1
+        if self.leaf(a) == 1 {
+            if not konst {
+                self.gen(b)
+                self.store(mem(RBP, hi), RAX)
+            }
+            self.gen(a)
+        } else {
+            let t = self.slot(8)
+            self.gen(a)
+            if not konst {
+                self.store(mem(RBP, t), RAX)
+                self.gen(b)
+                self.store(mem(RBP, hi), RAX)
+                self.load(RAX, mem(RBP, t))
+            }
+        }
+    }
+    self.init_local(iv)
+    let at = self.slot(24)
+    if ch.len > 0 {
+        for r in ch { self.sum_begin(r) }
+        // at: where the next part starts; at + 8: its length; at + 16: how many parts are one longer
+        if v.reg >= 0 { self.mov(RAX, v.reg) } else { self.load_ty(v.ty, RAX, mem(RBP, v.off)) }
+        self.store(mem(RBP, at), RAX)
+        if konst { self.movi(RCX, self.nodes[b].x) } else { self.load(RCX, mem(RBP, hi)) }
+        self.rr(0, 1, 0x2B, RCX, RAX)
+        let none_left = self.label()
+        let few = self.label()
+        self.rr(0, 1, 0x85, RCX, RCX)
+        self.jcc(CC_LE, none_left)
+        self.mov(RAX, RCX)
+        self.alu_i(7, RCX, 256)
+        self.jcc(CC_LE, few)
+        self.movi(RCX, 256)
+        self.bind(few)
+        self.b(0x48)
+        self.b(0x99)
+        self.rr(0, 1, 0xF7, 7, RCX)
+        self.store(mem(RBP, at + 8), RAX)
+        self.store(mem(RBP, at + 16), RDX)
+        self.bind(none_left)
+    }
+    let top = self.label()
+    let next = self.label()
+    let cond = self.label()
+    let end = self.label()
+    self.brk.push(end)
+    self.loop_marks.push(self.scr.len)
+    self.cont.push(next)
+    self.jmp(cond)
+    self.bind(top)
+    if ch.len > 0 {
+        let inside = self.label()
+        let short = self.label()
+        if v.reg >= 0 { self.mov(RAX, v.reg) } else { self.load_ty(v.ty, RAX, mem(RBP, v.off)) }
+        self.rm(0, 1, 0x3B, RAX, mem(RBP, at), false)
+        self.jcc(CC_NE, inside)
+        for r in ch { self.sum_fold(r) }
+        self.load(RAX, mem(RBP, at))
+        self.rm(0, 1, 0x03, RAX, mem(RBP, at + 8), false)
+        self.load(RCX, mem(RBP, at + 16))
+        self.rr(0, 1, 0x85, RCX, RCX)
+        self.jcc(CC_LE, short)
+        self.alu_i(0, RAX, 1)
+        self.alu_i(5, RCX, 1)
+        self.store(mem(RBP, at + 16), RCX)
+        self.bind(short)
+        self.store(mem(RBP, at), RAX)
+        self.bind(inside)
+    }
+    if row != 0 {
+        self.load_ty(v.ty, RAX, if v.reg >= 0 { mem(RBP, hi) } else { mem(RBP, v.off) })
+        if v.reg >= 0 { self.mov(RAX, v.reg) }
+        let es = max(self.types[self.elem_of(self.locals[row].ty)].size, 1) as i64
+        self.load(RCX, mem(RBP, w))
+        self.store(mem(RBP, self.locals[row].off + 8), RCX)
+        self.rr(0, 1, 0x0FAF, RAX, RCX)
+        self.rr(0, 1, 0x69, RAX, RAX)
+        self.d32(es)
+        self.rm(0, 1, 0x03, RAX, mem(RBP, bs), false)
+        self.store(mem(RBP, self.locals[row].off), RAX)
+    }
+    self.st_x(body)
+    self.bind(next)
+    if v.reg >= 0 { self.alu_i(0, v.reg, 1) } else {
+        self.load_ty(v.ty, RAX, mem(RBP, v.off))
+        self.alu_i(0, RAX, 1)
+        self.store_ty(v.ty, mem(RBP, v.off), RAX)
+    }
+    self.bind(cond)
+    var r = v.reg as i64
+    if v.reg < 0 {
+        self.load_ty(v.ty, RAX, mem(RBP, v.off))
+        r = RAX
+    }
+    if konst { self.alu_i(7, r, self.nodes[b].x) } else { self.rm(0, 1, 0x3B, r, mem(RBP, hi), false) }
+    self.jcc(if self.is_unsigned(v.ty) { CC_B } else { CC_L }, top)
+    self.bind(end)
+    for r in ch {
+        self.sum_fold(r)
+        self.load_ty(self.locals[r.local].ty, 0, mem(RBP, r.off))
+        self.sum_set(r.local)
+    }
+    self.brk.truncate(self.brk.len - 1)
+    self.loop_marks.pop()
+    self.cont.truncate(self.cont.len - 1)
+    self.frame = save
+}
+// Floating-point totals of a `par for` depend on the order of adding. The release build adds in at most 256 parts,
+// so this one does the same: the variable holds the total of the current part, `off` that of the parts before it.
+struct SumX { local: i64, off: i64 }
+fn Comp.sums_x(mut self, rg: i64) -> List<SumX> {
+    var out = List<SumX>{}
+    if rg < 0 { return out }
+    for i in 0..self.reds.len / 2 {
+        let l = self.reds[i * 2 + 1] as i64
+        if self.reds[i * 2] != rg or not self.is_fl(self.locals[l].ty) { continue }
+        if self.locals[l].red != Op.Add and self.locals[l].red != Op.Mul { continue }
+        var seen = false
+        for o in out { if o.local == l { seen = true } }
+        if not seen { out.push(SumX{local: l, off: self.slot(8)}) }
+    }
+    return out
+}
+fn Comp.sum_get(mut self, r: i64, l: i64) {
+    let v = self.locals[l]
+    if v.reg >= 0 and not v.by_ref { self.movf(r, v.reg) } else { self.load_ty(v.ty, r, self.local_mode(l)) }
+}
+fn Comp.sum_set(mut self, l: i64) {
+    let v = self.locals[l]
+    if v.reg >= 0 and not v.by_ref { self.movf(v.reg, 0) } else { self.store_ty(v.ty, self.local_mode(l), 0) }
+}
+fn Comp.sum_begin(mut self, s: SumX) {
+    self.sum_get(0, s.local)
+    self.store_ty(self.locals[s.local].ty, mem(RBP, s.off), 0)
+    self.sum_none(s.local)
+}
+fn Comp.sum_none(mut self, l: i64) {
+    // -0.0 or 1.0: adds or multiplies to nothing
+    let small = self.types[self.locals[l].ty].bits == 32
+    let one = self.locals[l].red == Op.Mul
+    self.movi(RAX, if small { if one { 0x3F800000 } else { 0x80000000 } } else if one { 0x3FF0000000000000 } else { -9223372036854775807 - 1 })
+    self.rr(0x66, 1, 0x0F6E, 0, RAX)
+    self.sum_set(l)
+}
+fn Comp.sum_fold(mut self, s: SumX) {
+    let ty = self.locals[s.local].ty
+    self.sum_get(1, s.local)
+    self.load_ty(ty, 0, mem(RBP, s.off))
+    self.rr(if self.types[ty].bits == 32 { 0xF3 } else { 0xF2 }, 0, fl_op(self.locals[s.local].red), 0, 1)
+    self.store_ty(ty, mem(RBP, s.off), 0)
+    self.sum_none(s.local)
+}
+
+fn Comp.overlap_x(mut self, nd: Node) {
+    var q = nd.sym as i64
+    while q != 0 {
+        let save = self.frame
+        let x = self.nodes[q].a as i64
+        let y = self.nodes[x].next as i64
+        let s = self.slot(32)
+        for i in 0..2 {
+            let e = if i == 0 { x } else { y }
+            let t = self.nodes[e].ty as i64
+            let m = self.mode(e)
+            self.load(RAX, m.plus(self.len_off(t)))
+            self.load(RCX, m)
+            self.store(mem(RBP, s + i * 16), RCX)
+            self.rr(0, 1, 0x69, RAX, RAX)
+            self.d32(max(self.types[self.elem_of(t)].size, 1))
+            self.rr(0, 1, 0x03, RAX, RCX)
+            self.store(mem(RBP, s + i * 16 + 8), RAX)
+        }
+        // overlap if both are non-empty, a.start < b.end and b.start < a.end
+        let ok = self.label()
+        for i in 0..2 {
+            self.load(RAX, mem(RBP, s + i * 16))
+            self.rm(0, 1, 0x3B, RAX, mem(RBP, s + i * 16 + 8), false)
+            self.jcc(CC_AE, ok)
+            self.rm(0, 1, 0x3B, RAX, mem(RBP, s + (1 - i) * 16 + 8), false)
+            self.jcc(CC_AE, ok)
+        }
+        self.rr(0, 1, 0x85, RSP, RSP)
+        self.trap_if(CC_NE, nd.pos, "a slice written by this `par for` overlaps another slice it uses")
+        self.bind(ok)
+        self.frame = save
+        q = self.nodes[q].next
+    }
+}
+
+fn Comp.assign_x(mut self, nd: Node) {
+    let save = self.frame
+    let t = self.nodes[nd.a].ty as i64
+    let ty = self.types[t]
+    let lhs = self.nodes[nd.a]
+    let fl = ty.kind == TyK.Float
+    if not self.is_scalar(t) {
+        // evaluate fully before storing: the right side may read the target
+        let tmp = self.slot(ty.size)
+        self.into(nd.b, tmp)
+        let m = self.mode(nd.a)
+        self.copy_mem(m, mem(RBP, tmp), ty.size)
+        self.frame = save
+        return
+    }
+    if fl and (nd.op == Op.Min or nd.op == Op.Max) {
+        // only for totals of a `par for`; not-a-number is ignored, as in `max`
+        let two = ty.bits == 32
+        let v = self.slot(8)
+        let done = self.label()
+        self.gen(nd.b)
+        self.rr(if two { 0 } else { 0x66 }, 0, 0x0F2E, 0, 0)
+        self.jcc(CC_P, done)
+        self.store_ty(t, mem(RBP, v), 0)
+        self.sum_get(0, lhs.x)
+        self.rm(if two { 0xF3 } else { 0xF2 }, 0, fl_op(nd.op), 0, mem(RBP, v), false)
+        self.sum_set(lhs.x)
+        self.bind(done)
+        self.frame = save
+        return
+    }
+    let inreg = lhs.kind == NK.Local and self.locals[lhs.x].reg >= 0 and not self.locals[lhs.x].by_ref
+    if nd.op == Op.None {
+        self.gen(nd.b)
+        if inreg {
+            self.init_local(lhs.x)
+            return
+        }
+        self.store_place(nd.a, t)
+        self.frame = save
+        return
+    }
+    if inreg {
+        let r = self.locals[lhs.x].reg as i64
+        let k = self.leaf(nd.b)
+        if fl {
+            self.gen(nd.b)
+            if nd.op == Op.Add or nd.op == Op.Mul { self.rr(if ty.bits == 32 { 0xF3 } else { 0xF2 }, 0, fl_op(nd.op), r, 0) } else {
+                self.movf(1, 0)
+                self.movf(0, r)
+                self.rr(if ty.bits == 32 { 0xF3 } else { 0xF2 }, 0, fl_op(nd.op), 0, 1)
+                self.movf(r, 0)
+            }
+            return
+        }
+        if ty.kind == TyK.Int and ty.bits == 64 and (nd.op == Op.Add or nd.op == Op.Sub) {
+            let c = if nd.op == Op.Add { 0 } else { 5 }
+            if k == 1 { self.alu_i(c, r, self.nodes[nd.b].x) } else {
+                self.gen(nd.b)
+                self.rr(0, 1, c * 8 + 3, r, RAX)
+            }
+            self.trap_if(if ty.signed { CC_O } else { CC_B }, nd.pos, "integer overflow")
+            return
+        }
+        self.gen(nd.b)
+        self.mov(RCX, RAX)
+        self.mov(RAX, r)
+        self.int_op(nd.op, t, 0, 0, nd.pos, false)
+        self.mov(r, RAX)
+        return
+    }
+    // general compound assignment: value, then address, then read-modify-write
+    let v = self.slot(8)
+    self.gen(nd.b)
+    self.store_ty(t, mem(RBP, v), 0)
+    if not fl { self.store(mem(RBP, v), RAX) }
+    let m = self.mode(nd.a)
+    var mm = m
+    if not m.stable() {
+        self.lea(RAX, m)
+        let ad = self.slot(8)
+        self.store(mem(RBP, ad), RAX)
+        mm = mem(RAX, 0)
+        if fl {
+            let p = if ty.bits == 32 { 0xF3 } else { 0xF2 }
+            self.load_ty(t, 0, mm)
+            self.rm(p, 0, fl_op(nd.op), 0, mem(RBP, v), false)
+            self.store_ty(t, mm, 0)
+            self.frame = save
+            return
+        }
+        self.mov(RSI, RAX)
+        mm = mem(RSI, 0)
+    } else if fl {
+        let p = if ty.bits == 32 { 0xF3 } else { 0xF2 }
+        self.load_ty(t, 0, mm)
+        self.rm(p, 0, fl_op(nd.op), 0, mem(RBP, v), false)
+        self.store_ty(t, mm, 0)
+        self.frame = save
+        return
+    }
+    self.load(RCX, mem(RBP, v))
+    self.load_ty(t, RAX, mm)
+    self.int_op(nd.op, t, 0, 0, nd.pos, false)
+    self.store_ty(t, mm, RAX)
+    self.frame = save
+}
+// store rax/xmm0 into a place
+fn Comp.store_place(mut self, a: i64, t: i64) {
+    let fl = self.is_fl(t)
+    if self.stable_mode(a) or self.nodes[a].kind == NK.Local {
+        let m = self.mode(a)
+        self.store_ty(t, m, 0)
+        return
+    }
+    if fl and self.ftmp < 6 and self.callfree(a) {
+        let r = 2 + self.ftmp
+        self.ftmp += 1
+        self.movf(r, 0)
+        let m = self.mode(a)
+        self.store_ty(t, m, r)
+        self.ftmp -= 1
+        return
+    }
+    if not fl and self.itmp < 4 and self.callfree(a) {
+        let r = 8 + self.itmp
+        self.itmp += 1
+        self.mov(r, RAX)
+        let m = self.mode(a)
+        self.store_ty(t, m, r)
+        self.itmp -= 1
+        return
+    }
+    let v = self.slot(8)
+    if fl { self.store_ty(t, mem(RBP, v), 0) } else { self.store(mem(RBP, v), RAX) }
+    let m = self.mode(a)
+    if fl {
+        self.load_ty(t, 1, mem(RBP, v))
+        self.store_ty(t, m, 1)
+    } else {
+        self.load(RDX, mem(RBP, v))
+        self.store_ty(t, m, RDX)
+    }
+}
+
+// ---- register assignment ----
+// Weight uses by loop depth; note which locals need an address.
+fn Comp.weigh(mut self, n: i64, w: i64) {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Local { self.locals[nd.x].weight += w }
+        if nd.kind == NK.Call {
+            var a = nd.b as i64
+            while a != 0 {
+                let ad = self.nodes[a]
+                if ad.flag == 1 and ad.kind == NK.Local { self.locals[ad.x].addressed = true }
+                a = ad.next
+            }
+        }
+        var inner = w
+        if nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ParFor {
+            if w < 100000 { inner = w * 8 }
+            if nd.kind != NK.While { self.locals[nd.x & 4294967295].weight += inner * 2 }
+        }
+        self.weigh(nd.a, if nd.kind == NK.While { inner } else { w })
+        self.weigh(nd.b, if nd.kind == NK.While { inner } else { w })
+        self.weigh(nd.c, inner)
+        self.weigh(nd.d, w)
+        s = nd.next
+    }
+}
+fn Comp.assign_regs(mut self, f: FnInst) {
+    var order = List<i64>{}
+    let first = f.first_local as i64
+    for l in first..first + f.nlocals {
+        let v = self.locals[l]
+        self.locals[l].reg = -1
+        if v.weight > 0 and v.ty != 0 and v.ty != self.t_err {
+            let ok = self.is_indirect(l) or (self.is_scalar(v.ty) and not v.addressed)
+            if ok { order.push(l * 1048576 * 64 + min(v.weight, 67108863)) }
+        }
+    }
+    let wkey = 67108864
+    order.view_mut().sort_by(|a, b| (a % 67108864) > (b % 67108864))
+    // each register remembers the locals it holds; two locals conflict if their scopes overlap
+    var held = List<i64>{}
+    var used = [0; 16]
+    for o in order {
+        let l = o / wkey
+        let v = self.locals[l]
+        let isf = self.is_fl(v.ty) and not self.is_indirect(l)
+        let cnt = if isf { 8 } else { 5 }
+        let bias = if isf { 8 } else { 0 }
+        for r in 0..cnt {
+            var free = true
+            if used[bias + r] == 1 {
+                for h in held {
+                    if h % 16 == bias + r {
+                        let k = h / 16
+                        let he = self.locals[k].scope_end
+                        if l < he and k < v.scope_end { free = false }
+                    }
+                }
+            }
+            if free {
+                used[bias + r] = 1
+                held.push(l * 16 + bias + r)
+                self.locals[l].reg = (if isf { 8 + r } else if r == 0 { RBX } else { 11 + r }) as i32
+                break
+            }
+        }
+    }
+    self.iused = 0
+    self.fused = 0
+    for r in 0..5 { if used[r] == 1 { self.iused = self.iused | (1 << r) } }
+    for r in 0..8 { if used[8 + r] == 1 { self.fused = self.fused | (1 << r) } }
+}
+
+fn Comp.fn_x(mut self, i: i64) {
+    let f = self.insts[i]
+    self.cur_ret = f.ret
+    self.labels.clear()
+    self.labfix.clear()
+    self.stubs.clear()
+    self.frame = 0
+    self.frame_max = 0
+    self.outargs = 0
+    self.itmp = 0
+    self.ftmp = 0
+    self.weigh(f.body, 1)
+    self.assign_regs(f)
+    while self.code.len & 15 != 0 { self.b(0xCC) }
+    self.fnpos.view_mut()[i] = self.code.len
+    self.retlabel = self.label()
+    // push rbp; mov rbp, rsp; sub rsp, frame
+    self.b(0x55)
+    self.mov(RBP, RSP)
+    // big frames touch every page, so a stack overflow always hits the guard page
+    var big = self.types[f.ret].size > 2048
+    for l in f.first_local..f.first_local + f.nlocals { if self.types[self.locals[l].ty].size > 2048 { big = true } }
+    var probefix = 0
+    if big {
+        self.b(0x53)
+        self.b(0x48)
+        self.b(0x8D)
+        self.b(0x9D)
+        probefix = self.code.len
+        self.d32(0)
+        let top = self.label()
+        self.bind(top)
+        self.rr(0, 1, 0x81, 5, RSP)
+        self.d32(4096)
+        self.rm(0, 1, 0x83, 1, mem(RSP, 0), false)
+        self.b(0)
+        self.rr(0, 1, 0x3B, RSP, RBX)
+        self.jcc(CC_A, top)
+        self.load(RBX, mem(RBP, -8))
+        self.mov(RSP, RBP)
+    }
+    self.rr(0, 1, 0x81, 5, RSP)
+    let framefix = self.code.len
+    self.d32(0)
+    var saves = List<i64>{}
+    for r in 0..5 {
+        if (self.iused >> r) & 1 == 1 {
+            let t = self.slot(8)
+            self.store(mem(RBP, t), if r == 0 { RBX } else { 11 + r })
+            saves.push(t)
+        }
+    }
+    for r in 0..8 {
+        if (self.fused >> r) & 1 == 1 {
+            let t = self.slot(8)
+            self.rm(0xF2, 0, 0x0F11, 8 + r, mem(RBP, t), false)
+            saves.push(t)
+        }
+    }
+    if f.ret != self.t_void and not self.is_scalar(f.ret) {
+        self.retslot = self.slot(8)
+        self.store(mem(RBP, self.retslot), RAX)
+    }
+    for p in 0..f.nparams {
+        let l = f.first_local as i64 + p
+        let v = self.locals[l]
+        let ind = self.is_indirect(l)
+        let isf = self.is_fl(v.ty) and not ind
+        if v.reg < 0 { self.locals[l].off = self.slot(8) as i32 }
+        let off = self.locals[l].off
+        if p >= 8 {
+            let src = mem(RBP, 16 + (p - 8) * 8)
+            if isf { self.load_ty(v.ty, 0, src) } else { self.load(RAX, src) }
+            if v.reg >= 0 { if isf { self.movf(v.reg, 0) } else { self.mov(v.reg, RAX) } } else if isf { self.store_ty(v.ty, mem(RBP, off), 0) } else { self.store(mem(RBP, off), RAX) }
+        } else if v.reg >= 0 { if isf { self.movf(v.reg, p) } else { self.mov(v.reg, arg_reg(p)) } } else if isf { self.store_ty(v.ty, mem(RBP, off), p) } else { self.store(mem(RBP, off), arg_reg(p)) }
+    }
+    self.st_x(f.body)
+    self.bind(self.retlabel)
+    var k = 0
+    for r in 0..5 {
+        if (self.iused >> r) & 1 == 1 {
+            self.load(if r == 0 { RBX } else { 11 + r }, mem(RBP, saves[k]))
+            k += 1
+        }
+    }
+    for r in 0..8 {
+        if (self.fused >> r) & 1 == 1 {
+            self.rm(0xF2, 0, 0x0F10, 8 + r, mem(RBP, saves[k]), false)
+            k += 1
+        }
+    }
+    self.b(0xC9)
+    self.b(0xC3)
+    // cold trap stubs
+    for s in 0..self.stubs.len {
+        let st = self.stubs[s]
+        self.bind(st.label)
+        if st.kind == 1 { self.mov(RSI, RAX) }
+        let at = self.str_ro(self.locate(st.pos))
+        self.rm(0, 1, 0x8D, RDI, at, false)
+        if st.kind == 1 { self.call_inst(self.rt[4]) } else {
+            let m = self.str_ro(st.msg)
+            self.rm(0, 1, 0x8D, RSI, m, false)
+            self.call_inst(self.rt[5])
+        }
+    }
+    let fsz = (self.frame_max + self.outargs * 8 + 15) & -16
+    put32(mut self.code, framefix, fsz)
+    if probefix != 0 { put32(mut self.code, probefix, 0 - fsz) }
+    for q in 0..self.labfix.len / 2 {
+        let at = self.labfix[q * 2]
+        put32(mut self.code, at, self.labels[self.labfix[q * 2 + 1]] - at - 4)
+    }
+}
+
+fn le(mut b: List<u8>, v: i64, n: i64) { for i in 0..n { b.push(((v >> (i * 8)) & 255) as u8) } }
+
+fn Comp.emit_x86(mut self) -> str {
+    for i in 0..self.insts.len { self.fnpos.push(0) }
+    // _start: slots[3] = rsp; reserve the arena; call main; exit(0)
+    self.store(mem(-1, SLOTS + 24), RSP)
+    self.mov(RBP, RSP)
+    self.rr(0, 1, 0x83, 4, RSP)
+    self.b(0xF0)
+    self.call_inst(self.rt[9])
+    if self.test_mode {
+        for t in self.tests {
+            let m = self.str_ro(self.strs[self.nodes[self.fns[self.insts[t].decl].name_str].x])
+            self.rm(0, 1, 0x8D, RDI, m, false)
+            self.call_inst(self.rt[8])
+            self.call_inst(t)
+            self.call_inst(self.rt[7])
+        }
+    } else { self.call_inst(self.main_inst) }
+    self.movi(RDI, 0)
+    self.call_inst(self.rt[6])
+    for i in 1..self.insts.len { self.fn_x(i) }
+    while self.code.len & 15 != 0 { self.b(0xCC) }
+    // link
+    let hdr = 176
+    let base = IMAGE + hdr
+    let robase = base + self.code.len
+    for q in 0..self.callfix.len / 2 {
+        let at = self.callfix[q * 2]
+        let to = self.fnpos[self.callfix[q * 2 + 1]]
+        if at < 0 { put32(mut self.code, 0 - at, base + to) } else { put32(mut self.code, at, to - at - 4) }
+    }
+    let cv = self.code.view_mut()
+    for at in self.rofix {
+        let v = cv[at] as i64 | (cv[at + 1] as i64 << 8) | (cv[at + 2] as i64 << 16) | (cv[at + 3] as i64 << 24)
+        put32(mut self.code, at, v + robase)
+    }
+    let rv = self.ro.view_mut()
+    for i in 0..self.strtab.vals.len {
+        let at = self.strtab.vals[i]
+        let v = at + 16 + robase
+        for k in 0..8 { rv[at + k] = ((v >> (k * 8)) & 255) as u8 }
+    }
+    let size = hdr + self.code.len + self.ro.len
+    var o = List<u8>{}
+    for x in [0x7F, 'E', 'L', 'F', 2, 1, 1, 0] { o.push(x as u8) }
+    le(mut o, 0, 8)
+    le(mut o, 2, 2)
+    le(mut o, 62, 2)
+    le(mut o, 1, 4)
+    le(mut o, base, 8)
+    le(mut o, 64, 8)
+    le(mut o, 0, 8)
+    le(mut o, 0, 4)
+    le(mut o, 64, 2)
+    le(mut o, 56, 2)
+    le(mut o, 2, 2)
+    le(mut o, 0, 6)
+    // code and constants: read + execute
+    le(mut o, 1, 4)
+    le(mut o, 5, 4)
+    le(mut o, 0, 8)
+    le(mut o, IMAGE, 8)
+    le(mut o, IMAGE, 8)
+    le(mut o, size, 8)
+    le(mut o, size, 8)
+    le(mut o, 4096, 8)
+    // runtime slots: read + write
+    le(mut o, 1, 4)
+    le(mut o, 6, 4)
+    le(mut o, 0, 8)
+    le(mut o, SLOTS, 8)
+    le(mut o, SLOTS, 8)
+    le(mut o, 0, 8)
+    le(mut o, 4096, 8)
+    le(mut o, 4096, 8)
+    o.add(self.code.str())
+    o.add(self.ro.str())
+    return o.str()
+}

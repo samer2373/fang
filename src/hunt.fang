@@ -1,0 +1,346 @@
+// The compile-time half of `fang hunt` and the permission audit.
+// For each function with a contract, this writes Fang source that makes random arguments of the right
+// types, tests `requires`, and calls the function. The normal pipeline then compiles it.
+use "ast"
+use "parse"
+
+struct Gen { out: List<u8>, made: Map<i64, bool>, queue: List<i64> }
+
+// "" if values of this type can be generated, else why not
+fn Comp.cannot_make(mut self, t: i64, depth: i64) -> str {
+    let ty = self.types[t]
+    if depth > 8 { return "" }
+    match ty.kind {
+        .Int, .Float, .Bool, .Str => { return "" }
+        .Slice, .Array, .Opt, .Ref => {
+            if ty.kind == TyK.Array and ty.n < 1 { return "it takes an empty array" }
+            return self.cannot_make(ty.elem, depth + 1)
+        }
+        .Struct => {
+            if self.is_list(t) { return self.cannot_make(self.elem_of(t), depth + 1) }
+            if self.type_name(t).starts_with("Map<") { return "it takes a Map" }
+            self.layout(t)
+            for i in 0..self.types[t].nfields {
+                let r = self.cannot_make(self.fields[self.types[t].fields + i].ty, depth + 1)
+                if r.len > 0 { return r }
+            }
+            return ""
+        }
+        .Enum => {
+            self.layout(t)
+            for i in 0..self.types[t].nfields {
+                let f = self.fields[self.types[t].fields + i]
+                for j in 0..f.nptys {
+                    let r = self.cannot_make(self.tylist[f.ptys + j * 2], depth + 1)
+                    if r.len > 0 { return r }
+                }
+            }
+            return ""
+        }
+        else => { return "it takes a function" }
+    }
+    return ""
+}
+fn Gen.want(mut self, t: i64) {
+    if not self.made.has(t) {
+        self.made.set(t, true)
+        self.queue.push(t)
+    }
+}
+fn Gen.w(mut self, s: str) { self.out.add(s) }
+
+fn Comp.simple_variant(self, ty: Ty) -> i64 {
+    for i in 0..ty.nfields {
+        let f = self.fields[ty.fields + i]
+        var ok = true
+        for j in 0..f.nptys {
+            let k = self.types[self.tylist[f.ptys + j * 2]].kind
+            if k == TyK.Ref or k == TyK.Struct or k == TyK.Enum or k == TyK.Array { ok = false }
+        }
+        if ok { return i }
+    }
+    return 0
+}
+
+// `__make_T` draws a value, `__lit_T` writes it as Fang source
+fn Comp.gen_type(mut self, mut g: Gen, t: i64) {
+    let ty = self.types[t]
+    let nm = self.type_name(t)
+    g.w("fn __make_{t}(mut h: HuntState_) -> {nm} \{\n")
+    var lit = List<u8>{}
+    match ty.kind {
+        .Int => {
+            let lo = if not ty.signed { "0" } else if ty.bits == 64 { "(-9223372036854775807 - 1)" } else { "-{1 << (ty.bits as i64 - 1)}" }
+            let hi = if ty.bits == 64 { "9223372036854775807" } else { "{(1 << (ty.bits as i64 - (if ty.signed { 1 } else { 0 }))) - 1}" }
+            g.w("    let v = h.int({lo}, {hi})\n")
+            if not ty.signed and ty.bits == 64 { g.w("    if h.pick(24) == 23 \{ return v as u64 | 1 as u64 << 63 \}\n") }
+            g.w("    return v as {nm}\n")
+            lit.add(if ty.signed { "    b.add_int(x)\n" } else { "    b.add_u64(x)\n" })
+        }
+        .Float => {
+            g.w("    return h.float() as {nm}\n")
+            lit.add(if ty.bits == 64 { "    b.add_float(x)\n" } else { "    b.add_f32(x as f64)\n" })
+        }
+        .Bool => {
+            g.w("    return h.pick(2) == 1\n")
+            lit.add("    b.add(if x \{ \"true\" \} else \{ \"false\" \})\n")
+        }
+        .Str => {
+            g.w("    return h.text()\n")
+            lit.add("    __lit_str(mut b, x)\n")
+        }
+        .Slice, .Array => {
+            let e = ty.elem as i64
+            g.want(e)
+            let et = self.type_name(e)
+            g.w("    h.depth += 1\n    let n = {if ty.kind == TyK.Array { "{ty.n}" } else { "h.len()" }}\n")
+            if ty.kind == TyK.Slice { g.w("    if n == 0 \{\n        h.depth -= 1\n        let empty: {nm} = []\n        return empty\n    \}\n") }
+            g.w("    let first = __make_{e}(mut h)\n")
+            if ty.kind == TyK.Array { g.w("    var a: {nm} = [first; {ty.n}]\n") } else { g.w("    let a = [first; n]\n") }
+            g.w("    for i in 1..n \{ a[i] = __make_{e}(mut h) \}\n")
+            let ek = self.types[e].kind
+            if ty.kind == TyK.Slice and (ek == TyK.Int or ek == TyK.Float) { g.w("    if h.pick(4) == 3 \{ sort(a) \}\n") }
+            g.w("    h.depth -= 1\n    return a\n")
+            lit.add("    b.push('[')\n    for i in 0..x.len \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{e}(mut b, x[i])\n    \}\n    b.push(']')\n")
+        }
+        .Opt => {
+            let e = ty.elem as i64
+            g.want(e)
+            g.w("    if h.depth > 12 or h.pick(4) == 0 \{ return none \}\n    h.depth += 1\n    let v = __make_{e}(mut h)\n    h.depth -= 1\n    return v\n")
+            lit.add("    if let v = x \{ __lit_{e}(mut b, v) \} else \{ b.add(\"none\") \}\n")
+        }
+        .Ref => {
+            let e = ty.elem as i64
+            g.want(e)
+            g.w("    h.depth += 1\n    let v = __make_{e}(mut h)\n    h.depth -= 1\n    return new v\n")
+            lit.add("    b.add(\"new \")\n    __lit_{e}(mut b, x)\n")
+        }
+        .Struct => {
+            if self.is_list(t) {
+                let e = self.elem_of(t)
+                g.want(e)
+                g.w("    h.depth += 1\n    var a = {nm}\{\}\n    for i in 0..h.len() \{ a.push(__make_{e}(mut h)) \}\n    h.depth -= 1\n    return a\n")
+                lit.add("    b.push('[')\n    for i in 0..x.len \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{e}(mut b, x[i])\n    \}\n    b.push(']')\n")
+            } else {
+                g.w("    h.depth += 1\n")
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    g.want(f.ty)
+                    g.w("    let v{i} = __make_{f.ty}(mut h)\n")
+                    let lead = if i == 0 { "{nm}\\\{" } else { ", " }
+                    lit.add("    b.add(\"{lead}{self.syms[f.sym]}: \")\n    __lit_{f.ty}(mut b, x.{self.syms[f.sym]})\n")
+                }
+                g.w("    h.depth -= 1\n    return {nm}\{")
+                for i in 0..ty.nfields { g.w("{if i > 0 { ", " } else { "" }}{self.syms[self.fields[ty.fields + i].sym]}: v{i}") }
+                g.w("\}\n")
+                lit.add(if ty.nfields == 0 { "    b.add(\"{nm}\\\{\\\}\")\n" } else { "    b.add(\"\\\}\")\n" })
+            }
+        }
+        .Enum => {
+            g.w("    let k = if h.depth > 7 \{ {self.simple_variant(ty)} \} else \{ h.pick({ty.nfields}) \}\n    h.depth += 1\n")
+            lit.add("    match x \{\n")
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                let vn = self.syms[f.sym]
+                g.w("    if k == {i} \{\n")
+                lit.add("        .{vn}")
+                var show = List<u8>{}
+                var args = List<u8>{}
+                for j in 0..f.nptys {
+                    let pt = self.tylist[f.ptys + j * 2] as i64
+                    g.want(pt)
+                    g.w("        let v{j} = __make_{pt}(mut h)\n")
+                    if j > 0 {
+                        args.add(", ")
+                        show.add("            b.add(\", \")\n")
+                    }
+                    args.add("v{j}")
+                    show.add("            __lit_{pt}(mut b, v{j})\n")
+                }
+                let call = if f.nptys > 0 { "({args.str()})" } else { "" }
+                g.w("        h.depth -= 1\n        return .{vn}{call}\n    \}\n")
+                let open = if f.nptys > 0 { "(" } else { "" }
+                let shut = if f.nptys > 0 { "            b.add(\")\")\n" } else { "" }
+                lit.add("{call} => \{\n            b.add(\".{vn}{open}\")\n{show.str()}{shut}        \}\n")
+            }
+            g.w("    panic(\"hunt\")\n")
+            lit.add("    \}\n")
+        }
+        else => {}
+    }
+    g.w("\}\nfn __lit_{t}(mut b: List<u8>, x: {nm}) \{\n")
+    g.w(lit.str())
+    g.w("\}\n")
+}
+
+fn Comp.fn_title(self, d: FnDecl) -> str { return if d.recv != 0 { "{self.syms[d.recv]}.{self.syms[d.sym]}" } else { self.syms[d.sym] } }
+
+// Source text of the hunting program; `only` limits it to one function.
+fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> str {
+    var g = Gen{}
+    var calls = List<u8>{}
+    var body = List<u8>{}
+    var consts = List<u8>{}
+    var nconst = 0
+    var seen = Map<i64, bool>{}
+    for i in 1..self.nodes.len {
+        let n = self.nodes[i]
+        if n.kind == NK.Int and n.pos > self.files[0].len and nconst < 200 and not seen.has(n.x) {
+            seen.set(n.x, true)
+            if n.x != -9223372036854775807 - 1 {
+                consts.add("{if nconst > 0 { ", " } else { "" }}{n.x}")
+                nconst += 1
+            }
+        }
+    }
+    var k = 0
+    let count = self.insts.len
+    for i in 1..count {
+        let fi = self.insts[i]
+        let d = self.fns[fi.decl]
+        if self.files[d.file].is_std or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        let title = self.fn_title(d)
+        if only.len > 0 and only != title { continue }
+        let at = self.locate(d.pos)
+        var why = ""
+        for p in 0..fi.nparams { if why.len == 0 { why = self.cannot_make(self.tylist[fi.ptys + p], 0) } }
+        if why.len > 0 {
+            calls.add("    h.s[2] = 0\n    h.s[3] = 0\n    h.say(\"unclear\", \"{title}\", \"{at}\", \"not hunted: {why}\", \"\")\n")
+            continue
+        }
+        calls.add("    h.hunt({k}, \"{title}\", \"{at}\")\n")
+        body.add("    if __k == {k} \{\n")
+        var show = List<u8>{}
+        var args = List<u8>{}
+        for p in 0..fi.nparams {
+            let q = self.params[d.params + p]
+            let t = self.tylist[fi.ptys + p] as i64
+            let pn = self.syms[q.sym]
+            let tn = self.type_name(t)
+            g.want(t)
+            let vn = if pn == "self" { "it" } else { pn }
+            body.add("        {if q.mutable { "var" } else { "let" }} {pn}: {tn} = __make_{t}(mut __h)\n")
+            let decl = if q.mutable or self.is_list(t) { "var" } else { "let" }
+            if self.is_list(t) {
+                show.add("            __h.b.add(\"    var {vn} = {tn}\\\{\\\}\\n\")\n            for i in 0..{pn}.len \{\n                __h.b.add(\"    {vn}.push(\")\n")
+                show.add("                __lit_{self.elem_of(t)}(mut __h.b, {pn}[i])\n                __h.b.add(\")\\n\")\n            \}\n")
+            } else { show.add("            __h.b.add(\"    {decl} {vn}: {tn} = \")\n            __lit_{t}(mut __h.b, {pn})\n            __h.b.add(\"\\n\")\n") }
+            if not (d.recv != 0 and p == 0) {
+                if args.len > 0 { args.add(", ") }
+                if q.mutable { args.add("mut ") }
+                args.add(pn)
+            }
+        }
+        let method = d.recv != 0 and fi.nparams > 0
+        let callee = if method { "{self.syms[self.params[d.params].sym]}." } else if d.recv != 0 { "{self.syms[d.recv]}." } else { "" }
+        let shown = if method { "it." } else { callee }
+        body.add("        if __h.show \{\n            __h.b.add(\"test \\\"{title}\\\" \\\{\\n\")\n{show.str()}")
+        body.add("            __h.b.add(\"    {shown}{self.syms[d.sym]}({args.str()})\\n\\\}\\n\")\n            return\n        \}\n")
+        var r = d.reqs as i64
+        while r != 0 {
+            let x = self.nodes[r].x
+            body.add("        if not ({self.src[x >> 32..x & 0xFFFFFFFF]}) \{ return \}\n")
+            r = self.nodes[r].next
+        }
+        body.add("        __h.s[3] += 1\n        __h.s[0] = 1\n        {callee}{self.syms[d.sym]}({args.str()})\n        return\n    \}\n")
+        k += 1
+    }
+    var i = 0
+    while i < g.queue.len {
+        self.gen_type(mut g, g.queue[i])
+        i += 1
+    }
+    g.w("fn __trial(__k: i64, mut __h: HuntState_) \{\n")
+    g.w(body.str())
+    g.w("\}\nfn __hunt_main() \{\n    let consts: []i64 = [{if nconst > 0 { consts.str() } else { "0" }}]\n    var h = __hunt_new({runs}, {quiet}, {json}, consts)\n")
+    g.w(calls.str())
+    g.w("    exit(if h.bugs > 0 \{ 1 \} else \{ 0 \})\n\}\n")
+    return if calls.len == 0 { "" } else { g.out.str() }
+}
+
+// ---- planted bugs ----
+struct Mutant { pos: i64, len: i64, to: str, title: str }
+
+fn Comp.mutants(mut self) -> List<Mutant> {
+    var out = List<Mutant>{}
+    for i in 1..self.fns.len {
+        let d = self.fns[i]
+        if self.files[d.file].is_std or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        let title = self.fn_title(d)
+        let from = self.nodes[d.body].pos as i64
+        var to = self.nodes[d.body].x
+        if to <= from { while to < self.src.len and self.src[to] != '\n' { to += 1 } }
+        self.toks.clear()
+        self.lex(from, to, true)
+        for t in 0..self.toks.len {
+            let k = self.toks[t]
+            let p = k.pos as i64
+            if p >= to { break }
+            if k.kind == TK.Int and k.x >= 0 and k.x < 1000000 and is_digit(self.src[p]) {
+                var e = p
+                while e < to and is_ident(self.src[e]) { e += 1 }
+                out.push(Mutant{pos: p, len: e - p, to: "{k.x + 1}", title: title})
+                if k.x > 0 { out.push(Mutant{pos: p, len: e - p, to: "{k.x - 1}", title: title}) }
+                continue
+            }
+            if k.kind != TK.Punct and k.kind != TK.Kw { continue }
+            let was = self.syms[k.sym]
+            for r in SWAPS.split(' ') {
+                let a = r.split('~')
+                if a[0] == was { out.push(Mutant{pos: p, len: was.len, to: if a[1] == "_" { " " } else { a[1] }, title: title}) }
+            }
+        }
+    }
+    return out
+}
+const SWAPS = "<~<= <=~< >~>= >=~> ==~!= !=~== +~- -~+ *~+ /~* %~/ and~or or~and not~_ true~false false~true +=~-= -=~+= *=~+= &~| |~& <<~>> >>~<< break~continue"
+
+// ---- permissions ----
+// Std functions that touch the world, and the permission each one needs.
+const POWERS = "read_file:read write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin file_info:read list_dir:read make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net serve_file:read run_capture:run run_once:run"
+
+struct Power { name: str, chain: str, pos: i64 }
+
+// What the program can do, with a shortest call chain as evidence. Complete because user code has no
+// system calls, no foreign functions and no pointers: this list of library calls is the only way out.
+fn Comp.powers(mut self) -> List<Power> {
+    var out = List<Power>{}
+    let n = self.insts.len
+    let from = [0; n]
+    let seen = [false; n]
+    var q = List<i64>{}
+    if self.main_inst != 0 { q.push(self.main_inst) }
+    for t in self.tests { q.push(t) }
+    for r in q { seen[r] = true }
+    var i = 0
+    while i < q.len {
+        let f = self.insts[q[i]]
+        let nm = self.syms[self.fns[f.decl].sym]
+        if self.files[self.fns[f.decl].file].is_std and self.fns[f.decl].recv == 0 {
+            for pw in POWERS.split(' ') {
+                let a = pw.split(':')
+                if a[0] == nm {
+                    var chain = nm
+                    var j = from[q[i]]
+                    while j != 0 {
+                        if self.syms[self.fns[self.insts[j].decl].sym] == "__main" { break }
+                        chain = "{self.fn_title(self.fns[self.insts[j].decl])} -> {chain}"
+                        j = from[j]
+                    }
+                    out.push(Power{name: a[1], chain: chain, pos: self.fns[self.insts[if from[q[i]] != 0 { from[q[i]] } else { q[i] }].decl].pos})
+                }
+            }
+        }
+        for j in 0..f.ncalls {
+            let c = self.calls[f.first_call + j] as i64
+            if c < 0 { continue }
+            if not seen[c] {
+                seen[c] = true
+                from[c] = q[i]
+                q.push(c)
+            }
+        }
+        i += 1
+    }
+    return out
+}

@@ -1,0 +1,30 @@
+priv fn rows(a: [f64], b: [f64], mut c: [f64], start: u64) {
+    for i in 0..c.len() / 1000 {
+        for k in 0..1000 {
+            let x = a[(start + i) * 1000 + k]
+            for j in 0..1000 {
+                c[i * 1000 + j] += x * b[k * 1000 + j]
+            }
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = Vec.filled<f64>(1000000, 0.0)
+        let b = Vec.filled<f64>(1000000, 0.0)
+        let c = Vec.filled<f64>(1000000, 0.0)
+        for i in 0..1000 {
+            for j in 0..1000 {
+                a[i * 1000 + j] = (i * j % 7 + 1).to_f64()
+                b[i * 1000 + j] = ((i + j) % 5).to_f64() - 2.0
+            }
+        }
+        std.tasks.par_for_chunks_mut(mut c.view_of_mut(), 25000) { k, mut chunk =>
+            rows(a, b, mut chunk, k * 25)
+        }
+        let total: f64 = 0.0
+        for v in c { total += v }
+        std.sys.Stdio.write_out("${total.to_i64()}\n${c[123456].to_i64()}\n")?
+    }
+}

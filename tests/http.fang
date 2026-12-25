@@ -1,0 +1,12 @@
+use "std/http"
+
+test "web text" {
+    assert escape("<a href=\"x\">'&") == "&lt;a href=&quot;x&quot;&gt;&#39;&amp;"
+    assert url_decode("a%20b%2") == "a b%2" and url_encode("a b/ü") == "a%20b%2F%C3%BC" and url_decode(url_encode("a b/ü%")) == "a b/ü%"
+    let q = parse_query("a=1&b=x+y%26&c&a=2&=")
+    assert q.get("a")! == "2" and q.get("b")! == "x y&" and q.get("c")! == ""
+    match listen_on("1.2.3", 1) {
+        .Ok(s) => { assert false }
+        .Err(e) => { assert e.contains("not an IPv4") }
+    }
+}

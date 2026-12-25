@@ -1,0 +1,193 @@
+enum J { Null, Num(f64), Arr(List<J>), Obj(Map<str, J>) }
+struct Rec { name: str, tags: List<str>, n: i64 }
+struct Tree { v: i64, kids: List<Tree> }
+fn grow(xs: List<i64>) -> List<i64> {
+    var ys = xs
+    ys.push(9)
+    ys[0] = 77
+    return ys
+}
+fn same(xs: List<i64>) -> List<i64> { return xs }
+fn both(xs: List<i64>, mut ys: List<i64>) -> i64 {
+    ys.clear()
+    ys.push(1000)
+    return xs[0]
+}
+fn build() -> Rec {
+    var tags: List<str> = ["a"]
+    tags.push("b")
+    return Rec{name: "x", tags: tags, n: 1}
+}
+fn twice() -> List<List<i64>> {
+    var a: List<i64> = [1]
+    return [a, a]
+}
+fn depth(t: Tree) -> i64 {
+    var d = 0
+    for k in t.kids { d = max(d, depth(k)) }
+    return d + 1
+}
+test "copies are independent" {
+    var a: List<i64> = [1, 2]
+    a.push(3)
+    var b = a
+    a.push(4)
+    b.push(5)
+    b[0] = 100
+    assert "{a}" == "[1, 2, 3, 4]"
+    assert "{b}" == "[100, 2, 3, 5]"
+    assert "{grow(a)} {a}" == "[77, 2, 3, 4, 9] [1, 2, 3, 4]"
+    var c = same(a)
+    c[0] = 5
+    assert a[0] == 1
+}
+test "let is a snapshot" {
+    var a: List<i64> = [1, 2]
+    let old = a
+    a.clear()
+    a.push(50)
+    assert "{old}" == "[1, 2]"
+    let o2 = a
+    a[0] = 3
+    assert o2[0] == 50
+    assert both(a, mut a) == 3
+}
+test "fields, elements and returns" {
+    var r = build()
+    let was = r.tags
+    r.tags.push("c")
+    assert "{was}" == "[a, b]"
+    var q = r
+    q.tags[0] = "Z"
+    assert "{r.tags}" == "[a, b, c]"
+    var rs: List<Rec> = []
+    rs.push(r)
+    r.tags[0] = "changed"
+    assert rs[0].tags[0] == "a"
+    let first = rs[0]
+    rs[0].tags[0] = "later"
+    assert first.tags[0] == "a"
+    var g = twice()
+    g[0][0] = 9
+    assert g[1][0] == 1
+    g[0].push(4)
+    assert "{g}" == "[[9, 4], [1]]"
+}
+test "maps" {
+    var m = Map<str, List<i64>>{}
+    m.set("a", [1, 2])
+    var l = m.get("a")!
+    l.push(3)
+    l[0] = 8
+    assert "{m.get("a")!}" == "[1, 2]"
+    m.set("a", l)
+    l[0] = 0
+    assert "{m.get("a")!}" == "[8, 2, 3]"
+    var m2 = m
+    m2.set("b", [4])
+    for i in 0..100 { m2.set("k{i}", []) }
+    assert m.len() == 1 and m2.len() == 102 and not m.has("b") and m2.has("b")
+    m.vals[0].push(77)
+    assert m2.get("a")!.len == 3
+    if let v = m.get("a") {
+        m.vals[0].clear()
+        m.vals[0].push(1)
+        assert "{v}" == "[8, 2, 3, 77]"
+    }
+}
+test "enums" {
+    var o = Map<str, J>{}
+    var arr: List<J> = [.Num(1.0), .Null]
+    o.set("xs", .Arr(arr))
+    arr[0] = .Null
+    var v = J.Obj(o)
+    let w = v
+    match v {
+        .Obj(m) => {
+            v = .Null
+            match m.get("xs")! {
+                .Arr(xs) => {
+                    assert xs.len == 2
+                    match xs[0] {
+                        .Num(x) => { assert x == 1.0 }
+                        else => { assert false }
+                    }
+                }
+                else => { assert false }
+            }
+        }
+        else => { assert false }
+    }
+    assert "{w}".len > 10 and "{v}" == "Null"
+}
+test "trees" {
+    var t = Tree{v: 1}
+    for i in 0..5 { t.kids.push(t) }
+    assert depth(t) == 6
+    var u = t
+    u.kids[4].kids[0].v = 42
+    assert t.kids[4].kids[0].v == 1
+}
+test "options" {
+    var o: ?List<i64> = [1]
+    let p = o
+    if let x = o {
+        var y = x
+        y[0] = 2
+        assert x[0] == 1
+        o = y
+    }
+    assert "{p} {o}" == "[1] [2]"
+}
+test "scratch reads outer lists and maps" {
+    var m = Map<str, i64>{}
+    m.set("a", 1)
+    var xs: List<str> = ["x", "y"]
+    var t = 0
+    for i in 0..3 {
+        scratch {
+            t += m.get("a") ?? 0
+            for k in m.keys { t += k.len }
+            for k in xs { t += k.len }
+            var mine = xs
+            mine.push("zz{i}")
+            t += mine.len + m.vals[0] + m.len()
+        }
+    }
+    assert t == 3 * (1 + 1 + 2 + 3 + 1 + 1)
+    assert "{xs}" == "[x, y]"
+}
+test "par reads lists and maps" {
+    var m = Map<i64, i64>{}
+    for i in 0..1000 { m.set(i, i * i) }
+    var xs: List<i64> = []
+    for i in 0..1000 { xs.push(i) }
+    var ls: List<List<i64>> = [[]; 1000]
+    var out = [0; 1000]
+    par for i in 0..1000 { out[i] = (m.get(xs[i]) ?? 0) + sum(xs.view()) * 0 }
+    par for i in 0..1000 { for k in 0..i % 10 { ls[i].push(k) } }
+    var t = 0
+    for i, l in ls { t += l.len + out[i] }
+    assert t == 332833500 + 4500
+}
+fn first_and_push(a: List<i64>, mut b: List<i64>) -> i64 {
+    b[0] = 99
+    return a[0]
+}
+test "an argument with several sources is still separate from a mut one" {
+    var v = List<i64>{}
+    v.push(4)
+    let c = v.len == 1
+    assert first_and_push(if c { v } else { List<i64>{} }, mut v) == 4
+}
+test "loop over a map" {
+    var m = Map<str, List<i64>>{}
+    m.set("a", List<i64>{})
+    m.set("b", List<i64>{})
+    m.vals[1].push(5)
+    var s = ""
+    for k, v in m { s = "{s}{k}{v.len} " }
+    for k in m { s = "{s}{k}" }
+    for k, v in m { if k == "a" { m.remove("b") } else { s = "{s} {k}{v[0]}" } }
+    assert s == "a0 b1 ab b5" and m.len() == 1
+}

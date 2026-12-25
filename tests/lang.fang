@@ -1,0 +1,430 @@
+// Language feature tests. Run: fang test tests/lang.fang   (and with --release)
+struct Point { x: f64, y: f64 }
+struct Tree { left: ?&Tree, right: ?&Tree, key: i64 }
+struct Mixed { a: u8, b: i64, c: i16, d: f32, e: bool, f: str }
+struct Pair<A, B> { a: A, b: B }
+struct Grid { w: i64, h: i64, cells: [mut]i32 }
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Named(str, i64), Empty }
+enum Expr { Num(i64), Add(&Expr, &Expr), Mul(&Expr, &Expr), Neg(&Expr) }
+
+fn Point.add(self, o: Point) -> Point { return Point{x: self.x + o.x, y: self.y + o.y} }
+fn Point.scale(mut self, k: f64) {
+    self.x *= k
+    self.y *= k
+}
+fn Grid.at(self, x: i64, y: i64) -> i32 { return self.cells[y * self.w + x] }
+fn Grid.put(mut self, x: i64, y: i64, v: i32) { self.cells[y * self.w + x] = v }
+
+fn area(s: Shape) -> f64 {
+    return match s {
+        .Circle(r) => PI * r * r,
+        .Rect(w, h) => w * h,
+        .Named(_, n) => n as f64,
+        .Empty => 0.0,
+    }
+}
+fn eval(e: &Expr) -> i64 {
+    match e {
+        .Num(n) => { return n }
+        .Add(a, b) => { return eval(a) + eval(b) }
+        .Mul(a, b) => { return eval(a) * eval(b) }
+        .Neg(a) => { return 0 - eval(a) }
+    }
+}
+fn insert(t: ?&Tree, k: i64) -> &Tree {
+    let n = t else { return new Tree{key: k, left: none, right: none} }
+    if k < n.key { return new Tree{key: n.key, left: insert(n.left, k), right: n.right} }
+    return new Tree{key: n.key, left: n.left, right: insert(n.right, k)}
+}
+fn total(t: ?&Tree) -> i64 {
+    let n = t else { return 0 }
+    return total(n.left) + n.key + total(n.right)
+}
+fn half(x: i64) -> ?i64 { return if x % 2 == 0 { x / 2 } else { none } }
+fn quarter(x: i64) -> ?i64 {
+    let h = try half(x)
+    return try half(h)
+}
+fn parse(s: str) -> Result<i64, str> {
+    let v = s.parse_int() else { return Result.Err("bad number: {s}") }
+    return Result.Ok(v)
+}
+fn add_strs(a: str, b: str) -> Result<i64, str> {
+    let x = try parse(a)
+    let y = try parse(b)
+    return Result.Ok(x + y)
+}
+fn bump(mut n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn exchange<T>(mut a: T, mut b: T) {
+    let t = a
+    a = b
+    b = t
+}
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x) }
+fn double(x: i64) -> i64 = x * 2
+fn many(a: i64, b: f64, c: i64, d: f64, e: str, f: i64, g: i32, h: u8, i: i64, j: f64, k: str) -> str {
+    return "{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}"
+}
+fn clamp(x: i64, lo: i64, hi: i64) -> i64
+    requires lo <= hi
+    ensures result >= lo and result <= hi
+{
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+fn fact(n: i64) -> i64 { return if n <= 1 { 1 } else { n * fact(n - 1) } }
+
+test "integers" {
+    assert 7 / 2 == 3 and -7 / 2 == -3 and 7 % 3 == 1 and -7 % 3 == -1
+    let a: u8 = 250
+    assert a +% 10 == 4
+    let wide = 300
+    let neg1 = -1
+    assert (wide as u8) == 44
+    assert (neg1 as u32) == 4294967295
+    assert 1 << 40 == 1099511627776
+    assert 0xFF & 0x0F | 0x30 == 0x3F
+    assert 5 ^ 3 == 6
+    assert -17 >> 2 == -5
+    let b: i32 = 2147483647
+    assert b +% 1 == -2147483648
+    assert b as i64 + 1 == 2147483648
+    let big: u64 = 18446744073709551615
+    assert "{big}" == "18446744073709551615"
+    assert big / 10 == 1844674407370955161
+    assert big > 5
+    let m = -9223372036854775807 - 1
+    assert "{m}" == "-9223372036854775808"
+    assert m / -1 == m
+    assert m % -1 == 0
+    var x = 10
+    x += 5
+    x *= 2
+    x -= 1
+    x /= 4
+    x %= 5
+    assert x == 2
+    x <<= 4
+    x |= 3
+    x &= 0x22
+    x ^= 1
+    assert x == 35
+    assert popcount(255 as u64) == 8 and ctz(8 as u64) == 3 and clz(1 as u64) == 63
+}
+test "floats" {
+    assert 0.1 + 0.2 == 0.30000000000000004
+    assert "{1.0 / 3.0}" == "0.3333333333333333"
+    assert "{3.14159:.2}" == "3.14"
+    assert 7.9 as i64 == 7 and -7.9 as i64 == -7
+    assert sqrt(2.0) * sqrt(2.0) > 1.9999999
+    assert floor(-1.5) == -2.0
+    let nan = 0.0 / 0.0
+    assert not (nan < 1.0) and not (nan > 1.0) and not (nan == nan) and nan != nan
+    assert not (nan <= 1.0) and not (nan >= 1.0)
+    let f: f32 = 1.5
+    assert f * 2.0 == 3.0
+    assert "{f}" == "1.5"
+    let u: u64 = 18446744073709551615
+    assert u as f64 == 18446744073709551616.0
+    assert 1e19 as u64 == 10000000000000000000
+    assert -(-2.5) == 2.5
+}
+test "logic and control flow" {
+    var n = 0
+    var i = 0
+    while true {
+        i += 1
+        if i % 2 == 0 { continue }
+        if i > 9 { break }
+        n += i
+    }
+    assert n == 25
+    var s = 0
+    for a in 0..5 { for b in a..5 { if b == 3 { continue } s += a * b } }
+    assert s == 47
+    for a in 5..0 { s = -1 }
+    assert s != -1
+    let t = if s > 3 and not (s == 9) or false { "yes" } else { "no" }
+    assert t == "yes"
+    var hits = 0
+    if false and bump(mut hits) > 0 { }
+    if true or bump(mut hits) > 0 { }
+    assert hits == 0
+}
+test "structs" {
+    var p = Point{x: 1.0, y: 2.0}
+    let q = p
+    p.scale(3.0)
+    assert p.x == 3.0 and q.x == 1.0
+    let r = p.add(q).add(q)
+    assert r.x == 5.0 and r.y == 10.0
+    var m = Mixed{a: 200, b: -5, c: -300, d: 0.5, e: true, f: "hey"}
+    assert m.a == 200 and m.b == -5 and m.c == -300 and m.d == 0.5 and m.e and m.f == "hey"
+    m.c -= 1
+    m.a -= 100
+    assert m.c == -301 and m.a == 100
+    var ps = [Pair{a: 1, b: "x"}, Pair{a: 2, b: "y"}]
+    ps[1].b = "z"
+    var pa = ps[0]
+    var pb = ps[1]
+    exchange(mut pa, mut pb)
+    assert pa.b == "z" and pb.b == "x" and pa != pb and pa == ps[1]
+    swap(ps, 0, 1)
+    assert ps[0].b == "z" and ps[0].a == 2 and ps[1].b == "x"
+    assert "{ps[0]}" == "Pair\{a: 2, b: z\}"
+}
+test "enums and match" {
+    assert area(Shape.Rect(2.0, 3.0)) == 6.0 and area(Shape.Empty) == 0.0 and area(Shape.Named("k", 4)) == 4.0
+    let c = Color.Blue
+    assert c as i64 == 2 and (1 as Color) == Color.Green
+    let name = match c {
+        .Red => "r",
+        .Green, .Blue => "gb",
+    }
+    assert name == "gb"
+    assert "{c} {Shape.Rect(1.0, 2.5)}" == "Blue Rect(1.0, 2.5)"
+    let e = new Expr.Add(new Expr.Num(2), new Expr.Mul(new Expr.Num(5), new Expr.Neg(new Expr.Num(8))))
+    assert eval(e) == -38
+    var k = 0
+    for i in 0..6 {
+        match i {
+            0 => k += 1,
+            1, 2 => k += 10,
+            else => k += 100,
+        }
+    }
+    assert k == 321
+    let w = match "two" {
+        "one" => 1,
+        "two" => 2,
+        else => 0,
+    }
+    assert w == 2
+}
+test "optionals and errors" {
+    assert quarter(12)! == 3 and quarter(6) == none and quarter(5) == none
+    assert (quarter(3) ?? -1) == -1
+    if let v = quarter(8) { assert v == 2 } else { assert false }
+    match add_strs("40", "2") {
+        .Ok(v) => { assert v == 42 }
+        .Err(_) => { assert false }
+    }
+    match add_strs("40", "x2") {
+        .Ok(_) => { assert false }
+        .Err(m) => { assert m == "bad number: x2" }
+    }
+    var o: ?Point = none
+    assert o == none
+    o = Point{x: 1.0, y: 1.0}
+    assert o!.x == 1.0
+    var t: ?&Tree = none
+    for k in [5, 2, 8, 1, 9] { t = insert(t, k) }
+    assert total(t) == 25
+}
+test "slices and lists" {
+    var xs = List<i64>{}
+    for i in 0..100 { xs.push(i * i) }
+    assert xs.len == 100 and xs[99] == 9801 and xs.last()! == 9801
+    assert xs.pop()! == 9801 and xs.len == 99
+    let v = xs.view()
+    assert v[2..5].len == 3 and v[2..5][1] == 9 and v[..2].len == 2 and v[97..][1] == 9604
+    var a = [1, 2, 3, 4, 5]
+    a[1] += 10
+    reverse(a)
+    assert "{a}" == "[5, 4, 3, 12, 1]"
+    sort(a)
+    assert a[4] == 12 and a[0] == 1
+    a.sort_by(|p, q| p > q)
+    assert a[0] == 12
+    assert sum(a) == 25
+    let sq = map(a, |z| z * z)
+    assert sq[0] == 144
+    let ev = filter(a, |z| z % 2 == 0)
+    assert ev.len == 2
+    var fixed: [8]i32 = [0; 8]
+    for i in 0..8 { fixed[i] = i as i32 * 3 }
+    var tot = 0
+    for f in fixed { tot += f as i64 }
+    assert tot == 84
+    var rowsn = 0
+    for i, x in a { rowsn += i * x }
+    assert rowsn == 0 * 12 + 1 * 5 + 2 * 4 + 3 * 3 + 4 * 1
+    let g = [[0; 3], [1; 3]]
+    assert g[1][2] == 1
+    var gr = Grid{w: 4, h: 3, cells: [0; 12]}
+    gr.put(3, 2, 7)
+    assert gr.at(3, 2) == 7 and gr.at(2, 2) == 0
+    let floats = [1.5; 5]
+    assert sum(floats) == 7.5
+}
+test "strings" {
+    let s = "  hello, wörld "
+    assert s.trim() == "hello, wörld"
+    assert "a,b,,c".split(',').len == 4
+    assert "abcabc".find("ca")! == 2 and "abc".find("x") == none
+    assert "abc".contains("bc") and "abc".starts_with("ab") and "abc".ends_with("bc")
+    assert "-123".parse_int()! == -123 and "12x".parse_int() == none
+    assert "{"x" == "x"} {true}" == "true true"
+    assert "{42:6}|{7.0:.3}|" == "    42|7.000|"
+    assert "a\tb\n".len == 4 and 'a' == 97 and "\{\}" == "\{\}"
+    var b = List<u8>{}
+    for c in "abc" { b.push(c + 1) }
+    assert b.str() == "bcd"
+    assert "l1\nl2\n".lines().len == 2
+    assert "abc" < "abd" and not ("b" < "abc")
+    assert "abcdefghijklmnop" == "abcdefghijklmnop" and "abcdefghijklmnop" != "abcdefghijklmnoq"
+}
+test "maps" {
+    var m = Map<str, i64>{}
+    for w in "the cat the dog the end".split(' ') { m.bump(w, 1) }
+    assert m.get("the")! == 3 and m.get("cat")! == 1 and m.get("zz") == none and m.len() == 4
+    var n = Map<i64, i64>{}
+    for i in 0..10000 { n.set(i * 7919, i) }
+    var ok = 0
+    for i in 0..10000 { if n.get(i * 7919) ?? -1 == i { ok += 1 } }
+    assert ok == 10000
+    assert not n.has(3)
+    var pk = Map<Pair<i64, i64>, str>{}
+    pk.set(Pair{a: 1, b: 2}, "x")
+    assert pk.get(Pair{a: 1, b: 2})! == "x"
+}
+test "functions" {
+    var n = 1
+    assert bump(mut n) == 2 and n == 2
+    assert apply(double, 21) == 42 and apply(|x| x + 1, 1) == 2
+    assert many(1, 2.5, 3, 4.5, "e", 6, 7, 8, 9, 10.5, "k") == "1 2.5 3 4.5 e 6 7 8 9 10.5 k"
+    assert clamp(50, 0, 10) == 10 and clamp(-1, 0, 10) == 0 and clamp(5, 0, 10) == 5
+    assert fact(20) == 2432902008176640000
+}
+test "scratch memory" {
+    var total = 0
+    for i in 0..1000 {
+        scratch {
+            var tmp = List<i64>{}
+            for j in 0..1000 { tmp.push(i ^ j) }
+            total += sum(tmp.view())
+        }
+    }
+    assert total == sum_xor()
+}
+fn sum_xor() -> i64 {
+    var t = 0
+    for i in 0..1000 { for j in 0..1000 { t += i ^ j } }
+    return t
+}
+test "references" {
+    let t = new Tree{key: 4, left: none, right: none}
+    var u = new Tree{key: 6, left: t, right: none}
+    assert u.left!.key == 4
+    u = new Tree{key: u.key + 1, left: u, right: t}
+    assert total(u) == 7 + 6 + 4 + 4
+}
+test "parallel" {
+    let n = 100000
+    var xs = [0.0; n]
+    par for i in 0..n { xs[i] = i as f64 * 0.5 }
+    var s = 0.0
+    var hi = -1.0
+    par for i in 0..n {
+        s += xs[i]
+        hi = max(hi, xs[i])
+    }
+    assert s == 2499975000.0 and hi == 49999.5
+    var c = 0
+    par for i in 0..n { if i % 3 == 0 { c += 1 } }
+    assert c == 33334
+    var img = [0; 300 * 200]
+    par for y, row in rows(img, 300) { for x in 0..row.len { row[x] = x * y } }
+    assert img[199 * 300 + 299] == 199 * 299
+    var bits: u64 = 0
+    par for i in 0..64 { bits |= 1 as u64 << (i as u64) }
+    assert bits == 18446744073709551615
+}
+test "math" {
+    assert abs(sin(PI / 6.0) - 0.5) < 1e-15 and abs(cos(PI)) == 1.0
+    assert abs(exp(1.0) - E) < 1e-15 and abs(ln(E) - 1.0) < 1e-15
+    assert pow(2.0, 10.0) == 1024.0 and abs(atan2(1.0, 1.0) - PI / 4.0) < 1e-15
+}
+fn big_frame(n: i64) -> i64 {
+    var a: [100000]i64 = [0; 100000]
+    for i in 0..100000 { a[i] = i * n }
+    return a[99999] + (if n > 1 { big_frame(n - 1) } else { 0 })
+}
+test "large stack frames" { assert big_frame(3) == 599994 }
+
+struct Three { a: i64, b: str, c: i64 }
+fn three(mut n: i64) -> Three {
+    n += 1
+    return Three{a: n, b: "z", c: 9}
+}
+fn upto(n: i64) -> List<i64> {
+    if n == 0 { return [] }
+    return [n, n + 1]
+}
+fn Three.add(mut self, by: i64) -> i64
+    requires by > 0, self.a < 100
+    ensures self.a == result
+{
+    self.a += by
+    return self.a
+}
+test "ignored results leave memory alone" {
+    var xs: List<str> = ["a", "b", "c"]
+    var ys: List<i64> = [1, 2]
+    var n = 0
+    xs.pop()
+    ys.pop()
+    ys.last()
+    three(mut n)
+    for i in 0..3 { three(mut n) }
+    if n > 0 { ys.pop() } else { three(mut n) }
+    assert n == 4 and xs.len == 2 and xs[1] == "b" and ys.len == 0
+}
+test "lists from literals" {
+    var xs: List<i64> = []
+    xs.push(4)
+    var z: List<u8> = [7; 3]
+    z.push(1)
+    let g: List<List<i64>> = [[1, 2], []]
+    assert "{xs} {z} {upto(0)} {upto(3)} {g}" == "[4] [7, 7, 7, 1] [] [3, 4] [[1, 2], []]"
+    assert xs.len() == 1
+}
+test "text has an order" {
+    let names = ["pear", "fig", "apple", "figs", ""]
+    sort_by(names, |a, b| a < b)
+    assert "{names}" == "[, apple, fig, figs, pear]"
+    assert "a" <= "a" and "b" > "a" and not ("a" >= "b")
+}
+test "contracts may mention mut parameters" {
+    var t = Three{a: 1, b: "", c: 0}
+    assert t.add(4) == 5 and t.a == 5
+}
+fn nine(x0: f64, x1: f64, x2: f64, x3: f64, x4: f64, x5: f64, x6: f64, x7: f64, x8: f64) -> str { return "{x0} {x1} {x2} {x3} {x4} {x5} {x6} {x7} {x8}" }
+fn mixed(a: i64, x0: f32, s: str, x1: f64, b: i64, x2: f64, x3: f64, c: u8, x4: f64, x5: f64, d: i64, x6: f64, e: i64, x7: f32, x8: f64) -> str { return "{a} {x0} {s} {x1} {b} {x2} {x3} {c} {x4} {x5} {d} {x6} {e} {x7} {x8}" }
+test "many float parameters" {
+    let k = (args().len - args().len + 1) as f64
+    let r = 9.0 * k
+    assert nine(1.0 * k, 2.0 * k, 3.0 * k, 4.0 * k, 5.0 * k, 6.0 * k, 7.0 * k, 8.0 * k, r) == "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0"
+    assert mixed(1, 2.5, "s", k, 5, r, k, 8, r, k, 11, r, 13, k as f32, r) == "1 2.5 s 1.0 5 9.0 1.0 8 9.0 1.0 11 9.0 13 1.0 9.0"
+}
+const SIDE = 4
+test "number details" {
+    let a: u64 = 5
+    let b: u64 = 1
+    assert a >> (if a > 1 { b } else { a }) == 2 and a << b == 10
+    assert 1_000.2_5 == 1000.25 and 1e3 == 1000.0 and 2.5E-1 == 0.25
+    let g: [SIDE * SIDE - 1]i64 = [7; 15]
+    assert g.len == 15
+}
+fn add_into(mut a: i64, ys: [mut]i64) { ys[0] = ys[0] + a }
+test "a mut element next to another array" {
+    let xs = [1, 2]
+    var ys = [5, 6]
+    add_into(mut xs[1], ys)
+    assert ys == [7, 6]
+}

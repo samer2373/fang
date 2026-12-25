@@ -1,0 +1,23 @@
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e3779b97f4a7c15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let s: u64 = 42
+        let a: Vec<u64> = Vec.with_capacity(10000000)
+        for _ in 0..10000000 { a.push(next(mut s)) }
+        std.slice.sort_u64(mut a.view_of_mut())
+        let total: u64 = 0
+        for i in 0..a.len() {
+            if i > 0 { assert a[i - 1] <= a[i] }
+            total = total.wrapping_add(a[i] ^ i)
+        }
+        std.sys.Stdio.write_out("$total\n")?
+    }
+}

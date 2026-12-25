@@ -1,0 +1,57 @@
+fn read_nums() -> List<i64> {
+    var nums: List<i64> = []
+    for line in read_stdin().lines() {
+        for part in line.split(' ') {
+            let t = part.trim()
+            if t.len > 0 { nums.push(t.parse_int() ?? 0) }
+        }
+    }
+    return nums
+}
+
+fn main() {
+    let nums = read_nums()
+    let h = nums[0]
+    let w = nums[1]
+    var out: List<i64> = []
+    var top: i64 = 0
+    var bot = h - 1
+    var lef: i64 = 0
+    var rig = w - 1
+    while top <= bot and lef <= rig {
+        var c = lef
+        while c <= rig {
+            out.push(nums[2 + top * w + c])
+            c += 1
+        }
+        top += 1
+        var r = top
+        while r <= bot {
+            out.push(nums[2 + r * w + rig])
+            r += 1
+        }
+        rig -= 1
+        if top <= bot and lef <= rig {
+            c = rig
+            while c >= lef {
+                out.push(nums[2 + bot * w + c])
+                c -= 1
+            }
+            bot -= 1
+        }
+        if lef <= rig and top <= bot {
+            r = bot
+            while r >= top {
+                out.push(nums[2 + r * w + lef])
+                r -= 1
+            }
+            lef += 1
+        }
+    }
+    var b: List<u8> = []
+    for i, v in out {
+        if i > 0 { b.add(" ") }
+        b.add("{v}")
+    }
+    print(b.str())
+}

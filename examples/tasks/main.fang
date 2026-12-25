@@ -1,0 +1,206 @@
+// A small web app: accounts, sessions, a JSON API, a page, and storage that survives crashes.
+use "std/http"
+use "std/store"
+use "std/crypto"
+use "std/random"
+use "std/time"
+use "std/fs"
+
+const PAGE = embed("page.html")
+const WEEK = 7 * 86400
+
+struct User { name: str, password: str }
+struct Session { user: str, until: i64 }
+struct Task { id: i64, title: str, done: bool, created: i64 }
+struct Login { name: str, password: str }
+struct NewTask { title: str }
+struct Change { done: bool }
+
+// Names become part of storage keys, so only plain characters are allowed.
+fn valid_name(s: str) -> bool {
+    if s.len < 3 or s.len > 30 { return false }
+    for c in s { if not (c >= 'a' and c <= 'z' or c >= '0' and c <= '9' or c == '_') { return false } }
+    return true
+}
+// Sessions are stored under the hash of their token: a stolen copy of the data cannot be used to log in.
+fn session_key(token: str) -> str { return "session:{hex(sha256(token))}" }
+
+fn who(req: Request, db: Store) -> ?str {
+    let token = try req.cookie("session")
+    let s = try db.load<Session>(session_key(token))
+    return if s.until > now() { s.user } else { none }
+}
+// A change that could not be saved must not look as if it was.
+fn saved(req: Request, ok: bool) -> bool {
+    if not ok { req.error(507, "the server has no room left, nothing was saved") }
+    return ok
+}
+fn start_session(req: Request, db: Store, user: str) {
+    let token = random_token(32)
+    if not saved(req, db.save(session_key(token), Session{user: user, until: now() + WEEK})) { return }
+    req.set_cookie("session", token, WEEK)
+    req.json(Session{user: user, until: now() + WEEK})
+}
+// Reads the JSON body, or answers with what is wrong with it.
+fn body_of<T>(req: Request) -> ?T {
+    // a form on another site cannot send this type, which stops forged requests
+    if not (req.headers.get("content-type") ?? "").starts_with("application/json") {
+        req.error(415, "send application/json")
+        return none
+    }
+    match read_json<T>(req.body) {
+        .Ok(x) => { return x }
+        .Err(e) => { req.error(400, e) }
+    }
+    return none
+}
+
+// Checking a password is slow on purpose and nobody else is served meanwhile, so there is a limit: 20 in 10 seconds.
+fn too_many(req: Request, db: Store) -> bool {
+    let key = "limit:{now() / 10}"
+    let n = (db.get(key) ?? "0").parse_int() ?? 0
+    if n == 0 { for k in db.keys("limit:") { db.remove(k) } }
+    db.put(key, "{n + 1}")
+    if n < 20 { return false }
+    req.set_header("Retry-After", "10")
+    req.error(429, "too many attempts, try again in a moment")
+    return true
+}
+
+fn sign_up(req: Request, db: Store) {
+    let l = body_of<Login>(req) else { return }
+    if not valid_name(l.name) {
+        req.error(400, "a name has 3 to 30 characters: a-z, 0-9 and _")
+        return
+    }
+    if l.password.len < 8 or l.password.len > 200 {
+        req.error(400, "a password has 8 to 200 characters")
+        return
+    }
+    if db.has("user:{l.name}") {
+        req.error(409, "this name is taken")
+        return
+    }
+    if too_many(req, db) { return }
+    if not saved(req, db.save("user:{l.name}", User{name: l.name, password: hash_password(l.password)})) { return }
+    start_session(req, db, l.name)
+}
+fn log_in(req: Request, db: Store) {
+    let l = body_of<Login>(req) else { return }
+    if too_many(req, db) { return }
+    if valid_name(l.name) and l.password.len <= 200 {
+        // an unknown name takes just as long, so that nobody can find out which names exist
+        let u = db.load<User>("user:{l.name}") ?? User{password: "pbkdf2:600000:none:none"}
+        if check_password(l.password, u.password) and u.name.len > 0 {
+            start_session(req, db, u.name)
+            return
+        }
+    }
+    req.error(401, "wrong name or password")
+}
+
+fn tasks_of(db: Store, user: str) -> List<Task> {
+    var out = List<Task>{}
+    for k in db.keys("task:{user}:") { if let t = db.load<Task>(k) { out.push(t) } }
+    sort_by(out.view_mut(), |a, b| a.id > b.id)
+    return out
+}
+// `rest` is what follows /api/tasks in the path.
+fn tasks(req: Request, db: Store, user: str, rest: str) {
+    if rest == "" {
+        match req.method {
+            "GET" => { req.json(tasks_of(db, user)) }
+            "POST" => {
+                let n = body_of<NewTask>(req) else { return }
+                let title = n.title.trim()
+                if title.len == 0 or title.len > 500 {
+                    req.error(400, "a title has 1 to 500 characters")
+                    return
+                }
+                let t = Task{id: db.next_id("task"), title: title, created: now()}
+                if not saved(req, db.save("task:{user}:{t.id}", t)) { return }
+                req.reply(201, "application/json", to_json(t))
+            }
+            else => { req.error(405, "use GET or POST") }
+        }
+        return
+    }
+    let id = (rest.after("/") ?? "").parse_int() ?? -1
+    let key = "task:{user}:{id}"
+    var t = db.load<Task>(key) else {
+        req.error(404, "no such task")
+        return
+    }
+    match req.method {
+        "POST" => {
+            let c = body_of<Change>(req) else { return }
+            t.done = c.done
+            if not saved(req, db.save(key, t)) { return }
+            req.json(t)
+        }
+        "DELETE" => {
+            if not saved(req, db.remove(key)) { return }
+            req.json(t)
+        }
+        else => { req.error(405, "use POST or DELETE") }
+    }
+}
+
+fn handle(req: Request, db: Store) {
+    req.set_header("X-Content-Type-Options", "nosniff")
+    req.set_header("X-Frame-Options", "DENY")
+    match req.path {
+        "/" => { req.html(PAGE) }
+        "/api/signup", "/api/login", "/api/logout" => {
+            if req.method != "POST" { req.error(405, "use POST") } else if req.path == "/api/signup" { sign_up(req, db) } else if req.path == "/api/login" { log_in(req, db) } else {
+                if let t = req.cookie("session") { db.remove(session_key(t)) }
+                req.set_cookie("session", "", 0)
+                req.json("bye")
+            }
+        }
+        else => {
+            let rest = req.path.after("/api/tasks") else {
+                req.error(404, "not found")
+                return
+            }
+            let user = who(req, db) else {
+                req.error(401, "log in first")
+                return
+            }
+            tasks(req, db, user, rest)
+        }
+    }
+}
+fn drop_old_sessions(db: Store) {
+    for k in db.keys("session:") {
+        if let s = db.load<Session>(k) { if s.until < now() { db.remove(k) } }
+    }
+}
+
+fn main() {
+    let port = (env("PORT") ?? "8080").parse_int() ?? 8080
+    make_dir("data")
+    let db = must(open_store("data/tasks.db"))
+    let srv = must(listen(port))
+    print("open http://127.0.0.1:{srv.port()}")
+    flush()
+    var next_clean = 0
+    while true {
+        scratch {
+            if let req = srv.wait(60000) { handle(req, db) }
+            if now() > next_clean { drop_old_sessions(db) }
+        }
+        if now() > next_clean { next_clean = now() + 3600 }
+    }
+}
+
+test "names" {
+    assert valid_name("ann_7") and not valid_name("an") and not valid_name("Ann") and not valid_name("a:b:c")
+}
+test "tasks belong to one user" {
+    let db = memory_store()
+    for i in 0..3 { db.save("task:ann:{i}", Task{id: i, title: "t{i}"}) }
+    db.save("task:bob:9", Task{id: 9, title: "secret"})
+    let ts = tasks_of(db, "ann")
+    assert ts.len == 3 and ts[0].title == "t2" and tasks_of(db, "an").len == 0
+}

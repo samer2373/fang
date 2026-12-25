@@ -1,0 +1,27 @@
+@derive(Copy)
+priv struct Node { left: u64, right: u64 }
+
+priv fn build(mut a: Vec<Node>, d: u64) -> u64 {
+    let left = if d == 0 { 0 } else { build(mut a, d - 1) }
+    let right = if d == 0 { 0 } else { build(mut a, d - 1) }
+    a.push(Node { left, right })
+    a.len()
+}
+
+priv fn count(a: [Node], root: u64) -> u64 {
+    let n = a[root - 1]
+    if n.left == 0 { 1 } else { 1 + count(a, n.left) + count(a, n.right) }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let a: Vec<Node> = Vec.with_capacity(524288)
+        let total: u64 = 0
+        for _ in 0..200 {
+            let root = build(mut a, 18)
+            total += count(a, root)
+            a.clear()
+        }
+        std.sys.Stdio.write_out("$total\n")?
+    }
+}

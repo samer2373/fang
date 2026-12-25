@@ -1,0 +1,55 @@
+fn nums(line: str) -> List<i64> {
+    var out: List<i64> = []
+    var v: i64 = 0
+    var inside = false
+    for i in 0..line.len {
+        let c = line[i]
+        if c >= '0' and c <= '9' {
+            v = v * 10 + ((c - '0') as i64)
+            inside = true
+        } else if inside {
+            out.push(v)
+            v = 0
+            inside = false
+        }
+    }
+    if inside {
+        out.push(v)
+    }
+    return out
+}
+
+struct Iv { a: i64, b: i64 }
+
+fn main() {
+    let text = read_stdin()
+    var list: List<Iv> = []
+    for line in text.lines() {
+        let v = nums(line)
+        if v.len >= 2 {
+            list.push(Iv{a: v[0], b: v[1]})
+        }
+    }
+    sort_by(list, |x, y| x.a < y.a or (x.a == y.a and x.b < y.b))
+    var have = false
+    var ca: i64 = 0
+    var cb: i64 = 0
+    for iv in list {
+        if not have {
+            ca = iv.a
+            cb = iv.b
+            have = true
+        } else if iv.a <= cb {
+            if iv.b > cb {
+                cb = iv.b
+            }
+        } else {
+            print("{ca} {cb}")
+            ca = iv.a
+            cb = iv.b
+        }
+    }
+    if have {
+        print("{ca} {cb}")
+    }
+}

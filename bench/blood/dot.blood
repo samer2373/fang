@@ -1,0 +1,26 @@
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sums: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for _ in 0..50 {
+        for k in 0..a.len() / 8 {
+            for j in 0..8 {
+                sums[j] += a[8 * k + j] * b[8 * k + j]
+            }
+        }
+    }
+    let sum: f64 = 0.0
+    for v in sums { sum += v }
+    sum
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let a = Vec.with_capacity<f64>(10000000)
+        let b = Vec.with_capacity<f64>(10000000)
+        for i in 0..10000000 {
+            a.push(i.to_f64() * 0.5)
+            b.push(1.0 / (i + 1).to_f64())
+        }
+        let total = dot(a, b)
+        std.sys.Stdio.write_out("${std.text.fmt_f64_fixed(total, 9)}\n")?
+    }
+}

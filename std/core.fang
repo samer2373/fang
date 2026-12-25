@@ -1,0 +1,1842 @@
+// Fang core library. Embedded in the compiler and shared by both backends.
+// Names starting with `__` are intrinsics, visible to std only.
+
+struct List<T> { items: [mut]T, len: i64 }
+
+fn List<T>.push(mut self, x: T) {
+    if self.len == self.items.len { self.items = __grow(self.items, self.len * 2 + 8, x) }
+    self.items[self.len] = x
+    self.len += 1
+}
+fn List<T>.pop(mut self) -> ?T {
+    if self.len == 0 { return none }
+    self.len -= 1
+    return self.items[self.len]
+}
+fn List<T>.last(self) -> ?T {
+    if self.len == 0 { return none }
+    return self.items[self.len - 1]
+}
+fn List<T>.view(self) -> []T { return self.items[0..self.len] }
+fn List<T>.view_mut(mut self) -> [mut]T { return self.items[0..self.len] }
+fn List<T>.clear(mut self) { self.len = 0 }
+fn List<T>.append(mut self, xs: []T) {
+    let ys = xs
+    for i in 0..ys.len { when T is Lists { self.push(__dup(ys[i])) } else { self.push(ys[i]) } }
+}
+fn List<T>.truncate(mut self, n: i64) { if n >= 0 and n < self.len { self.len = n } }
+
+// ---- text building ----
+fn List<T>.str(self) -> str { return __str(self.items[0..self.len]) }
+// Called around `str()` when the list may still change.
+fn __own_text(s: str) -> str {
+    let p = __alloc(s.len)
+    __copy(p, __ptr(s.bytes), s.len)
+    return __mem(p, s.len)
+}
+fn List<T>.add(mut self, s: str) {
+    let need = self.len + s.len
+    if need > self.items.len { self.items = __grow(self.items, need * 2 + 24, 0) }
+    __copy(__ptr(self.items) + self.len, __ptr(s.bytes), s.len)
+    self.len = need
+}
+fn List<T>.add_int(mut self, v: i64) {
+    if v < 0 {
+        self.push('-')
+        self.add_u64(0 as u64 -% v as u64)
+    } else { self.add_u64(v as u64) }
+}
+fn List<T>.add_u64(mut self, v: u64) {
+    var n = 1
+    var t = v / 10
+    while t != 0 {
+        n += 1
+        t = t / 10
+    }
+    let need = self.len + n
+    if need > self.items.len { self.items = __grow(self.items, need * 2 + 24, 0) }
+    self.len = need
+    var i = need
+    var x = v
+    while n > 0 {
+        i -= 1
+        self.items[i] = ('0' + x % 10) as u8
+        x = x / 10
+        n -= 1
+    }
+}
+
+// a Unicode character, as UTF-8
+fn List<T>.add_char(mut self, c: i64) {
+    if c < 0x80 { self.push(c as u8) } else {
+        if c < 0x800 { self.push((0xC0 | (c >> 6)) as u8) } else {
+            if c < 0x10000 { self.push((0xE0 | (c >> 12)) as u8) } else {
+                self.push((0xF0 | ((c >> 18) & 7)) as u8)
+                self.push((0x80 | ((c >> 12) & 63)) as u8)
+            }
+            self.push((0x80 | ((c >> 6) & 63)) as u8)
+        }
+        self.push((0x80 | (c & 63)) as u8)
+    }
+}
+fn List<T>.first(self) -> ?T {
+    if self.len == 0 { return none }
+    return self.items[0]
+}
+// Inserts `x` before position `at`; `at` may equal the length.
+fn List<T>.insert(mut self, at: i64, x: T) {
+    if at < 0 or at > self.len { panic("insert at {at} in a list of {self.len}") }
+    self.push(x)
+    var i = self.len - 1
+    while i > at {
+        self.items[i] = self.items[i - 1]
+        i -= 1
+    }
+    self.items[at] = x
+}
+// Removes and returns the element at `at`, keeping the order of the others.
+fn List<T>.remove(mut self, at: i64) -> T {
+    if at < 0 or at >= self.len { panic("remove at {at} in a list of {self.len}") }
+    let was = self.items[at]
+    for i in at..self.len - 1 { self.items[i] = self.items[i + 1] }
+    self.len -= 1
+    return was
+}
+fn List<T>.index_of(self, x: T) -> ?i64 {
+    for i in 0..self.len { if self.items[i] == x { return i } }
+    return none
+}
+fn List<T>.has(self, x: T) -> bool {
+    for i in 0..self.len { if self.items[i] == x { return true } }
+    return false
+}
+// The elements as text with `sep` between them.
+fn List<T>.join(self, sep: str) -> str {
+    var b = List<u8>{}
+    for i in 0..self.len {
+        if i > 0 { b.add(sep) }
+        b.add("{self.items[i]}")
+    }
+    return b.str()
+}
+
+// ---- strings ----
+// Splits at every `sep`, which may be longer than one character.
+fn str.split_on(self, sep: str) -> List<str> {
+    var out = List<str>{}
+    var from = 0
+    if sep.len > 0 {
+        while true {
+            let i = self[from..self.len].find(sep) ?? -1
+            if i < 0 { break }
+            out.push(self[from..from + i])
+            from += i + sep.len
+        }
+    }
+    out.push(self[from..self.len])
+    return out
+}
+fn str.replace(self, old: str, new_: str) -> str { return self.split_on(old).join(new_) }
+fn str.rfind(self, p: str) -> ?i64 {
+    var i = self.len - p.len
+    while i >= 0 {
+        if self[i..i + p.len] == p { return i }
+        i -= 1
+    }
+    return none
+}
+fn str.after(self, prefix: str) -> ?str {
+    if not self.starts_with(prefix) { return none }
+    return self[prefix.len..self.len]
+}
+fn str.repeat(self, n: i64) -> str {
+    var b = List<u8>{}
+    for i in 0..n { b.add(self) }
+    return b.str()
+}
+// ASCII letters only
+fn str.upper(self) -> str {
+    var b = List<u8>{}
+    for c in self { b.push(if c >= 'a' and c <= 'z' { c - 32 } else { c }) }
+    return b.str()
+}
+fn str.lower(self) -> str {
+    var b = List<u8>{}
+    for c in self { b.push(if c >= 'A' and c <= 'Z' { c + 32 } else { c }) }
+    return b.str()
+}
+// The Unicode characters of UTF-8 text; a broken byte counts as U+FFFD.
+fn str.chars(self) -> List<i64> {
+    var out = List<i64>{}
+    var i = 0
+    while i < self.len {
+        let c = self[i] as i64
+        let n = if c < 0x80 { 1 } else if c >= 0xC2 and c < 0xE0 { 2 } else if c >= 0xE0 and c < 0xF0 { 3 } else if c >= 0xF0 and c < 0xF5 { 4 } else { 0 }
+        var v = if n == 1 { c } else if n == 2 { c & 31 } else if n == 3 { c & 15 } else { c & 7 }
+        var ok = n > 0 and i + n <= self.len
+        if ok {
+            for k in 1..n {
+                let d = self[i + k] as i64
+                if (d & 0xC0) != 0x80 { ok = false }
+                v = v * 64 + (d & 63)
+            }
+        }
+        if ok and (n == 3 and (v < 0x800 or v >= 0xD800 and v < 0xE000) or n == 4 and (v < 0x10000 or v > 0x10FFFF)) { ok = false }
+        out.push(if ok { v } else { 0xFFFD })
+        i += if ok { n } else { 1 }
+    }
+    return out
+}
+fn str.starts_with(self, p: str) -> bool { return self.len >= p.len and self[0..p.len] == p }
+fn str.ends_with(self, p: str) -> bool { return self.len >= p.len and self[self.len - p.len..self.len] == p }
+fn str.find(self, p: str) -> ?i64 {
+    var i = 0
+    while i + p.len <= self.len {
+        if self[i..i + p.len] == p { return i }
+        i += 1
+    }
+    return none
+}
+fn str.index(self, c: u8) -> ?i64 {
+    var i = 0
+    while i < self.len {
+        if self[i] == c { return i }
+        i += 1
+    }
+    return none
+}
+fn str.contains(self, p: str) -> bool {
+    if let i = self.find(p) { return true }
+    return false
+}
+fn str.trim(self) -> str {
+    var a = 0
+    var b = self.len
+    while a < b and self[a] <= ' ' { a += 1 }
+    while b > a and self[b - 1] <= ' ' { b -= 1 }
+    return self[a..b]
+}
+fn str.split(self, sep: u8) -> List<str> {
+    var out = List<str>{}
+    var a = 0
+    for i in 0..self.len {
+        if self[i] == sep {
+            out.push(self[a..i])
+            a = i + 1
+        }
+    }
+    out.push(self[a..self.len])
+    return out
+}
+fn str.lines(self) -> List<str> {
+    var out = self.split('\n')
+    if out.len > 0 and out[out.len - 1].len == 0 { out.len -= 1 }
+    return out
+}
+fn str.parse_int(self) -> ?i64 {
+    var i = 0
+    let neg = self.len > 0 and self[0] == '-'
+    if neg or self.len > 0 and self[0] == '+' { i = 1 }
+    if i == self.len { return none }
+    // count down from zero: the negative side has room for one more value
+    let least = 1 << 63
+    var v = 0
+    while i < self.len {
+        let c = self[i]
+        if c < '0' or c > '9' { return none }
+        let d = (c - '0') as i64
+        if v < -922337203685477580 { return none }
+        v = v * 10
+        if v < least + d { return none }
+        v -= d
+        i += 1
+    }
+    if neg { return v }
+    if v == least { return none }
+    return 0 - v
+}
+
+// ---- hashing ----
+// Different in every run (slot 20 holds a random number), so that nobody can prepare keys that all collide.
+fn hash_str(s: str) -> u64 {
+    var h: u64 = 0x9E3779B97F4A7C15 ^ s.len as u64 ^ __slot(20) as u64
+    let p = __ptr(s.bytes)
+    var i = 0
+    while i + 8 <= s.len {
+        h = (h ^ __load(p + i) as u64) *% 0xD6E8FEB86659FD93
+        h = (h ^ (h >> 32)) *% 0x9FB21C651E98DF25
+        h = h ^ (h >> 29)
+        i += 8
+    }
+    if i < s.len {
+        var w: u64 = 0
+        while i < s.len {
+            w = (w << 8) | s[i]
+            i += 1
+        }
+        h = (h ^ w) *% 0xD6E8FEB86659FD93
+        h = (h ^ (h >> 32)) *% 0x9FB21C651E98DF25
+    } else { h = h *% 0xD6E8FEB86659FD93 }
+    return h ^ (h >> 32)
+}
+fn hash_int(x: u64) -> u64 {
+    var h = (x ^ __slot(20) as u64) *% 0x9E3779B97F4A7C15
+    h = (h ^ (h >> 32)) *% 0x9FB21C651E98DF25
+    return h ^ (h >> 32)
+}
+fn __mix(a: u64, b: u64) -> u64 { return hash_int((a ^ (b >> 7)) *% 31 +% b) }
+fn __eq<T>(a: T, b: T) -> bool { return true }
+fn hash<T>(k: T) -> u64 {
+    // 0.0 and -0.0 are equal
+    when T is f64 { return hash_int(f64_bits(k + 0.0)) }
+    when T is f32 { return hash_int(f64_bits(k as f64 + 0.0)) }
+    when T is str { return hash_str(k) } else { return hash_int(k as u64) }
+}
+// The same in every run and version: stores keep it in their files.
+fn __checksum(s: str) -> u64 {
+    var h: u64 = 0x9E3779B97F4A7C15 ^ s.len as u64
+    let p = __ptr(s.bytes)
+    var i = 0
+    while i + 8 <= s.len {
+        h = (h ^ __load(p + i) as u64) *% 0xD6E8FEB86659FD93
+        h = h ^ (h >> 32)
+        i += 8
+    }
+    if i < s.len {
+        var w: u64 = 0
+        while i < s.len {
+            w = (w << 8) | s[i]
+            i += 1
+        }
+        h = (h ^ w) *% 0xD6E8FEB86659FD93
+        h = h ^ (h >> 32)
+    }
+    h = h *% 0xD6E8FEB86659FD93
+    return h ^ (h >> 29)
+}
+// The random number that the system hands to every program at its start.
+fn __seed() -> i64 {
+    let sp = __slot(3)
+    var p = sp + 16 + __load(sp) * 8
+    while __load(p) != 0 { p += 8 }
+    p += 8
+    while __load(p) != 0 {
+        if __load(p) == 25 { return __load(__load(p + 8)) }
+        p += 16
+    }
+    return 0
+}
+
+// ---- insertion-ordered hash map ----
+struct Map<K, V> { slots: [mut]u64, keys: List<K>, vals: List<V> }
+
+fn Map<K, V>.find_slot(self, k: K, h: u64) -> i64 {
+    let mask = self.slots.len - 1
+    var i = (h & mask as u64) as i64
+    let tag = h >> 32
+    while true {
+        let s = self.slots[i]
+        if s == 0 { return -1 - i }
+        if (s >> 32) == tag {
+            let e = (s & 0xFFFFFFFF) as i64 - 1
+            if self.keys[e] == k { return e }
+        }
+        i = (i + 1) & mask
+    }
+    return 0
+}
+fn Map<K, V>.grow(mut self) {
+    let n = if self.slots.len == 0 { 16 } else { self.slots.len * 2 }
+    self.slots = [0 as u64; n]
+    let mask = n - 1
+    for e in 0..self.keys.len {
+        let h = hash(self.keys[e])
+        var i = (h & mask as u64) as i64
+        while self.slots[i] != 0 { i = (i + 1) & mask }
+        self.slots[i] = ((h >> 32) << 32) | (e + 1) as u64
+    }
+}
+fn Map<K, V>.index_of(self, k: K) -> i64 {
+    if self.slots.len == 0 { return -1 }
+    let e = self.find_slot(k, hash(k))
+    return if e < 0 { -1 } else { e }
+}
+fn Map<K, V>.get(self, k: K) -> ?V {
+    let e = self.index_of(k)
+    if e < 0 { return none }
+    return self.vals[e]
+}
+fn Map<K, V>.has(self, k: K) -> bool { return self.index_of(k) >= 0 }
+fn Map<K, V>.set(mut self, k: K, v: V) {
+    let e = self.entry(k, v)
+    self.vals[e] = v
+}
+// index of `k`, inserting it with value `v` when absent
+fn Map<K, V>.entry(mut self, k: K, v: V) -> i64 {
+    if self.keys.len * 2 >= self.slots.len { self.grow() }
+    let h = hash(k)
+    let e = self.find_slot(k, h)
+    if e >= 0 { return e }
+    let at = self.keys.len
+    self.slots[-1 - e] = ((h >> 32) << 32) | (at + 1) as u64
+    self.keys.push(k)
+    self.vals.push(v)
+    return at
+}
+fn Map<K, V>.bump(mut self, k: K, by: V) {
+    let n = self.keys.len
+    let e = self.entry(k, by)
+    if e < n { self.vals[e] += by }
+}
+// Removes `k` and returns its value. The last entry takes its place in `keys` and `vals`.
+fn Map<K, V>.remove(mut self, k: K) -> ?V {
+    let e = self.index_of(k)
+    if e < 0 { return none }
+    let mask = self.slots.len - 1
+    let was = self.vals[e]
+    // empty the slot, then close the gap in the probe sequence
+    var i = self.__slot_of(k, e)
+    var j = i
+    while true {
+        j = (j + 1) & mask
+        let s = self.slots[j]
+        if s == 0 { break }
+        let home = (hash(self.keys[(s & 0xFFFFFFFF) as i64 - 1]) & mask as u64) as i64
+        if ((j - home) & mask) >= ((j - i) & mask) {
+            self.slots[i] = s
+            i = j
+        }
+    }
+    self.slots[i] = 0
+    let last = self.keys.len - 1
+    if e != last {
+        let q = self.__slot_of(self.keys[last], last)
+        self.slots[q] = ((self.slots[q] >> 32) << 32) | (e + 1) as u64
+        self.keys[e] = self.keys[last]
+        self.vals[e] = self.vals[last]
+    }
+    self.keys.len = last
+    self.vals.len = last
+    return was
+}
+fn Map<K, V>.__slot_of(self, k: K, e: i64) -> i64 {
+    let mask = self.slots.len - 1
+    var i = (hash(k) & mask as u64) as i64
+    while (self.slots[i] & 0xFFFFFFFF) as i64 != e + 1 { i = (i + 1) & mask }
+    return i
+}
+fn Map<K, V>.clear(mut self) {
+    self.slots = []
+    self.keys.len = 0
+    self.vals.len = 0
+}
+fn Map<K, V>.len(self) -> i64 { return self.keys.len }
+
+// ---- numbers ----
+// Not-a-number is ignored unless both are, so that the order of the arguments does not matter.
+fn min<T>(a: T, b: T) -> T { return if a < b or b != b { a } else { b } }
+fn max<T>(a: T, b: T) -> T { return if a > b or b != b { a } else { b } }
+fn abs<T>(a: T) -> T { return if a < 0 { 0 - a } else { a } }
+
+// ---- system ----
+fn exit(code: i64) {
+    flush()
+    if __slot(21) != 0 {
+        // for example a full disk behind `> file`
+        __write_fd(2, "fang: the output could not be written\n")
+        __syscall(231, if code == 0 { 1 } else { code }, 0, 0, 0, 0, 0)
+    }
+    __syscall(231, code, 0, 0, 0, 0, 0)
+}
+fn __write_fd(fd: i64, s: str) -> bool {
+    var p = __ptr(s.bytes)
+    var n = s.len
+    while n > 0 {
+        let r = __syscall(1, fd, p, n, 0, 0, 0)
+        if r == -4 { continue }
+        if r == -11 {
+            // a pipe or terminal that somebody set to not wait
+            let polls = [fd | 4 << 32]
+            if __syscall(7, __ptr(polls), 1, -1, 0, 0, 0) >= 0 { continue }
+        }
+        if r <= 0 {
+            if fd == 1 and r != -9 and r != -32 { __set_slot(21, 1) }
+            return false
+        }
+        p += r
+        n -= r
+    }
+    return true
+}
+// stdout buffer: slot 4 = address, slot 5 = used
+fn flush() {
+    let n = __slot(5)
+    if n > 0 {
+        __set_slot(5, 0)
+        __write_fd(1, __mem(__slot(4), n))
+    }
+}
+fn write_out(s: str) {
+    if __slot(4) == 0 {
+        __set_slot(4, __syscall(9, 0, 65536, 3, 0x22, -1, 0))
+    }
+    if __slot(5) + s.len > 65536 { flush() }
+    if s.len > 65536 {
+        __write_fd(1, s)
+        return
+    }
+    __copy(__slot(4) + __slot(5), __ptr(s.bytes), s.len)
+    __set_slot(5, __slot(5) + s.len)
+}
+fn eprint(s: str) {
+    flush()
+    __write_fd(2, s)
+    __write_fd(2, "\n")
+}
+// Text for the system, which ends at a zero byte. Text that holds one is refused (address 0 makes the call fail):
+// otherwise "photo.png\0.txt" would open "photo.png".
+fn __cstr(s: str) -> i64 {
+    if s.index(0) != none { return 0 }
+    var b = List<u8>{}
+    b.add(s)
+    b.push(0)
+    return __ptr(b.items)
+}
+fn __from_cstr(p: i64) -> str {
+    var n = 0
+    while (__load(p + n) & 255) != 0 { n += 1 }
+    return __mem(p, n)
+}
+fn args() -> List<str> {
+    var out = List<str>{}
+    let sp = __slot(3)
+    for i in 0..__load(sp) { out.push(__from_cstr(__load(sp + 8 + i * 8))) }
+    return out
+}
+fn env(name: str) -> ?str {
+    let sp = __slot(3)
+    var p = sp + 16 + __load(sp) * 8
+    while __load(p) != 0 {
+        let e = __from_cstr(__load(p))
+        if e.len > name.len and e[name.len] == '=' and e[0..name.len] == name { return e[name.len + 1..e.len] }
+        p += 8
+    }
+    return none
+}
+fn __read_fd(fd: i64) -> ?str {
+    var b = List<u8>{}
+    while true {
+        if b.items.len - b.len < 65536 { b.items = __grow(b.items, b.items.len * 2 + 131072, 0) }
+        let r = __syscall(0, fd, __ptr(b.items) + b.len, b.items.len - b.len, 0, 0, 0)
+        if r == -4 { continue }
+        if r < 0 { return none }
+        if r == 0 { return b.str() }
+        b.len += r
+    }
+    return none
+}
+// The next line of standard input without its line break; `none` at the end.
+fn read_line() -> ?str {
+    var b = List<u8>{}
+    flush()
+    while true {
+        // slot 12 = buffer, 13 = position, 14 = end
+        if __slot(12) == 0 { __set_slot(12, __syscall(9, 0, 65536, 3, 0x22, -1, 0)) }
+        if __slot(13) >= __slot(14) {
+            let r = __syscall(0, 0, __slot(12), 65536, 0, 0, 0)
+            if r == -4 { continue }
+            if r <= 0 {
+                if b.len == 0 { return none }
+                return b.str()
+            }
+            __set_slot(13, 0)
+            __set_slot(14, r)
+        }
+        let rest = __mem(__slot(12) + __slot(13), __slot(14) - __slot(13))
+        let i = rest.index('\n') ?? -1
+        if i >= 0 {
+            b.add(rest[0..i])
+            __set_slot(13, __slot(13) + i + 1)
+            if b.len > 0 and b.items[b.len - 1] == '\r' { b.len -= 1 }
+            return b.str()
+        }
+        b.add(rest)
+        __set_slot(13, __slot(14))
+    }
+    return none
+}
+fn read_stdin() -> str { return __read_fd(0) ?? "" }
+fn read_file(path: str) -> ?str {
+    var fd = 0
+    scratch { fd = __syscall(2, __cstr(path), 0, 0, 0, 0, 0) }
+    if fd < 0 { return none }
+    let r = __read_fd(fd)
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    return r
+}
+fn write_file(path: str, data: str) -> bool { return __write_mode(path, data, 577, 438) }
+fn append_file(path: str, data: str) -> bool { return __write_mode(path, data, 1089, 438) }
+fn __write_mode(path: str, data: str, how: i64, mode: i64) -> bool {
+    var fd = 0
+    scratch { fd = __syscall(2, __cstr(path), how, mode, 0, 0, 0) }
+    if fd < 0 { return false }
+    let ok = __write_fd(fd, data)
+    return __syscall(3, fd, 0, 0, 0, 0, 0) == 0 and ok
+}
+fn clock_ns() -> i64 {
+    var ns = 0
+    scratch {
+        let t = [0, 0]
+        __syscall(228, 1, __ptr(t), 0, 0, 0, 0)
+        ns = t[0] * 1000000000 + t[1]
+    }
+    return ns
+}
+
+// ---- runtime failures: every failed check ends here with a source location ----
+fn __trap_bounds(at: str, i: i64, n: i64) { __trap("{at}: index {i} out of bounds (len {n})") }
+fn __trap_msg(at: str, msg: str) { __trap("{at}: {msg}") }
+fn __trap(s: str) {
+    eprint("fang: trap at {s}")
+    __syscall(231, 101, 0, 0, 0, 0, 0)
+}
+
+// ---- memory ----
+// Address space is only reserved. Where that is limited (ulimit -v), take the largest power of two that fits.
+fn __init() {
+    var n = 1 << 38
+    while n >= 1 << 22 {
+        let p = __syscall(9, 0, n, 3, 0x4022, -1, 0)
+        if p > 0 {
+            __set_slot(0, p)
+            __set_slot(2, p)
+            __set_slot(1, p + n - 65536)
+            // megabytes a program may take before it stops with a message
+            if let m = env("FANG_MEMORY") { if let most = m.parse_int() { if most > 0 and most < n >> 20 { __set_slot(1, p + (most << 20)) } } }
+            __set_slot(20, __seed())
+            // a closed input or output would give its number to the next file, which would then receive what is printed
+            let std = [0, 1, 2]
+            if __syscall(7, __ptr(std), 3, 0, 0, 0, 0) > 0 { for x in std { if (x >> 48 & 32) != 0 { __syscall(2, __cstr("/dev/null"), 2, 0, 0, 0, 0) } } }
+            return
+        }
+        n = n / 2
+    }
+    __write_fd(2, "fang: cannot reserve memory\n")
+    __syscall(231, 1, 0, 0, 0, 0, 0)
+}
+// The last 64 KB are kept back so that the message can be put together.
+fn __no_memory(bytes: i64) {
+    __set_slot(1, __slot(1) + 65536)
+    __trap("out of memory ({bytes} more bytes wanted)")
+}
+fn __alloc(bytes: i64) -> i64 {
+    let p = __slot(0)
+    let e = p + ((bytes + 15) & -16)
+    if bytes < 0 or e > __slot(1) or e < p { __no_memory(bytes) }
+    __set_slot(0, e)
+    return p
+}
+fn __alloc_zero(bytes: i64) -> i64 {
+    let p = __alloc(bytes)
+    let dirty = __slot(2)
+    if p < dirty { __zero(p, min(bytes, dirty - p)) }
+    return p
+}
+// grow a block, in place when it is the arena's newest allocation
+fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
+    if old > 0 and p + ((old + 15) & -16) == __slot(0) {
+        let e = p + ((bytes + 15) & -16)
+        if e > __slot(1) or e < p { __no_memory(bytes) }
+        __set_slot(0, e)
+        let from = p + ((old + 15) & -16)
+        let dirty = __slot(2)
+        if from < dirty { __zero(from, min(e, dirty) - from) }
+        return p
+    }
+    let q = __alloc_zero(bytes)
+    __copy(q, p, old)
+    return q
+}
+
+// ---- results ----
+enum Result<T, E> { Ok(T), Err(E) }
+// The value of a result; stops the program with the error's message if it failed.
+fn must<T>(r: Result<T, str>) -> T {
+    match r {
+        .Ok(v) => { return v }
+        .Err(e) => { panic(e) }
+    }
+}
+
+fn panic(msg: str) {
+    eprint("fang: panic: {msg}")
+    __syscall(231, 101, 0, 0, 0, 0, 0)
+}
+fn __print(s: str, nl: bool) {
+    write_out(s)
+    if nl { write_out("\n") }
+}
+fn __show<T>(mut b: List<u8>, x: T) {}
+fn __test_begin(name: str) {
+    write_out("  ")
+    write_out(name)
+    flush()
+}
+fn __test_ok() { write_out(" \e[32mok\e[0m\n") }
+
+// A copy that shares no list with the original. The body is generated per type.
+fn __dup<T>(x: T) -> T { return x }
+fn __dup_flat<T>(xs: []T) -> List<T> { return __list_of(copy(xs)) }
+fn __list_of<T>(xs: [mut]T) -> List<T> { return List<T>{items: xs, len: xs.len} }
+fn __str_cmp(a: str, b: str) -> i64 {
+    let n = min(a.len, b.len)
+    var i = 0
+    while i < n {
+        if a[i] != b[i] { return a[i] as i64 - b[i] as i64 }
+        i += 1
+    }
+    return a.len - b.len
+}
+fn __str_less(a: str, b: str) -> bool {
+    let n = min(a.len, b.len)
+    var i = 0
+    while i < n {
+        if a[i] != b[i] { return a[i] < b[i] }
+        i += 1
+    }
+    return a.len < b.len
+}
+
+// ---- sorting: stable merge sort ----
+fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
+    let n = xs.len
+    let run = 12
+    var s = 0
+    while s < n {
+        let e = min(s + run, n)
+        var i = s + 1
+        while i < e {
+            let x = xs[i]
+            var j = i
+            while j > s {
+                let y = xs[j - 1]
+                if not less(x, y) { break }
+                xs[j] = y
+                j -= 1
+            }
+            xs[j] = x
+            i += 1
+        }
+        s = e
+    }
+    if n <= run { return }
+    let tmp = [xs[0]; n]
+    var width = run
+    while width < n {
+        var lo = 0
+        while lo + width < n {
+            let mid = lo + width
+            let hi = min(mid + width, n)
+            if less(xs[mid], xs[mid - 1]) {
+                for k in lo..mid { tmp[k] = xs[k] }
+                var i = lo
+                var j = mid
+                var k = lo
+                while i < mid and j < hi {
+                    if less(xs[j], tmp[i]) {
+                        xs[k] = xs[j]
+                        j += 1
+                    } else {
+                        xs[k] = tmp[i]
+                        i += 1
+                    }
+                    k += 1
+                }
+                while i < mid {
+                    xs[k] = tmp[i]
+                    i += 1
+                    k += 1
+                }
+            }
+            lo = hi
+        }
+        width = width * 2
+    }
+}
+// Sorts numbers by radix, everything else by merging.
+fn sort<T>(xs: [mut]T) {
+    when T is str { sort_by(xs, __str_less) } else {
+        if xs.len < 256 {
+            __insertion(xs)
+            return
+        }
+        let first = __sort_key(xs[0])
+        var diff: u64 = 0
+        var ordered = true
+        for i in 1..xs.len {
+            diff = diff | (__sort_key(xs[i]) ^ first)
+            if __sort_key(xs[i]) < __sort_key(xs[i - 1]) { ordered = false }
+        }
+        if ordered { return }
+        scratch { __radix(xs, [xs[0]; xs.len], 64 - clz(diff)) }
+    }
+}
+// order-preserving map from any number type to u64
+fn __sort_key<T>(x: T) -> u64 {
+    when T is f64 { return __float_key(f64_bits(x)) }
+    when T is f32 { return __float_key(f64_bits(x as f64)) }
+    when T is u64 { return x } else { return x as i64 as u64 ^ (1 as u64 << 63) }
+}
+fn __float_key(b: u64) -> u64 { return if (b >> 63) == 1 { 0 as u64 -% b -% 1 } else { b | (1 as u64 << 63) } }
+fn __insertion<T>(xs: [mut]T) {
+    for i in 1..xs.len {
+        let x = xs[i]
+        let k = __sort_key(x)
+        var j = i
+        while j > 0 {
+            let y = xs[j - 1]
+            if __sort_key(y) <= k { break }
+            xs[j] = y
+            j -= 1
+        }
+        xs[j] = x
+    }
+}
+// Only the lowest `bits` bits of the keys differ. Big inputs are split on the top digit until the
+// pieces fit in cache; those are sorted digit by digit from the bottom.
+fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
+    let n = xs.len
+    if n < 64 or bits <= 0 {
+        __insertion(xs)
+        return
+    }
+    if n > 20000 and bits > 11 {
+        let shift = bits - 11
+        var at: [2049]i64 = [0; 2049]
+        for x in xs { at[((__sort_key(x) >> shift) & 2047) as i64 + 1] += 1 }
+        for i in 1..2049 { at[i] += at[i - 1] }
+        var to = at
+        for x in xs {
+            let d = ((__sort_key(x) >> shift) & 2047) as i64
+            tmp[to[d]] = x
+            to[d] += 1
+        }
+        for i in 0..2048 {
+            let a = at[i]
+            let b = at[i + 1]
+            if a < b {
+                __copy_to(xs[a..b], tmp[a..b])
+                if b - a > 1 { __radix(xs[a..b], tmp[a..b], shift) }
+            }
+        }
+        return
+    }
+    // few enough digits that insertion sort can finish after splitting on the top ones
+    var from = xs
+    var to = tmp
+    var lo = 0
+    var swapped = false
+    while lo < bits {
+        let w = if n < 1500 { 8 } else { 11 }
+        let mask = (1 as u64 << w) - 1
+        var at: [2048]i32 = [0; 2048]
+        for x in from { at[((__sort_key(x) >> lo) & mask) as i64] += 1 }
+        var sum = 0
+        for i in 0..1 << w {
+            let c = at[i] as i64
+            at[i] = sum as i32
+            sum += c
+        }
+        for x in from {
+            let d = ((__sort_key(x) >> lo) & mask) as i64
+            to[at[d]] = x
+            at[d] += 1
+        }
+        let t = from
+        from = to
+        to = t
+        swapped = not swapped
+        lo += w
+    }
+    if swapped { __copy_to(xs, tmp) }
+}
+fn __copy_to<T>(to: [mut]T, from: []T) { for i in 0..min(to.len, from.len) { to[i] = from[i] } }
+fn swap<T>(xs: [mut]T, i: i64, j: i64) {
+    let t = xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+fn reverse<T>(xs: [mut]T) {
+    var i = 0
+    var j = xs.len - 1
+    while i < j {
+        let t = xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+        i += 1
+        j -= 1
+    }
+}
+fn copy<T>(xs: []T) -> [mut]T {
+    if xs.len == 0 { return [] }
+    let out = [xs[0]; xs.len]
+    for i in 0..xs.len { when T is Lists { out[i] = __dup(xs[i]) } else { out[i] = xs[i] } }
+    return out
+}
+fn sum<T>(xs: []T) -> T {
+    var t: T = 0
+    for x in xs { t += x }
+    return t
+}
+fn map<T, U>(xs: []T, f: fn(T) -> U) -> List<U> {
+    var out = List<U>{}
+    for x in xs { out.push(f(x)) }
+    return out
+}
+fn filter<T>(xs: []T, f: fn(T) -> bool) -> List<T> {
+    var out = List<T>{}
+    for x in xs { if f(x) { when T is Lists { out.push(__dup(x)) } else { out.push(x) } } }
+    return out
+}
+
+// ---- floating point <-> text (correctly rounded) ----
+
+fn pow10(n: i64) -> f64 {
+    var r = 1.0
+    var i = n
+    while i >= 10 {
+        r = r * 1e10
+        i -= 10
+    }
+    while i > 0 {
+        r = r * 10.0
+        i -= 1
+    }
+    return r
+}
+fn __big_mul(a: [mut]u64, m: u64) {
+    var c: u64 = 0
+    for i in 0..a.len {
+        let v = a[i] *% m +% c
+        a[i] = v & 0xFFFFFFFF
+        c = v >> 32
+    }
+}
+fn __big_geq(a: []u64, b: []u64) -> bool {
+    var i = a.len - 1
+    while i >= 0 {
+        if a[i] != b[i] { return a[i] > b[i] }
+        i -= 1
+    }
+    return true
+}
+// mant * 10^e10, correctly rounded
+// `text` is empty, or the full decimal digits whose first 19 significant ones are `mant`
+fn __to_f64(mant: u64, text: str, e0: i64) -> f64 {
+    var e10 = e0
+    if mant == 0 or e10 < -345 { return 0.0 }
+    if text.len == 0 and mant < 1 << 53 and e10 >= -22 and e10 <= 22 {
+        return if e10 < 0 { mant as f64 / pow10(0 - e10) } else { mant as f64 * pow10(e10) }
+    }
+    if e10 > 310 { return 1e308 * 10.0 }
+    // 800 digits decide any case; a 1 stands for whatever follows
+    let words = if text.len == 0 { 76 } else { 180 }
+    let num = [0 as u64; words]
+    let den = [0 as u64; words]
+    num[0] = mant & 0xFFFFFFFF
+    num[1] = mant >> 32
+    var at = 0
+    for c in text {
+        if c == '.' or at == 0 and c == '0' { continue }
+        at += 1
+        if at > 19 and at <= 820 {
+            __big_mul(num, 10)
+            num[0] += if at == 820 { 1 } else { (c - '0') as u64 }
+            var k = 0
+            while num[k] >> 32 != 0 {
+                num[k] = num[k] & 0xFFFFFFFF
+                k += 1
+                num[k] += 1
+            }
+            e10 -= 1
+        }
+    }
+    den[0] = 1
+    for i in 0..abs(e10) { __big_mul(if e10 > 0 { num } else { den }, 10) }
+    // scale so that 2^63 <= num/den < 2^64
+    var e2 = 0
+    var lead = words - 1
+    while num[lead] == 0 and lead > 0 { lead -= 1 }
+    var leadd = words - 1
+    while den[leadd] == 0 and leadd > 0 { leadd -= 1 }
+    let bn = lead * 32 + 64 - clz(num[lead])
+    let bd = leadd * 32 + 64 - clz(den[leadd])
+    var shift = 63 - (bn - bd)
+    let target = if shift >= 0 { num } else { den }
+    var k = abs(shift)
+    while k > 0 {
+        let s = min(k, 31)
+        __big_mul(target, 1 << s)
+        k -= s
+    }
+    e2 = 0 - shift
+    var q: u64 = 0
+    // num/den is in [2^62, 2^64): divide bit by bit from 2^63
+    var bit = 63
+    for i in 0..63 { __big_mul(den, 2) }
+    while bit >= 0 {
+        if __big_geq(num, den) {
+            var borrow: u64 = 0
+            for i in 0..words {
+                let v = num[i] +% 0x100000000 -% den[i] -% borrow
+                num[i] = v & 0xFFFFFFFF
+                borrow = 1 -% (v >> 32)
+            }
+            q = q | (1 as u64 << bit)
+        }
+        __big_mul(num, 2)
+        bit -= 1
+    }
+    var sticky = false
+    for i in 0..words { if num[i] != 0 { sticky = true } }
+    let lz = clz(q)
+    q = q << lz
+    e2 -= lz
+    // q has its top bit set; value = q * 2^e2
+    var exp = e2 + 63 + 1023
+    var drop = 11
+    if exp <= 0 {
+        drop = 12 - exp
+        exp = 0
+    }
+    if drop > 64 { return 0.0 }
+    var m: u64 = 0
+    var rest = q
+    if drop < 64 {
+        m = q >> drop
+        rest = q << (64 - drop)
+    }
+    let half: u64 = 1 as u64 << 63
+    if rest > half or (rest == half and (sticky or (m & 1) == 1)) { m += 1 }
+    if exp == 0 { return bits_f64(m) }
+    if m >> 53 != 0 {
+        m = m >> 1
+        exp += 1
+    }
+    if exp >= 2047 { return 1e308 * 10.0 }
+    return bits_f64((exp as u64 << 52) | (m & 0xFFFFFFFFFFFFF))
+}
+
+fn str.parse_float(self) -> ?f64 {
+    var i = 0
+    var neg = false
+    if self.len > 0 and (self[0] == '-' or self[0] == '+') {
+        neg = self[0] == '-'
+        i = 1
+    }
+    let sign: u64 = if neg { 1 as u64 << 63 } else { 0 }
+    let word = self[i..self.len]
+    if word == "inf" { return bits_f64(sign | 0x7FF0000000000000) }
+    if word == "nan" { return bits_f64(sign | 0x7FF8000000000000) }
+    var m: u64 = 0
+    var e = 0
+    var digits = 0
+    var seen = 0
+    var dot = false
+    var more = false                       // a nonzero digit after the first 19
+    let from = i
+    while i < self.len {
+        let c = self[i]
+        if c == '.' and not dot { dot = true } else if c >= '0' and c <= '9' {
+            seen += 1
+            if digits < 19 {
+                m = m *% 10 +% (c - '0') as u64
+                if m != 0 { digits += 1 }
+                if dot { e -= 1 }
+            } else {
+                if c != '0' { more = true }
+                if not dot { e += 1 }
+            }
+        } else { break }
+        i += 1
+    }
+    if seen == 0 { return none }
+    let to = i
+    if i < self.len {
+        if self[i] != 'e' and self[i] != 'E' { return none }
+        i += 1
+        var down = false
+        if i < self.len and (self[i] == '-' or self[i] == '+') {
+            down = self[i] == '-'
+            i += 1
+        }
+        if i == self.len { return none }
+        var x = 0
+        while i < self.len {
+            let c = self[i]
+            if c < '0' or c > '9' { return none }
+            if x < 100000000000 { x = x * 10 + (c - '0') as i64 }
+            i += 1
+        }
+        e = if down { e - x } else { e + x }
+    }
+    var v = __to_f64(m, "", e)
+    // the digits cut off matter only when they decide the rounding
+    if more and __to_f64(m + 1, "", e) != v { v = __to_f64(m, self[from..to], e) }
+    return bits_f64(f64_bits(v) | sign)
+}
+
+fn List<T>.pad_left(mut self, from: i64, width: i64) {
+    let n = self.len - from
+    if n >= width { return }
+    let add = width - n
+    for i in 0..add { self.push(' ') }
+    var i = self.len - 1
+    while i >= from + add {
+        self.items[i] = self.items[i - add]
+        i -= 1
+    }
+    for k in from..from + add { self.items[k] = ' ' }
+}
+fn List<T>.add_special(mut self, x: f64) -> bool {
+    if x != x {
+        self.add("nan")
+        return true
+    }
+    if x > 1.7976931348623157e308 {
+        self.add("inf")
+        return true
+    }
+    if x < -1.7976931348623157e308 {
+        self.add("-inf")
+        return true
+    }
+    return false
+}
+// exact: |x| = m * 2^e, so digits come from integer arithmetic on m * 10^prec * 2^e
+fn List<T>.add_fixed(mut self, x: f64, prec: i64) {
+    if self.add_special(x) { return }
+    let b = f64_bits(x)
+    if (b >> 63) == 1 { self.push('-') }
+    let be = ((b >> 52) & 2047) as i64
+    let m = (b & 0xFFFFFFFFFFFFF) | (if be > 0 { 1 as u64 << 52 } else { 0 })
+    let e = max(be, 1) - 1075
+    let pr = min(max(prec, 0), 1100)
+    var buf: [1500]u8 = [0; 1500]
+    var n = 0
+    scratch {
+        let words = 4 + pr / 9 + max(e, 0) / 32
+        let a = [0 as u64; words]
+        a[0] = m & 0xFFFFFFFF
+        a[1] = m >> 32
+        for i in 0..pr { __big_mul(a, 10) }
+        if e >= 0 {
+            for i in 0..e / 31 { __big_mul(a, 1 << 31) }
+            __big_mul(a, 1 as u64 << (e % 31))
+        } else {
+            // shift right by -e, rounding half to even
+            var half = false
+            var rest = false
+            var left = 0 - e
+            while left > 0 {
+                let s = min(left, 32)
+                let low = a[0] & ((1 as u64 << s) - 1)
+                rest = rest or half or (low & ((1 as u64 << (s - 1)) - 1)) != 0
+                half = (low >> (s - 1)) == 1
+                for i in 0..a.len { a[i] = ((a[i] | (if i + 1 < a.len { a[i + 1] << 32 } else { 0 })) >> s) & 0xFFFFFFFF }
+                left -= s
+                if e < -1000 and left > 1200 { left = 1200 }
+            }
+            if half and (rest or (a[0] & 1) == 1) {
+                var i = 0
+                while i < a.len {
+                    a[i] = (a[i] + 1) & 0xFFFFFFFF
+                    if a[i] != 0 { break }
+                    i += 1
+                }
+            }
+        }
+        // repeated division by 10^9, least significant digits first
+        var hi = a.len
+        while hi > 0 {
+            while hi > 0 and a[hi - 1] == 0 { hi -= 1 }
+            if hi == 0 { break }
+            var r: u64 = 0
+            var i = hi - 1
+            while i >= 0 {
+                let v = (r << 32) | a[i]
+                a[i] = v / 1000000000
+                r = v % 1000000000
+                i -= 1
+            }
+            for k in 0..9 {
+                buf[n] = '0' + (r % 10) as u8
+                r /= 10
+                n += 1
+            }
+        }
+    }
+    while n > 0 and buf[n - 1] == '0' { n -= 1 }
+    while n < pr + 1 {
+        buf[n] = '0'
+        n += 1
+    }
+    var i = n - 1
+    while i >= 0 {
+        self.push(buf[i] as T)
+        if i == pr and pr > 0 { self.push('.') }
+        i -= 1
+    }
+}
+fn List<T>.add_float(mut self, x: f64) { self.add_shortest(x, false) }
+fn List<T>.add_f32(mut self, x: f64) { self.add_shortest(x, true) }
+
+// a + b >= c, or > when `strict`
+fn __big_sum_geq(a: []u64, b: []u64, c: []u64, strict: bool) -> bool {
+    var i = a.len - 1
+    var d: i64 = 0
+    while i >= 0 {
+        d = d * 4294967296 + a[i] as i64 + b[i] as i64 - c[i] as i64
+        if d > 1 { return true }
+        if d < -1 { return false }
+        i -= 1
+    }
+    return if strict { d > 0 } else { d >= 0 }
+}
+fn __big_pow10(a: [mut]u64, n: i64) {
+    for i in 0..n / 9 { __big_mul(a, 1000000000) }
+    for i in 0..n % 9 { __big_mul(a, 10) }
+}
+fn __big_shl(a: [mut]u64, n: i64) {
+    for i in 0..n / 31 { __big_mul(a, 1 << 31) }
+    __big_mul(a, 1 as u64 << (n % 31))
+}
+// Shortest digits that identify m * 2^e among its neighbours (Steele & White / Dragon4).
+fn __shortest(m: u64, e: i64, edge: bool, v: f64, mut ds: [20]u8, mut n: i64) -> i64 {
+    var k = 0
+    scratch {
+        let w = 40
+        let r = [0 as u64; w]
+        let s = [0 as u64; w]
+        let lo = [0 as u64; w]
+        let hi = [0 as u64; w]
+        let zero = [0 as u64; w]
+        r[0] = m & 0xFFFFFFFF
+        r[1] = m >> 32
+        s[0] = 1
+        lo[0] = 1
+        hi[0] = 1
+        let x = if edge { 2 } else { 1 }
+        __big_shl(r, max(e, 0) + x)
+        __big_shl(s, max(0 - e, 0) + x)
+        __big_shl(lo, max(e, 0))
+        __big_shl(hi, max(e, 0) + x - 1)
+        // decimal exponent estimate from the bit length, then corrected
+        let bits = 64 - clz(m) + e
+        k = floor((bits - 1) as f64 * 0.30102999566398 - 1e-10) as i64 + 1
+        if k >= 0 { __big_pow10(s, k) } else {
+            __big_pow10(r, 0 - k)
+            __big_pow10(lo, 0 - k)
+            __big_pow10(hi, 0 - k)
+        }
+        let even = (m & 1) == 0
+        if __big_sum_geq(r, hi, s, not even) { k += 1 } else {
+            __big_mul(r, 10)
+            __big_mul(lo, 10)
+            __big_mul(hi, 10)
+        }
+        while n < 19 {
+            var d: u8 = 0
+            while __big_geq(r, s) {
+                var borrow: u64 = 0
+                for i in 0..w {
+                    let t = r[i] +% 0x100000000 -% s[i] -% borrow
+                    r[i] = t & 0xFFFFFFFF
+                    borrow = 1 -% (t >> 32)
+                }
+                d += 1
+            }
+            // close enough to the value below / above?
+            let low = not __big_sum_geq(r, zero, lo, even)
+            let high = __big_sum_geq(r, hi, s, not even)
+            if low or high {
+                if high and (not low or __big_sum_geq(r, r, s, (d & 1) == 0)) { d += 1 }
+                ds[n] = d
+                n += 1
+                break
+            }
+            ds[n] = d
+            n += 1
+            __big_mul(r, 10)
+            __big_mul(lo, 10)
+            __big_mul(hi, 10)
+        }
+    }
+    // rounding up may have produced a 10
+    var i = n - 1
+    while i >= 0 and ds[i] == 10 {
+        if i == 0 {
+            ds[0] = 1
+            n = 1
+            return k + 1
+        }
+        n = i
+        ds[i - 1] += 1
+        i -= 1
+    }
+    return k
+}
+// shortest decimal that reads back as the same value
+fn List<T>.add_shortest(mut self, x: f64, single: bool) {
+    if self.add_special(x) { return }
+    let v = abs(x)
+    if (f64_bits(x) >> 63) == 1 { self.push('-') }
+    if v == 0.0 {
+        self.add("0.0")
+        return
+    }
+    if v < 1e15 and floor(v) == v {
+        self.add_u64(v as u64)
+        self.add(".0")
+        return
+    }
+    var ds: [20]u8 = [0; 20]
+    var n = 0
+    var e = 0
+    if v > 1e-5 and v < 1e15 and not single {
+        // up to 15 digits and powers of ten up to 10^22 are exact in f64
+        var k = 0
+        var pw = 1.0
+        while k < 20 {
+            k += 1
+            pw = pw * 10.0
+            let t = v * pw
+            if t >= 1e15 { break }
+            let c = floor(t + 0.5)
+            if c / pw == v {
+                var q = c as u64
+                var digits: [20]u8 = [0; 20]
+                while q > 0 {
+                    digits[n] = (q % 10) as u8
+                    q /= 10
+                    n += 1
+                }
+                for i in 0..n { ds[i] = digits[n - 1 - i] }
+                e = n - k
+                break
+            }
+        }
+    }
+    if n == 0 {
+        if single {
+            let b = f32_bits(x as f32) as i64
+            let be = (b >> 23) & 255
+            let f = b & 0x7FFFFF
+            e = __shortest((f | (if be > 0 { 1 << 23 } else { 0 })) as u64, max(be, 1) - 150, f == 0 and be > 1, v, mut ds, mut n)
+        } else {
+            let b = f64_bits(x)
+            let be = ((b >> 52) & 2047) as i64
+            let f = b & 0xFFFFFFFFFFFFF
+            e = __shortest(f | (if be > 0 { 1 as u64 << 52 } else { 0 }), max(be, 1) - 1075, f == 0 and be > 1, v, mut ds, mut n)
+        }
+    }
+    while n > 1 and ds[n - 1] == 0 { n -= 1 }
+    // value = 0.d1d2d3... * 10^e
+    if e > 16 or e < -4 {
+        self.push('0' + ds[0] as T)
+        if n > 1 {
+            self.push('.')
+            for i in 1..n { self.push('0' + ds[i] as T) }
+        }
+        self.push('e')
+        self.add_int(e - 1)
+    } else if e <= 0 {
+        self.add("0.")
+        for i in 0..0 - e { self.push('0') }
+        for i in 0..n { self.push('0' + ds[i] as T) }
+    } else {
+        for i in 0..max(n, e + 1) {
+            if i == e { self.push('.') }
+            self.push(if i < n { '0' + ds[i] as T } else { '0' })
+        }
+    }
+}
+
+// ---- math ----
+const PI = 3.141592653589793
+const TAU = 6.283185307179586
+const E = 2.718281828459045
+
+fn exp(x: f64) -> f64 { return __exp(x, 0.0) }
+// e to the power of `x + more`, where `more` is what did not fit into `x`
+fn __exp(x: f64, more: f64) -> f64 {
+    if x > 709.782712893384 { return 1e308 * 10.0 }
+    if x < -745.2 { return 0.0 }
+    if x != x { return x }
+    let k = floor(x * 1.4426950408889634 + 0.5)
+    let r0 = x - k * 6.93147180369123816490e-01
+    let r1 = k * 1.90821492927058770002e-10
+    let r = r0 - r1
+    let rl = ((r0 - r) - r1) + more
+    var p = 1.6059043836821613e-10
+    p = p * r + 2.08767569878681e-9
+    p = p * r + 2.505210838544172e-8
+    p = p * r + 2.755731922398589e-7
+    p = p * r + 2.7557319223985893e-6
+    p = p * r + 2.48015873015873e-5
+    p = p * r + 1.984126984126984e-4
+    p = p * r + 1.388888888888889e-3
+    p = p * r + 8.333333333333333e-3
+    p = p * r + 4.1666666666666664e-2
+    p = p * r + 0.16666666666666666
+    p = p * r + 0.5
+    let one = 1.0 + r
+    p = p * r * r
+    let rest = (r - (one - 1.0)) + (p + rl * (one + p))
+    p = one + rest
+    let n = k as i64
+    if n < -1021 { return p * bits_f64((n + 1023 + 100) as u64 << 52) * bits_f64((1023 - 100) as u64 << 52) }
+    if n > 1023 { return p * 2.0 * bits_f64((n - 1 + 1023) as u64 << 52) }
+    return p * bits_f64((n + 1023) as u64 << 52)
+}
+fn ln(x: f64) -> f64 {
+    if x < 0.0 or x != x { return 0.0 / 0.0 * 1.0 }
+    if x == 0.0 { return -1e308 * 10.0 }
+    if x > 1.7976931348623157e308 { return x }
+    var y = x
+    var e = 0
+    if y < 2.2250738585072014e-308 {
+        y = y * 18014398509481984.0
+        e = -54
+    }
+    let b = f64_bits(y)
+    e += (b >> 52) as i64 - 1023
+    var m = bits_f64((b & 0xFFFFFFFFFFFFF) | (1023 as u64 << 52))
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        e += 1
+    }
+    let f = m - 1.0
+    let s = f / (2.0 + f)
+    let z = s * s
+    var p = 1.479819860511658591e-01
+    p = p * z + 1.531383769920937332e-01
+    p = p * z + 1.818357216161805012e-01
+    p = p * z + 2.222219843214978396e-01
+    p = p * z + 2.857142874366239149e-01
+    p = p * z + 3.999999999940941908e-01
+    p = p * z + 6.666666666666735130e-01
+    let h = 0.5 * f * f
+    let k = e as f64
+    return k * 6.93147180369123816490e-01 - ((h - (s * (h + p * z) + k * 1.90821492927058770002e-10)) - f)
+}
+fn log2(x: f64) -> f64 { return __log_of(x, 1.4426950408889634, 2.0355273740931033e-17) }
+fn log10(x: f64) -> f64 { return __log_of(x, 0.4342944819032518, 1.098319650216765e-17) }
+fn __log_of(x: f64, by: f64, more: f64) -> f64 {
+    if not (x > 0.0) or x > 1.7976931348623157e308 { return ln(x) }
+    var lo = 0.0
+    let hi = __ln(x, mut lo)
+    var e = 0.0
+    let p = __two_prod(hi, by, mut e)
+    return p + (e + (lo * by + hi * more))
+}
+fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 or x == 1.0 { return 1.0 }
+    if x != x or y != y { return 0.0 / 0.0 * 1.0 }
+    if y == 1.0 { return x }
+    if y == 2.0 { return x * x }
+    let inf = 1e308 * 10.0
+    let a = abs(x)
+    if abs(y) == inf { return if a == 1.0 { 1.0 } else if (a > 1.0) == (y > 0.0) { inf } else { 0.0 } }
+    let whole = floor(y) == y
+    let minus = whole and floor(y * 0.5) * 2.0 != y and (f64_bits(x) >> 63) == 1
+    if a == 0.0 or a == inf {
+        let r = if (a == 0.0) == (y < 0.0) { inf } else { 0.0 }
+        return if minus { -r } else { r }
+    }
+    if x < 0.0 and not whole { return 0.0 / 0.0 * 1.0 }
+    // whole numbers stay exact as long as they fit
+    if whole and y > 0.0 and y <= 64.0 and floor(a) == a {
+        var r = a
+        var n = y as i64 - 1
+        while n > 0 and r < 9007199254740992.0 {
+            r = r * a
+            n -= 1
+        }
+        if n == 0 and r <= 9007199254740992.0 { return if minus { -r } else { r } }
+    }
+    var lo = 0.0
+    let hi = __ln(a, mut lo)
+    let est = y * hi
+    var r = 0.0
+    if est > 710.0 { r = inf } else if est > -746.0 {
+        var tl = 0.0
+        let th = __two_prod(y, hi, mut tl)
+        r = __exp(th, tl + y * lo)
+    }
+    return if minus { -r } else { r }
+}
+// exact product of two f64: returns the high part and sets `lo` to the rounding error
+fn __two_prod(a: f64, b: f64, mut lo: f64) -> f64 {
+    let p = a * b
+    let ca = 134217729.0 * a
+    let cb = 134217729.0 * b
+    let ah = ca - (ca - a)
+    let bh = cb - (cb - b)
+    let al = a - ah
+    let bl = b - bh
+    lo = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+    return p
+}
+// ln(x) for finite x > 0 as a sum of two numbers, good to about 70 bits
+fn __ln(x: f64, mut lo: f64) -> f64 {
+    var v = x
+    var e = 0
+    if v < 2.2250738585072014e-308 {
+        v = v * 18014398509481984.0
+        e = -54
+    }
+    let b = f64_bits(v)
+    e += (b >> 52) as i64 - 1023
+    var m = bits_f64((b & 0xFFFFFFFFFFFFF) | (1023 as u64 << 52))
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        e += 1
+    }
+    // s = (m - 1) / (m + 1), and ln(m) = 2s (1 + z/3 + z^2/5 + ...) with z = s * s
+    let f = m - 1.0
+    let u = 2.0 + f
+    let ul = f - (u - 2.0)
+    let s = f / u
+    var pl = 0.0
+    let ph = __two_prod(s, u, mut pl)
+    let sl = (((f - ph) - pl) - s * ul) / u
+    var zl = 0.0
+    let z = __two_prod(s, s, mut zl)
+    zl += 2.0 * s * sl
+    var q = 0.037037037037037035
+    q = q * z + 0.04
+    q = q * z + 0.043478260869565216
+    q = q * z + 0.047619047619047616
+    q = q * z + 0.05263157894736842
+    q = q * z + 0.058823529411764705
+    q = q * z + 0.06666666666666667
+    q = q * z + 0.07692307692307693
+    q = q * z + 0.09090909090909091
+    q = q * z + 0.1111111111111111
+    q = q * z + 0.14285714285714285
+    q = q * z
+    let a = 0.2 + q
+    let al = (q - (a - 0.2)) - 1.1102230246251566e-17
+    var cl = 0.0
+    var c = __two_prod(z, a, mut cl)
+    cl += z * al + zl * a
+    let d = 0.3333333333333333 + c
+    let dl = (c - (d - 0.3333333333333333)) + cl + 1.850371707708594e-17
+    c = __two_prod(z, d, mut cl)
+    cl += z * dl + zl * d
+    var wl = 0.0
+    let w = __two_prod(s, c, mut wl)
+    wl += s * cl + sl * c
+    let k = e as f64
+    let h0 = k * 6.93147180369123816490e-01
+    let h1 = h0 + 2.0 * s
+    let t = h1 - h0
+    let e1 = (h0 - (h1 - t)) + (2.0 * s - t)
+    let h2 = h1 + 2.0 * w
+    let e2 = (h1 - h2) + 2.0 * w
+    let rest = e1 + e2 + 2.0 * sl + 2.0 * wl + k * 1.90821492927058770002e-10
+    let hi = h2 + rest
+    lo = (h2 - hi) + rest
+    return hi
+}
+fn __sin_k(r: f64) -> f64 {
+    let z = r * r
+    var p = 1.58969099521155010221e-10
+    p = p * z - 2.50507602534068634195e-08
+    p = p * z + 2.75573137070700676789e-06
+    p = p * z - 1.98412698298579493134e-04
+    p = p * z + 8.33333333332248946124e-03
+    p = p * z - 1.66666666666666324348e-01
+    return r + r * z * p
+}
+fn __cos_k(r: f64) -> f64 {
+    let z = r * r
+    var p = -1.13596475577881948265e-11
+    p = p * z + 2.08757232129817482790e-09
+    p = p * z - 2.75573143513906633035e-07
+    p = p * z + 2.48015872894767294178e-05
+    p = p * z - 1.38888888888741095749e-03
+    p = p * z + 4.16666666666666019037e-02
+    let h = 0.5 * z
+    let w = 1.0 - h
+    return w + (((1.0 - w) - h) + z * z * p)
+}
+const __TWO_OVER_PI: [44]u32 = [0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB, 0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E, 0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B, 0xBDF9283B, 0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7, 0x4F463F66, 0x9E5FEA2D, 0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1, 0x1F8D5D08, 0x56033046, 0xFC7B6BAB, 0xF0CFBC20, 0x9AF4361D, 0xA9E39161, 0x5EE61B08, 0x6599855F, 0x14A06840]
+// Payne-Hanek: x * 2/pi modulo 4 from just the bits of 2/pi that matter
+fn __reduce_big(x: f64, mut quad: i64) -> f64 {
+    let b = f64_bits(x)
+    let e = ((b >> 52) & 2047) as i64 - 1075
+    let m = (b & 0xFFFFFFFFFFFFF) | (1 as u64 << 52)
+    let w = max(e - 2, 0) / 32
+    var p: [8]u64 = [0; 8]
+    // p = m * (six words of 2/pi), least significant word first
+    for i in 0..6 {
+        let t = __TWO_OVER_PI[w + 5 - i] as u64
+        var c: u64 = 0
+        for j in 0..2 {
+            let v = p[i + j] + t * (if j == 0 { m & 0xFFFFFFFF } else { m >> 32 }) + c
+            p[i + j] = v & 0xFFFFFFFF
+            c = v >> 32
+        }
+        p[i + 2] = c
+    }
+    // binary point sits `fb` bits up
+    let fb = 192 + w * 32 - e
+    let k = fb / 32
+    let sh = fb % 32
+    let top = (p[k] | (if k < 7 { p[k + 1] << 32 } else { 0 })) >> sh
+    var q = (top & 3) as i64
+    var f = 0.0
+    var scale = bits_f64((1023 - sh) as u64 << 52)
+    let neg = ((p[(fb - 1) / 32] >> ((fb - 1) % 32)) & 1) == 1
+    if neg { q += 1 }
+    // sum the fraction words, complemented when rounding up, from the top down
+    var i = k
+    while i >= 0 {
+        let mask = if i == k { (1 as u64 << sh) - 1 } else { 0xFFFFFFFF }
+        let v = if neg { mask - (p[i] & mask) } else { p[i] & mask }
+        f += v as f64 * scale
+        scale = scale * 2.3283064365386963e-10
+        i -= 1
+    }
+    let r = f * 1.5707963267948966
+    quad = q
+    return if neg { 0.0 - r } else { r }
+}
+fn __trig(x: f64, q0: i64) -> f64 {
+    var r = 0.0
+    var q = q0
+    let a = abs(x)
+    if a < 1e6 {
+        let k = floor(x * 0.6366197723675814 + 0.5)
+        r = ((x - k * 1.57079632673412561417) - k * 6.07710050630396597660e-11) - k * 2.02226624879595063154e-21
+        q += k as i64
+    } else {
+        if not (a <= 1.7976931348623157e308) { return 0.0 / 0.0 * 1.0 }
+        var d = 0
+        r = __reduce_big(a, mut d)
+        if x < 0.0 {
+            r = 0.0 - r
+            d = 0 - d
+        }
+        q += d
+    }
+    q = q & 3
+    if q == 0 { return __sin_k(r) }
+    if q == 1 { return __cos_k(r) }
+    if q == 2 { return 0.0 - __sin_k(r) }
+    return 0.0 - __cos_k(r)
+}
+fn sin(x: f64) -> f64 { return __trig(x, 0) }
+fn cos(x: f64) -> f64 { return __trig(x, 1) }
+fn tan(x: f64) -> f64 { return sin(x) / cos(x) }
+fn atan(x: f64) -> f64 {
+    var a = abs(x)
+    var add = 0.0
+    var inv = false
+    if a > 1.0 {
+        a = 1.0 / a
+        inv = true
+    }
+    if a > 0.4142135623730950 {
+        a = (a - 1.0) / (a + 1.0)
+        add = 0.7853981633974483
+    }
+    if abs(a) > 0.1989123673796580 {
+        let c = if a > 0.0 { 0.41421356237309503 } else { -0.41421356237309503 }
+        a = (a - c) / (1.0 + a * c)
+        add += if c > 0.0 { 0.39269908169872414 } else { -0.39269908169872414 }
+    }
+    let z = a * a
+    var p = 0.0
+    var k = 21.0
+    while k > 0.0 {
+        p = 1.0 / k - z * p
+        k = k - 2.0
+    }
+    var r = add + a * p
+    if inv { r = 1.5707963267948966 - r }
+    return if x < 0.0 { 0.0 - r } else { r }
+}
+fn atan2(y: f64, x: f64) -> f64 {
+    if x != x or y != y { return 0.0 / 0.0 * 1.0 }
+    let inf = 1e308 * 10.0
+    let down = (f64_bits(y) >> 63) == 1
+    let back = (f64_bits(x) >> 63) == 1
+    let a = abs(y)
+    let b = abs(x)
+    var r = 0.0
+    if a == inf and b == inf { r = 0.7853981633974483 } else if a == 0.0 { r = 0.0 } else if b == 0.0 { r = 1.5707963267948966 } else { r = atan(a / b) }
+    // the last digits of pi that a float cannot hold
+    if back { r = PI - (r - 1.2246467991473532e-16) }
+    return if down { -r } else { r }
+}
+
+// ---- processes ----
+// `files`: what the program gets as standard input, output and error; a fourth number is our own id, to stop when we do
+fn __spawn(argv: []str, files: []i64) -> i64 {
+    flush()
+    let ptrs = [0; argv.len + 1]
+    for i in 0..argv.len {
+        ptrs[i] = __cstr(argv[i])
+        if ptrs[i] == 0 { return -1 }
+    }
+    let sp = __slot(3)
+    let envp = sp + 16 + __load(sp) * 8
+    let pid = __syscall(57, 0, 0, 0, 0, 0, 0)
+    if pid == 0 {
+        if files.len > 3 {
+            __syscall(157, 1, 15, 0, 0, 0, 0)
+            if __syscall(110, 0, 0, 0, 0, 0, 0) != files[3] { exit(1) }
+        }
+        // first out of the way (closed by exec), then into place: they may be 0, 1 or 2 themselves
+        let away = [0; 3]
+        for i in 0..3 { away[i] = if files[i] != i { __syscall(72, files[i], 1030, 10, 0, 0, 0) } else { i } }
+        for i in 0..3 { if away[i] != i { __syscall(33, away[i], i, 0, 0, 0, 0) } else { __syscall(72, i, 2, 0, 0, 0, 0) } }
+        if argv.len > 0 and argv[0].index('/') == none {
+            // look the program up in PATH
+            for d in (env("PATH") ?? "/usr/local/bin:/usr/bin:/bin").split(':') { __syscall(59, __cstr("{if d.len == 0 { "." } else { d }}/{argv[0]}"), __ptr(ptrs), envp, 0, 0, 0) }
+        } else { __syscall(59, ptrs[0], __ptr(ptrs), envp, 0, 0, 0) }
+        __syscall(231, 127, 0, 0, 0, 0, 0)
+    }
+    return pid
+}
+fn __wait(pid: i64, mut code: i64) -> i64 {
+    let st = [0]
+    let r = __syscall(61, pid, __ptr(st), 0, 0, 0, 0)
+    let s = st[0] & 0xFFFF
+    code = if (s & 127) != 0 { 128 + (s & 127) } else { s >> 8 }
+    return r
+}
+// Runs a program and returns its exit code (128 + signal if it was killed, -1 if it could not start).
+fn run_process(argv: []str) -> i64 {
+    var code = -1
+    let pid = __spawn(argv, [0, 1, 2])
+    if pid > 0 { __wait(pid, mut code) }
+    return code
+}
+// Runs a program file that is not needed afterwards: the file is removed at once, and the program is
+// stopped if this one stops first.
+fn run_once(argv: []str) -> i64 {
+    let me = __syscall(39, 0, 0, 0, 0, 0, 0)
+    let fd = __syscall(2, __cstr(argv[0]), 0x80000, 0, 0, 0, 0)
+    if fd < 0 { return -1 }
+    var av = List<str>{}
+    for i, a in argv { av.push(if i == 0 { "/proc/self/fd/{fd}" } else { a }) }
+    remove_file(argv[0])
+    drop_private_dir(argv[0][0..argv[0].rfind("/") ?? 0])
+    var code = -1
+    let pid = __spawn(av.view(), [0, 1, 2, me])
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    if pid > 0 { __wait(pid, mut code) }
+    return code
+}
+struct Output { code: i64, out: str, err: str }
+// Runs a program with `input` as its standard input and collects what it prints.
+fn run_capture(argv: []str, input: str) -> Output {
+    let fds = [0 as i32; 6]
+    for i in 0..3 { if __syscall(293, __ptr(fds) + i * 8, 0x80000, 0, 0, 0, 0) != 0 { panic("run_capture: too many open files") } }
+    let pid = __spawn(argv, [fds[0] as i64, fds[3] as i64, fds[5] as i64])
+    for i in [0, 3, 5] { __syscall(3, fds[i], 0, 0, 0, 0, 0) }
+    var o = Output{code: -1}
+    var to = fds[1] as i64
+    var sent = 0
+    var bufs: [2]List<u8> = [[], []]
+    var open: [2]i64 = [fds[2] as i64, fds[4] as i64]
+    // a program that stops reading must not stop this one
+    let old = [1, 0, 0, 0]
+    let was = [0, 0, 0, 0]
+    __syscall(13, 13, __ptr(old), __ptr(was), 8, 0, 0)
+    __syscall(72, to, 4, 2048, 0, 0, 0)
+    while to >= 0 or open[0] >= 0 or open[1] >= 0 {
+        if to >= 0 and sent == input.len {
+            __syscall(3, to, 0, 0, 0, 0, 0)
+            to = -1
+            continue
+        }
+        let polls = [open[0] & 0xFFFFFFFF | 1 << 32, open[1] & 0xFFFFFFFF | 1 << 32, to & 0xFFFFFFFF | 4 << 32]
+        __syscall(7, __ptr(polls), 3, -1, 0, 0, 0)
+        for i in 0..2 {
+            if polls[i] >> 48 == 0 { continue }
+            if bufs[i].items.len - bufs[i].len < 65536 { bufs[i].items = __grow(bufs[i].items, bufs[i].items.len * 2 + 65536, 0) }
+            let r = __syscall(0, open[i], __ptr(bufs[i].items) + bufs[i].len, bufs[i].items.len - bufs[i].len, 0, 0, 0)
+            if r > 0 { bufs[i].len += r } else if r != -4 {
+                __syscall(3, open[i], 0, 0, 0, 0, 0)
+                open[i] = -1
+            }
+        }
+        if polls[2] >> 48 != 0 {
+            let r = __syscall(1, to, __ptr(input.bytes) + sent, input.len - sent, 0, 0, 0)
+            if r > 0 { sent += r } else if r != -4 and r != -11 { sent = input.len }
+        }
+    }
+    __syscall(13, 13, __ptr(was), 0, 8, 0, 0)
+    if pid > 0 { __wait(pid, mut o.code) }
+    o.out = bufs[0].str()
+    o.err = bufs[1].str()
+    return o
+}
+// Runs many programs, at most `jobs` at a time (0 = one per two processors), and returns their exit codes.
+fn run_all(cmds: []List<str>, jobs: i64) -> [mut]i64 {
+    let mask = [0; 16]
+    var most = jobs
+    if most <= 0 {
+        __syscall(204, 0, 128, __ptr(mask), 0, 0, 0)
+        for m in mask { most += popcount(m as u64) }
+        most = max(most / 2, 1)
+    }
+    let codes = [-1; cmds.len]
+    let pids = [0; cmds.len]
+    var next = 0
+    var live = 0
+    while next < cmds.len or live > 0 {
+        if next < cmds.len and live < most {
+            pids[next] = __spawn(cmds[next].view(), [0, 1, 2])
+            if pids[next] > 0 { live += 1 }
+            next += 1
+        } else {
+            var code = 0
+            let p = __wait(-1, mut code)
+            if p < 0 { break }
+            for i in 0..next {
+                if pids[i] == p {
+                    codes[i] = code
+                    live -= 1
+                }
+            }
+        }
+    }
+    return codes
+}
+fn write_exe(path: str, data: str) -> bool {
+    remove_file(path)                      // a running program cannot be overwritten
+    return __write_mode(path, data, 577, 511)
+}
+fn remove_file(path: str) -> bool {
+    var r = 0
+    scratch { r = __syscall(87, __cstr(path), 0, 0, 0, 0, 0) }
+    return r == 0
+}
+// A new folder for temporary files that only this user can enter, or "" if there cannot be one.
+fn private_dir() -> str {
+    for i in 0..100 {
+        let h = hash_int((clock_ns() + i) as u64 ^ (process_id() as u64 << 32))
+        let dir = "{env("TMPDIR") ?? "/tmp"}/fang-{process_id()}-{(h >> 16) as i64}"
+        if __syscall(83, __cstr(dir), 448, 0, 0, 0, 0) == 0 { return dir }
+    }
+    return ""
+}
+// Removes a folder from `private_dir`, which must be empty.
+fn drop_private_dir(dir: str) { __syscall(84, __cstr(dir), 0, 0, 0, 0, 0) }
+fn process_id() -> i64 { return __syscall(39, 0, 0, 0, 0, 0, 0) }

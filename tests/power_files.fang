@@ -1,0 +1,25 @@
+// Every file function under the kernel's lock: `fang run --allow read,write power_files.fang`
+use "std/fs"
+use "std/store"
+use "std/random"
+use "std/time"
+
+fn main() {
+    let dir = "/tmp/fang-power-{random_token(8)}"
+    assert make_dir(dir)
+    assert write_file("{dir}/a", "one\n") and append_file("{dir}/a", "two\n") and read_file("{dir}/a") == "one\ntwo\n"
+    assert replace_file("{dir}/a", "three") and rename("{dir}/a", "{dir}/b") and exists("{dir}/b") and list_dir(dir)!.len == 1
+    let db = must(open_store("{dir}/db"))
+    for i in 0..3000 { db.put("k{i % 50}", "v{i}") }
+    db.sync()
+    db.close()
+    let again = must(open_store("{dir}/db"))
+    assert again.len() == 50 and again.get("k49") == "v2999"
+    again.close()
+    sleep_ms(2)
+    for f in list_dir(dir)! { assert remove_file("{dir}/{f}") }
+    assert remove_dir(dir) and now() > 1700000000
+    var out = [0; 100]
+    par for i in 0..100 { out[i] = i }
+    print("files fine {sum(out)}")
+}

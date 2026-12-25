@@ -1,0 +1,38 @@
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e3779b97f4a7c15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+@derive(Copy)
+priv struct Entry { key: u64, value: u64 }
+
+@overflow(wrap)
+priv fn slot(key: u64) -> u64 { (key * 0x9e3779b97f4a7c15) >> 43 }
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let table = Vec.filled<Entry>(2097152, Entry { key: 0, value: 0 })
+        let s: u64 = 1
+        let keys: u64 = 0
+        for _ in 0..5000000 {
+            let key = next(mut s) % 1000000
+            let pos = slot(key)
+            // Positive counts let zero denote an unused slot.
+            while table[pos].value != 0 && table[pos].key != key {
+                pos = (pos + 1) & 2097151
+            }
+            if table[pos].value == 0 {
+                table[pos].key = key
+                keys += 1
+            }
+            table[pos].value += 1
+        }
+        let sum: u64 = 0
+        for e in table { sum += e.value * e.value }
+        std.sys.Stdio.write_out("$keys\n$sum\n")?
+    }
+}

@@ -1,0 +1,103 @@
+fn words(s: str) -> List<str> {
+    var out= List<str>{}
+    for p in s.split(' ') {
+        let t = p.trim()
+        if t.len > 0 {
+            out.push(t)
+        }
+    }
+    return out
+}
+
+fn find_name(names: List<str>, s: str) -> i64 {
+    for i in 0..names.len {
+        if names[i] == s {
+            return i
+        }
+    }
+    return -1
+}
+
+fn main() {
+    let text = read_stdin()
+    var names= List<str>{}
+    var ea= List<str>{}
+    var eb= List<str>{}
+    for line in text.lines() {
+        let parts = line.split(':')
+        if parts.len == 0 {
+            continue
+        }
+        let me = parts[0].trim()
+        if me.len == 0 {
+            continue
+        }
+        if find_name(names, me) < 0 {
+            names.push(me)
+        }
+        if parts.len > 1 {
+            for d in words(parts[1]) {
+                if find_name(names, d) < 0 {
+                    names.push(d)
+                }
+                ea.push(d)
+                eb.push(me)
+            }
+        }
+    }
+    let n = names.len
+    var adj= List<bool>{}
+    for k in 0..(n * n) {
+        adj.push(false)
+    }
+    var indeg= List<i64>{}
+    for k in 0..n {
+        indeg.push(0)
+    }
+    for e in 0..ea.len {
+        let i = find_name(names, ea[e])
+        let j = find_name(names, eb[e])
+        if not adj[i * n + j] {
+            adj[i * n + j] = true
+            indeg[j] += 1
+        }
+    }
+    var done= List<bool>{}
+    for k in 0..n {
+        done.push(false)
+    }
+    var order= List<i64>{}
+    while order.len < n {
+        var pick: i64 = -1
+        for v in 0..n {
+            if not done[v] and indeg[v] == 0 {
+                if pick < 0 {
+                    pick = v
+                } else if str_less(names[v], names[pick]) {
+                    pick = v
+                }
+            }
+        }
+        if pick < 0 {
+            break
+        }
+        done[pick] = true
+        order.push(pick)
+        for j in 0..n {
+            if adj[pick * n + j] {
+                indeg[j] -= 1
+            }
+        }
+    }
+    if order.len < n {
+        print("CYCLE")
+        return
+    }
+    for k in 0..n {
+        if k > 0 {
+            write(" ")
+        }
+        write(names[order[k]])
+    }
+    print("")
+}

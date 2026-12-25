@@ -1,0 +1,8 @@
+# the compiler: ./build.sh makes it from bootstrap/fang.c
+/fang
+# data and leftovers of test programs
+*.db
+*.db.lost
+*.db.new
+.power-*/
+__pycache__/

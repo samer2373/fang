@@ -1,0 +1,3 @@
+{"search": ["ok", ""], "midpoint": ["bug", "midpoint(a, b)"], "insert_sort": ["bug", "= [1, 0]"], "area": ["bug", ".Rect("],
+ "find": ["ok", ""], "P.grow": ["bug", "name: \"\", tag: none"], "spin": ["bug", "= 1"], "total": ["ok", ""],
+ "Tree.depth": ["bug", ".Leaf"], "first_word": ["bug", "= \"\""], "avg_c": ["bug", "List<i64>{}"], "peek": ["ok", ""], "rare": ["unclear", ""]}

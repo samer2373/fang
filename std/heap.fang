@@ -1,0 +1,92 @@
+// Memory that outlives `scratch` blocks, for the standard modules that keep state (std/store, std/http).
+// Programs see such state only through handles: a number that is checked on every use.
+
+// slot 15 = free lists by size class, 16/17 = current chunk and its end, 18 = handle table, 19 = handles in use
+fn __map_pages(n: i64) -> i64 {
+    let p = __syscall(9, 0, n, 3, 0x22, -1, 0)
+    if p < 0 { panic("out of memory") }
+    return p
+}
+fn __class(n: i64) -> i64 { return 64 - clz(max(n, 32) as u64 - 1) }
+fn __heap_get(n: i64) -> i64 {
+    if n < 0 or n > 1 << 40 { panic("out of memory") }
+    let c = __class(n)
+    let size = 1 << c
+    if c >= 20 { return __map_pages(size) }
+    if __slot(15) == 0 { __set_slot(15, __map_pages(4096)) }
+    let head = __slot(15) + c * 8
+    let p = __load(head)
+    if p != 0 {
+        __store(head, __load(p))
+        return p
+    }
+    if __slot(16) + size > __slot(17) {
+        __set_slot(16, __map_pages(1 << 20))
+        __set_slot(17, __slot(16) + (1 << 20))
+    }
+    let q = __slot(16)
+    __set_slot(16, q + size)
+    return q
+}
+fn __heap_put(p: i64, n: i64) {
+    let c = __class(n)
+    if c >= 20 { __syscall(11, p, 1 << c, 0, 0, 0, 0) } else {
+        __store(p, __load(__slot(15) + c * 8))
+        __store(__slot(15) + c * 8, p)
+    }
+}
+
+// A handle is a table index plus a stamp, so a handle that was closed is never mistaken for a newer one.
+const __HANDLES = 4096
+fn __handle_new(p: i64) -> i64 {
+    if __slot(18) == 0 { __set_slot(18, __map_pages(__HANDLES * 16)) }
+    for i in 1..__HANDLES {
+        let e = __slot(18) + i * 16
+        if __load(e) == 0 {
+            __store(e, p)
+            __store(e + 8, __load(e + 8) + 1)
+            return __load(e + 8) * __HANDLES + i
+        }
+    }
+    panic("too many open handles")
+    return 0
+}
+fn __handle(id: i64, what: str) -> i64 {
+    let e = __slot(18) + (id & (__HANDLES - 1)) * 16
+    if id <= 0 or __slot(18) == 0 or __load(e + 8) != id / __HANDLES or __load(e) == 0 { panic("this {what} is not open") }
+    return __load(e)
+}
+fn __handle_end(id: i64) { __store(__slot(18) + (id & (__HANDLES - 1)) * 16, 0) }
+
+// A growing byte buffer in this memory: three words at `b` hold address, capacity and length.
+fn __buf_room(b: i64, more: i64) {
+    let need = __load(b + 16) + more
+    let cap = __load(b + 8)
+    if need <= cap { return }
+    let big = max(need, cap * 2)
+    let p = __heap_get(big)
+    if cap > 0 {
+        __copy(p, __load(b), __load(b + 16))
+        __heap_put(__load(b), cap)
+    }
+    __store(b, p)
+    __store(b + 8, 1 << __class(big))
+}
+fn __buf_add(b: i64, s: str) {
+    __buf_room(b, s.len)
+    __copy(__load(b) + __load(b + 16), __ptr(s.bytes), s.len)
+    __store(b + 16, __load(b + 16) + s.len)
+}
+fn __buf_text(b: i64) -> str { return __mem(__load(b), __load(b + 16)) }
+fn __buf_free(b: i64) {
+    if __load(b + 8) > 0 { __heap_put(__load(b), __load(b + 8)) }
+    __store(b, 0)
+    __store(b + 8, 0)
+    __store(b + 16, 0)
+}
+// A copy in ordinary memory, freed with the caller's `scratch` block.
+fn __keep(s: str) -> str {
+    var b = List<u8>{}
+    b.add(s)
+    return b.str()
+}

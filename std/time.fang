@@ -1,0 +1,107 @@
+// Dates and times. All dates are UTC; a moment is a number of seconds since 1970.
+
+struct Date { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
+
+fn __clock() -> i64 {
+    var ns = 0
+    scratch {
+        let t = [0, 0]
+        __syscall(228, 0, __ptr(t), 0, 0, 0, 0)
+        ns = t[0] * 1000000000 + t[1]
+    }
+    return ns
+}
+fn now() -> i64 { return __clock() / 1000000000 }
+fn now_ms() -> i64 { return __clock() / 1000000 }
+fn sleep_ms(ms: i64) {
+    if ms <= 0 { return }
+    flush()
+    let end = clock_ns() + min(ms, 1 << 40) * 1000000
+    while true {
+        let left = end - clock_ns()
+        if left <= 0 { return }
+        scratch {
+            let t = [left / 1000000000, left % 1000000000]
+            __syscall(35, __ptr(t), 0, 0, 0, 0, 0)
+        }
+    }
+}
+fn __floor_div(a: i64, b: i64) -> i64 { return if a >= 0 { a / b } else { 0 - (b - 1 - a) / b } }
+
+// Whole days from 1970-01-01 to a date.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = __floor_div(y, 400)
+    let yoe = y - era * 400
+    let m = if month > 2 { month - 3 } else { month + 9 }
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + day - 1 - 719468
+}
+fn date_of(seconds: i64) -> Date {
+    let d = __floor_div(seconds, 86400)
+    let s = seconds - d * 86400
+    let z = d + 719468
+    let era = __floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    return Date{year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month: month, day: doy - (153 * mp + 2) / 5 + 1, hour: s / 3600, minute: s / 60 % 60, second: s % 60}
+}
+fn Date.seconds(self) -> i64 { return days(self.year, self.month, self.day) * 86400 + self.hour * 3600 + self.minute * 60 + self.second }
+// 0 = Monday ... 6 = Sunday
+fn Date.weekday(self) -> i64 {
+    let d = (days(self.year, self.month, self.day) + 3) % 7
+    return if d < 0 { d + 7 } else { d }
+}
+fn __two(mut b: List<u8>, v: i64) {
+    b.push('0' + (v / 10 % 10) as u8)
+    b.push('0' + (v % 10) as u8)
+}
+fn Date.day_text(self) -> str {
+    var b = List<u8>{}
+    __two(mut b, self.year / 100)
+    __two(mut b, self.year % 100)
+    b.push('-')
+    __two(mut b, self.month)
+    b.push('-')
+    __two(mut b, self.day)
+    return b.str()
+}
+// 2026-12-25T09:30:00Z
+fn Date.show(self) -> str {
+    var b = List<u8>{}
+    b.add(self.day_text())
+    b.push('T')
+    __two(mut b, self.hour)
+    b.push(':')
+    __two(mut b, self.minute)
+    b.push(':')
+    __two(mut b, self.second)
+    b.push('Z')
+    return b.str()
+}
+fn days_in(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) { 29 } else { 28 } }
+    return if month == 4 or month == 6 or month == 9 or month == 11 { 30 } else { 31 }
+}
+// Reads `2026-12-25`, `2026-12-25T09:30` or `2026-12-25 09:30:00Z`.
+fn parse_date(s: str) -> ?Date {
+    if s.len < 10 { return none }
+    let form = "0000-00-00T00:00:00Z"
+    if s.len > form.len or s.len > 10 and s.len < 16 or s.len == 17 or s.len == 18 { return none }
+    for i in 0..s.len {
+        let f = form[i]
+        if f == '0' {
+            if s[i] < '0' or s[i] > '9' { return none }
+        } else if s[i] != f and not (i == 10 and s[i] == ' ') { return none }
+    }
+    var d = Date{year: s[0..4].parse_int()!, month: s[5..7].parse_int()!, day: s[8..10].parse_int()!}
+    if s.len >= 16 {
+        d.hour = s[11..13].parse_int()!
+        d.minute = s[14..16].parse_int()!
+    }
+    if s.len >= 19 { d.second = s[17..19].parse_int()! }
+    if d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in(d.year, d.month) or d.hour > 23 or d.minute > 59 or d.second > 59 { return none }
+    return d
+}

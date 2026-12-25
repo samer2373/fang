@@ -1,0 +1,64 @@
+fn fields(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p.len > 0 {
+            out.push(p)
+        }
+    }
+    return out
+}
+
+fn find(ks: List<str>, key: str) -> i64 {
+    for i in 0..ks.len {
+        if ks[i] == key {
+            return i
+        }
+    }
+    return -1
+}
+
+fn remove_at(mut ks: List<str>, mut vs: List<str>, at: i64) {
+    let last = ks.len - 1
+    for j in at..last {
+        ks[j] = ks[j + 1]
+        vs[j] = vs[j + 1]
+    }
+    ks.pop()
+    vs.pop()
+}
+
+fn main() {
+    let text = read_stdin()
+    let ls = text.lines()
+    let cap = ls[0].trim().parse_int() ?? 1
+    var ks: List<str> = []
+    var vs: List<str> = []
+    for li in 1..ls.len {
+        let p = fields(ls[li])
+        if p.len == 0 {
+            continue
+        }
+        if p[0] == "put" {
+            let at = find(ks, p[1])
+            if at >= 0 {
+                remove_at(mut ks, mut vs, at)
+            }
+            ks.push(p[1])
+            vs.push(p[2])
+            if ks.len > cap {
+                remove_at(mut ks, mut vs, 0)
+            }
+        } else {
+            let at = find(ks, p[1])
+            if at < 0 {
+                print("miss")
+            } else {
+                let v = vs[at]
+                remove_at(mut ks, mut vs, at)
+                ks.push(p[1])
+                vs.push(v)
+                print(v)
+            }
+        }
+    }
+}

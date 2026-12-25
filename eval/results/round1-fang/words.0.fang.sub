@@ -1,0 +1,54 @@
+struct Entry { w: str, c: i64 }
+
+fn is_letter(c: u8) -> bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+}
+
+fn lower(c: u8) -> u8 {
+    if c >= 'A' and c <= 'Z' {
+        return c + ('a' - 'A')
+    }
+    return c
+}
+
+fn main() {
+    let text = read_stdin()
+    let ls = text.lines()
+    if ls.len == 0 {
+        return
+    }
+    let k = ls[0].trim().parse_int() ?? 0
+    var counts = Map<str, i64>{}
+    for li in 1..ls.len {
+        let line = ls[li]
+        var p: i64 = 0
+        while p < line.len {
+            if is_letter(line[p]) {
+                var buf: List<u8> = []
+                var q = p
+                while q < line.len and is_letter(line[q]) {
+                    buf.push(lower(line[q]))
+                    q += 1
+                }
+                let w = buf.str()
+                counts.set(w, (counts.get(w) ?? 0) + 1)
+                p = q
+            } else {
+                p += 1
+            }
+        }
+    }
+    var list: List<Entry> = []
+    for w in counts.keys() {
+        list.push(Entry{w: w, c: counts.get(w) ?? 0})
+    }
+    sort_by(list, |a, b| a.c > b.c or (a.c == b.c and a.w < b.w))
+    var n: i64 = 0
+    for e in list {
+        if n >= k {
+            break
+        }
+        print("{e.w} {e.c}")
+        n += 1
+    }
+}

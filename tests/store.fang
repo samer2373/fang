@@ -1,0 +1,183 @@
+use "std/store"
+use "std/fs"
+use "std/random"
+
+struct Note { title: str, tags: List<str>, stars: i64, due: ?str }
+fn path(n: str) -> str { return "/tmp/fang-store-{process_id()}-{n}" }
+
+test "save and load" {
+    let p = path("a")
+    var db = must(open_store(p))
+    var n = Note{title: "hi"}
+    n.tags.push("x")
+    assert db.save("note:2", n) and db.save("note:1", n) and db.put("raw", "") and db.save("n", 5)
+    assert db.next_id("note") == 1 and db.next_id("note") == 2
+    match open_store(p) {
+        .Ok(x) => { assert false }
+        .Err(e) => { assert e.contains("in use") }
+    }
+    assert db.remove("n") and not db.remove("n") and not db.has("n")
+    db.close()
+    db = must(open_store(p))
+    assert db.load<Note>("note:1")!.tags[0] == "x" and db.get("raw")! == "" and db.next_id("note") == 3
+    assert db.keys("note:").join(",") == "note:1,note:2" and db.len() == 4
+    if let x = db.get("n") { assert false }
+    db.close()
+    // an unfinished last write is set aside
+    let whole = read_file(p)!
+    write_file(p, whole[0..whole.len - 3])
+    db = must(open_store(p))
+    assert db.has("note:1") and exists("{p}.lost") and db.put("after", "1")
+    db.close()
+    db = must(open_store(p))
+    assert db.get("after")! == "1"
+    db.close()
+    // damage in the middle is reported, not skipped
+    var b = List<u8>{}
+    b.add(whole)
+    b[40] = b[40] ^ 1
+    write_file(p, b.str())
+    match open_store(p) {
+        .Ok(x) => { assert false }
+        .Err(e) => { assert e.contains("damaged at byte 8") }
+    }
+    write_file(p, "something else entirely")
+    match open_store(p) {
+        .Ok(x) => { assert false }
+        .Err(e) => { assert e.contains("not a store") }
+    }
+    remove_file(p)
+    remove_file("{p}.lost")
+}
+test "same as a Map, file stays small, scratch memory" {
+    let p = path("b")
+    var db = must(open_store(p))
+    var m = Map<str, str>{}
+    var r = rng(11)
+    for i in 0..60000 {
+        scratch {
+            let k = "key{r.range(0, 400)}"
+            if r.chance(0.7) { db.put(k, "v{i}".repeat(r.range(0, 40))) } else { db.remove(k) }
+        }
+    }
+    r = rng(11)
+    for i in 0..60000 {
+        let k = "key{r.range(0, 400)}"
+        if r.chance(0.7) { m.set(k, "v{i}".repeat(r.range(0, 40))) } else { m.remove(k) }
+    }
+    for round in 0..2 {
+        assert db.len() == m.len()
+        for i, k in m.keys { assert db.get(k)! == m.vals[i] }
+        if round == 0 {
+            db.close()
+            db = must(open_store(p))
+        }
+    }
+    assert file_info(p)!.size < 2000000
+    db.close()
+    remove_file(p)
+}
+test "memory store" {
+    let a = memory_store()
+    let b = memory_store()
+    a.put("x", "1")
+    assert not b.has("x") and a.sync()
+    a.close()
+    assert b.len() == 0
+}
+test "damage and links" {
+    let dir = "/tmp/fang-store-{process_id()}"
+    assert make_dir(dir)
+    let p = "{dir}/a.db"
+    let db = must(open_store(p))
+    for i in 0..50 { db.put("k{i}", "value {i}") }
+    db.close()
+    let good = read_file(p)!
+    // a damaged length in the middle must not make the rest look like an unfinished write
+    var b: List<u8> = []
+    b.add(good)
+    b[8 + 16 + 3] = 1
+    assert write_file(p, b.str())
+    match open_store(p) {
+        .Ok(x) => { panic("opened a damaged store") }
+        .Err(e) => { assert e.contains("damaged at byte 8") }
+    }
+    assert read_file(p)!.len == good.len
+    // refusing leaves no lock behind, and a cut-off last record is only dropped
+    assert write_file(p, good[0..good.len - 3])
+    let again = must(open_store(p))
+    assert again.len() == 49 and again.get("k48") == "value 48"
+    again.close()
+    // a file whose very first write was cut off holds nothing yet, and works
+    let q = "{dir}/cut.db"
+    for n in 0..8 {
+        assert write_file(q, "FANGDB1\n"[0..n])
+        let c = must(open_store(q))
+        assert c.put("a", "1")
+        c.close()
+        let c2 = must(open_store(q))
+        assert c2.get("a") == "1"
+        c2.close()
+    }
+    // rewriting the file goes through a link
+    assert run_process(["ln", "-s", "a.db", "{dir}/link.db"]) == 0 and run_process(["chmod", "640", p]) == 0
+    let l = must(open_store("{dir}/link.db"))
+    for i in 0..40 { l.put("big", "x".repeat(50000)) }
+    l.close()
+    assert file_info(p)!.size < 1100000 and run_capture(["stat", "-c", "%F %a", "{dir}/link.db", p], "").out == "symbolic link 777\nregular file 640\n"
+    assert run_process(["rm", "-r", dir]) == 0
+}
+test "batches" {
+    let p = path("c")
+    var db = must(open_store(p))
+    db.put("a", "1")
+    var b = db.batch()
+    assert b.commit()
+    b.put("a", "2")
+    b.save("n", Note{title: "x"})
+    b.put("gone", "")
+    b.remove("gone")
+    b.remove("never there")
+    b.put("", "empty key")
+    assert db.get("a") == "1" and not db.has("n")
+    assert b.commit() and b.commit()
+    assert db.get("a") == "2" and db.load<Note>("n")!.title == "x" and not db.has("gone") and db.get("") == "empty key" and db.len() == 3
+    if db.len() == 3 {
+        var forgotten = db.batch()
+        forgotten.put("a", "3")
+    }
+    b.put("a", "4")
+    b.put("z", "5")
+    assert b.commit()
+    db.close()
+    let whole = read_file(p)!
+    // a batch cut off anywhere is gone as a whole
+    let last = 24 + 24 + 2 + 24 + 2
+    for cut in 1..last {
+        write_file(p, whole[0..whole.len - cut])
+        db = must(open_store(p))
+        assert db.get("a") == "2" and not db.has("z") and db.len() == 3
+        db.close()
+    }
+    // and a damaged one with something behind it is reported
+    db = must(open_store(p))
+    db.put("later", "1")
+    db.close()
+    let more = read_file(p)!
+    for at in [whole.len - last - 5, whole.len - last - 60] {
+        var c = List<u8>{}
+        c.add(whole)
+        c[at] = c[at] ^ 4
+        write_file(p, c.str())
+        match open_store(p) {
+            .Ok(x) => { assert false }
+            .Err(e) => { assert e.contains("damaged") }
+        }
+    }
+    let m = memory_store()
+    var c = m.batch()
+    c.put("k", "v")
+    assert c.commit() and m.get("k") == "v"
+    remove_file(p)
+    remove_file("{p}.lost")
+}

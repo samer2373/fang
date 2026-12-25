@@ -1,0 +1,51 @@
+fn tokens(s: str) -> List<str> {
+    var out: List<str> = []
+    var cur: List<u8> = []
+    for i in 0..s.len {
+        let c = s[i]
+        if c <= ' ' {
+            if cur.len > 0 {
+                out.push(cur.str())
+                cur = []
+            }
+        } else {
+            cur.push(c)
+        }
+    }
+    if cur.len > 0 { out.push(cur.str()) }
+    return out
+}
+
+fn emit(line: str, k: i64) {
+    var o: List<u8> = []
+    for p in 0..k - line.len {
+        o.push(' ')
+    }
+    o.add(line)
+    print(o.str())
+}
+
+fn main() {
+    let t = tokens(read_stdin())
+    let k = t[0].parse_int() ?? 0
+    var lineb: List<u8> = []
+    var linelen: i64 = 0
+    for i in 1..t.len {
+        let wd = t[i]
+        let n = wd.len
+        if linelen == 0 {
+            lineb.add(wd)
+            linelen = n
+        } else if linelen + 1 + n <= k {
+            lineb.push(' ')
+            lineb.add(wd)
+            linelen += 1 + n
+        } else {
+            emit(lineb.str(), k)
+            lineb = []
+            lineb.add(wd)
+            linelen = n
+        }
+    }
+    if linelen > 0 { emit(lineb.str(), k) }
+}

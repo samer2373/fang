@@ -1,0 +1,356 @@
+# The Fang language
+
+Everything you need to write Fang, for people and for coding agents. Each block is real, compilable syntax.
+
+## Shape of a program
+
+```
+use "geometry"            // geometry.fang, next to this file; all its names become visible
+use "std/json"            // a module that comes with Fang
+
+const LIMIT = 100
+
+struct Point { x: f64, y: f64 }
+
+fn Point.length(self) -> f64 { return sqrt(self.x * self.x + self.y * self.y) }
+
+fn main() {
+    let p = Point{x: 3.0, y: 4.0}
+    print("length {p.length():.2}")
+}
+```
+
+One statement per line, no semicolons. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
+Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
+
+## Types
+
+| type | notes |
+|---|---|
+| `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool` | integer literals are `i64` unless the context says otherwise |
+| `str` | immutable bytes with a length; `s[i]` is a `u8`; `s[a..b]` is a view |
+| `[]T`, `[mut]T` | view of elements, read-only or writable |
+| `[N]T` | fixed array, a value (copied on assignment) |
+| `?T` | a value or `none` |
+| `&T`, `&mut T` | reference to a heap object made with `new`; never null |
+| `List<T>`, `Map<K, V>`, `Result<T, E>` | standard library |
+| `struct`, `enum` (with payloads), `fn(A) -> B` | |
+
+Small integers widen automatically when nothing can be lost. Everything else needs `as`: between integers
+it wraps, from a float it cuts off the fraction, and gives the nearest value the type can hold when it is too large (not-a-number gives 0). `==` works on
+everything except functions and references: optionals (`m.get("a") == 1`), lists, maps, structs and enums are
+compared by content. Anything that can be compared can be a map key; the order of a map is the order of insertion, while `hash(x)` differs from one run to the next. A type can be given explicitly:
+`from_json<Point>(text)`.
+
+**Everything is a value.** After `var b = a`, changing `b` never changes `a`. That includes lists and maps, inside
+structs too. The compiler shares memory where nobody can notice and copies where somebody could. Only slices
+(`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list keeps
+showing the old elements once the list has grown.
+
+Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole
+page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
+called as `add_row(mut page, x)`. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
+
+Operands and arguments are evaluated from left to right. An assignment evaluates the value first, then the place.
+
+## Variables and control flow
+
+```
+let a = 1                         // cannot be reassigned
+var b: i32 = 2
+b += 1
+
+if a > 0 and not done { ... } else { ... }
+let sign = if a < 0 { -1 } else { 1 }
+while cond { ... }                // break, continue
+for i in 0..n { ... }
+for x in xs { ... }
+for i, x in xs { ... }
+for k, v in m { ... }             // a map; `for k in m` for the keys only
+
+match shape {                     // must cover every case
+    .Circle(r) => area = PI * r * r,
+    .Rect(w, h) => { area = w * h }
+    else => area = 0.0,
+}
+```
+
+`match` works on enums, integers and strings, and can be used as an expression.
+
+## Functions
+
+```
+fn double(x: i64) -> i64 = x * 2
+fn bump(mut n: i64) { n += 1 }    // `mut` parameters change the caller's variable
+bump(mut count)                   // and are marked at the call
+fn largest<T>(xs: []T) -> T { ... }
+sort_by(xs, |a, b| a.score > b.score)
+```
+
+`x.f(y)` calls a method, or any function `f(x, y)`. Lambdas do not capture variables.
+Arguments and the fields of a literal run left to right, as written. In `xs[f()]` the index runs first, then `xs` is read.
+
+## Lists, maps and input
+
+```
+var xs: List<i64> = []            // same as List<i64>{}
+xs.push(4)
+xs[0] += 1
+for line in read_stdin().lines() {
+    let parts = line.split(' ')   // List<str>; two spaces in a row give an empty part
+    let n = parts[0].parse_int() ?? 0
+}
+var seen: Map<str, i64> = Map<str, i64>{}
+seen.bump(word, 1)                // add, starting from 0
+seen.set("a", 1)
+let c = seen.get("a") ?? 0
+seen.remove("a")                  // gives the old value or none; the last entry takes its place
+for k, n in seen { print("{k} {n}") }
+var b: List<u8> = []              // builds text
+b.push('x')
+b.add("yz")
+print(b.str())
+let order = [3, 1, 2]
+sort(order)                       // in place; sort_by(order, |a, b| a > b) for another order
+```
+
+Strings compare with `==` and `<` (byte order). A list passed to a function can be changed only through a
+`mut` parameter. `[mut]T` lets the callee write elements; get one from a list with `xs.view_mut()`.
+
+## Optional values and errors
+
+```
+let n = text.parse_int() else { return }     // unwrap or leave
+if let n = text.parse_int() { ... }
+let n = text.parse_int() ?? 0
+let n = text.parse_int()!                    // trap if none
+let n = try text.parse_int()                 // return none (or Err) from this function
+```
+
+## Memory
+
+There is no garbage collector, no `free` and no lifetimes. Lists, strings and `new` take memory from a
+per-thread arena, which costs an add and a compare. A `scratch` block gives everything allocated inside
+it back at the end:
+
+```
+for file in files {
+    scratch {
+        let words = read_file(file)!.split(' ')
+        total += words.len
+    }
+}
+```
+
+The compiler rejects programs in which memory from a `scratch` block could still be reached afterwards
+(`scratch-escape`). Copy plain values out instead. Lists and maps from outside can be read inside. `return`,
+`break` and `continue` may leave the block; `try` may not. Memory used outside any `scratch` lives until the program
+ends, so a loop that runs for ever needs one.
+
+Nothing limits how much memory a program may take. `FANG_MEMORY=500` stops it with a message when a thread needs more than
+500 MB for its arena; what a store keeps is not counted. On a server, also use the limit of systemd (`MemoryMax=`).
+State that must outlive a request belongs in a store (`memory_store()` if it need not be saved), which can be changed inside `scratch`.
+
+## Parallel loops
+
+```
+par for i in 0..n { out[i] = f(xs[i]) }
+par for i in 0..n { total += xs[i] }                    // reductions: + * min max & | ^
+par for y, row in rows(image, width) { row[x] = ... }   // whole rows
+```
+
+An iteration may write only to its own element, its own row, or a reduction variable. Anything else is a
+compile error (`data-race`). If two slices might overlap, that is checked once when the loop starts.
+Results are bit-identical for any number of threads, including floating-point sums. `--release` may round such a sum
+differently from `--dev`; `--strict-fp` makes them the same. `print` is not
+allowed inside. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
+pages, which are usually faster but can stall a program when memory is nearly full.
+
+## Checks, contracts and proofs
+
+Out-of-range indices, slices, division by zero, unwrapping `none`, invalid enum casts and failed asserts
+stop the program with a message and exit code 101. `--dev` also traps integer overflow; `--release` wraps, or traps
+where a proof depends on the number not wrapping. A program whose output cannot be written ends with exit code 1.
+`+% -% *%` always wrap.
+
+```
+fn search(xs: []i64, want: i64) -> i64
+    requires xs.len > 0
+    ensures result >= -1 and result < xs.len
+{ ... }
+
+assert x > 0       // proven at compile time if possible, else checked
+prove i < xs.len   // compile error unless proven
+```
+
+The compiler tries to prove every bounds check and contract, and removes the ones it proves.
+`fang prove FILE` lists what is left. It understands comparisons, `+` and `-` with constants, loop
+bounds, midpoints, `%`, `/`, scaled indices like `i * 8 + k`, and finds simple loop invariants by itself.
+
+### Hunting: let the compiler look for bugs
+
+`fang hunt FILE` calls every function that has a contract with thousands of generated inputs that satisfy
+its `requires`, and reports any trap, broken `ensures` or endless loop with the smallest input that causes
+it, written as a `test` you can paste into the file. Any function may be used in a contract, so write the
+specification as code:
+
+```
+fn my_sort(xs: [mut]i64) -> i64
+    ensures is_sorted(xs)
+{ ... }
+```
+
+`fang hunt FILE --grade` then plants small bugs in your code (`<` to `<=`, `1` to `2`, ...) and lists those
+your contracts did not notice. If a wrong program satisfies the contract, the contract is too weak.
+`requires` is part of the promise to callers: `a + b` overflows for huge inputs, so either limit them there
+or avoid the overflow. `--only NAME`, `--runs N` and `--json` are available.
+
+## Permissions
+
+`fang audit FILE` lists what a program can touch (files, network, other programs, arguments, environment) with
+the call chain that proves it. `fang run --allow none FILE` refuses to compile a program that could do more, and
+also locks the process in the kernel. `--allow read,write,run,net` loosens it. Works with `build` too. The check
+is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
+
+## Text
+
+`"{expr}"` interpolates; `{x:8}` pads to 8, `{x:.3}` prints 3 decimals; write `\{` for a brace. Any value
+can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
+text that reads back exactly.
+
+## Standard library
+
+Always there:
+
+- `print write eprint panic exit args env flush clock_ns`; `must(result)` unwraps or stops with the error.
+- `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
+- `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
+- `min max abs sqrt floor sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
+- `sort sort_by reverse swap copy sum map filter hash`
+
+**List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
+`pop last first index_of` give an optional. A `List<u8>` builds text: `add(str) add_char(code) str()`.
+**Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly.
+**str** `len split(u8) split_on(str) lines trim find(str) rfind index(u8) contains starts_with ends_with after(prefix) replace
+repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points.
+
+### std/json
+
+```
+struct Item { id: i64, name: str, tags: List<str>, note: ?str }
+let text = to_json(item)                      // any struct, list, map, optional or enum
+match read_json<Item>(text) { .Ok(x) => use_it(x), .Err(e) => print(e) }   // e says what is wrong and where
+let maybe = from_json<Item>(text)             // ?Item, without the reason
+let any = from_json<Json>(text)!              // when the shape is not known
+let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_bool len
+```
+
+A missing optional field is `none`; any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
+
+### std/http
+
+```
+fn main() {
+    let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone
+    while true {
+        scratch { handle(srv.next()) }        // each request's memory is given back
+    }
+}
+fn handle(req: Request) {                     // req.method path query headers body
+    match req.path {
+        "/" => { req.html("<h1>Hello {escape(req.query.get("name") ?? "you")}</h1>") }
+        else => { req.error(404, "not found") }
+    }
+}
+```
+
+Answers: `req.reply(status, type, body)`, `html text json(value) error(status, message) redirect(to)`,
+`serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
+`cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
+changes the largest body (10 MB). Text: `escape url_encode url_decode parse_query content_type`.
+One request is handled at a time while thousands of connections stay open, so a slow handler makes everybody wait.
+A trap in a handler ends the program: let systemd or similar restart it. `hash_password` and
+`check_password` take about half a second on purpose. HTTPS needs a proxy such as Caddy in front.
+
+### std/store
+
+```
+let db = must(open_store("data/app.db"))      // one file; memory_store() for tests
+db.save("user:{id}", user)                    // any value that has a JSON form
+let u = db.load<User>("user:{id}") else { return }
+for k in db.keys("user:") { ... }             // sorted; looks at every key in the store
+let id = db.next_id("user")                   // 1, 2, 3, ...
+db.remove("user:7")
+```
+
+`put` and `get` store plain text. Everything lives in memory and every change is appended to the file with a
+checksum. If the program is killed, nothing written is lost. `db.sync()` also protects against a power cut, and takes
+as long as the disk needs. One program at a time can open a file.
+`put`, `save` and `remove` give false when the change could not be saved: check it where it matters. `db.keys("")` also lists the
+counters of `next_id`.
+
+Changes that belong together go into a batch. All of them are saved or none, also when the program is killed in between:
+
+```
+var b = db.batch()
+b.save("order:{id}", order)                   // also put(key, text) and remove(key)
+b.save("product:{p.id}", p)
+b.remove("cart:{who}")
+if not b.commit() { ... }                     // false: nothing was changed
+```
+
+The store shows the changes only after `commit`; a batch that is never committed is forgotten.
+
+On a full disk `put`, `save` and batches that add something give false, while `remove`, batches that only remove and `next_id` go on
+working: the store sets some room aside for them (64 KB and the size of the largest value). The room of removed and replaced values
+is used again. That needs a file system like ext4, xfs or tmpfs; on others, a full disk also stops removing. A file on a full disk
+can look much larger than what it takes (`du` shows the real size); it is rewritten once there is room.
+
+### std/fetch
+
+```
+var h = Map<str, str>{}
+h.set("Authorization", "Bearer {env("API_KEY")!}")
+match fetch(Call{url: "https://api.example.com/v1/items", headers: h, body: to_json(item)}) {
+    .Ok(a) => { if a.status == 200 { print(a.body) } }
+    .Err(why) => print(why)
+}
+```
+
+Calls other servers over http or https with the installed `curl` program. `method` and `seconds` are optional.
+
+### std/crypto, std/random, std/time, std/fs, std/csv
+
+- crypto: `sha256 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64 from_base64`
+- random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
+- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
+- fs: `exists file_info list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
+- csv: `parse_csv(text)`, `csv_row(fields)`
+
+## Tests
+
+```
+test "addition" { assert 1 + 1 == 2 }
+```
+
+`fang test FILE` runs them.
+
+## Building an app
+
+`fang new myapp` makes a web app with accounts, sessions, a JSON API, a page and storage to start from, with tests and
+notes on putting it on a server. `fang build main.fang -o app` gives one static file that needs nothing installed;
+`embed("page.html")` puts files inside it. `fang fmt FILE` tidies the layout. `editors/` has VS Code support.
+
+## Mistakes to avoid
+
+| instead of | write |
+|---|---|
+| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
+| `f(x)` for a `mut` parameter | `f(mut x)` |
+| `List<i64>{1, 2}` | `var xs: List<i64> = [1, 2]`; `[1, 2]` alone is a fixed-length `[mut]i64` that cannot `push` |
+| `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
+| `0..=n` | `0..n + 1` |
+| `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
+| a lambda that uses a local variable | a loop, or pass the value as an argument |
+
+`fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`.

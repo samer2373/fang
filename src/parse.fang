@@ -1,0 +1,1159 @@
+// Recursive-descent parser. Produces untyped nodes; names are resolved by the checker.
+
+// Interned in this exact order at startup, so symbol id == enum value.
+enum P {
+    Zero, LParen, RParen, LBrack, RBrack, LBrace, RBrace, Comma, Colon, Semi, Dot, DotDot, Arrow, FatArrow, Assign,
+    EqEq, NotEq, Lt, LtEq, Gt, GtEq, Plus, Minus, Star, Slash, Percent, Amp, Pipe, Caret, Shl, Shr,
+    PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AmpEq, PipeEq, ShlEq, ShrEq, CaretEq, Bang, Quest, QuestQuest, PlusW, MinusW, StarW, AmpAmp, PipePipe,
+    Fn, Struct, Enum, Const, Use, Test, Let, Var, If, Else, While, For, Par, In, Return, Break, Continue, Match, Scratch,
+    Assert, Prove, Requires, Ensures, Mut, New, As, And, Or, Not, True, False, None, Try, When, Is, Print, Write, EndKw,
+}
+const PNAMES = "( ) [ ] \{ \} , : ; . .. -> => = == != < <= > >= + - * / % & | ^ << >> += -= *= /= %= &= |= <<= >>= ^= ! ? ?? +% -% *% && || fn struct enum const use test let var if else while for par in return break continue match scratch assert prove requires ensures mut new as and or not true false none try when is print write"
+
+fn Comp.at(self, p: P) -> bool {
+    let t = self.toks[self.p]
+    return t.sym == p as i64 and (t.kind == TK.Punct or t.kind == TK.Ident)
+}
+fn Comp.eat(mut self, p: P) -> bool {
+    if self.at(p) {
+        self.p += 1
+        return true
+    }
+    return false
+}
+fn Comp.pos(self) -> i64 { return self.toks[self.p].pos }
+fn Comp.tok_text(self) -> str {
+    let t = self.toks[self.p]
+    if t.kind == TK.Newline { return "end of line" }
+    if t.kind == TK.Eof { return "end of file" }
+    if t.kind == TK.Int or t.kind == TK.Float { return "number" }
+    if t.kind == TK.Str { return "string" }
+    return self.syms[t.sym]
+}
+fn Comp.want(mut self, p: P, what: str) {
+    if self.at(p) {
+        self.p += 1
+        return
+    }
+    let got = self.tok_text()
+    let w = self.syms[p as i64]
+    self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", self.habit(p))
+    self.sync()
+}
+// Habits from other languages: what to write instead. `want` is what the parser expected.
+fn Comp.habit(self, want: P) -> str {
+    let t = self.toks[self.p]
+    let was = if self.p > 0 { self.toks[self.p - 1].sym as i64 } else { 0 }
+    if self.at(P.Assign) {
+        if was == P.DotDot as i64 { return "a range stops before its end: write `a..b + 1` to include `b`" }
+        if was == P.EqEq as i64 or was == P.NotEq as i64 { return "compare with `==` and `!=`" }
+        if want == P.LBrace { return "`=` assigns; compare with `==`" }
+    }
+    if self.at(P.Star) and was == P.Star as i64 { return "use `pow(a, b)`" }
+    if self.at(P.Quest) { return "for a choice write `if c \{ a \} else \{ b \}`; to pass on a missing value write `try x`" }
+    if self.at(P.Colon) {
+        if want == P.RBrack { return "part of a list is `xs[a..b]`" }
+        if want == P.LBrace { return "blocks are written in braces: `if x \{ ... \}`" }
+        if self.toks[self.p + 1].sym == P.Assign as i32 { return "declare a variable with `let x = ...`, or `var x = ...` if it changes" }
+    }
+    if self.at(P.Plus) and was == P.Plus as i64 or self.at(P.Minus) and was == P.Minus as i64 { return "use `x += 1` or `x -= 1`" }
+    if self.at(P.Fn) { return "functions are declared at the top level of the file, not inside other functions" }
+    if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
+    if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }
+    if self.at(P.LBrace) and want == P.Zero { return "a map starts empty: `var m = Map<str, i64>\{\}`, then `m.set(key, value)`" }
+    if self.at(P.Let) and was == P.If as i64 { return "`if let` cannot be used as a value: use `x ?? other` or `match`" }
+    if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "a list with elements is `var xs: List<i64> = [1, 2]`" } }
+    if self.p == 0 or self.toks[self.p - 1].kind == TK.Newline {
+        let w = self.tok_text()
+        if w == "def" or w == "func" or w == "function" or w == "pub" or w == "async" { return "a function starts with `fn`" }
+        if w == "import" or w == "from" or w == "include" or w == "#" { return "use `use \"file\"` or `use \"std/json\"`" }
+        if w == "class" or w == "type" or w == "interface" { return "use `struct Name \{ field: Type \}`" }
+        if w == "let" or w == "var" { return "only constants live outside functions: `const NAME = ...`" }
+        if w == "elif" { return "use `else if` on the line of the closing brace" }
+    }
+    return ""
+}
+// Error recovery: skip to the end of the line.
+fn Comp.sync(mut self) {
+    while self.toks[self.p].kind != TK.Newline and self.toks[self.p].kind != TK.Eof { self.p += 1 }
+}
+fn Comp.skip_nl(mut self) {
+    while self.toks[self.p].kind == TK.Newline { self.p += 1 }
+}
+fn Comp.ident(mut self, what: str) -> i64 {
+    let t = self.toks[self.p]
+    if t.kind == TK.Ident and t.sym >= P.EndKw as i64 {
+        self.p += 1
+        return t.sym
+    }
+    let got = self.tok_text()
+    self.err(self.pos(), "syntax", "expected {what}, found `{got}`", self.habit(P.Zero))
+    self.sync()
+    return self.s_wild
+}
+
+// ---- types ----
+fn Comp.parse_type(mut self) -> i64 {
+    if self.nest > 250 {
+        self.too_deep(self.pos())
+        return self.node(NK.Nil, self.pos(), 0, 0)
+    }
+    self.nest += 1
+    let n = self.type_in()
+    self.nest -= 1
+    return n
+}
+fn Comp.type_in(mut self) -> i64 {
+    let pos = self.pos()
+    if self.eat(P.LBrack) {
+        if self.eat(P.RBrack) {
+            let e = self.parse_type()
+            return self.node(NK.TSlice, pos, e, 0)
+        }
+        if self.eat(P.Mut) {
+            self.want(P.RBrack, "in slice type")
+            let e = self.parse_type()
+            let n = self.node(NK.TSlice, pos, e, 0)
+            self.nodes[n].flag = 1
+            return n
+        }
+        let len = self.expr()
+        self.want(P.RBrack, "in array type")
+        let e = self.parse_type()
+        return self.node(NK.TArray, pos, e, len)
+    }
+    if self.eat(P.Amp) {
+        let m = self.eat(P.Mut)
+        let e = self.parse_type()
+        let n = self.node(NK.TRef, pos, e, 0)
+        if m { self.nodes[n].flag = 1 }
+        return n
+    }
+    if self.eat(P.Quest) {
+        let e = self.parse_type()
+        return self.node(NK.TOpt, pos, e, 0)
+    }
+    if self.eat(P.Fn) {
+        self.want(P.LParen, "in function type")
+        var first = 0
+        var last = 0
+        while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+            let e = self.parse_type()
+            if first == 0 { first = e } else { self.nodes[last].next = e as i32 }
+            last = e
+            if not self.eat(P.Comma) { break }
+        }
+        self.want(P.RParen, "after parameter types")
+        var r = 0
+        if self.eat(P.Arrow) { r = self.parse_type() }
+        return self.node(NK.TFn, pos, first, r)
+    }
+    let name = self.ident("a type")
+    let n = self.node(NK.TName, pos, 0, 0)
+    self.nodes[n].sym = name as i32
+    if self.at(P.Lt) { self.nodes[n].a = self.type_args() as i32 }
+    return n
+}
+fn Comp.type_args(mut self) -> i64 {
+    self.want(P.Lt, "")
+    var first = 0
+    var last = 0
+    while true {
+        let e = self.parse_type()
+        if first == 0 { first = e } else { self.nodes[last].next = e as i32 }
+        last = e
+        if not self.eat(P.Comma) { break }
+    }
+    self.want(P.Gt, "after type arguments")
+    return first
+}
+
+// ---- expressions ----
+fn Comp.binop(self) -> Op {
+    let t = self.toks[self.p]
+    if (t.kind != TK.Punct and t.kind != TK.Ident) or t.sym >= P.EndKw as i64 { return Op.None }
+    match self.syms_p(t.sym) {
+        .Plus => { return Op.Add }
+        .Minus => { return Op.Sub }
+        .Star => { return Op.Mul }
+        .Slash => { return Op.Div }
+        .Percent => { return Op.Rem }
+        .PlusW => { return Op.WAdd }
+        .MinusW => { return Op.WSub }
+        .StarW => { return Op.WMul }
+        .Amp => { return Op.And }
+        .Pipe => { return Op.Or }
+        .Caret => { return Op.Xor }
+        .Shl => { return Op.Shl }
+        .Shr => { return Op.Shr }
+        .EqEq => { return Op.Eq }
+        .NotEq => { return Op.Ne }
+        .Lt => { return Op.Lt }
+        .LtEq => { return Op.Le }
+        .Gt => { return Op.Gt }
+        .GtEq => { return Op.Ge }
+        .And, .AmpAmp => { return Op.LAnd }
+        .Or, .PipePipe => { return Op.LOr }
+        else => { return Op.None }
+    }
+    return Op.None
+}
+fn Comp.syms_p(self, s: i64) -> P { return s as P }
+
+fn prec(o: Op) -> i64 {
+    match o {
+        .LOr => { return 2 }
+        .LAnd => { return 3 }
+        .Eq, .Ne, .Lt, .Le, .Gt, .Ge => { return 4 }
+        .Or => { return 5 }
+        .Xor => { return 6 }
+        .And => { return 7 }
+        .Shl, .Shr => { return 8 }
+        .Add, .Sub, .WAdd, .WSub => { return 9 }
+        .Mul, .Div, .Rem, .WMul => { return 10 }
+        else => { return 0 }
+    }
+    return 0
+}
+
+fn Comp.expr(mut self) -> i64 {
+    if self.nest > 250 {
+        self.too_deep(self.pos())
+        return self.node(NK.Nil, self.pos(), 0, 0)
+    }
+    self.nest += 1
+    let n = self.bin_expr(1)
+    self.nest -= 1
+    return self.measure(n)
+}
+
+fn Comp.bin_expr(mut self, minp: i64) -> i64 {
+    var a = 0
+    if self.at(P.Not) {
+        let pos = self.pos()
+        self.p += 1
+        // `not not x` recurses here
+        self.nest += 1
+        let e = if self.nest > 250 { self.expr() } else { self.bin_expr(4) }
+        self.nest -= 1
+        a = self.node(NK.Un, pos, e, 0)
+        self.nodes[a].op = Op.Not
+    } else { a = self.unary() }
+    while true {
+        if self.at(P.QuestQuest) {
+            // binds tighter than comparison, looser than arithmetic; right associative
+            if minp > 5 { return a }
+            let pos = self.pos()
+            self.p += 1
+            self.skip_nl()
+            let b = self.bin_expr(5)
+            a = self.measure(self.node(NK.OrElse, pos, a, b))
+            continue
+        }
+        let op = self.binop()
+        let pr = prec(op)
+        if pr < minp or pr == 0 { return a }
+        let pos = self.pos()
+        if self.at(P.AmpAmp) { self.err(pos, "use-and", "Fang spells logical and as `and`", "replace `&&` with `and`") }
+        if self.at(P.PipePipe) { self.err(pos, "use-or", "Fang spells logical or as `or`", "replace `||` with `or`") }
+        self.p += 1
+        self.skip_nl()
+        let b = self.bin_expr(pr + 1)
+        if pr == 4 and prec(self.binop()) == 4 { self.err(self.pos(), "chained-compare", "comparisons cannot be chained", "write `a < b and b < c`") }
+        a = self.measure(self.node(NK.Bin, pos, a, b))
+        self.nodes[a].op = op
+    }
+    return a
+}
+
+fn Comp.unary(mut self) -> i64 {
+    if self.nest > 250 {
+        self.too_deep(self.pos())
+        return self.node(NK.Nil, self.pos(), 0, 0)
+    }
+    self.nest += 1
+    let n = self.measure(self.unary_in())
+    self.nest -= 1
+    return n
+}
+fn Comp.unary_in(mut self) -> i64 {
+    let pos = self.pos()
+    if self.eat(P.Minus) {
+        let e = self.unary()
+        if self.nodes[e].kind == NK.Int {
+            self.nodes[e].x = 0 -% self.nodes[e].x
+            self.nodes[e].op = Op.Sub
+            return e
+        }
+        let n = self.node(NK.Un, pos, e, 0)
+        self.nodes[n].op = Op.Neg
+        return n
+    }
+    if self.at(P.Bang) {
+        self.err(pos, "use-not", "Fang spells logical negation as `not`", "replace `!` with `not `")
+        self.p += 1
+        return self.unary()
+    }
+    if self.eat(P.Try) {
+        let e = self.unary()
+        return self.node(NK.Try, pos, e, 0)
+    }
+    if self.eat(P.New) {
+        let e = self.unary()
+        return self.node(NK.New, pos, e, 0)
+    }
+    var e = self.postfix(self.primary())
+    while self.at(P.As) {
+        let ap = self.pos()
+        self.p += 1
+        let t = self.parse_type()
+        e = self.node(NK.Cast, ap, e, t)
+    }
+    return e
+}
+
+fn Comp.call_args(mut self) -> i64 {
+    var first = 0
+    var last = 0
+    let ns = self.nostruct
+    self.nostruct = false
+    while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+        let m = self.eat(P.Mut)
+        let e = self.expr()
+        if m { self.nodes[e].flag = 1 }
+        if first == 0 { first = e } else { self.nodes[last].next = e as i32 }
+        last = e
+        if not self.eat(P.Comma) { break }
+    }
+    self.nostruct = ns
+    self.want(P.RParen, "after arguments")
+    return first
+}
+
+fn Comp.postfix(mut self, e0: i64) -> i64 {
+    var e = e0
+    while true {
+        e = self.measure(e)
+        let pos = self.pos()
+        if self.eat(P.Dot) {
+            let name = self.ident("a field or method name")
+            var ta = 0
+            if self.at(P.Lt) and self.generic_ahead(true) { ta = self.type_args() }
+            if self.eat(P.LParen) {
+                let args = self.call_args()
+                e = self.node(NK.Method, pos, e, args)
+                self.nodes[e].c = ta as i32
+            } else { e = self.node(NK.Field, pos, e, 0) }
+            self.nodes[e].sym = name as i32
+        } else if self.eat(P.LParen) {
+            let args = self.call_args()
+            e = self.node(NK.Call, pos, e, args)
+        } else if self.at(P.Lt) and self.nodes[e].kind == NK.Name and self.generic_ahead(true) {
+            let ta = self.type_args()
+            self.p += 1
+            let args = self.call_args()
+            e = self.node(NK.Call, pos, e, args)
+            self.nodes[e].c = ta as i32
+        } else if self.eat(P.LBrack) {
+            let ns = self.nostruct
+            self.nostruct = false
+            var a = 0
+            if not self.at(P.DotDot) { a = self.expr() }
+            if self.eat(P.DotDot) {
+                var b = 0
+                if not self.at(P.RBrack) { b = self.expr() }
+                e = self.node(NK.Slice, pos, e, a)
+                self.nodes[e].c = b as i32
+            } else { e = self.node(NK.Index, pos, e, a) }
+            self.nostruct = ns
+            self.want(P.RBrack, "after index")
+        } else if self.eat(P.Bang) {
+            e = self.node(NK.Unwrap, pos, e, 0)
+        } else { return e }
+    }
+    return e
+}
+
+fn is_type_name(s: str) -> bool {
+    if s.len == 0 or s[0] < 'A' or s[0] > 'Z' { return false }
+    return true
+}
+
+// Parses the text of a string literal, splitting out `{expr}` parts.
+fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
+    var buf = List<u8>{}
+    var first = 0
+    var last = 0
+    var i = start + 1
+    let stop = end - 1
+    while i < stop {
+        let c = self.src[i]
+        if c == '\\' {
+            var v = escape_char(self.src[i + 1])
+            if self.src[i + 1] == 'x' and i + 3 < stop and hex_val(self.src[i + 2]) >= 0 and hex_val(self.src[i + 3]) >= 0 {
+                v = hex_val(self.src[i + 2]) * 16 + hex_val(self.src[i + 3])
+                i += 2
+            }
+            if v < 0 { self.err(i, "bad-escape", "unknown escape sequence", "valid escapes are \\n \\t \\r \\0 \\e \\xHH \\\\ \\\" \\\{ \\}") }
+            buf.push((v & 255) as u8)
+            i += 2
+        } else if c == '{' {
+            var j = i + 1
+            var d = 1
+            while j < stop {
+                if self.src[j] == '\\' {
+                    j += 2
+                    continue
+                }
+                if self.src[j] == '{' { d += 1 }
+                if self.src[j] == '}' {
+                    d -= 1
+                    if d == 0 { break }
+                }
+                j += 1
+            }
+            if j == i + 1 or d != 0 {
+                self.err(i, "bad-interpolation", "empty or unclosed `\{` in string", "write \\\{ for a literal brace")
+                return self.str_node(start, "")
+            }
+            // format spec: {expr:.3} or {expr:8.3}
+            var spec = 0
+            var e = j
+            var k = j - 1
+            while k > i and (is_digit(self.src[k]) or self.src[k] == '.') { k -= 1 }
+            if self.src[k] == ':' and k + 1 < j {
+                e = k
+                var width = 0
+                var prec = 0
+                var seen = false
+                for q in k + 1..j {
+                    let ch = self.src[q]
+                    if ch == '.' { seen = true } else if seen { prec = min(prec * 10 + (ch - '0'), 9999) } else { width = min(width * 10 + (ch - '0'), 9999) }
+                }
+                spec = width * 256
+                if width > 1000 or prec > 250 { self.err(i, "bad-interpolation", "a width can be at most 1000 and a precision at most 250", "") }
+                if seen { spec += min(prec, 250) + 1 }
+            }
+            if buf.len > 0 {
+                let sn = self.str_node(start, buf.str())
+                buf = List<u8>{}
+                if first == 0 { first = sn } else { self.nodes[last].next = sn as i32 }
+                last = sn
+            }
+            let savep = self.p
+            let saven = self.toks.len
+            self.p = saven
+            self.lex(i + 1, e, false)
+            let ns = self.nostruct
+            self.nostruct = false
+            let x = self.expr()
+            self.nostruct = ns
+            if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after expression in `\{}`", "") }
+            self.toks.truncate(saven)
+            self.p = savep
+            let part = self.node(NK.FieldInit, i, x, 0)
+            self.nodes[part].x = spec
+            if first == 0 { first = part } else { self.nodes[last].next = part as i32 }
+            last = part
+            i = j + 1
+        } else {
+            buf.push(c)
+            i += 1
+        }
+    }
+    if first == 0 { return self.str_node(start, buf.str()) }
+    if buf.len > 0 {
+        let sn = self.str_node(start, buf.str())
+        self.nodes[last].next = sn as i32
+    }
+    return self.node(NK.Interp, start, first, 0)
+}
+fn Comp.str_node(mut self, pos: i64, s: str) -> i64 {
+    let n = self.node(NK.Str, pos, 0, 0)
+    self.nodes[n].x = self.strs.len
+    self.strs.push(s)
+    return n
+}
+fn Comp.name_node(mut self, pos: i64, sym: i64) -> i64 {
+    let n = self.node(NK.Name, pos, 0, 0)
+    self.nodes[n].sym = sym as i32
+    return n
+}
+
+fn Comp.primary(mut self) -> i64 {
+    let t = self.toks[self.p]
+    let pos = t.pos as i64
+    if t.kind == TK.Int {
+        self.p += 1
+        let n = self.node(NK.Int, pos, 0, 0)
+        self.nodes[n].x = t.x
+        self.nodes[n].flag = 0
+        return n
+    }
+    if t.kind == TK.Float {
+        self.p += 1
+        let n = self.node(NK.Float, pos, 0, 0)
+        self.nodes[n].x = t.x
+        return n
+    }
+    if t.kind == TK.Str {
+        self.p += 1
+        return self.string_lit(pos, t.x)
+    }
+    if self.at(P.True) or self.at(P.False) {
+        let n = self.node(NK.Bool, pos, 0, 0)
+        if self.at(P.True) { self.nodes[n].x = 1 }
+        self.p += 1
+        return n
+    }
+    if self.eat(P.None) { return self.node(NK.None, pos, 0, 0) }
+    if self.eat(P.LParen) {
+        let ns = self.nostruct
+        self.nostruct = false
+        let e = self.expr()
+        self.nostruct = ns
+        self.want(P.RParen, "to close `(`")
+        return e
+    }
+    if self.eat(P.LBrack) {
+        let ns = self.nostruct
+        self.nostruct = false
+        var n = 0
+        if self.at(P.RBrack) { n = self.node(NK.ArrayLit, pos, 0, 0) } else {
+            let first = self.expr()
+            if self.eat(P.Semi) {
+                let len = self.expr()
+                n = self.node(NK.ArrayRep, pos, first, len)
+            } else {
+                var last = first
+                while self.eat(P.Comma) {
+                    if self.at(P.RBrack) { break }
+                    let e = self.expr()
+                    self.nodes[last].next = e as i32
+                    last = e
+                }
+                n = self.node(NK.ArrayLit, pos, first, 0)
+            }
+        }
+        self.nostruct = ns
+        self.want(P.RBrack, "to close `[`")
+        return n
+    }
+    if self.eat(P.Dot) {
+        let name = self.ident("a variant name")
+        let n = self.node(NK.DotName, pos, 0, 0)
+        self.nodes[n].sym = name as i32
+        if self.eat(P.LParen) {
+            let args = self.call_args()
+            self.nodes[n].b = args as i32
+            self.nodes[n].flag = 2
+        }
+        return n
+    }
+    if self.at(P.Pipe) or self.at(P.PipePipe) {
+        var first = 0
+        var last = 0
+        if self.eat(P.Pipe) {
+            while not self.at(P.Pipe) and self.toks[self.p].kind == TK.Ident {
+                let n = self.name_node(self.pos(), self.ident("a parameter"))
+                if first == 0 { first = n } else { self.nodes[last].next = n as i32 }
+                last = n
+                if not self.eat(P.Comma) { break }
+            }
+            self.want(P.Pipe, "after lambda parameters")
+        } else { self.p += 1 }
+        let body = self.expr()
+        return self.node(NK.Lambda, pos, first, body)
+    }
+    if self.eat(P.If) {
+        let ns = self.nostruct
+        self.nostruct = true
+        let c = self.expr()
+        self.nostruct = ns
+        self.want(P.LBrace, "after `if` condition")
+        self.skip_nl()
+        let a = self.expr()
+        self.skip_nl()
+        self.want(P.RBrace, "after `if` value")
+        self.want(P.Else, "(an `if` used as a value needs both branches)")
+        var b = 0
+        if self.at(P.If) { b = self.primary() } else {
+            self.want(P.LBrace, "after `else`")
+            self.skip_nl()
+            b = self.expr()
+            self.skip_nl()
+            self.want(P.RBrace, "after `else` value")
+        }
+        let n = self.node(NK.IfExpr, pos, c, a)
+        self.nodes[n].c = b as i32
+        return n
+    }
+    if self.at(P.Match) { return self.match_expr() }
+    if t.kind == TK.Ident and t.sym >= P.EndKw as i64 {
+        self.p += 1
+        let name = t.sym as i64
+        if is_type_name(self.syms[name]) and not self.nostruct or (is_type_name(self.syms[name]) and self.at(P.Lt) and self.generic_ahead(false)) {
+            if self.at(P.LBrace) or (self.at(P.Lt) and self.generic_ahead(false)) {
+                let tn = self.node(NK.TName, pos, 0, 0)
+                self.nodes[tn].sym = name as i32
+                if self.at(P.Lt) { self.nodes[tn].a = self.type_args() as i32 }
+                if self.at(P.Dot) { return tn }
+                self.want(P.LBrace, "to build a struct")
+                return self.struct_lit(pos, tn)
+            }
+        }
+        return self.name_node(pos, name)
+    }
+    let got = self.tok_text()
+    self.err(pos, "syntax", "expected an expression, found `{got}`", self.habit(P.Zero))
+    if t.kind != TK.Newline and t.kind != TK.Eof { self.p += 1 }
+    return self.node(NK.Int, pos, 0, 0)
+}
+
+// After a name, is `<...>` followed by `{` or `.` (or `(` for a call)? Then it holds type arguments, not a comparison.
+fn Comp.generic_ahead(self, call: bool) -> bool {
+    var i = self.p
+    var d = 0
+    while i < self.toks.len {
+        let s = self.toks[i].sym as i64
+        let k = self.toks[i].kind
+        if k == TK.Newline or k == TK.Eof { return false }
+        if call and k == TK.Ident and s >= P.EndKw as i64 {
+            let nm = self.syms[s]
+            if not is_type_name(nm) and not (" i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str ").contains(" {nm} ") { return false }
+        }
+        if k == TK.Punct {
+            if s == P.Lt as i64 { d += 1 } else if s == P.Gt as i64 {
+                d -= 1
+                if d == 0 {
+                    let n = self.toks[i + 1].sym as i64
+                    return if call { n == P.LParen as i64 } else { n == P.LBrace as i64 or n == P.Dot as i64 }
+                }
+            } else if s != P.Comma as i64 and s != P.LBrack as i64 and s != P.RBrack as i64 and s != P.Amp as i64 and s != P.Quest as i64 { return false }
+        }
+        i += 1
+    }
+    return false
+}
+
+fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
+    var first = 0
+    var last = 0
+    let ns = self.nostruct
+    self.nostruct = false
+    self.skip_nl()
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        let fpos = self.pos()
+        let p0 = self.p
+        let name = self.ident("a field name")
+        var e = 0
+        if self.eat(P.Colon) {
+            self.skip_nl()
+            e = self.expr()
+        } else { e = self.name_node(fpos, name) }
+        let f = self.node(NK.FieldInit, fpos, e, 0)
+        self.nodes[f].sym = name as i32
+        if first == 0 { first = f } else { self.nodes[last].next = f as i32 }
+        last = f
+        let c = self.eat(P.Comma)
+        self.skip_nl()
+        if self.p == p0 { break }
+    }
+    self.nostruct = ns
+    self.want(P.RBrace, "to close the struct value")
+    return self.node(NK.StructLit, pos, tn, first)
+}
+
+fn Comp.match_expr(mut self) -> i64 {
+    let pos = self.pos()
+    self.p += 1
+    let ns = self.nostruct
+    self.nostruct = true
+    let scrut = self.expr()
+    self.nostruct = false
+    self.want(P.LBrace, "after match value")
+    self.skip_nl()
+    var first = 0
+    var last = 0
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        let apos = self.pos()
+        let p0 = self.p
+        var pf = 0
+        var pl = 0
+        while true {
+            let ppos = self.pos()
+            var pat = 0
+            if self.eat(P.Else) {
+                pat = self.node(NK.Pat, ppos, 0, 0)
+                self.nodes[pat].sym = self.s_wild as i32
+            } else if self.eat(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
+                var name = self.ident("a variant name")
+                if self.eat(P.Dot) { name = self.ident("a variant name") }
+                pat = self.node(NK.Pat, ppos, 0, 0)
+                self.nodes[pat].sym = name as i32
+                if self.eat(P.LParen) {
+                    var bf = 0
+                    var bl = 0
+                    while not self.at(P.RParen) and self.toks[self.p].kind == TK.Ident {
+                        let b = self.name_node(self.pos(), self.ident("a name to bind"))
+                        if bf == 0 { bf = b } else { self.nodes[bl].next = b as i32 }
+                        bl = b
+                        if not self.eat(P.Comma) { break }
+                    }
+                    self.want(P.RParen, "after pattern bindings")
+                    self.nodes[pat].a = bf as i32
+                }
+            } else {
+                let lit = self.unary()
+                pat = self.node(NK.Pat, ppos, 0, lit)
+            }
+            if pf == 0 { pf = pat } else { self.nodes[pl].next = pat as i32 }
+            pl = pat
+            if not self.eat(P.Comma) { break }
+            self.skip_nl()
+        }
+        self.want(P.FatArrow, "after match pattern")
+        var body = 0
+        if self.at(P.LBrace) { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) {
+            let s = self.stmt()
+            body = self.node(NK.Block, apos, s, 0)
+        } else {
+            let e = self.expr()
+            if self.at_assign() {
+                let s = self.assign_rest(e)
+                body = self.node(NK.Block, apos, s, 0)
+            } else { body = e }
+        }
+        let arm = self.node(NK.Arm, apos, pf, body)
+        if first == 0 { first = arm } else { self.nodes[last].next = arm as i32 }
+        last = arm
+        let c = self.eat(P.Comma)
+        self.skip_nl()
+        if self.p == p0 { break }
+    }
+    self.nostruct = ns
+    self.want(P.RBrace, "to close match")
+    return self.node(NK.Match, pos, scrut, first)
+}
+
+// ---- statements ----
+fn Comp.block(mut self) -> i64 {
+    let pos = self.pos()
+    let ns = self.nostruct
+    self.nostruct = false
+    self.want(P.LBrace, "to open a block")
+    var first = 0
+    var last = 0
+    self.skip_nl()
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        let p0 = self.p
+        let s = self.stmt()
+        if first == 0 { first = s } else { self.nodes[last].next = s as i32 }
+        last = s
+        // a statement may follow a closing brace on the same line
+        let braced = self.p > p0 and self.toks[self.p - 1].kind == TK.Punct and self.toks[self.p - 1].sym == P.RBrace as i64
+        if self.toks[self.p].kind != TK.Newline and not self.at(P.RBrace) and not self.at(P.Semi) and not braced {
+            let got = self.tok_text()
+            let tip = self.habit(P.Zero)
+            self.err(self.pos(), "syntax", "expected end of line, found `{got}`", if tip.len > 0 { tip } else { "put each statement on its own line" })
+            self.sync()
+        }
+        if self.at(P.Semi) {
+            self.err(self.pos(), "no-semicolon", "Fang has no semicolons", "remove `;`")
+            self.p += 1
+        }
+        self.skip_nl()
+        if self.p == p0 { self.p += 1 }
+    }
+    self.nostruct = ns
+    let endpos = self.pos()
+    self.want(P.RBrace, "to close the block")
+    let b = self.node(NK.Block, pos, first, 0)
+    self.nodes[b].x = endpos
+    return b
+}
+fn Comp.header(mut self) -> i64 {
+    let ns = self.nostruct
+    self.nostruct = true
+    let e = self.expr()
+    self.nostruct = ns
+    return e
+}
+fn Comp.at_assign(self) -> bool {
+    let t = self.toks[self.p]
+    if t.kind != TK.Punct { return false }
+    return t.sym == P.Assign as i64 or (t.sym >= P.PlusEq as i64 and t.sym <= P.CaretEq as i64)
+}
+fn Comp.assign_rest(mut self, lhs: i64) -> i64 {
+    let pos = self.pos()
+    let s = self.toks[self.p].sym as i64
+    self.p += 1
+    self.skip_nl()
+    var op = Op.None
+    if s == P.PlusEq as i64 { op = Op.Add }
+    if s == P.MinusEq as i64 { op = Op.Sub }
+    if s == P.StarEq as i64 { op = Op.Mul }
+    if s == P.SlashEq as i64 { op = Op.Div }
+    if s == P.PercentEq as i64 { op = Op.Rem }
+    if s == P.AmpEq as i64 { op = Op.And }
+    if s == P.PipeEq as i64 { op = Op.Or }
+    if s == P.ShlEq as i64 { op = Op.Shl }
+    if s == P.ShrEq as i64 { op = Op.Shr }
+    if s == P.CaretEq as i64 { op = Op.Xor }
+    let rhs = self.expr()
+    let n = self.node(NK.Assign, pos, lhs, rhs)
+    self.nodes[n].op = op
+    return n
+}
+
+fn Comp.if_stmt(mut self) -> i64 {
+    self.ifs += 1
+    if self.ifs > 500 { self.too_deep(self.pos()) }
+    let n = self.measure(self.if_in())
+    self.ifs -= 1
+    return n
+}
+fn Comp.if_in(mut self) -> i64 {
+    let pos = self.pos()
+    self.want(P.If, "")
+    if self.eat(P.Let) {
+        let name = self.ident("a name")
+        self.want(P.Assign, "in `if let`")
+        let e = self.header()
+        let a = self.block()
+        var b = 0
+        if self.eat(P.Else) { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
+        let n = self.node(NK.IfLet, pos, e, a)
+        self.nodes[n].sym = name as i32
+        self.nodes[n].c = b as i32
+        return n
+    }
+    let c = self.header()
+    let a = self.block()
+    var b = 0
+    if self.eat(P.Else) { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
+    let n = self.node(NK.If, pos, c, a)
+    self.nodes[n].c = b as i32
+    return n
+}
+
+fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
+    let pos = self.pos()
+    self.want(P.For, "")
+    let v1 = self.ident("a loop variable")
+    var v2 = 0
+    if self.eat(P.Comma) { v2 = self.ident("an element name") }
+    self.want(P.In, "after loop variable")
+    if ispar and v2 != 0 {
+        // par for i, row in rows(xs, w)
+        let e = self.header()
+        let body = self.block()
+        let n = self.node(NK.ParFor, pos, 0, 0)
+        self.nodes[n].c = body as i32
+        self.nodes[n].sym = v1 as i32
+        self.nodes[n].x = v2
+        let call = self.nodes[e]
+        if call.kind != NK.Call or call.b == 0 or self.nodes[call.b].next == 0 {
+            self.err(pos, "par-form", "`par for i, row in` expects `rows(slice, width)`", "write `par for i, row in rows(xs, width) \{`")
+            return n
+        }
+        self.nodes[n].d = call.b
+        self.nodes[n].b = self.nodes[call.b].next
+        return n
+    }
+    let a = self.header()
+    if self.eat(P.DotDot) {
+        let b = self.header()
+        let body = self.block()
+        let n = self.node(if ispar { NK.ParFor } else { NK.ForRange }, pos, a, b)
+        self.nodes[n].c = body as i32
+        self.nodes[n].sym = v1 as i32
+        return n
+    }
+    if ispar { self.err(pos, "par-form", "`par for` needs a range or `rows(slice, width)`", "write `par for i in 0..xs.len \{`") }
+    let body = self.block()
+    let n = self.node(NK.ForIn, pos, a, 0)
+    self.nodes[n].c = body as i32
+    self.nodes[n].sym = (if v2 != 0 { v2 } else { v1 }) as i32
+    self.nodes[n].x = if v2 != 0 { v1 } else { 0 }
+    return n
+}
+
+fn Comp.stmt(mut self) -> i64 {
+    if self.nest > 250 {
+        self.too_deep(self.pos())
+        return self.node(NK.Nil, self.pos(), 0, 0)
+    }
+    self.nest += 1
+    let n = self.measure(self.stmt_in())
+    self.nest -= 1
+    return n
+}
+fn Comp.stmt_in(mut self) -> i64 {
+    let pos = self.pos()
+    if self.at(P.Let) or self.at(P.Var) {
+        let m = self.at(P.Var)
+        self.p += 1
+        let name = self.ident("a variable name")
+        var t = 0
+        if self.eat(P.Colon) { t = self.parse_type() }
+        self.want(P.Assign, "(every variable needs an initial value)")
+        self.skip_nl()
+        let e = self.expr()
+        let n = self.node(NK.Let, pos, t, e)
+        self.nodes[n].sym = name as i32
+        if m { self.nodes[n].flag = 1 }
+        if self.eat(P.Else) { self.nodes[n].c = self.block() as i32 }
+        return n
+    }
+    if self.at(P.If) { return self.if_stmt() }
+    if self.eat(P.While) {
+        let c = self.header()
+        let b = self.block()
+        return self.node(NK.While, pos, c, b)
+    }
+    if self.at(P.For) { return self.for_stmt(false) }
+    if self.eat(P.Par) { return self.for_stmt(true) }
+    if self.eat(P.Return) {
+        var e = 0
+        if self.toks[self.p].kind != TK.Newline and not self.at(P.RBrace) and not self.at(P.Comma) { e = self.expr() }
+        return self.node(NK.Return, pos, e, 0)
+    }
+    if self.eat(P.Break) { return self.node(NK.Break, pos, 0, 0) }
+    if self.eat(P.Continue) { return self.node(NK.Continue, pos, 0, 0) }
+    if self.eat(P.Scratch) {
+        let b = self.block()
+        return self.node(NK.Scratch, pos, b, 0)
+    }
+    if self.at(P.Assert) or self.at(P.Prove) {
+        let pr = self.at(P.Prove)
+        self.p += 1
+        let e = self.expr()
+        let n = self.node(NK.Assert, pos, e, 0)
+        if pr {
+            self.nodes[n].flag = 1
+            self.has_prove = true
+        }
+        return n
+    }
+    if self.at(P.Print) or self.at(P.Write) {
+        let nl = self.at(P.Print)
+        self.p += 1
+        self.want(P.LParen, "after print")
+        let a = if self.at(P.RParen) { self.str_node(pos, "") } else { self.expr() }
+        self.want(P.RParen, "after print argument")
+        let n = self.node(NK.Print, pos, a, 0)
+        if nl { self.nodes[n].flag = 1 }
+        return n
+    }
+    if self.eat(P.When) {
+        let t = self.parse_type()
+        self.want(P.Is, "in `when`")
+        let u = self.parse_type()
+        let a = self.block()
+        var b = 0
+        if self.eat(P.Else) { b = if self.at(P.When) { self.stmt() } else { self.block() } }
+        let n = self.node(NK.When, pos, t, u)
+        self.nodes[n].c = a as i32
+        self.nodes[n].d = b as i32
+        return n
+    }
+    if self.at(P.LBrace) { return self.block() }
+    let e = self.expr()
+    if self.at_assign() { return self.assign_rest(e) }
+    return self.node(NK.ExprStmt, pos, e, 0)
+}
+
+// ---- items ----
+fn Comp.tparams_decl(mut self) -> i64 {
+    var n = 0
+    if self.eat(P.Lt) {
+        while true {
+            let s = self.ident("a type parameter")
+            self.tpsyms.push(s as i32)
+            n += 1
+            if not self.eat(P.Comma) { break }
+        }
+        self.want(P.Gt, "after type parameters")
+    }
+    return n
+}
+
+fn Comp.fn_decl(mut self) {
+    let pos = self.pos()
+    self.p += 1
+    var d = FnDecl{pos: pos as i32, file: self.cur_file as i32}
+    d.tparams = self.tpsyms.len as i32
+    let npos = self.pos()
+    var name = self.ident("a function name")
+    d.pos = npos as i32
+    var ntp = self.tparams_decl()
+    let own = ntp                       // type parameters of the receiver
+    if self.eat(P.Dot) {
+        d.recv = name as i32
+        name = self.ident("a method name")
+        ntp += self.tparams_decl()
+    }
+    d.sym = name as i32
+    d.ntparams = ntp as i32
+    d.params = self.params.len as i32
+    self.want(P.LParen, "to open the parameter list")
+    var ps = List<Param>{}
+    while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+        let m = self.eat(P.Mut)
+        let ppos = self.pos()
+        let pn = self.ident("a parameter name")
+        var tn = 0
+        if pn == self.s_self and d.recv != 0 and not self.at(P.Colon) {
+            tn = self.node(NK.TName, ppos, 0, 0)
+            self.nodes[tn].sym = d.recv
+            // the receiver's own type parameters come first
+            var last = 0
+            let td = own
+            for i in 0..td {
+                let a = self.node(NK.TName, ppos, 0, 0)
+                self.nodes[a].sym = self.tpsyms[d.tparams + i]
+                if last == 0 { self.nodes[tn].a = a as i32 } else { self.nodes[last].next = a as i32 }
+                last = a
+            }
+        } else {
+            self.want(P.Colon, "and a type after the parameter name")
+            tn = self.parse_type()
+        }
+        ps.push(Param{sym: pn as i32, tnode: tn as i32, mutable: m, pos: ppos as i32})
+        if not self.eat(P.Comma) { break }
+    }
+    self.want(P.RParen, "after parameters")
+    for q in ps { self.params.push(q) }
+    d.nparams = ps.len as i32
+    if self.eat(P.Arrow) { d.ret = self.parse_type() as i32 }
+    while true {
+        let save = self.p
+        self.skip_nl()
+        if self.at(P.Requires) or self.at(P.Ensures) {
+            let isr = self.at(P.Requires)
+            self.p += 1
+            while true {
+                let from = self.pos()
+                let e = self.header()
+                let r = self.node(NK.Require, self.nodes[e].pos, e, 0)
+                self.nodes[r].x = from << 32 | self.pos()     // the source text, for `fang hunt`
+                if isr {
+                    self.nodes[r].next = d.reqs
+                    d.reqs = r as i32
+                } else {
+                    self.nodes[r].next = d.enss
+                    d.enss = r as i32
+                }
+                if not self.eat(P.Comma) { break }
+                self.skip_nl()
+            }
+        } else {
+            self.p = save
+            break
+        }
+    }
+    self.skip_nl()
+    if self.eat(P.Assign) {
+        self.skip_nl()
+        let epos = self.pos()
+        let e = self.expr()
+        let r = self.node(NK.Return, epos, e, 0)
+        d.body = self.node(NK.Block, epos, r, 0) as i32
+        self.nodes[d.body].x = epos
+    } else { d.body = self.block() as i32 }
+    let id = self.fns.len
+    self.fns.push(d)
+    if d.recv != 0 {
+        let key = d.recv as i64 * 67108864 + d.sym
+        if self.methods.has(key) { self.err(npos, "duplicate", "method is already defined", "rename or remove one of them") }
+        self.methods.set(key, id)
+    } else {
+        if self.sym_fn[name] != 0 { self.err(npos, "duplicate", "function `{self.syms[name]}` is already defined", "rename or remove one of them") }
+        self.sym_fn[name] = id as i32
+    }
+}
+fn Comp.type_decl(mut self, is_enum: bool) {
+    self.p += 1
+    let pos = self.pos()
+    let name = self.ident("a type name")
+    if not is_type_name(self.syms[name]) and name != self.s_wild { self.err(pos, "type-case", "type names start with an uppercase letter", "") }
+    var d = TypeDecl{sym: name as i32, pos: pos as i32, is_enum: is_enum, tparams: self.tpsyms.len as i32}
+    d.ntparams = self.tparams_decl() as i32
+    self.want(P.LBrace, "to open the type body")
+    self.skip_nl()
+    var fs = List<FieldT>{}
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        let p0 = self.p
+        let fname = self.ident(if is_enum { "a variant name" } else { "a field name" })
+        var t = 0
+        var last = 0
+        if is_enum {
+            if self.eat(P.LParen) {
+                while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+                    // optional `name:` labels are documentation
+                    if self.toks[self.p + 1].sym == P.Colon as i64 and self.toks[self.p + 1].kind == TK.Punct { self.p += 2 }
+                    let e = self.parse_type()
+                    if t == 0 { t = e } else { self.nodes[last].next = e as i32 }
+                    last = e
+                    if not self.eat(P.Comma) { break }
+                }
+                self.want(P.RParen, "after variant fields")
+            }
+        } else {
+            self.want(P.Colon, "after field name")
+            t = self.parse_type()
+        }
+        fs.push(FieldT{sym: fname as i32, node: t as i32})
+        let c = self.eat(P.Comma)
+        self.skip_nl()
+        if self.p == p0 { self.p += 1 }
+    }
+    self.want(P.RBrace, "to close the type")
+    d.fields = self.fields.len as i32
+    d.nfields = fs.len as i32
+    for f in fs { self.fields.push(f) }
+    if self.sym_type[name] != 0 { self.err(pos, "duplicate", "type `{self.syms[name]}` is already defined", "rename or remove one of them") }
+    self.sym_type[name] = self.tdecls.len as i32
+    self.tdecls.push(d)
+}
+
+fn Comp.parse_file(mut self) {
+    self.skip_nl()
+    while self.toks[self.p].kind != TK.Eof {
+        let pos = self.pos()
+        self.decl_from = pos
+        if self.at(P.Fn) { self.fn_decl() } else if self.at(P.Struct) { self.type_decl(false) } else if self.at(P.Enum) { self.type_decl(true) } else if self.eat(P.Const) {
+            let name = self.ident("a constant name")
+            var t = 0
+            if self.eat(P.Colon) { t = self.parse_type() }
+            self.want(P.Assign, "after constant name")
+            let e = self.expr()
+            if self.sym_const[name] != 0 { self.err(pos, "duplicate", "constant is already defined", "rename or remove one of them") }
+            self.sym_const[name] = self.consts.len as i32
+            self.consts.push(ConstDecl{sym: name as i32, pos: pos as i32, node: e as i32, tnode: t as i32})
+        } else if self.eat(P.Test) {
+            let t = self.toks[self.p]
+            if t.kind != TK.Str {
+                self.err(self.pos(), "syntax", "expected a test name in quotes", "")
+                self.sync()
+                continue
+            }
+            self.p += 1
+            let s = self.str_node(t.pos, self.src[t.pos + 1..max(t.x - 1, t.pos + 1)])
+            var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, is_test: true, name_str: s as i32}
+            d.body = self.block() as i32
+            self.fns.push(d)
+        } else if self.eat(P.Use) {
+            let t = self.toks[self.p]
+            if t.kind != TK.Str { self.err(self.pos(), "syntax", "expected a file name in quotes after `use`", "write `use \"file\"`") } else { self.uses.set(self.src[t.pos + 1..t.x - 1], pos) }
+            self.p += 1
+        } else {
+            let got = self.tok_text()
+            self.err(pos, "syntax", "expected `fn`, `struct`, `enum`, `const`, `test` or `use`, found `{got}`", self.habit(P.Zero))
+            self.p += 1
+            while self.toks[self.p].kind != TK.Eof and not (self.toks[self.p - 1].kind == TK.Newline and (self.at(P.Fn) or self.at(P.Struct) or self.at(P.Enum) or self.at(P.Const) or self.at(P.Test))) { self.p += 1 }
+        }
+        self.skip_nl()
+    }
+}

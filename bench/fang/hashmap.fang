@@ -1,0 +1,28 @@
+// Open addressing with multiplicative hashing, as in the C, Odin and Blood versions.
+struct Entry { key: u64, value: i64 }
+fn next(mut s: u64) -> u64 {
+    s = s +% 0x9E3779B97F4A7C15
+    var z = s
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
+    return z ^ (z >> 31)
+}
+fn main() {
+    var s: u64 = 1
+    let table = [Entry{}; 1 << 21]
+    var keys = 0
+    for i in 0..5000000 {
+        let key = next(mut s) % 1000000
+        var at = ((key *% 0x9E3779B97F4A7C15) >> 43) as i64
+        while table[at].value != 0 and table[at].key != key { at = (at + 1) & (table.len - 1) }
+        if table[at].value == 0 {
+            table[at].key = key
+            keys += 1
+        }
+        table[at].value += 1
+    }
+    var t = 0
+    for e in table { t += e.value * e.value }
+    print(keys)
+    print(t)
+}

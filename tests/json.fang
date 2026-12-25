@@ -1,0 +1,71 @@
+use "std/json"
+
+enum Shape { Dot, Circle(f64), Rect(i64, i64) }
+struct Inner { a: i32, ok: bool }
+struct User { name: str, age: i64, tags: List<str>, email: ?str, inner: Inner, by: Map<str, i64>, shape: Shape, xy: [2]f64, big: u64 }
+struct Tree { v: i64, kids: List<Tree> }
+
+test "structs both ways" {
+    var u = User{name: "Zoë \"q\" \n\\ x", age: -3, email: none, inner: Inner{a: 7, ok: true}, shape: .Rect(1, 2), big: 0 -% 1}
+    u.tags.push("a")
+    u.tags.push("b/c")
+    u.by.set("k 1", 5)
+    u.xy[1] = 0.5
+    let t = to_json(u)
+    let v = from_json<User>(t)!
+    assert to_json(v) == t
+    assert v.tags.len == 2 and v.tags[1] == "b/c" and v.by.get("k 1")! == 5 and v.big == 0 -% 1
+    assert to_json(from_json<User>(pretty_json(t))!) == t
+}
+test "exact text" {
+    var xs: List<Shape> = [.Dot, .Circle(1.5), .Rect(3, -4)]
+    assert to_json(xs) == "[\"Dot\",\{\"Circle\":1.5\},\{\"Rect\":[3,-4]\}]"
+    assert to_json([1.0, 1e300, 0.1]) == "[1.0,1e300,0.1]"
+    var m = Map<i64, bool>{}
+    m.set(-4, true)
+    assert to_json(m) == "\{\"-4\":true\}"
+    assert from_json<Map<i64, bool>>(to_json(m))!.get(-4)!
+    assert to_json("\x01\t") == "\"\\u0001\\t\""
+}
+fn why<T>(text: str, x: T) -> str {
+    return match read_json<T>(text) {
+        .Ok(v) => "ok",
+        .Err(e) => e,
+    }
+}
+test "errors say where" {
+    let i = Inner{}
+    assert why("\{\"a\": 1\}", i) == "line 1, column 9: missing field `ok` of Inner"
+    assert why("\{\"a\": 1,\n \"ok\": 3\}", i).starts_with("line 2, column 8: expected true or false")
+    assert why("\{\"a\": 3000000000, \"ok\": true\}", i).contains("does not fit in i32")
+    assert why("\{\"a\": 1, \"ok\": true, \"new\": [1, \{\"x\": null\}]\}", i) == "ok"
+    for bad in ["", "[", "[1,]", "[1 2]", "01", "1.", "+1", "\"a", "nul", "\{\"a\"\}", "[1]x", "\{,\}", "\"\\x\"", "-", "1e", "[\t1,,2]", "\{\"a\":1,\}"] {
+        assert why(bad, Json.Null) != "ok"
+    }
+    for good in ["1", " [ ] ", "\{\}", "-0.5e-3", "\"\\ud83d\\ude00\"", "[[[]]]", "null", "18446744073709551616"] { assert why(good, Json.Null) == "ok" }
+    assert why("[".repeat(100000), Json.Null).contains("nested too deeply")
+    assert from_json<str>("\"\\ud83d\\ude00\"")! == "😀"
+}
+test "dynamic" {
+    let j = from_json<Json>("\{\"a\": [1, 2.5, \"x\", null, true], \"b\": \{\"c\": 9007199254740993\}\}")!
+    assert j.get("b")!.get("c")!.as_int()! == 9007199254740993
+    assert j.get("a")!.at(1)!.as_num()! == 2.5 and j.get("a")!.len() == 5
+    if let z = j.get("zz") { assert false }
+    assert "{j}" == to_json(j)
+}
+test "trees" {
+    var t = Tree{v: 1}
+    for i in 0..4 { t.kids.push(t) }
+    let u = from_json<Tree>(to_json(t))!
+    assert to_json(u) == to_json(t)
+}
+struct Small { price: f32, qty: List<f32> }
+test "f32 and broken text" {
+    assert to_json(Small{price: 0.1, qty: [2.5, 0.3]}) == "\{\"price\":0.1,\"qty\":[2.5,0.3]\}"
+    assert from_json<Small>("\{\"price\":1e39,\"qty\":[]\}") == none and from_json<f64>("1e999") == none and from_json<Json>("[-1e999]") == none
+    for bad in ["\"\xff\"", "\"a\xc3\"", "\"\xed\xa0\x80\"", "\"\xc0\x80\"", "\"\xf4\x90\x80\x80\"", "\"\\n\xe2\x82\"", "\"\xe2\x82\\n\""] {
+        assert from_json<str>(bad) == none
+    }
+    assert to_json("a\xffb\xe2\x82\xacc\xe2\x82") == "\"a\xef\xbf\xbdb\xe2\x82\xacc\xef\xbf\xbd\xef\xbf\xbd\""
+    for ok in ["é", "€", "😀", "añb"] { assert from_json<str>(to_json(ok)) == ok }
+}

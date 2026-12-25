@@ -1,0 +1,76 @@
+fn main() {
+    let t = read_stdin()
+    let n = t.len
+    var fields= List<str>{}
+    var cur= List<u8>{}
+    var inq = false
+    var started = false
+    var ncols: i64 = -1
+    var i: i64 = 0
+    while i < n {
+        let c = t[i]
+        if inq {
+            if c == '"' {
+                if i + 1 < n and t[i + 1] == '"' {
+                    cur.push('"')
+                    i += 2
+                } else {
+                    inq = false
+                    i += 1
+                }
+            } else {
+                cur.push(c)
+                i += 1
+            }
+        } else if c == '"' {
+            inq = true
+            started = true
+            i += 1
+        } else if c == ',' {
+            fields.push(cur.str())
+            cur = List<u8>{}
+            started = true
+            i += 1
+        } else if c == '\n' {
+            fields.push(cur.str())
+            cur = List<u8>{}
+            started = false
+            if ncols < 0 {
+                ncols = fields.len
+            }
+            i += 1
+        } else if c == '\r' {
+            i += 1
+        } else {
+            cur.push(c)
+            started = true
+            i += 1
+        }
+    }
+    if started {
+        fields.push(cur.str())
+    }
+    if ncols < 0 {
+        ncols = fields.len
+    }
+    var ac: i64 = -1
+    for c2 in 0..ncols {
+        if ac < 0 and fields[c2] == "amount" {
+            ac = c2
+        }
+    }
+    let rows = fields.len / ncols
+    var total: i64 = 0
+    var best: str = ""
+    var bestlen: i64 = -1
+    for r in 1..rows {
+        total += (fields[r * ncols + ac].trim().parse_int() ?? 0)
+        let name = fields[r * ncols]
+        if name.len > bestlen {
+            bestlen = name.len
+            best = name
+        }
+    }
+    print(total)
+    print(best)
+}

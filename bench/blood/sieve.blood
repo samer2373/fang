@@ -1,0 +1,36 @@
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let marked = Vec.filled<u8>(100000001, 0)
+        let next = Vec.filled<u64>(10001, 0)
+        let p: u64 = 3
+        while p <= 10000 {
+            next[p] = p * p
+            p += 2
+        }
+        let primes: u64 = 1
+        let lo: u64 = 3
+        // Carry the first unmarked multiple forward to the next block.
+        while lo <= 100000000 {
+            let hi = std.num.min(lo + 32768, 100000001)
+            p = 3
+            while p * p < hi {
+                if marked[p] == 0 {
+                    let j = next[p]
+                    while j < hi {
+                        marked[j] = 1
+                        j += 2 * p
+                    }
+                    next[p] = j
+                }
+                p += 2
+            }
+            let i = lo
+            while i < hi {
+                if marked[i] == 0 { primes += 1 }
+                i += 2
+            }
+            lo += 32768
+        }
+        std.sys.Stdio.write_out("$primes\n")?
+    }
+}

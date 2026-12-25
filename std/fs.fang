@@ -1,0 +1,82 @@
+// Files and folders. `read_file`, `write_file`, `append_file` and `remove_file` need no `use`.
+
+struct FileInfo { size: i64, modified: i64, is_dir: bool }
+
+fn file_info(path: str) -> ?FileInfo {
+    var f = FileInfo{}
+    var r = 0
+    scratch {
+        let st = [0; 18]
+        r = __syscall(4, __cstr(path), __ptr(st), 0, 0, 0, 0)
+        f.size = st[6]
+        f.modified = st[11]
+        f.is_dir = (st[3] & 0xF000) == 0x4000
+    }
+    if r != 0 { return none }
+    return f
+}
+fn exists(path: str) -> bool {
+    if let f = file_info(path) { return true }
+    return false
+}
+// The names in a folder, sorted, without `.` and `..`.
+fn list_dir(path: str) -> ?List<str> {
+    var fd = 0
+    scratch { fd = __syscall(2, __cstr(path), 0x90000, 0, 0, 0, 0) }
+    if fd < 0 { return none }
+    var out = List<str>{}
+    let buf = [0; 4096]
+    while true {
+        let n = __syscall(217, fd, __ptr(buf), 32768, 0, 0, 0)
+        if n <= 0 { break }
+        let all = __mem(__ptr(buf), n)
+        var i = 0
+        while i < n {
+            let size = all[i + 16] as i64 + all[i + 17] as i64 * 256
+            let name = all[i + 19..i + size]
+            let end = name.index(0) ?? name.len
+            if name[0..end] != "." and name[0..end] != ".." { out.push("{name[0..end]}") }
+            i += size
+        }
+    }
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    sort(out.view_mut())
+    return out
+}
+// Creates a folder and any missing parents.
+fn make_dir(path: str) -> bool {
+    for i in 1..path.len { if path[i] == '/' { scratch { __syscall(83, __cstr(path[0..i]), 511, 0, 0, 0, 0) } } }
+    scratch { __syscall(83, __cstr(path), 511, 0, 0, 0, 0) }
+    let f = file_info(path) else { return false }
+    return f.is_dir
+}
+// Removes an empty folder.
+fn remove_dir(path: str) -> bool {
+    var r = 0
+    scratch { r = __syscall(84, __cstr(path), 0, 0, 0, 0, 0) }
+    return r == 0
+}
+fn rename(from: str, to: str) -> bool {
+    var r = 0
+    scratch { r = __syscall(82, __cstr(from), __cstr(to), 0, 0, 0, 0) }
+    return r == 0
+}
+// Replaces a file in one step: a crash leaves either the old contents or the new, never a mixture.
+fn replace_file(path: str, data: str) -> bool {
+    let tmp = "{path}.tmp{process_id()}"
+    var fd = 0
+    var mode = -1
+    scratch {
+        let st = [0; 18]
+        if __syscall(4, __cstr(path), __ptr(st), 0, 0, 0, 0) == 0 { mode = st[3] & 511 }
+        // a private file must not become readable for others on the way
+        fd = __syscall(2, __cstr(tmp), 577, if mode < 0 { 438 } else { 384 }, 0, 0, 0)
+    }
+    if fd < 0 { return false }
+    if mode >= 0 { __syscall(91, fd, mode, 0, 0, 0, 0) }
+    let ok = __write_fd(fd, data) and __syscall(74, fd, 0, 0, 0, 0, 0) == 0
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    if ok and rename(tmp, path) { return true }
+    remove_file(tmp)
+    return false
+}

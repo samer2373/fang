@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tasks</title>
+<style>
+:root { color-scheme: light dark; --ink: light-dark(#1b1f1d, #e9ece9); --soft: light-dark(#5d6662, #9aa5a0); --page: light-dark(#f4f6f3, #141816); --card: light-dark(#fff, #1d2220); --line: light-dark(#d9dfda, #333b37); --act: light-dark(#17624a, #6fd0a8); --on: light-dark(#fff, #10231b); --bad: light-dark(#a8321f, #ff9d8a); }
+* { box-sizing: border-box; margin: 0 }
+body { font: 17px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--page); padding: 8vh 20px }
+main { max-width: 34rem; margin: auto }
+header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 24px }
+h1 { font-size: 2rem; letter-spacing: -.02em }
+form { display: flex; gap: 10px; flex-wrap: wrap }
+label { flex: 1 1 100%; color: var(--soft); font-size: .95rem }
+input:not([type=checkbox]) { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px }
+#add label { flex: 1 1 12rem }
+button { font: inherit; border: 1px solid var(--act); background: var(--act); color: var(--on); border-radius: 8px; padding: 10px 16px; cursor: pointer }
+button.quiet { background: none; color: var(--act); border-color: transparent; padding: 6px 8px }
+:focus-visible { outline: 3px solid var(--act); outline-offset: 2px }
+#error { color: var(--bad); min-height: 1.5em; margin-top: 10px }
+ul { list-style: none; padding: 0; margin-top: 8px }
+li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line) }
+li label { flex: 1; display: flex; gap: 12px; align-items: center; color: inherit; font-size: 1rem; overflow-wrap: anywhere }
+li input { width: 20px; height: 20px; accent-color: var(--act); flex: none }
+li.done span { text-decoration: line-through; color: var(--soft) }
+.empty { color: var(--soft) }
+.hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+[hidden] { display: none !important }
+</style>
+<main>
+  <header><h1>Tasks</h1><button class="quiet" id="out" hidden>Log out</button></header>
+  <form id="login" hidden>
+    <label>Name <input name="name" autocomplete="username" autocapitalize="none" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+    <button value="login">Log in</button><button class="quiet" value="signup">Create an account</button>
+  </form>
+  <form id="add" hidden>
+    <label><span class="hidden">New task</span><input name="title" maxlength="500" placeholder="What needs doing?" autocomplete="off" required></label>
+    <button>Add</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <ul id="list"></ul>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function api(method, path, body) {
+  const r = await fetch('/api/' + path, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const data = await r.json();
+  if (r.status === 401 && path.startsWith('tasks')) show(null);
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+function show(tasks) {
+  $('login').hidden = !!tasks; $('add').hidden = $('out').hidden = !tasks;
+  $('list').replaceChildren(...(tasks || []).map(t => {
+    const li = document.createElement('li'), label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span'), del = document.createElement('button');
+    li.className = t.done ? 'done' : ''; box.type = 'checkbox'; box.checked = t.done; text.textContent = t.title;
+    del.className = 'quiet'; del.textContent = 'Delete'; del.setAttribute('aria-label', 'Delete ' + t.title);
+    box.onchange = () => act(() => api('POST', 'tasks/' + t.id, { done: box.checked }));
+    del.onclick = () => act(() => api('DELETE', 'tasks/' + t.id));
+    label.append(box, text); li.append(label, del); return li;
+  }));
+  if (tasks && !tasks.length) $('list').innerHTML = '<li class="empty">Nothing to do. Add your first task above.</li>';
+}
+async function act(f) {
+  $('error').textContent = '';
+  try { await f(); show(await api('GET', 'tasks')); } catch (e) { $('error').textContent = e.message; }
+}
+$('login').onsubmit = e => { e.preventDefault(); act(() => api('POST', e.submitter.value, Object.fromEntries(new FormData(e.target)))); };
+$('add').onsubmit = e => { e.preventDefault(); act(async () => { await api('POST', 'tasks', { title: new FormData(e.target).get('title') }); e.target.reset(); }); };
+$('out').onclick = async () => { await api('POST', 'logout'); show(null); };
+api('GET', 'tasks').then(show, () => show(null));
+</script>
+</html>

@@ -1,0 +1,7 @@
+fn load(p: str) -> str { return read_file(p) ?? "" }
+fn helper() -> bool { return load("/proc/self/status").contains("Seccomp:\t2") }
+fn main() {
+    var t = 0
+    par for i in 0..1000000 { t += i % 7 }
+    print("locked {helper()} {t}")
+}

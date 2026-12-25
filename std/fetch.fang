@@ -1,0 +1,49 @@
+// Calls to other servers over http and https, made with the system's `curl` program.
+struct Call { method: str, url: str, headers: Map<str, str>, body: str, seconds: i64 }
+// `location` is where a redirect points; redirects are not followed, so secrets in headers stay with the server they were meant for.
+struct Answer { status: i64, kind: str, location: str, body: str }
+
+fn __curl_text(s: str) -> str {
+    var b = List<u8>{}
+    b.push('"')
+    for c in s {
+        match c {
+            '"' => { b.add("\\\"") }
+            '\\' => { b.add("\\\\") }
+            '\n' => { b.add("\\n") }
+            '\r' => { b.add("\\r") }
+            else => { b.push(c) }
+        }
+    }
+    b.push('"')
+    return b.str()
+}
+// Any answer from the server is `Ok`, also one like 404: look at `status`. `Err` means there was no answer.
+// `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
+fn fetch(c: Call) -> Result<Answer, str> {
+    if not c.url.starts_with("http://") and not c.url.starts_with("https://") { return .Err("the url must start with http:// or https://") }
+    for ch in c.url { if ch <= 32 or ch == 127 { return .Err("the url contains a space or control character: use url_encode for its parts") } }
+    if c.body.index(0) != none { return .Err("the body contains a zero byte") }
+    var b = List<u8>{}
+    // everything goes through curl's standard input, so other users cannot see it in the list of programs
+    b.add("silent\nshow-error\ngloboff\nproto = \"=http,https\"\nmax-time = {if c.seconds > 0 { c.seconds } else { 30 }}\nurl = {__curl_text(c.url)}\n")
+    b.add("write-out = \"%\{stderr\}\\n%\{http_code\}\\n%\{content_type\}\\n%\{redirect_url\}\"\n")
+    let method = if c.method.len > 0 { c.method } else if c.body.len > 0 { "POST" } else { "GET" }
+    for ch in method { if ch < 'A' or ch > 'Z' { return .Err("`{method}` is not a method") } }
+    if method == "HEAD" { b.add("head\n") } else { b.add("request = {__curl_text(method)}\n") }
+    if c.body.len > 0 { b.add("data-raw = {__curl_text(c.body)}\n") }
+    var typed = c.body.len == 0
+    for k, v in c.headers {
+        for ch in k { if ch <= 32 or ch >= 127 or ch == ':' or ch == ';' { return .Err("`{k}` is not a header name") } }
+        for ch in v { if ch < 32 and ch != 9 or ch == 127 { return .Err("the header `{k}` contains a control character") } }
+        if k.lower() == "content-type" { typed = true }
+        b.add("header = {__curl_text(if v.len > 0 { "{k}: {v}" } else { "{k};" })}\n")
+    }
+    if not typed { b.add("header = \"Content-Type: application/json\"\n") }
+    let o = run_capture(["curl", "-q", "--config", "-"], b.str())
+    if o.code == 127 { return .Err("the program `curl` is not installed") }
+    let lines = o.err.split('\n')
+    if o.code != 0 or lines.len < 4 { return .Err(if o.err.trim().len > 0 { o.err.lines()[0].trim() } else { "curl failed with code {o.code}" }) }
+    let n = lines.len
+    return .Ok(Answer{status: lines[n - 3].parse_int() ?? 0, kind: lines[n - 2], location: lines[n - 1], body: if method == "HEAD" { "" } else { o.out }})
+}

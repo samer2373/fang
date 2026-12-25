@@ -1,0 +1,44 @@
+use "std/http"
+use "std/store"
+
+struct Item { id: i64, name: str }
+fn main() {
+    let srv = must(listen(0))
+    srv.limit_body(200000)
+    print("port {srv.port()}")
+    let db = memory_store()
+    var hits = 0
+    while true {
+        hits += 1
+        scratch {
+            let req = srv.next()
+            match req.path {
+                "/" => { req.html("<p>{escape(req.query.get("q") ?? "")}</p>") }
+                "/echo" => { req.reply(200, "application/octet-stream", req.body) }
+                "/big" => { req.text("0123456789".repeat(req.query.get("n")!.parse_int()!)) }
+                "/item" => {
+                    if req.method == "POST" {
+                        match read_json<Item>(req.body) {
+                            .Ok(i) => {
+                                db.save("item:{i.id}", i)
+                                req.reply(201, "application/json", to_json(i))
+                            }
+                            .Err(e) => { req.error(400, e) }
+                        }
+                    } else if let i = db.load<Item>("item:{req.query.get("id") ?? ""}") { req.json(i) } else { req.error(404, "no such item") }
+                }
+                "/cookie" => {
+                    req.set_cookie("sid", "abc", 60)
+                    req.set_header("X-Evil", "a\r\nX-Bad: 1")
+                    if let v = req.query.get("v") { req.set_cookie("name", v, 60) }
+                    req.text(req.cookie("sid") ?? "none")
+                }
+                "/hits" => { req.text("{hits}") }
+                "/silent" => {}
+                "/headers" => { req.json(req.headers) }
+                "/file" => { serve_file(req, ".", req.query.get("p") ?? "") }
+                else => { req.reply(404, "text/plain", "not found: {req.path}") }
+            }
+        }
+    }
+}

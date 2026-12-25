@@ -1,0 +1,36 @@
+fn main() {
+    var g: List<str> = []
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t.len > 0 { g.push(t) }
+    }
+    let h = g.len
+    for r in 0..h {
+        var b: List<u8> = []
+        let w = g[r].len
+        for c in 0..w {
+            if g[r][c] == '*' {
+                b.push('*')
+            } else {
+                var n: i64 = 0
+                for dr in 0..3 {
+                    for dc in 0..3 {
+                        if not (dr == 1 and dc == 1) {
+                            let rr = r + dr - 1
+                            let cc = c + dc - 1
+                            if rr >= 0 and rr < h and cc >= 0 and cc < w {
+                                if g[rr][cc] == '*' { n += 1 }
+                            }
+                        }
+                    }
+                }
+                if n == 0 {
+                    b.push('.')
+                } else {
+                    b.add("{n}")
+                }
+            }
+        }
+        print(b.str())
+    }
+}

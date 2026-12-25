@@ -1,0 +1,214 @@
+// Token, node, type and operator kinds, and the compiler state.
+enum TK { Eof, Newline, Ident, Int, Float, Str, Punct, Kw }
+
+enum Op {
+    None, Add, Sub, Mul, Div, Rem, WAdd, WSub, WMul, And, Or, Xor, Shl, Shr,
+    Eq, Ne, Lt, Le, Gt, Ge, LAnd, LOr, Neg, Not, BitNot, Min, Max,
+}
+
+enum NK {
+    Nil,
+    // expressions
+    Int, Float, Str, Bool, None, Name, Local, FnRef, Bin, Un, Call, Method, Field, Index, Slice, StructLit, FieldInit,
+    ArrayLit, ArrayRep, Cast, New, Interp, Unwrap, OrElse, Try, Ctor, Wrap, IfExpr, Seq, Lambda, Intrin, Len, Default, DotName, Payload, Deref, Retype, Has,
+    // statements
+    Block, Let, Assign, ExprStmt, If, IfLet, While, ForRange, ForIn, ParFor, Return, Break, Continue, Match, Arm, Pat, Scratch, Assert, When, Print, Require,
+    // types
+    TName, TSlice, TArray, TRef, TOpt, TFn,
+}
+
+enum TyK { Err, Void, Int, Float, Bool, Str, Slice, Array, Ref, Opt, Struct, Enum, Fn, Untyped, UntypedF, NoneT }
+
+struct Node { kind: NK, op: Op, pos: i32, a: i32, b: i32, c: i32, d: i32, next: i32, ty: i32, sym: i32, flag: i32, x: i64 }
+
+struct Tok { kind: TK, pos: i32, sym: i32, x: i64 }
+
+// Types are interned: equal ids mean equal types.
+struct Ty { kind: TyK, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, done: bool }
+
+struct FieldT { sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
+
+struct Param { sym: i32, tnode: i32, mutable: bool, pos: i32 }
+
+// A declared function (possibly generic).
+struct FnDecl {
+    sym: i32, recv: i32, pos: i32, tparams: i32, ntparams: i32, params: i32, nparams: i32,
+    ret: i32, body: i32, reqs: i32, enss: i32, file: i32, is_test: bool, name_str: i32, insts: i32,
+}
+struct TypeDecl { sym: i32, pos: i32, is_enum: bool, tparams: i32, ntparams: i32, fields: i32, nfields: i32 }
+// `lit`: 0 not looked at, 1 a plain number, 2 not; `known` is its value when `known_for` was the wanted type (+1)
+struct ConstDecl { lit: i32, known: i32, known_for: i32, sym: i32, pos: i32, node: i32, tnode: i32, state: i32 }
+
+// One checked, monomorphic copy of a function.
+struct FnInst {
+    from: i32, at: i32, decl: i32, targs: i32, ptys: i32, nparams: i32, ret: i32, body: i32, first_local: i32, nlocals: i32,
+    reqs: i32, enss: i32, next_inst: i32, io: bool, first_call: i32, ncalls: i32, ret_local: i32, done: bool,
+}
+struct LocalV {
+    sym: i32, ty: i32, mutable: bool, is_param: bool, by_ref: bool, depth: i32, uses: i32, pos: i32, region: i32,
+    // value semantics: `owned` storage is not shared with another variable; `origin` is the variable a view looks into
+    owned: bool, moved: bool, origin: i32,
+    // `fresh`: a `var` slice that so far only held arrays made for it; `relied`: a `par for` was accepted because of that
+    fresh: bool, relied: bool,
+    red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
+    // native backend: register or frame home, scope end (for register sharing), estimated use count
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool,
+}
+// par-for and scratch bodies restrict what may be done to captured variables.
+struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
+// how a par body touches a captured slice: `path` is the slice expression
+struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
+// a `let` that looks into another variable's lists; becomes a copy if that variable changes while it is in scope
+struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool }
+// a par loop and the range of `calls` made inside it (for the I/O check)
+struct ParSite { pos: i32, first: i32, last: i32 }
+
+// `module`: a standard module, written in ordinary Fang but allowed to use the private parts of the library
+struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool }
+struct Diag { code: str, msg: str, pos: i64, fix: str, warn: bool }
+
+struct Comp {
+    src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>,
+    toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64,
+    syms: List<str>, symtab: [mut]i32, strs: List<str>,
+    nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
+    params: List<Param>, tpsyms: List<i32>,
+    fns: List<FnDecl>, tdecls: List<TypeDecl>, consts: List<ConstDecl>, insts: List<FnInst>,
+    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
+    rt: List<i32>, main_inst: i64, tests: List<i32>, intrin: List<i32>,
+    // symbol -> declaration maps (indexed by symbol id)
+    sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,
+    bind_sym: List<i32>, bind_ty: List<i32>, bind_base: i64,
+    methods: Map<i64, i64>, tymap: Map<i64, i64>, uses: Map<str, i64>,
+    // per-function checker state
+    cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, scope_base: i64, in_std: bool, trusted: bool, gen: List<u8>, work: i64, quiet: bool,
+    // statistics
+    checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
+    // interned ids used by name
+    t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
+    s_self: i64, s_len: i64, s_List: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
+    has_par: bool, test_mode: bool, entry: str,
+    // code generation
+    out: List<u8>, pre: List<u8>, tmp: i64, marks: List<i64>, loops: List<i64>, loop_marks: List<i64>, nest: i64, ifs: i64, heights: List<i32>, tdone: List<i32>, call_pos: i64, bad_layout: bool, has_prove: bool,
+    code: List<u8>, ro: List<u8>, strtab: Map<str, i64>, callfix: List<i64>, rofix: List<i64>, fnpos: List<i64>,
+    labels: List<i64>, labfix: List<i64>, stubs: List<Stub>, frame: i64, frame_max: i64, outargs: i64,
+    itmp: i64, ftmp: i64, retslot: i64, retlabel: i64, iused: i64, fused: i64, scr: List<i64>, brk: List<i64>, cont: List<i64>,
+}
+
+fn Comp.in_library(self, pos: i64) -> bool {
+    for f in self.files { if pos >= f.start and pos <= f.start + f.len { return f.is_std } }
+    return true
+}
+fn Comp.err(mut self, pos0: i64, code: str, msg: str, fix: str) {
+    if self.quiet { return }
+    // a failure inside a generic library function is reported where user code asked for it
+    if self.cur_inst != 0 and self.in_library(pos0) {
+        var i = self.cur_inst
+        var pos = pos0
+        while i != 0 and self.in_library(pos) {
+            pos = self.insts[i].at
+            i = self.insts[i].from
+        }
+        if not self.in_library(pos) {
+            self.err(pos, code, "in `{self.syms[self.fns[self.insts[self.cur_inst].decl].sym]}`: {msg}", fix)
+            return
+        }
+    }
+    let pos = pos0
+    for d in self.diags {
+        if d.pos == pos { return }
+        // the parser is lost after a syntax error: what it reports next about the same declaration is noise
+        if code == "syntax" and d.code == "syntax" and d.pos as i64 >= self.decl_from { return }
+    }
+    if self.diags.len >= 20 { return }
+    self.diags.push(Diag{code: code, msg: msg, pos: pos, fix: fix, warn: false})
+}
+
+// ---- symbols ----
+fn Comp.intern(mut self, s: str) -> i64 {
+    let h = hash_str(s)
+    let mask = self.symtab.len - 1
+    var i = (h & mask as u64) as i64
+    while true {
+        let e = self.symtab[i] as i64
+        if e == 0 { break }
+        if self.syms[e] == s { return e }
+        i = (i + 1) & mask
+    }
+    let id = self.syms.len
+    self.syms.push(s)
+    self.sym_fn.push(0)
+    self.sym_type.push(0)
+    self.sym_const.push(0)
+    self.sym_local.push(0)
+    self.symtab[i] = id as i32
+    if id * 2 > self.symtab.len {
+        let n = self.symtab.len * 2
+        self.symtab = [0 as i32; n]
+        for k in 1..self.syms.len {
+            var j = (hash_str(self.syms[k]) & (n - 1) as u64) as i64
+            while self.symtab[j] != 0 { j = (j + 1) & (n - 1) }
+            self.symtab[j] = k as i32
+        }
+    }
+    return id
+}
+
+// ---- how deep a program is nested: every later pass walks the tree recursively, so the parser sets a limit ----
+fn Comp.too_deep(mut self, pos: i64) {
+    self.err(pos, "too-deep", "this is nested too deeply, or is too long a chain", "split it up: name parts of it with `let`, move code into functions, or use `match` or a loop")
+    // give up on the rest
+    self.p = self.toks.len - 1
+}
+fn Comp.height(self, n0: i64) -> i64 {
+    var h = 0
+    var n = n0
+    while n != 0 {
+        if n < self.heights.len { h = max(h, self.heights[n] as i64) }
+        n = self.nodes[n].next
+    }
+    return h
+}
+// Records the height of the tree under `n`, once it is complete.
+fn Comp.measure(mut self, n: i64) -> i64 {
+    if n == 0 { return n }
+    let nd = self.nodes[n]
+    let h = 1 + max(max(self.height(nd.a), self.height(nd.b)), max(self.height(nd.c), self.height(nd.d)))
+    while self.heights.len < self.nodes.len { self.heights.push(1) }
+    self.heights[n] = h as i32
+    if h > 500 and self.nest >= 0 { self.too_deep(nd.pos) }
+    return n
+}
+
+fn Comp.node(mut self, kind: NK, pos: i64, a: i64, b: i64) -> i64 {
+    let id = self.nodes.len
+    self.nodes.push(Node{kind: kind, pos: pos as i32, a: a as i32, b: b as i32})
+    return id
+}
+
+fn Comp.locate(self, pos: i64) -> str {
+    for f in self.files {
+        if pos >= f.start and pos <= f.start + f.len {
+            let l = self.line_of(pos)
+            return "{f.name}:{l - self.line_of(f.start) + 1}:{pos - self.lines[l] + 1}"
+        }
+    }
+    return "?"
+}
+// index of the line containing `pos` in the table of line starts
+fn Comp.line_of(self, pos: i64) -> i64 {
+    var lo = 0
+    var hi = self.lines.len
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if self.lines[mid] <= pos { lo = mid } else { hi = mid }
+    }
+    return lo
+}
+fn Comp.line_text(self, pos: i64) -> str {
+    let l = self.line_of(pos)
+    let end = if l + 1 < self.lines.len { self.lines[l + 1] - 1 } else { self.src.len }
+    return self.src[self.lines[l]..max(end, self.lines[l])]
+}
+// out-of-line code for a failed check
+struct Stub { label: i64, pos: i64, kind: i64, msg: str }

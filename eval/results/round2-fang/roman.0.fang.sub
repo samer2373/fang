@@ -1,0 +1,55 @@
+fn digit(c: u8) -> i64 {
+    if c == 'I' { return 1 }
+    if c == 'V' { return 5 }
+    if c == 'X' { return 10 }
+    if c == 'L' { return 50 }
+    if c == 'C' { return 100 }
+    if c == 'D' { return 500 }
+    if c == 'M' { return 1000 }
+    return 0
+}
+
+fn to_roman(n0: i64) -> str {
+    let vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let syms = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    var n = n0
+    var b: List<u8> = []
+    for i in 0..13 {
+        while n >= vals[i] {
+            n -= vals[i]
+            b.add(syms[i])
+        }
+    }
+    return b.str()
+}
+
+fn from_roman(s: str) -> i64 {
+    var total: i64 = 0
+    var i: i64 = 0
+    while i < s.len {
+        let v = digit(s[i])
+        var nxt: i64 = 0
+        if i + 1 < s.len { nxt = digit(s[i + 1]) }
+        if nxt > v {
+            total += nxt - v
+            i += 2
+        } else {
+            total += v
+            i += 1
+        }
+    }
+    return total
+}
+
+fn main() {
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t.len == 0 { continue }
+        if t[0] >= '0' and t[0] <= '9' {
+            let n = t.parse_int() ?? 0
+            print(to_roman(n))
+        } else {
+            print(from_roman(t))
+        }
+    }
+}

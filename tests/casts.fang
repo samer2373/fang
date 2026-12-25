@@ -1,0 +1,14 @@
+// Conversions from floats give the nearest value the type can hold, the same in both backends.
+fn all(x: f64) -> str { return "{x as u8} {x as i8} {x as u16} {x as i16} {x as u32} {x as i32} {x as u64} {x as i64} {x as f32 as u32} {x as f32 as i64} {x as f32 as u8}" }
+test "float to integer" {
+    let k = (args().len - args().len) as f64
+    assert all(k / k) == "0 0 0 0 0 0 0 0 0 0 0"
+    assert all(300.7 + k) == "255 127 300 300 300 300 300 300 300 300 255"
+    assert all(k - 1.5) == "0 -1 0 -1 0 -1 0 -1 0 -1 0"
+    assert all(k - 0.5) == "0 0 0 0 0 0 0 0 0 0 0"
+    assert all(k + 1e300) == "255 127 65535 32767 4294967295 2147483647 18446744073709551615 9223372036854775807 4294967295 9223372036854775807 255"
+    assert all(k - 1e300) == "0 -128 0 -32768 0 -2147483648 0 -9223372036854775808 0 -9223372036854775808 0"
+    assert all(k + 1e19) == "255 127 65535 32767 4294967295 2147483647 10000000000000000000 9223372036854775807 4294967295 9223372036854775807 255"
+    assert all(k + 255.9) == "255 127 255 255 255 255 255 255 255 255 255"
+    assert (4294967295.0 + k) as f32 as u32 == 4294967295 and (k - 128.9) as i8 == -128 and (k - 9223372036854775808.0) as i64 == 1 << 63
+}

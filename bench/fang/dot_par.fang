@@ -1,0 +1,23 @@
+// Sixteen ranges, each making all 50 passes with eight partial sums, as in the other languages.
+fn main() {
+    let n = 10000000
+    let a = [0.0; n]
+    let b = [0.0; n]
+    par for i in 0..n {
+        a[i] = i as f64 * 0.5
+        b[i] = 1.0 / (i + 1) as f64
+    }
+    var total = 0.0
+    par for t in 0..16 {
+        let x = a[t * n / 16..(t + 1) * n / 16]
+        let y = b[t * n / 16..(t + 1) * n / 16]
+        var s: [8]f64 = [0.0; 8]
+        for pass in 0..50 {
+            for k in 0..min(x.len, y.len) / 8 { for l in 0..8 { s[l] += x[k * 8 + l] * y[k * 8 + l] } }
+        }
+        var u = 0.0
+        for v in s { u += v }
+        total += u
+    }
+    print("{total:.9}")
+}

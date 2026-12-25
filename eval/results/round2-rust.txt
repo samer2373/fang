@@ -1,0 +1,12 @@
+factor   final 40/40  first try built  40/40  builds 1  
+roman    final 40/40  first try built  40/40  builds 1  
+unpack   final 40/40  first try built  40/40  builds 1  
+spiral   final 40/40  first try built  40/40  builds 1  
+knap     final 40/40  first try built  40/40  builds 1  
+anagrams final 40/40  first try built  40/40  builds 1  
+mines    final 40/40  first try built  40/40  builds 1  
+dates    final 40/40  first try built  40/40  builds 1  
+islands  final 40/40  first try built  40/40  builds 1  
+wrap     final 40/40  first try built  40/40  builds 1  
+vm       final 40/40  first try built  40/40  builds 1  
+rust {'final': 11, 'first_build': 11, 'first_all': 11, 'builds': 11}

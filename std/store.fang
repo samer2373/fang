@@ -1,0 +1,573 @@
+// A database in one file: text keys, values of any type. Everything is kept in memory for reading and
+// appended to the file on every change, so a crash of the program loses nothing.
+//
+//     let db = must(open_store("app.db"))
+//     db.save("user:1", user)
+//     let u = db.load<User>("user:1")!
+//     for k in db.keys("user:") { ... }
+use "std/heap"
+use "std/json"
+
+struct Store { __id: i64 }
+
+// Words of a store: 0 table, 1 table size, 2 live records, 3 used table places, 4 file, 5-7 path buffer,
+// 8 file length, 9 bytes of live records, 10 used length to reach before another try at rewriting,
+// 11 where the records start in the file, 12 up to where the disk has set room aside (-1: it cannot),
+// 13 bytes of old values that the last __squeeze could not give back, 14 size of the largest
+// record or batch in the file.
+// A record is laid out as in the file: check, key length, value length (-1 = deleted), key, value.
+// Two special ones, told by their key length, exist only in the file:
+//   -2: a batch. The value is a row of records with check 0; they count together or not at all.
+//   -3: only as the first record. The value length is the place where the records go on; what lies between is gone.
+const __HEAD = 24
+const __WORDS = 120
+const __BATCH = -2
+const __SKIP = -3
+// Kept free behind the records, together with the size of the largest one, so that on a full disk things can still be
+// removed and records can still be moved.
+const __SPARE = 65536
+const __MAGIC = "FANGDB1\n"
+
+fn __db_new() -> i64 {
+    let s = __heap_get(__WORDS)
+    __zero(s, __WORDS)
+    __store(s, __heap_get(16 * 8))
+    __zero(__load(s), 16 * 8)
+    __store(s + 8, 16)
+    __store(s + 32, -1)
+    __store(s + 88, 8)
+    return s
+}
+// A store without a file: gone when the program ends.
+fn memory_store() -> Store { return Store{__id: __handle_new(__db_new())} }
+
+// Opens a store, creating the file if needed. Only one program can have it open.
+fn open_store(path: str) -> Result<Store, str> {
+    var fd = 0
+    while true {
+        var same = true
+        scratch {
+            fd = __syscall(2, __cstr(path), 0x80042, 384, 0, 0, 0)
+            if fd >= 0 {
+                if __syscall(73, fd, 6, 0, 0, 0, 0) != 0 {
+                    __syscall(3, fd, 0, 0, 0, 0, 0)
+                    fd = -11
+                } else {
+                    // the file may have been replaced while waiting for the lock
+                    let a = [0; 18]
+                    let b = [0; 18]
+                    __syscall(5, fd, __ptr(a), 0, 0, 0, 0)
+                    same = __syscall(4, __cstr(path), __ptr(b), 0, 0, 0, 0) == 0 and a[1] == b[1]
+                    if not same { __syscall(3, fd, 0, 0, 0, 0, 0) }
+                }
+            }
+        }
+        if same { break }
+    }
+    if fd == -11 { return .Err("`{path}` is in use by another program") }
+    if fd < 0 { return .Err("cannot open `{path}` for writing") }
+    let s = __db_new()
+    __store(s + 32, fd)
+    // the real place of the file, so that a link to it stays a link
+    scratch {
+        let b = [0 as u8; 4096]
+        let n = __syscall(89, __cstr("/proc/self/fd/{fd}"), __ptr(b), 4096, 0, 0, 0)
+        __buf_add(s + 40, if n > 0 and n < 4096 and b[0] == '/' { __mem(__ptr(b), n) } else { path })
+    }
+    let size = __syscall(8, fd, 0, 2, 0, 0, 0)
+    if size == 0 {
+        if not __write_fd(fd, __MAGIC) {
+            __syscall(77, fd, 0, 0, 0, 0, 0)
+            __syscall(3, fd, 0, 0, 0, 0, 0)
+            return .Err("cannot write to `{path}`")
+        }
+        scratch { __sync_dir(path) }
+        __store(s + 64, 8)
+        __reserve(s, 0, __spare(s, 0))
+        return .Ok(Store{__id: __handle_new(s)})
+    }
+    let at = __syscall(9, 0, size, 1, 2, fd, 0)
+    if at < 0 {
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+        return .Err("cannot read `{path}`")
+    }
+    let all = __mem(at, size)
+    if not all.starts_with(__MAGIC) {
+        // a crash while creating the file
+        if not __MAGIC.starts_with(all) {
+            __syscall(11, at, size, 0, 0, 0, 0)
+            __syscall(3, fd, 0, 0, 0, 0, 0)
+            return .Err("`{path}` is not a store")
+        }
+    }
+    var p = min(8, size)
+    var bad = false
+    while p + __HEAD <= size {
+        let k = __load(at + p + 8)
+        let v = __load(at + p + 16)
+        if k == __SKIP and p == 8 {
+            if v < 32 or v > size or __load(at + p) != __check(at + p, __HEAD) {
+                bad = true
+                break
+            }
+            p = v
+            __store(s + 88, v)
+            continue
+        }
+        if k < 0 and k != __BATCH or v < -1 or k > size or v > size or p + __HEAD + max(k, 0) + max(v, 0) > size { break }
+        let n = __HEAD + max(k, 0) + max(v, 0)
+        if __load(at + p) != __check(at + p, n) {
+            bad = p + n < size
+            break
+        }
+        __store(s + 112, max(__load(s + 112), n))
+        if k == __BATCH {
+            __apply(s, at + p + __HEAD, v)
+            p += n
+            continue
+        }
+        let key = __mem(at + p + __HEAD, k)
+        if v < 0 { __drop(s, key) } else {
+            let r = __heap_get(n)
+            __copy(r, at + p, n)
+            __place(s, key, r)
+        }
+        p += n
+    }
+    // an unfinished write is the last thing in a file: good records after it mean that something else happened
+    if not bad and p >= 8 { for q in p + 1..size - __HEAD { if __sound(at + q, size - q) { bad = true } } }
+    if bad {
+        var zero = true
+        for i in p..size { if all[i] != 0 { zero = false } }
+        if not zero {
+            __syscall(11, at, size, 0, 0, 0, 0)
+            __syscall(3, fd, 0, 0, 0, 0, 0)
+            return .Err("`{path}` is damaged at byte {p}; restore a copy, or cut the file there to keep what comes before")
+        }
+    }
+    if p < size or p < 8 {
+        // an unfinished write from a crash: keep it aside, then continue after the last good record
+        if p >= 8 { append_file("{path}.lost", all[p..size]) }
+        if p < 8 { p = 0 }
+        __syscall(77, fd, p, 0, 0, 0, 0)
+        __syscall(8, fd, p, 0, 0, 0, 0)
+        if p == 0 {
+            __write_fd(fd, __MAGIC)
+            p = 8
+        }
+    }
+    __syscall(11, at, size, 0, 0, 0, 0)
+    __store(s + 64, p)
+    __reserve(s, 0, __spare(s, 0))
+    return .Ok(Store{__id: __handle_new(s)})
+}
+// Makes the changes of a batch: `n` bytes of records.
+fn __apply(s: i64, at: i64, n: i64) {
+    var p = at
+    while p + __HEAD <= at + n {
+        let k = __load(p + 8)
+        let v = __load(p + 16)
+        let key = __mem(p + __HEAD, k)
+        if v < 0 { __drop(s, key) } else { __place(s, key, __record(key, __mem(p + __HEAD + k, v), v)) }
+        p += __HEAD + k + max(v, 0)
+    }
+}
+// Is there a good record at this address, with `room` bytes to the end of the file?
+fn __sound(r: i64, room: i64) -> bool {
+    let k = __load(r + 8)
+    let v = __load(r + 16)
+    if k == __BATCH { return v > 0 and v <= room - __HEAD and __load(r) == __check(r, __HEAD + v) }
+    return k >= 0 and v >= -1 and k <= room and v <= room and __HEAD + k + max(v, 0) <= room and k + v > 0 and __load(r) == __check(r, __HEAD + k + max(v, 0))
+}
+// Makes a new or renamed file survive a power failure.
+fn __sync_dir(path: str) {
+    let i = path.rfind("/") ?? -1
+    let fd = __syscall(2, __cstr(if i < 0 { "." } else { path[0..i + 1] }), 0x90000, 0, 0, 0, 0)
+    if fd >= 0 {
+        __syscall(74, fd, 0, 0, 0, 0, 0)
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+    }
+}
+fn __check(r: i64, n: i64) -> i64 { return __checksum(__mem(r + 8, n - 8)) as i64 }
+fn __rec_size(r: i64) -> i64 { return __HEAD + __load(r + 8) + max(__load(r + 16), 0) }
+fn __rec_key(r: i64) -> str { return __mem(r + __HEAD, __load(r + 8)) }
+
+// Table place holding `key`, or -1.
+fn __seek(s: i64, key: str) -> i64 {
+    let t = __load(s)
+    let mask = __load(s + 8) - 1
+    var i = (hash_str(key) & mask as u64) as i64
+    while true {
+        let r = __load(t + i * 8)
+        if r == 0 { return -1 }
+        if r != 1 and __rec_key(r) == key { return i }
+        i = (i + 1) & mask
+    }
+    return -1
+}
+fn __place(s: i64, key: str, rec: i64) {
+    __store(s + 72, __load(s + 72) + __rec_size(rec))
+    let i = __seek(s, key)
+    if i >= 0 {
+        let old = __load(__load(s) + i * 8)
+        __store(s + 72, __load(s + 72) - __rec_size(old))
+        __store(__load(s) + i * 8, rec)
+        __heap_put(old, __rec_size(old))
+        return
+    }
+    if (__load(s + 24) + 1) * 2 > __load(s + 8) {
+        // a new table without the removed places
+        let old = __load(s)
+        let n = __load(s + 8)
+        let size = if (__load(s + 16) + 1) * 2 > n / 2 { n * 2 } else { n }
+        let t = __heap_get(size * 8)
+        __zero(t, size * 8)
+        for j in 0..n {
+            let r = __load(old + j * 8)
+            if r > 1 { __settle(t, size, r) }
+        }
+        __heap_put(old, n * 8)
+        __store(s, t)
+        __store(s + 8, size)
+        __store(s + 24, __load(s + 16))
+    }
+    if __settle(__load(s), __load(s + 8), rec) { __store(s + 24, __load(s + 24) + 1) }
+    __store(s + 16, __load(s + 16) + 1)
+}
+// Puts a new record in the first free place; true if that place was never used.
+fn __settle(t: i64, size: i64, rec: i64) -> bool {
+    var i = (hash_str(__rec_key(rec)) & (size - 1) as u64) as i64
+    while __load(t + i * 8) > 1 { i = (i + 1) & (size - 1) }
+    let clean = __load(t + i * 8) == 0
+    __store(t + i * 8, rec)
+    return clean
+}
+fn __drop(s: i64, key: str) -> bool {
+    let i = __seek(s, key)
+    if i < 0 { return false }
+    let r = __load(__load(s) + i * 8)
+    __store(s + 72, __load(s + 72) - __rec_size(r))
+    __heap_put(r, __rec_size(r))
+    __store(__load(s) + i * 8, 1)
+    __store(s + 16, __load(s + 16) - 1)
+    return true
+}
+// Appends a record to the file. On failure the file is put back as it was.
+fn __log(s: i64, r: i64, n: i64) -> bool {
+    let fd = __load(s + 32)
+    if fd < 0 { return true }
+    let at = __load(s + 64)
+    if not __write_fd(fd, __mem(r, n)) {
+        __syscall(77, fd, at, 0, 0, 0, 0)
+        __syscall(8, fd, at, 0, 0, 0, 0)
+        if __load(s + 96) > 0 { __store(s + 96, at) }
+        return false
+    }
+    __store(s + 64, at + n)
+    return true
+}
+
+// ---- a full disk ----
+fn __used(s: i64) -> i64 { return __load(s + 64) - __load(s + 88) + 8 }
+// Has the disk set aside room for `n` more bytes and `spare` behind them?
+fn __reserve(s: i64, n: i64, spare: i64) -> bool {
+    let fd = __load(s + 32)
+    if fd < 0 or __load(s + 96) < 0 { return true }
+    let at = __load(s + 64)
+    if __load(s + 96) >= at + n + spare { return true }
+    for more in [__SPARE, 0] {
+        var r = -4
+        while r == -4 { r = __syscall(285, fd, 1, at, n + spare + more, 0, 0) }
+        if r == 0 {
+            __store(s + 96, at + n + spare + more)
+            return true
+        }
+        // anything but a full disk or a used-up quota: this file system has no such thing, writing will tell
+        if r != -28 and r != -122 {
+            __store(s + 96, -1)
+            return true
+        }
+    }
+    return false
+}
+fn __spare(s: i64, n: i64) -> i64 { return __SPARE + max(__load(s + 112), n) }
+// Prepares for writing `n` bytes. What only takes things away, or replaces something tiny, may use the spare part.
+fn __fit(s: i64, n: i64, small: bool) -> bool {
+    let spare = __spare(s, n)
+    var ok = __reserve(s, n, spare)
+    if not ok {
+        let old = __used(s) - 8 - __load(s + 72)
+        if small {
+            if old >= 4096 and __load(s + 96) - __load(s + 64) < n + spare - __SPARE / 2 { __squeeze(s, 1 << 20) }
+            ok = true
+        } else if old >= __load(s + 104) + 16384 {
+            __squeeze(s, max(n + 2 * spare, 1 << 20))
+            ok = __reserve(s, n, spare)
+        }
+    }
+    if ok { __store(s + 112, max(__load(s + 112), n)) }
+    return ok
+}
+// Is this record, as found in the file, what the store holds now?
+fn __live(s: i64, r: i64) -> bool {
+    let v = __load(r + 16)
+    if v < 0 { return false }
+    let i = __seek(s, __rec_key(r))
+    if i < 0 { return false }
+    let now = __load(__load(s) + i * 8)
+    let k = __load(r + 8)
+    return __load(now + 16) == v and __mem(now + __HEAD + k, v) == __mem(r + __HEAD + k, v)
+}
+// Gives the room of old values back to the disk without needing room for a second file: copies what still counts from the
+// front of the file to its end, a little at a time, then lets the front go. Each step is on the disk before the next one
+// relies on it, so a crash at any moment loses nothing. Stops after `want` bytes.
+fn __squeeze(s: i64, want: i64) {
+    let fd = __load(s + 32)
+    let end = __load(s + 64)
+    if fd < 0 or __load(s + 96) < 0 { return }
+    let m = __syscall(9, 0, end, 1, 1, fd, 0)
+    if m < 0 { return }
+    scratch {
+        var moved = Map<str, bool>{}
+        let head = __ptr([0; 3])
+        var p = __load(s + 88)
+        var got = 0
+        while p < end and got < want {
+            var out = List<u8>{}
+            var q = p
+            while q < end {
+                // one record, or all of a batch
+                let batch = __load(m + q + 8) == __BATCH
+                let next = q + __HEAD + max(__load(m + q + 8), 0) + max(__load(m + q + 16), 0)
+                let first = if batch { q + __HEAD } else { q }
+                var need = 0
+                var r = first
+                while r < next {
+                    if __live(s, m + r) and not moved.has(__rec_key(m + r)) { need += __rec_size(m + r) }
+                    r += __rec_size(m + r)
+                }
+                if need > 0 and out.len + need > min(__load(s + 96) - __load(s + 64), __SPARE) and (out.len > 0 or not __reserve(s, need, 0)) { break }
+                r = first
+                while r < next {
+                    let key = __rec_key(m + r)
+                    if __live(s, m + r) and not moved.has(key) {
+                        let now = __load(__load(s) + __seek(s, key) * 8)
+                        out.add(__mem(now, __rec_size(now)))
+                        moved.set(__keep(key), true)
+                    }
+                    r += __rec_size(m + r)
+                }
+                q = next
+                if q - p > 1 << 22 { break }
+            }
+            if q == p { break }
+            if out.len > 0 and not __log(s, __ptr(out.view()), out.len) { break }
+            if __syscall(75, fd, 0, 0, 0, 0, 0) != 0 { break }
+            // 24 bytes inside the first sector: written as a whole or not at all
+            __store(head + 8, __SKIP)
+            __store(head + 16, q)
+            __store(head, __check(head, __HEAD))
+            if __syscall(18, fd, head, __HEAD, 8, 0, 0) != __HEAD or __syscall(75, fd, 0, 0, 0, 0, 0) != 0 { break }
+            __store(s + 88, q)
+            got += q - p - out.len
+            p = q
+            let hole = (q & -4096) - 4096
+            if hole > 0 and __syscall(285, fd, 3, 4096, hole, 0, 0) != 0 { break }
+            __reserve(s, 0, __spare(s, 0))
+        }
+        __store(s + 104, if got >= want { 0 } else { max(__used(s) - 8 - __load(s + 72), 0) })
+    }
+    __syscall(11, m, end, 0, 0, 0, 0)
+}
+fn __record(key: str, val: str, v: i64) -> i64 {
+    let n = __HEAD + key.len + val.len
+    let r = __heap_get(n)
+    __store(r + 8, key.len)
+    __store(r + 16, v)
+    __copy(r + __HEAD, __ptr(key.bytes), key.len)
+    __copy(r + __HEAD + key.len, __ptr(val.bytes), val.len)
+    __store(r, __check(r, n))
+    return r
+}
+
+// Sets a key. False if the disk is full or failing; the old value then stays.
+fn Store.put(self, key: str, val: str) -> bool { return __put(__handle(self.__id, "store"), key, val, false) }
+fn __put(s: i64, key: str, val: str, spare: bool) -> bool {
+    let r = __record(key, val, val.len)
+    if not __fit(s, __rec_size(r), spare) or not __log(s, r, __rec_size(r)) {
+        __heap_put(r, __rec_size(r))
+        return false
+    }
+    __place(s, key, r)
+    __tidy(s)
+    return true
+}
+fn Store.get(self, key: str) -> ?str {
+    let s = __handle(self.__id, "store")
+    let i = __seek(s, key)
+    if i < 0 { return none }
+    let r = __load(__load(s) + i * 8)
+    return __keep(__mem(r + __HEAD + key.len, __load(r + 16)))
+}
+fn Store.has(self, key: str) -> bool { return __seek(__handle(self.__id, "store"), key) >= 0 }
+fn Store.len(self) -> i64 { return __load(__handle(self.__id, "store") + 16) }
+// True if the key was there and is now gone.
+fn Store.remove(self, key: str) -> bool {
+    let s = __handle(self.__id, "store")
+    if __seek(s, key) < 0 { return false }
+    let r = __record(key, "", -1)
+    let ok = __fit(s, __HEAD + key.len, true) and __log(s, r, __HEAD + key.len)
+    __heap_put(r, __HEAD + key.len)
+    if not ok { return false }
+    __drop(s, key)
+    __tidy(s)
+    return true
+}
+// All keys that start with `prefix`, sorted.
+fn Store.keys(self, prefix: str) -> List<str> {
+    let s = __handle(self.__id, "store")
+    var out = List<str>{}
+    for i in 0..__load(s + 8) {
+        let r = __load(__load(s) + i * 8)
+        if r > 1 and __rec_key(r).starts_with(prefix) { out.push(__keep(__rec_key(r))) }
+    }
+    sort(out.view_mut())
+    return out
+}
+// Any value that `std/json` can write.
+fn Store.save<T>(self, key: str, val: T) -> bool {
+    var ok = false
+    scratch { ok = self.put(key, to_json(val)) }
+    return ok
+}
+// `none` if the key is missing. A stored value of another shape stops the program: use `read_json(db.get(k)!)` to handle that.
+fn Store.load<T>(self, key: str) -> ?T {
+    let text = self.get(key) else { return none }
+    match read_json<T>(text) {
+        .Ok(v) => { return v }
+        .Err(e) => { panic("store: `{key}` has another shape: {e}") }
+    }
+    return none
+}
+// 1, 2, 3, ... for a name; never repeats, also after a restart. Works on a full disk; stops the program if the disk fails.
+fn Store.next_id(self, name: str) -> i64 {
+    var n = 0
+    scratch {
+        n = ((self.get("next_id:{name}") ?? "0").parse_int() ?? 0) + 1
+        if not __put(__handle(self.__id, "store"), "next_id:{name}", "{n}", true) { n = 0 }
+    }
+    if n == 0 { panic("store: cannot write") }
+    return n
+}
+
+// Several changes that count together or not at all, whatever happens in between:
+//     var b = db.batch()
+//     b.save("order:{id}", order)
+//     b.remove("cart:{who}")
+//     if not b.commit() { ... nothing was changed ... }
+// Until `commit`, the store does not show them; without `commit`, they are forgotten.
+struct Batch { __id: i64, __body: List<u8>, __adds: bool }
+fn Store.batch(self) -> Batch {
+    __handle(self.__id, "store")
+    return Batch{__id: self.__id}
+}
+fn __batch_add(mut b: List<u8>, key: str, val: str, v: i64) {
+    let head = [0, key.len, v]
+    b.add(__mem(__ptr(head), __HEAD))
+    b.add(key)
+    b.add(val)
+}
+fn Batch.put(mut self, key: str, val: str) {
+    self.__adds = true
+    __batch_add(mut self.__body, key, val, val.len)
+}
+fn Batch.save<T>(mut self, key: str, val: T) { self.put(key, to_json(val)) }
+fn Batch.remove(mut self, key: str) { __batch_add(mut self.__body, key, "", -1) }
+// True if all changes were made, false if none was. The batch is empty afterwards and can be used again.
+fn Batch.commit(mut self) -> bool {
+    let s = __handle(self.__id, "store")
+    let n = self.__body.len
+    if n == 0 { return true }
+    let r = __heap_get(__HEAD + n)
+    __store(r + 8, __BATCH)
+    __store(r + 16, n)
+    __copy(r + __HEAD, __ptr(self.__body.view()), n)
+    __store(r, __check(r, __HEAD + n))
+    let ok = __fit(s, __HEAD + n, not self.__adds) and __log(s, r, __HEAD + n)
+    if ok { __apply(s, r + __HEAD, n) }
+    __heap_put(r, __HEAD + n)
+    self.__body.clear()
+    self.__adds = false
+    if ok { __tidy(s) }
+    return ok
+}
+// Waits until everything is on the disk, so that even a power failure loses nothing.
+fn Store.sync(self) -> bool {
+    let fd = __load(__handle(self.__id, "store") + 32)
+    return fd < 0 or __syscall(74, fd, 0, 0, 0, 0, 0) == 0
+}
+fn Store.close(self) {
+    let s = __handle(self.__id, "store")
+    let t = __load(s)
+    for i in 0..__load(s + 8) {
+        let r = __load(t + i * 8)
+        if r > 1 { __heap_put(r, __rec_size(r)) }
+    }
+    if __load(s + 32) >= 0 { __syscall(3, __load(s + 32), 0, 0, 0, 0, 0) }
+    __heap_put(t, __load(s + 8) * 8)
+    __buf_free(s + 40)
+    __heap_put(s, __WORDS)
+    __handle_end(self.__id)
+}
+// Rewrites the file without old values once they take up most of it.
+fn __tidy(s: i64) {
+    if __load(s + 32) < 0 or __used(s) < (1 << 20) or __used(s) < __load(s + 72) * 3 or __used(s) < __load(s + 80) { return }
+    var fd = 0
+    var ok = false
+    scratch {
+        let path = __buf_text(s + 40)
+        let tmp = "{path}.new"
+        fd = __syscall(2, __cstr(tmp), 0x80242, 384, 0, 0, 0)
+        if fd >= 0 {
+            let st = [0; 18]
+            if __syscall(5, __load(s + 32), __ptr(st), 0, 0, 0, 0) == 0 { __syscall(91, fd, st[3] & 511, 0, 0, 0, 0) }
+            ok = __syscall(73, fd, 6, 0, 0, 0, 0) == 0 and __write_fd(fd, __MAGIC)
+            // gather records so that small ones do not cost a system call each
+            var b = List<u8>{}
+            for i in 0..__load(s + 8) {
+                let r = __load(__load(s) + i * 8)
+                if r > 1 { b.add(__mem(r, __rec_size(r))) }
+                if b.len > 1 << 20 {
+                    ok = ok and __write_fd(fd, b.str())
+                    b.clear()
+                }
+            }
+            ok = ok and __write_fd(fd, b.str()) and __syscall(74, fd, 0, 0, 0, 0, 0) == 0
+            ok = ok and __syscall(82, __cstr(tmp), __cstr(path), 0, 0, 0, 0) == 0
+            __sync_dir(path)
+            if not ok {
+                __syscall(3, fd, 0, 0, 0, 0, 0)
+                remove_file(tmp)
+            }
+        }
+    }
+    if not ok {
+        __store(s + 80, __used(s) * 2)
+        return
+    }
+    __store(s + 80, 0)
+    __syscall(3, __load(s + 32), 0, 0, 0, 0, 0)
+    __store(s + 32, fd)
+    __store(s + 64, __load(s + 72) + 8)
+    __store(s + 88, 8)
+    __store(s + 104, 0)
+    // batches are now single records
+    var most = 0
+    for i in 0..__load(s + 8) {
+        let r = __load(__load(s) + i * 8)
+        if r > 1 { most = max(most, __rec_size(r)) }
+    }
+    __store(s + 112, most)
+    if __load(s + 96) > 0 { __store(s + 96, 0) }
+    __reserve(s, 0, __spare(s, 0))
+}

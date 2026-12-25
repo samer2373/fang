@@ -1,0 +1,49 @@
+fn main() {
+    var g: List<str> = []
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t.len > 0 { g.push(t) }
+    }
+    let h = g.len
+    let w = if h > 0 { g[0].len } else { 0 }
+    var seen: List<bool> = []
+    for i in 0..h * w {
+        seen.push(false)
+    }
+    var count: i64 = 0
+    var best: i64 = 0
+    for r in 0..h {
+        for c in 0..w {
+            if g[r][c] == '#' and not seen[r * w + c] {
+                count += 1
+                var q: List<i64> = []
+                q.push(r * w + c)
+                seen[r * w + c] = true
+                var head = 0
+                while head < q.len {
+                    let cur = q[head]
+                    head += 1
+                    let cr = cur / w
+                    let cc = cur % w
+                    for d in 0..4 {
+                        var nr = cr
+                        var nc = cc
+                        if d == 0 { nr = cr - 1 }
+                        if d == 1 { nr = cr + 1 }
+                        if d == 2 { nc = cc - 1 }
+                        if d == 3 { nc = cc + 1 }
+                        if nr >= 0 and nr < h and nc >= 0 and nc < w {
+                            let ni = nr * w + nc
+                            if g[nr][nc] == '#' and not seen[ni] {
+                                seen[ni] = true
+                                q.push(ni)
+                            }
+                        }
+                    }
+                }
+                if q.len > best { best = q.len }
+            }
+        }
+    }
+    print("{count} {best}")
+}

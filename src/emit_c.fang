@@ -1,0 +1,1374 @@
+// Release backend: typed core -> C, compiled by clang at -O3.
+fn Comp.w(mut self, s: str) { self.out.add(s) }
+fn Comp.wn(mut self, v: i64) { self.out.add_int(v) }
+fn Comp.fresh(mut self) -> i64 {
+    self.tmp += 1
+    return self.tmp
+}
+
+fn Comp.cty(mut self, t: i64) {
+    let ty = self.types[t]
+    match ty.kind {
+        .Void, .Err => { self.w("void") }
+        .Int => {
+            self.w(if ty.signed { "i" } else { "u" })
+            self.wn(ty.bits)
+        }
+        .Float => {
+            self.w("f")
+            self.wn(ty.bits)
+        }
+        .Bool => { self.w("b8") }
+        .Str => { self.w("str") }
+        .Slice => {
+            if ty.elem == self.t_u8 { self.w("str") } else {
+                self.w("S")
+                self.wn(ty.elem)
+            }
+        }
+        .Ref => {
+            self.cty(ty.elem)
+            self.w("*")
+        }
+        .Opt => { if self.is_scalar(t) { self.cty(ty.elem) } else { self.tname(t) } }
+        .Enum => { if self.is_scalar(t) { self.w("i32") } else { self.tname(t) } }
+        else => { self.tname(t) }
+    }
+}
+fn Comp.tname(mut self, t: i64) {
+    self.w("T")
+    self.wn(t)
+}
+
+fn Comp.emit_type(mut self, t: i64) {
+    if self.tdone[t] != 0 { return }
+    self.tdone[t] = 1
+    let ty = self.types[t]
+    if not ty.done { return }
+    match ty.kind {
+        .Struct => {
+            for i in 0..ty.nfields { self.emit_type(self.fields[ty.fields + i].ty) }
+            self.w("struct T{t} \{ ")
+            for i in 0..ty.nfields {
+                self.cty(self.fields[ty.fields + i].ty)
+                self.w(" f{i}; ")
+            }
+            if ty.nfields == 0 { self.w("u8 pad; ") }
+            self.w("\};\n")
+        }
+        .Array => {
+            self.emit_type(ty.elem)
+            self.w("struct T{t} \{ ")
+            self.cty(ty.elem)
+            self.w(" a[{max(ty.n, 1)}]; \};\n")
+        }
+        .Opt => {
+            if self.is_scalar(t) { return }
+            self.emit_type(ty.elem)
+            self.w("struct T{t} \{ b8 has; ")
+            self.cty(ty.elem)
+            self.w(" v; \};\n")
+        }
+        .Enum => {
+            if self.is_scalar(t) { return }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { self.emit_type(self.tylist[f.ptys + j * 2]) }
+            }
+            self.w("struct T{t} \{ i64 tag; union \{ ")
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if f.nptys > 0 {
+                    self.w("struct \{ ")
+                    for j in 0..f.nptys {
+                        self.cty(self.tylist[f.ptys + j * 2])
+                        self.w(" f{j}; ")
+                    }
+                    self.w("\} v{i}; ")
+                }
+            }
+            self.w("\} u; \};\n")
+        }
+        .Fn => {
+            self.w("typedef ")
+            self.cty(ty.elem)
+            self.w(" (*T{t})(")
+            for i in 0..ty.nargs {
+                if i > 0 { self.w(", ") }
+                self.cty(self.tylist[ty.args + i])
+            }
+            if ty.nargs == 0 { self.w("void") }
+            self.w(");\n")
+        }
+        else => {}
+    }
+}
+
+fn Comp.c_string(mut self, s: str) {
+    self.w("\"")
+    var esc = false
+    for c in s {
+        if c == '"' or c == '\\' {
+            self.out.push('\\')
+            self.out.push(c)
+            esc = false
+        } else if c >= ' ' and c < 127 and not (esc and hex_val(c) >= 0) and c != '?' {
+            self.out.push(c)
+            esc = false
+        } else {
+            // three-digit octal escapes never run into the next character
+            self.out.push('\\')
+            self.out.push('0' + (c >> 6))
+            self.out.push('0' + ((c >> 3) & 7))
+            self.out.push('0' + (c & 7))
+        }
+    }
+    self.w("\"")
+}
+fn Comp.str_lit_c(mut self, s: str) {
+    self.w("(str)\{(u8*)")
+    self.c_string(s)
+    self.w(",{s.len}\}")
+}
+fn Comp.loc(mut self, pos: i64) { self.str_lit_c(self.locate(pos)) }
+fn Comp.trap_c(mut self, pos: i64, msg: str) {
+    self.w("rt_trap(")
+    self.loc(pos)
+    self.w(",")
+    self.str_lit_c(msg)
+    self.w(")")
+}
+
+// Does evaluating `n` have effects or depend on evaluation order?
+fn Comp.impure(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Str, .Bool, .None, .Local, .FnRef => { return false }
+        .Call, .Seq, .Match, .Try, .New, .ArrayRep, .ArrayLit, .Intrin, .StructLit, .Ctor, .Interp => { return true }
+        else => { return self.impure(nd.a) or self.impure(nd.b) or self.impure(nd.c) }
+    }
+    return true
+}
+
+fn Comp.local_c(mut self, l: i64) {
+    if self.locals[l].by_ref { self.w("(*l{l})") } else { self.w("l{l}") }
+}
+
+fn op_c(o: Op) -> str {
+    match o {
+        .Add, .WAdd => { return "+" }
+        .Sub, .WSub => { return "-" }
+        .Mul, .WMul => { return "*" }
+        .Div => { return "/" }
+        .Rem => { return "%" }
+        .And => { return "&" }
+        .Or => { return "|" }
+        .Xor => { return "^" }
+        .Shl => { return "<<" }
+        .Shr => { return ">>" }
+        .Eq => { return "==" }
+        .Ne => { return "!=" }
+        .Lt => { return "<" }
+        .Le => { return "<=" }
+        .Gt => { return ">" }
+        .Ge => { return ">=" }
+        .LAnd => { return "&&" }
+        .LOr => { return "||" }
+        else => { return "?" }
+    }
+    return "?"
+}
+
+// `.p` / length accessors for anything that behaves like a slice
+fn Comp.ptr_field(self, t: i64) -> str { return if self.is_list(t) { ".f0.p" } else { ".p" } }
+fn Comp.len_field(self, t: i64) -> str { return if self.is_list(t) { ".f1" } else { ".n" } }
+
+fn Comp.bin_c(mut self, n: i64, nd: Node) {
+    let at = self.nodes[nd.a].ty as i64
+    let ak = self.types[at].kind
+    if ak == TyK.Str and is_cmp(nd.op) {
+        self.w(if nd.op == Op.Ne { "(!str_eq(" } else { "(str_eq(" })
+        self.ex(nd.a)
+        self.w(",")
+        self.ex(nd.b)
+        self.w("))")
+        return
+    }
+    let ty = self.types[nd.ty]
+    if (nd.op == Op.Div or nd.op == Op.Rem) and ty.kind == TyK.Int {
+        let b = self.nodes[nd.b]
+        let safe = (b.kind == NK.Int and b.x != 0 and b.x != -1) or nd.flag == 1
+        if not safe {
+            let k = self.fresh()
+            self.w("(\{ ")
+            self.cty(nd.ty)
+            self.w(" a{k}=")
+            self.ex(nd.a)
+            self.w(",b{k}=")
+            self.ex(nd.b)
+            self.w("; if(UNLIKELY(!b{k}))")
+            self.trap_c(nd.pos, "division by zero")
+            self.w("; ")
+            if ty.signed { self.w(if nd.op == Op.Div { "b{k}==-1?(" } else { "b{k}==-1?0*(" }) }
+            if ty.signed {
+                self.cty(nd.ty)
+                self.w(")(0-a{k}):")
+            }
+            self.w("(")
+            self.cty(nd.ty)
+            self.w(")(a{k}{op_c(nd.op)}b{k}); \})")
+            return
+        }
+    }
+    let shift = nd.op == Op.Shl or nd.op == Op.Shr
+    let hoist = nd.op != Op.LAnd and nd.op != Op.LOr and self.impure(nd.b) and not (self.nodes[nd.a].kind == NK.Int)
+    var k = 0
+    if hoist {
+        k = self.fresh()
+        self.w("(\{ ")
+        self.cty(at)
+        self.w(" a{k}=")
+        self.ex(nd.a)
+        self.w("; ")
+    }
+    // 64-bit results need no cast; fewer brackets keep long sums within what clang can parse
+    let cast = ty.kind == TyK.Int and ty.bits < 64
+    if cast {
+        self.w("(")
+        self.cty(nd.ty)
+        self.w(")")
+    }
+    self.w("(")
+    if hoist { self.w("a{k}") } else { self.ex(nd.a) }
+    self.w(op_c(nd.op))
+    if shift {
+        self.w("(")
+        self.ex(nd.b)
+        self.w("&{ty.bits - 1})")
+    } else { self.ex(nd.b) }
+    self.w(")")
+    if hoist { self.w("; \})") }
+}
+
+fn Comp.index_c(mut self, n: i64, nd: Node) {
+    let bt = self.nodes[nd.a].ty as i64
+    let isarr = self.types[bt].kind == TyK.Array
+    // an index with side effects runs first; the place it indexes is read afterwards
+    let first = self.impure(nd.b) and not self.impure(nd.a)
+    if isarr and not first {
+        self.w("(")
+        self.ex(nd.a)
+        self.w(").a[")
+        if nd.x == 1 { self.ex(nd.b) } else {
+            let k = self.fresh()
+            self.w("(\{ i64 i{k}=")
+            self.ex(nd.b)
+            self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ul))rt_oob(")
+            self.loc(nd.pos)
+            self.w(",i{k},{self.types[bt].n}); i{k}; \})")
+        }
+        self.w("]")
+        return
+    }
+    if nd.x == 1 and not self.impure(nd.b) {
+        self.w("(")
+        self.ex(nd.a)
+        self.w("){self.ptr_field(bt)}[")
+        self.ex(nd.b)
+        self.w("]")
+        return
+    }
+    let k = self.fresh()
+    self.w("(*(\{ ")
+    if first {
+        self.w("i64 i{k}=")
+        self.ex(nd.b)
+        self.w("; ")
+        if isarr {
+            if nd.x != 1 {
+                self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ul))rt_oob(")
+                self.loc(nd.pos)
+                self.w(",i{k},{self.types[bt].n}); ")
+            }
+            self.w("&(")
+            self.ex(nd.a)
+            self.w(").a[i{k}]; \}))")
+            return
+        }
+    }
+    self.cty(bt)
+    self.w(" b{k}=")
+    self.ex(nd.a)
+    self.w("; ")
+    if not first {
+        self.w("i64 i{k}=")
+        self.ex(nd.b)
+        self.w("; ")
+    }
+    if nd.x != 1 {
+        self.w("if(UNLIKELY((u64)i{k}>=(u64)b{k}{self.len_field(bt)}))rt_oob(")
+        self.loc(nd.pos)
+        self.w(",i{k},b{k}{self.len_field(bt)}); ")
+    }
+    self.w("&b{k}{self.ptr_field(bt)}[i{k}]; \}))")
+}
+
+fn Comp.slice_c(mut self, nd: Node) {
+    let bt = self.nodes[nd.a].ty as i64
+    let k = self.fresh()
+    self.w("(\{ ")
+    let first = (self.impure(nd.b) or self.impure(nd.c)) and not self.impure(nd.a)
+    if first {
+        self.w("i64 x{k}=")
+        if nd.b != 0 { self.ex(nd.b) } else { self.w("0") }
+        if nd.c != 0 {
+            self.w(",y{k}=")
+            self.ex(nd.c)
+        }
+        self.w("; ")
+    }
+    self.cty(bt)
+    self.w(" b{k}=")
+    self.ex(nd.a)
+    self.w("; ")
+    if first and nd.c == 0 { self.w("i64 y{k}=b{k}{self.len_field(bt)}; ") }
+    if not first {
+        self.w("i64 x{k}=")
+        if nd.b != 0 { self.ex(nd.b) } else { self.w("0") }
+        self.w(",y{k}=")
+        if nd.c != 0 { self.ex(nd.c) } else { self.w("b{k}{self.len_field(bt)}") }
+        self.w("; ")
+    }
+    if nd.x != 1 {
+        self.w("if(UNLIKELY((u64)x{k}>(u64)y{k}||(u64)y{k}>(u64)b{k}{self.len_field(bt)}))rt_slice(")
+        self.loc(nd.pos)
+        self.w(",x{k},y{k},b{k}{self.len_field(bt)}); ")
+    }
+    self.w("(")
+    self.cty(nd.ty)
+    self.w(")\{b{k}{self.ptr_field(bt)}+x{k},y{k}-x{k}\}; \})")
+}
+
+fn Comp.call_c(mut self, nd: Node) {
+    var cnt = 0
+    var imp = 0
+    var a = nd.b as i64
+    while a != 0 {
+        cnt += 1
+        if self.impure(a) { imp += 1 }
+        a = self.nodes[a].next
+    }
+    let hoist = cnt > 1 and imp > 0
+    var ks = List<i64>{}
+    if hoist {
+        self.w("(\{ ")
+        a = nd.b
+        while a != 0 {
+            let k = self.fresh()
+            ks.push(k)
+            if self.nodes[a].flag != 1 or not is_path(self.nodes[a].kind) {
+                self.cty(self.nodes[a].ty)
+                self.w(" a{k}=")
+                self.ex(a)
+                self.w("; ")
+            }
+            a = self.nodes[a].next
+        }
+    }
+    if nd.flag == 4 {
+        self.w("(")
+        self.ex(nd.a)
+        self.w(")(")
+    } else { self.w("F{nd.x}(") }
+    a = nd.b
+    var i = 0
+    while a != 0 {
+        if i > 0 { self.w(",") }
+        if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) {
+            self.w("&")
+            self.ex(a)
+        } else if hoist { self.w("a{ks[i]}") } else { self.ex(a) }
+        i += 1
+        a = self.nodes[a].next
+    }
+    self.w(")")
+    if hoist { self.w("; \})") }
+}
+
+fn Comp.is_zero(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Bool => { return nd.x == 0 }
+        .Float => { return self.strs[nd.x] == "0.0" }
+        .None => { return true }
+        .StructLit => { return nd.b == 0 }
+        .Ctor => { return nd.x == 0 and nd.b == 0 }
+        .Cast, .Retype => { return self.is_zero(nd.a) }
+        else => { return false }
+    }
+    return false
+}
+
+fn Comp.ex(mut self, n: i64) {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int => {
+            let ty = self.types[nd.ty]
+            if ty.bits == 64 {
+                if ty.signed {
+                    if nd.x == 1 << 63 { self.w("(-0x7fffffffffffffffl-1)") } else {
+                        self.w(if nd.x < 0 { "({nd.x}l)" } else { "{nd.x}l" })
+                    }
+                } else { self.w("{nd.x as u64}ul") }
+            } else {
+                self.w("((")
+                self.cty(nd.ty)
+                self.w("){nd.x}l)")
+            }
+        }
+        .Float => {
+            if self.types[nd.ty].bits == 32 { self.w("((f32){self.strs[nd.x]})") } else { self.w(self.strs[nd.x]) }
+        }
+        .Str => { self.str_lit_c(self.strs[nd.x]) }
+        .Bool => { self.w(if nd.x == 1 { "((b8)1)" } else { "((b8)0)" }) }
+        .None => {
+            self.w("((")
+            self.cty(nd.ty)
+            self.w(if self.is_scalar(nd.ty) { ")0)" } else { ")\{0\})" })
+        }
+        .Local => { self.local_c(nd.x) }
+        .FnRef => { self.w("F{nd.x}") }
+        .Bin => { self.bin_c(n, nd) }
+        .Un => {
+            if nd.op == Op.Not { self.w("(!") } else {
+                self.w("((")
+                self.cty(nd.ty)
+                self.w(")-")
+            }
+            self.ex(nd.a)
+            self.w(")")
+        }
+        .Call => { self.call_c(nd) }
+        .Field => {
+            self.w("(")
+            self.ex(nd.a)
+            self.w(").f{nd.x - self.types[self.nodes[nd.a].ty].fields}")
+        }
+        .Len => {
+            self.w("(")
+            self.ex(nd.a)
+            self.w(").n")
+        }
+        .Deref => {
+            self.w("(*(")
+            self.ex(nd.a)
+            self.w("))")
+        }
+        .Retype => { self.ex(nd.a) }
+        .Payload => {
+            self.w("(")
+            self.ex(nd.a)
+            self.w(").u.v{nd.x / 65536}.f{nd.x % 65536}")
+        }
+        .Index => { self.index_c(n, nd) }
+        .Slice => { self.slice_c(nd) }
+        .StructLit => {
+            // fields are worked out in the order they are written; C would use the order they are declared in
+            var multi = false
+            var f = nd.b as i64
+            while f != 0 {
+                if self.impure(self.nodes[f].a) { multi = true }
+                f = self.nodes[f].next
+            }
+            let base = self.types[nd.ty].fields as i64
+            if multi and self.nodes[nd.b].next != 0 {
+                let k = self.fresh()
+                self.w("(\{ T{nd.ty} s{k}=\{0\}; ")
+                f = nd.b
+                while f != 0 {
+                    self.w("s{k}.f{self.nodes[f].x - base}=")
+                    self.ex(self.nodes[f].a)
+                    self.w("; ")
+                    f = self.nodes[f].next
+                }
+                self.w("s{k}; \})")
+                return
+            }
+            self.w("(T{nd.ty})\{")
+            if nd.b == 0 { self.w("0") }
+            f = nd.b
+            while f != 0 {
+                self.w(".f{self.nodes[f].x - base}=")
+                self.ex(self.nodes[f].a)
+                self.w(",")
+                f = self.nodes[f].next
+            }
+            self.w("\}")
+        }
+        .Ctor => {
+            if self.is_scalar(nd.ty) {
+                self.w("((i32){nd.x})")
+                return
+            }
+            let k = self.fresh()
+            self.w("(\{ T{nd.ty} s{k}; s{k}.tag={nd.x}; ")
+            var a = nd.b as i64
+            var i = 0
+            while a != 0 {
+                self.w("s{k}.u.v{nd.x}.f{i}=")
+                self.ex(a)
+                self.w("; ")
+                i += 1
+                a = self.nodes[a].next
+            }
+            self.w("s{k}; \})")
+        }
+        .ArrayLit => { self.array_lit_c(nd) }
+        .ArrayRep => {
+            let ty = self.types[nd.ty]
+            let k = self.fresh()
+            if ty.kind == TyK.Array {
+                self.w("(\{ T{nd.ty} s{k}; ")
+                self.cty(ty.elem)
+                self.w(" v{k}=")
+                self.ex(nd.a)
+                self.w("; for(i64 i=0;i<{ty.n};i++)s{k}.a[i]=v{k}; s{k}; \})")
+                return
+            }
+            self.w("(\{ ")
+            self.cty(ty.elem)
+            self.w(" v{k}=")
+            self.ex(nd.a)
+            self.w("; i64 n{k}=rt_len(")
+            self.ex(nd.b)
+            self.w(",")
+            self.loc(nd.pos)
+            self.w("); ")
+            self.cty(ty.elem)
+            self.w(" *p{k}=(void*)F{if self.is_zero(nd.a) { self.rt[2] } else { self.rt[1] }}(n{k}*(i64)sizeof(v{k})); ")
+            if not self.is_zero(nd.a) { self.w("for(i64 i=0;i<n{k};i++)p{k}[i]=v{k}; ") } else { self.w("(void)v{k}; ") }
+            self.w("(")
+            self.cty(nd.ty)
+            self.w(")\{p{k},n{k}\}; \})")
+        }
+        .Cast => {
+            let h = self.types[self.nodes[nd.a].ty]
+            let w = self.types[nd.ty]
+            if w.kind == TyK.Enum {
+                let k = self.fresh()
+                self.w("(\{ i64 x{k}=")
+                self.ex(nd.a)
+                self.w("; if(UNLIKELY((u64)x{k}>={w.nfields}ul))")
+                self.trap_c(nd.pos, "number is not a valid enum value")
+                self.w("; (i32)x{k}; \})")
+                return
+            }
+            self.w("((")
+            self.cty(nd.ty)
+            self.w(")")
+            self.ex(nd.a)
+            self.w(")")
+        }
+        .New => {
+            let k = self.fresh()
+            let e = self.nodes[nd.a].ty as i64
+            self.w("(\{ ")
+            self.cty(e)
+            self.w(" v{k}=")
+            self.ex(nd.a)
+            self.w("; ")
+            self.cty(e)
+            self.w(" *p{k}=rt_new(sizeof(v{k})); *p{k}=v{k}; p{k}; \})")
+        }
+        .Wrap => {
+            if self.is_scalar(nd.ty) {
+                self.ex(nd.a)
+                return
+            }
+            self.w("((T{nd.ty})\{1,")
+            self.ex(nd.a)
+            self.w("\})")
+        }
+        .Has => {
+            let s = self.is_scalar(self.nodes[nd.a].ty)
+            self.w("((")
+            self.ex(nd.a)
+            self.w(if s { ")!=0)" } else { ").has!=0)" })
+        }
+        .Unwrap => {
+            let k = self.fresh()
+            let ot = self.nodes[nd.a].ty as i64
+            self.w("(\{ ")
+            self.cty(ot)
+            self.w(" o{k}=")
+            self.ex(nd.a)
+            self.w(if self.is_scalar(ot) { "; if(UNLIKELY(!o{k}))" } else { "; if(UNLIKELY(!o{k}.has))" })
+            self.trap_c(nd.pos, "unwrapped `none`")
+            self.w(if self.is_scalar(ot) { "; o{k}; \})" } else { "; o{k}.v; \})" })
+        }
+        .OrElse => {
+            let k = self.fresh()
+            let ot = self.nodes[nd.a].ty as i64
+            self.w("(\{ ")
+            self.cty(ot)
+            self.w(" o{k}=")
+            self.ex(nd.a)
+            if self.is_scalar(ot) { self.w("; o{k}?o{k}:") } else if nd.ty == ot { self.w("; o{k}.has?o{k}:") } else { self.w("; o{k}.has?o{k}.v:") }
+            self.ex(nd.b)
+            self.w("; \})")
+        }
+        .Try => {
+            let k = self.fresh()
+            let ot = self.nodes[nd.a].ty as i64
+            self.w("(\{ ")
+            self.cty(ot)
+            self.w(" o{k}=")
+            self.ex(nd.a)
+            if self.types[ot].kind == TyK.Enum {
+                self.w("; if(UNLIKELY(o{k}.tag!=0))\{ T{self.cur_ret} e{k}; e{k}.tag=1; e{k}.u.v1.f0=o{k}.u.v1.f0; return e{k}; \} o{k}.u.v0.f0; \})")
+                return
+            }
+            let sc = self.is_scalar(ot)
+            self.w(if sc { "; if(!o{k})return " } else { "; if(!o{k}.has)return " })
+            self.w("(")
+            self.cty(self.cur_ret)
+            self.w(if self.is_scalar(self.cur_ret) { ")0; " } else { ")\{0\}; " })
+            self.w(if sc { "o{k}; \})" } else { "o{k}.v; \})" })
+        }
+        .IfExpr => {
+            self.w("(")
+            self.ex(nd.a)
+            self.w("?")
+            self.ex(nd.b)
+            self.w(":")
+            self.ex(nd.c)
+            self.w(")")
+        }
+        .Seq => {
+            self.w("(\{ ")
+            self.stmts_c(nd.a)
+            if nd.b != 0 {
+                self.ex(nd.b)
+                self.w("; ")
+            }
+            self.w("\})")
+        }
+        .Match => { self.match_c(n, nd) }
+        .Intrin => { self.intrin_c(nd) }
+        else => { self.w("/*?{nd.kind as i64}*/0") }
+    }
+}
+
+fn Comp.array_lit_c(mut self, nd: Node) {
+    let ty = self.types[nd.ty]
+    let k = self.fresh()
+    let arr = ty.kind == TyK.Array
+    if arr { self.w("(\{ T{nd.ty} s{k}; ") } else if nd.x == 0 {
+        self.w("((")
+        self.cty(nd.ty)
+        self.w(")\{0,0\})")
+        return
+    } else {
+        self.w("(\{ ")
+        self.cty(ty.elem)
+        self.w(" *p{k}=(void*)F{self.rt[1]}({nd.x}*(i64)sizeof(*p{k})); ")
+    }
+    var a = nd.a as i64
+    var i = 0
+    while a != 0 {
+        self.w(if arr { "s{k}.a[{i}]=" } else { "p{k}[{i}]=" })
+        self.ex(a)
+        self.w("; ")
+        i += 1
+        a = self.nodes[a].next
+    }
+    if arr { self.w("s{k}; \})") } else {
+        self.w("(")
+        self.cty(nd.ty)
+        self.w(")\{p{k},{nd.x}\}; \})")
+    }
+}
+
+fn Comp.match_c(mut self, n: i64, nd: Node) {
+    let st = self.nodes[nd.a].ty as i64
+    let value = nd.ty != self.t_void
+    let k = self.fresh()
+    self.w(if value { "(\{ " } else { "(\{ " })
+    if value {
+        self.cty(nd.ty)
+        self.w(" r{k}; ")
+    }
+    let isstr = self.types[st].kind == TyK.Str
+    if not isstr {
+        self.w("switch(")
+        self.ex(nd.a)
+        if self.types[st].kind == TyK.Enum and not self.is_scalar(st) { self.w(".tag") }
+        self.w(")\{ ")
+    }
+    var arm = nd.b as i64
+    var has_else = false
+    while arm != 0 {
+        let ad = self.nodes[arm]
+        var p = ad.a as i64
+        if isstr {
+            if self.nodes[p].x == -1 and self.nodes[p].b == 0 { self.w("\{") } else {
+                self.w("if(")
+                while p != 0 {
+                    self.w("str_eq(")
+                    self.ex(nd.a)
+                    self.w(",")
+                    self.ex(self.nodes[p].b)
+                    self.w(")")
+                    p = self.nodes[p].next
+                    if p != 0 { self.w("||") }
+                }
+                self.w(")\{")
+            }
+        } else {
+            while p != 0 {
+                let pd = self.nodes[p]
+                if pd.x == -1 and pd.b == 0 {
+                    self.w("default: ")
+                    has_else = true
+                } else if pd.b != 0 {
+                    self.w("case ")
+                    self.ex(pd.b)
+                    self.w(": ")
+                } else { self.w("case {pd.x}: ") }
+                p = pd.next
+            }
+            self.w("\{ ")
+        }
+        if ad.flag == 1 {
+            if value { self.w("r{k}=") }
+            self.ex(ad.b)
+            self.w("; ")
+        } else { self.stmts_c(self.nodes[ad.b].a) }
+        self.w(if isstr { "\} " } else { "\} break; " })
+        if isstr and ad.next != 0 { self.w("else ") }
+        arm = ad.next
+    }
+    if not isstr {
+        if not has_else { self.w("default: __builtin_unreachable(); ") }
+        self.w("\} ")
+    }
+    self.w(if value { "r{k}; \})" } else { "\})" })
+}
+
+fn Comp.intrin_c(mut self, nd: Node) {
+    let k = nd.x as IN
+    var name = ""
+    match k {
+        .Ptr => {
+            self.w("((i64)(")
+            self.ex(nd.a)
+            self.w(").p)")
+            return
+        }
+        .Str => {
+            self.ex(nd.a)
+            return
+        }
+        .Load => {
+            self.w("(*(i64u*)")
+            self.ex(nd.a)
+            self.w(")")
+            return
+        }
+        .Mem => {
+            let b = self.nodes[nd.a].next as i64
+            self.w("((str)\{(u8*)")
+            self.ex(nd.a)
+            self.w(",")
+            self.ex(b)
+            self.w("\})")
+            return
+        }
+        .Grow => {
+            let t = self.fresh()
+            let el = self.types[nd.ty].elem as i64
+            let nn = self.nodes[nd.a].next as i64
+            let fv = self.nodes[nn].next as i64
+            self.w("(\{ ")
+            self.cty(nd.ty)
+            self.w(" s{t}=")
+            self.ex(nd.a)
+            self.w("; i64 m{t}=")
+            self.ex(nn)
+            self.w("; ")
+            self.cty(el)
+            self.w(" *p{t}=(void*)F{self.rt[3]}((i64)s{t}.p,s{t}.n*(i64)sizeof(*p{t}),m{t}*(i64)sizeof(*p{t})); ")
+            if not self.zeroable(el) {
+                self.cty(el)
+                self.w(" v{t}=")
+                self.ex(fv)
+                self.w("; for(i64 i=s{t}.n;i<m{t};i++)p{t}[i]=v{t}; ")
+            }
+            self.w("(")
+            self.cty(nd.ty)
+            self.w(")\{p{t},m{t}\}; \})")
+            return
+        }
+        .Sqrt => { name = if self.types[nd.ty].bits == 32 { "__builtin_sqrtf" } else { "__builtin_sqrt" } }
+        .Floor => { name = if self.types[nd.ty].bits == 32 { "__builtin_floorf" } else { "__builtin_floor" } }
+        .Syscall => { name = "rt_syscall" }
+        .Slot => { name = "rt_get" }
+        .SetSlot => { name = "rt_set" }
+        .Store => { name = "rt_store" }
+        .Copy => { name = "rt_copy" }
+        .Zero => { name = "rt_zero" }
+        .Popcount => { name = "(i64)__builtin_popcountl" }
+        .Ctz => { name = "rt_ctz" }
+        .Clz => { name = "rt_clz" }
+        .F64Bits => { name = "rt_f64_bits" }
+        .BitsF64 => { name = "rt_bits_f64" }
+        .F32Bits => { name = "rt_f32_bits" }
+        .BitsF32 => { name = "rt_bits_f32" }
+        else => {}
+    }
+    self.w(name)
+    self.w("(")
+    var a = nd.a as i64
+    while a != 0 {
+        self.ex(a)
+        a = self.nodes[a].next
+        if a != 0 { self.w(",") }
+    }
+    self.w(")")
+}
+
+// ---- statements ----
+fn Comp.stmts_c(mut self, first: i64) {
+    var s = first
+    while s != 0 {
+        self.st(s)
+        s = self.nodes[s].next
+    }
+}
+fn Comp.decl_c(mut self, l: i64) {
+    self.cty(self.locals[l].ty)
+    self.w(" l{l}=")
+}
+// Before `break` or `continue`: end the outermost `scratch` that was opened inside this loop.
+fn Comp.leave_loop_marks(mut self) {
+    let m = self.loop_marks[self.loop_marks.len - 1]
+    if self.marks.len > m { self.w("rt_scratch_end(&m{self.marks[m]}); ") }
+}
+fn Comp.leave_marks(mut self) {
+    // unwind the outermost scratch block of this function
+    if self.marks.len > 0 { self.w("rt_scratch_end(&m{self.marks[0]}); ") }
+}
+// A print's own temporaries can be released if nothing else could have kept them.
+fn Comp.self_contained(self, n: i64, bl: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Try or nd.kind == NK.Assign { return false }
+        if nd.kind == NK.Call {
+            if nd.flag == 4 { return false }
+            let d = self.fns[self.insts[nd.x].decl]
+            if not self.files[d.file].is_std { return false }
+            if self.syms[d.sym] == "__show" { return false }
+            var a = nd.b as i64
+            while a != 0 {
+                if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) and self.path_root(a) < bl { return false }
+                a = self.nodes[a].next
+            }
+        }
+        if not self.self_contained(nd.a, bl) or not self.self_contained(nd.b, bl) or not self.self_contained(nd.c, bl) { return false }
+        s = nd.next
+    }
+    return true
+}
+fn Comp.assert_text(self, nd: Node) -> str {
+    let l = self.line_text(if nd.flag >= 3 { nd.x } else { nd.pos as i64 }).trim()
+    if nd.flag == 3 { return "precondition failed: {l}" }
+    if nd.flag == 4 { return "postcondition failed: {l}" }
+    return "assertion failed: {l}"
+}
+
+fn Comp.st(mut self, n: i64) {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Block => {
+            self.w("\{ ")
+            self.stmts_c(nd.a)
+            self.w("\}\n")
+        }
+        .Let => {
+            if nd.c != 0 {
+                let k = self.fresh()
+                let ot = self.nodes[nd.b].ty as i64
+                self.cty(ot)
+                self.w(" o{k}=")
+                self.ex(nd.b)
+                self.w(if self.is_scalar(ot) { "; if(!o{k})" } else { "; if(!o{k}.has)" })
+                self.st(nd.c)
+                self.decl_c(nd.x)
+                self.w(if self.is_scalar(ot) { "o{k};\n" } else { "o{k}.v;\n" })
+                return
+            }
+            self.decl_c(nd.x)
+            self.ex(nd.b)
+            self.w("; (void)l{nd.x};\n")
+        }
+        .Assign => { self.assign_c(nd) }
+        .ExprStmt => {
+            self.ex(nd.a)
+            self.w(";\n")
+        }
+        .If => {
+            self.w("if(")
+            self.ex(nd.a)
+            self.w(")")
+            self.st(nd.b)
+            if nd.c != 0 {
+                self.w("else ")
+                self.st(nd.c)
+            }
+        }
+        .IfLet => {
+            let k = self.fresh()
+            let ot = self.nodes[nd.a].ty as i64
+            self.w("\{ ")
+            self.cty(ot)
+            self.w(" o{k}=")
+            self.ex(nd.a)
+            self.w(if self.is_scalar(ot) { "; if(o{k})\{ " } else { "; if(o{k}.has)\{ " })
+            self.decl_c(nd.x)
+            self.w(if self.is_scalar(ot) { "o{k}; " } else { "o{k}.v; " })
+            self.w("(void)l{nd.x}; ")
+            self.st(nd.b)
+            self.w("\} ")
+            if nd.c != 0 {
+                self.w("else ")
+                self.st(nd.c)
+            }
+            self.w("\}\n")
+        }
+        .While => {
+            let k = self.fresh()
+            self.loops.push(k)
+            self.loop_marks.push(self.marks.len)
+            self.w("while(")
+            self.ex(nd.a)
+            self.w(")")
+            self.st(nd.b)
+            self.loops.truncate(self.loops.len - 1)
+            self.loop_marks.pop()
+            self.w("k{k}:__attribute__((unused));\n")
+        }
+        .ForRange => {
+            let k = self.fresh()
+            self.loops.push(k)
+            self.loop_marks.push(self.marks.len)
+            self.w("\{ ")
+            self.cty(self.locals[nd.x].ty)
+            self.w(" a{k}=")
+            self.ex(nd.a)
+            self.w(",e{k}=")
+            self.ex(nd.b)
+            self.w("; for(")
+            self.decl_c(nd.x)
+            self.w("a{k};l{nd.x}<e{k};l{nd.x}++)")
+            self.st(nd.c)
+            self.w("\}\n")
+            self.loops.truncate(self.loops.len - 1)
+            self.loop_marks.pop()
+            self.w("k{k}:__attribute__((unused));\n")
+        }
+        .Break => {
+            self.leave_loop_marks()
+            self.w("goto k{self.loops[self.loops.len - 1]};\n")
+        }
+        .Continue => {
+            self.leave_loop_marks()
+            self.w(if self.loops[self.loops.len - 1] < 0 { "goto kc;\n" } else { "continue;\n" })
+        }
+        .Return => {
+            if nd.a == 0 {
+                self.w("\{ ")
+                self.leave_marks()
+                self.w("return; \}\n")
+                return
+            }
+            if self.marks.len > 0 {
+                self.w("\{ ")
+                self.cty(self.cur_ret)
+                self.w(" r=")
+                self.ex(nd.a)
+                self.w("; ")
+                self.leave_marks()
+                self.w("return r; \}\n")
+                return
+            }
+            self.w("return ")
+            self.ex(nd.a)
+            self.w(";\n")
+        }
+        .Scratch => {
+            let k = self.fresh()
+            self.w("\{ rt_scratch m{k}; rt_scratch_begin(&m{k}); ")
+            self.marks.push(k)
+            self.st(nd.a)
+            self.marks.truncate(self.marks.len - 1)
+            self.w("rt_scratch_end(&m{k}); \}\n")
+        }
+        .Assert => {
+            if nd.d == 1 { return }
+            if nd.flag == 2 {
+                if not self.impure(nd.a) and not self.has_check(nd.a) {
+                    self.w("__builtin_assume(")
+                    self.ex(nd.a)
+                    self.w(");\n")
+                }
+                return
+            }
+            self.w("if(UNLIKELY(!(")
+            self.ex(nd.a)
+            self.w(")))")
+            self.trap_c(nd.pos, self.assert_text(nd))
+            self.w(";\n")
+        }
+        .Print => {
+            let e = self.nodes[nd.a]
+            let rel = e.kind == NK.Seq and self.self_contained(nd.a, self.nodes[e.a].x)
+            self.w(if rel { "\{ i64 m=rt_mark_get(); F{self.rt[0]}(" } else { "\{ F{self.rt[0]}(" })
+            self.ex(nd.a)
+            self.w(if nd.flag == 1 { ",1);" } else { ",0);" })
+            self.w(if rel { " rt_mark_put(m); \}\n" } else { " \}\n" })
+        }
+        .ParFor => { self.par_c(n, nd) }
+        else => { self.w("/*stmt?*/;\n") }
+    }
+}
+fn Comp.has_check(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Index or nd.kind == NK.Slice or nd.kind == NK.Unwrap or nd.op == Op.Div or nd.op == Op.Rem { return true }
+    return self.has_check(nd.a) or self.has_check(nd.b) or self.has_check(nd.c)
+}
+
+fn Comp.assign_c(mut self, nd: Node) {
+    let lt = self.nodes[nd.a].ty as i64
+    let ty = self.types[lt]
+    let k = self.fresh()
+    // the value comes first, then the place, as in the dev backend and the prover
+    let hoist = nd.op != Op.None or self.impure(nd.b) or self.impure(nd.a)
+    if hoist {
+        self.w("\{ ")
+        self.cty(lt)
+        self.w(" v{k}=")
+        self.ex(nd.b)
+        self.w("; ")
+    }
+    if nd.op == Op.None {
+        self.ex(nd.a)
+        self.w("=")
+        if hoist { self.w("v{k}") } else { self.ex(nd.b) }
+        self.w(if hoist { "; \}\n" } else { ";\n" })
+        return
+    }
+    self.w("\{ ")
+    self.cty(lt)
+    self.w(" *d{k}=&")
+    self.ex(nd.a)
+    self.w("; ")
+    let fl = ty.kind == TyK.Float
+    if nd.flag == 2 {
+        // the prover relies on this step not wrapping around
+        self.w("if(UNLIKELY(__builtin_{if nd.op == Op.Add { "add" } else { "sub" }}_overflow(*d{k},v{k},d{k})))")
+        self.trap_c(nd.pos, "integer overflow")
+        self.w("; \} \}\n")
+        return
+    }
+    self.w("*d{k}=")
+    if nd.op == Op.Min { self.w("*d{k}<v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.op == Op.Max { self.w("*d{k}>v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.flag == 1 and fl and (nd.op == Op.Add or nd.op == Op.Mul) { self.w("red_{if nd.op == Op.Add { "add" } else { "mul" }}_f{ty.bits}(*d{k},v{k})") } else if (nd.op == Op.Div or nd.op == Op.Rem) and not fl {
+        self.w("(\{ if(UNLIKELY(!v{k}))")
+        self.trap_c(nd.pos, "division by zero")
+        self.w(";")
+        if ty.signed { self.w(if nd.op == Op.Div { "v{k}==-1?0-*d{k}:" } else { "v{k}==-1?0:" }) }
+        self.w("*d{k}{op_c(nd.op)}v{k}; \})")
+    } else { self.w("*d{k}{op_c(nd.op)}v{k}") }
+    self.w("; \} \}\n")
+}
+
+// ---- parallel loops ----
+fn Comp.captures(self, n: i64, limit: i64, mut out: Map<i64, i64>) {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Local and nd.x < limit { out.set(nd.x, 1) }
+        self.captures(nd.a, limit, mut out)
+        self.captures(nd.b, limit, mut out)
+        self.captures(nd.c, limit, mut out)
+        self.captures(nd.d, limit, mut out)
+        if nd.kind == NK.ParFor { self.captures(nd.sym, limit, mut out) }
+        s = nd.next
+    }
+}
+// Loops without calls or allocation can be vectorized without alias checks:
+// the race rules already guarantee that iterations are independent.
+fn Comp.simple_body(self, n: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.New or nd.kind == NK.ArrayRep or nd.kind == NK.ArrayLit or nd.kind == NK.Print or nd.kind == NK.Scratch or nd.kind == NK.ParFor { return false }
+        if nd.kind == NK.Call {
+            if nd.flag == 4 { return false }
+            let d = self.fns[self.insts[nd.x].decl]
+            let nm = self.syms[d.sym]
+            if not (self.files[d.file].is_std and (nm == "min" or nm == "max" or nm == "abs")) { return false }
+        }
+        if not self.simple_body(nd.a) or not self.simple_body(nd.b) or not self.simple_body(nd.c) { return false }
+        s = nd.next
+    }
+    return true
+}
+fn Comp.red_identity(mut self, op: Op, t: i64) {
+    let ty = self.types[t]
+    let fl = ty.kind == TyK.Float
+    match op {
+        .Mul => { self.w("1") }
+        .And => { self.w("~0l") }
+        .Min => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})((~0ul)>>{65 - ty.bits})") } else { self.w("(u{ty.bits})~0ul") } }
+        .Max => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})(-(i64)((~0ul)>>{65 - ty.bits})-1)") } else { self.w("0") } }
+        else => { self.w(if fl { "-0.0" } else { "0" }) }
+    }
+}
+fn Comp.par_c(mut self, n: i64, nd: Node) {
+    let rg = nd.flag as i64
+    let r = self.regions[rg]
+    let iv = nd.x & 4294967295
+    let row = nd.x >> 32
+    let id = self.fresh()
+    var caps = Map<i64, i64>{}
+    self.captures(nd.c, r.first_local, mut caps)
+    var reds = Map<i64, i64>{}
+    for i in 0..self.reds.len / 2 { if self.reds[i * 2] == rg { reds.set(self.reds[i * 2 + 1], 1) } }
+    // body function, written to the prelude buffer
+    let saved = self.out
+    let marks = self.marks
+    let loops = self.loops
+    self.out = List<u8>{}
+    self.marks = List<i64>{}
+    self.loops = List<i64>{}
+    self.loops.push(-1)
+    let loop_marks = self.loop_marks
+    self.loop_marks = List<i64>{}
+    self.loop_marks.push(0)
+    self.w("typedef struct \{ ")
+    for l in caps.keys {
+        self.cty(self.locals[l].ty)
+        self.w(if reds.has(l) { " *r{l}; " } else if self.locals[l].by_ref { " *l{l}; " } else { " l{l}; " })
+    }
+    if row != 0 {
+        self.cty(self.locals[row].ty)
+        self.w(" base; i64 w; ")
+    }
+    self.w("i64 unused; \} C{id};\nstatic void p{id}(void *vc, i64 ch, i64 lo, i64 hi) \{ C{id} *c=vc; (void)ch; (void)c; ")
+    for l in caps.keys {
+        let t = self.locals[l].ty as i64
+        let br = self.locals[l].by_ref
+        self.cty(t)
+        if reds.has(l) {
+            self.w(if br { " q{l}=" } else { " l{l}=" })
+            self.red_identity(self.locals[l].red, t)
+            self.w("; ")
+            if br {
+                self.cty(t)
+                self.w(" *l{l}=&q{l}; ")
+            }
+        } else { self.w(if br { " *l{l}=c->l{l}; " } else { " l{l}=c->l{l}; " }) }
+    }
+    self.w("\n")
+    if row == 0 and self.simple_body(self.nodes[nd.c].a) {
+        // the hint also lets clang add floats in another order, which --strict-fp must not
+        var floats = false
+        for l in reds.keys { if self.types[self.locals[l].ty].kind == TyK.Float { floats = true } }
+        self.w(if floats { "#ifndef FANG_STRICT\n#pragma clang loop vectorize(assume_safety)\n#endif\n" } else { "#pragma clang loop vectorize(assume_safety)\n" })
+    }
+    self.w("for(i64 l{iv}=lo;l{iv}<hi;l{iv}++)\{ ")
+    if row != 0 {
+        self.decl_c(row)
+        self.w("(")
+        self.cty(self.locals[row].ty)
+        self.w(")\{c->base.p+l{iv}*c->w,c->w\}; (void)l{row}; ")
+    }
+    self.st(nd.c)
+    if self.has_continue(nd.c) { self.w("kc:; ") }
+    self.w("\}\n")
+    for l in reds.keys {
+        self.w("c->r{l}[ch]=")
+        self.local_c(l)
+        self.w("; ")
+    }
+    self.w("\}\n")
+    self.pre.add(self.out.str())
+    self.out = saved
+    self.marks = marks
+    self.loops = loops
+    self.loop_marks = loop_marks
+    // call site
+    self.w("\{ C{id} c{id}; ")
+    for l in caps.keys {
+        if reds.has(l) {
+            self.cty(self.locals[l].ty)
+            self.w(" r{l}[RT_CHUNKS]; c{id}.r{l}=r{l}; ")
+        } else { self.w("c{id}.l{l}=l{l}; ") }
+    }
+    if row != 0 {
+        self.w("c{id}.base=")
+        self.ex(nd.d)
+        self.w("; c{id}.w=")
+        self.ex(nd.b)
+        self.w("; if(c{id}.w<=0||c{id}.base.n%c{id}.w)")
+        self.trap_c(nd.pos, "slice length is not a multiple of the row width")
+        self.w("; i64 a{id}=0,b{id}=c{id}.base.n/c{id}.w; ")
+    } else {
+        self.w("i64 a{id}=")
+        self.ex(nd.a)
+        self.w(",b{id}=")
+        self.ex(nd.b)
+        self.w("; ")
+    }
+    var q = nd.sym as i64
+    while q != 0 {
+        let x = self.nodes[q].a as i64
+        let y = self.nodes[x].next as i64
+        let xt = self.nodes[x].ty as i64
+        let yt = self.nodes[y].ty as i64
+        self.w("if(rt_overlap((")
+        self.ex(x)
+        self.w("){self.ptr_field(xt)},(")
+        self.ex(x)
+        self.w("){self.len_field(xt)}*(i64)sizeof(*(")
+        self.ex(x)
+        self.w("){self.ptr_field(xt)}),(")
+        self.ex(y)
+        self.w("){self.ptr_field(yt)},(")
+        self.ex(y)
+        self.w("){self.len_field(yt)}*(i64)sizeof(*(")
+        self.ex(y)
+        self.w("){self.ptr_field(yt)})))")
+        self.trap_c(nd.pos, "a slice written by this `par for` overlaps another slice it uses")
+        self.w("; ")
+        q = self.nodes[q].next
+    }
+    self.w("i64 n{id}=rt_par(p{id},&c{id},a{id},b{id},RT_CHUNKS); (void)n{id}; ")
+    for l in reds.keys {
+        let t = self.locals[l].ty as i64
+        let op = self.locals[l].red
+        self.w("for(i64 i=0;i<n{id};i++)\{ ")
+        self.cty(t)
+        self.w(" v=r{l}[i],*d=&")
+        self.local_c(l)
+        self.w("; *d=")
+        if op == Op.Min { self.w("*d<v||v!=v?*d:v") } else if op == Op.Max { self.w("*d>v||v!=v?*d:v") } else { self.w("*d{op_c(op)}v") }
+        self.w("; \} ")
+    }
+    self.w("\}\n")
+}
+fn Comp.has_continue(self, n: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Continue { return true }
+        if nd.kind != NK.While and nd.kind != NK.ForRange and nd.kind != NK.ParFor {
+            if self.has_continue(nd.a) or self.has_continue(nd.b) or self.has_continue(nd.c) { return true }
+        }
+        if s == n and nd.kind == NK.Block and nd.next == 0 { return false }
+        s = nd.next
+    }
+    return false
+}
+
+fn Comp.proto_c(mut self, i: i64) {
+    let f = self.insts[i]
+    self.w("static ")
+    self.cty(f.ret)
+    self.w(" F{i}(")
+    for j in 0..f.nparams {
+        let l = f.first_local + j
+        if j > 0 { self.w(",") }
+        self.cty(self.locals[l].ty)
+        self.w(if self.locals[l].by_ref { "*l{l}" } else { " l{l}" })
+    }
+    if f.nparams == 0 { self.w("void") }
+    self.w(")")
+}
+
+fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
+    if self.has_par { self.w("#define FANG_PAR 1\n") }
+    self.w(prelude)
+    self.w("#define RT_CHUNKS 256\n")
+    self.tdone = List<i32>{}
+    for i in 0..self.types.len { self.tdone.push(0) }
+    for t in 1..self.types.len {
+        let ty = self.types[t]
+        if ty.done and (ty.kind == TyK.Struct or ty.kind == TyK.Array or (ty.kind == TyK.Enum and not self.is_scalar(t)) or (ty.kind == TyK.Opt and not self.is_scalar(t))) { self.w("typedef struct T{t} T{t};\n") }
+    }
+    for t in 1..self.types.len {
+        let ty = self.types[t]
+        if ty.kind == TyK.Slice and ty.elem != self.t_u8 and self.tdone[ty.elem] & 2 == 0 {
+            self.tdone[ty.elem] = 2
+        }
+    }
+    // function-pointer typedefs may be slice elements, so emit them first
+    var slices = List<i64>{}
+    for t in 1..self.types.len {
+        if self.tdone[t] == 2 { slices.push(t) }
+        self.tdone[t] = 0
+    }
+    for t in 1..self.types.len { if self.types[t].kind == TyK.Fn and not slices_in(self.types[t], self) { self.emit_type(t) } }
+    for t in slices {
+        self.w("typedef struct \{ ")
+        self.cty(t)
+        self.w(" *p; i64 n; \} S{t};\n")
+    }
+    for t in 1..self.types.len { self.emit_type(t) }
+    for i in 1..self.insts.len {
+        self.proto_c(i)
+        self.w(";\n")
+    }
+    self.glue_c(glue)
+    let head = self.out
+    self.out = List<u8>{}
+    for i in 1..self.insts.len {
+        self.cur_ret = self.insts[i].ret
+        self.proto_c(i)
+        self.st(self.insts[i].body)
+    }
+    self.w("static void fang_main(void) \{ ")
+    if self.test_mode {
+        for t in self.tests {
+            let d = self.fns[self.insts[t].decl]
+            self.w("F{self.rt[8]}(")
+            self.str_lit_c(self.strs[self.nodes[d.name_str].x])
+            self.w("); F{t}(); F{self.rt[7]}();\n")
+        }
+    } else { self.w("F{self.main_inst}(); ") }
+    self.w("F{self.rt[6]}(0); \}\n")
+    let body = self.out.str()
+    self.out = head
+    self.w(self.pre.str())
+    self.w(body)
+    return self.out.str()
+}
+fn slices_in(t: Ty, c: Comp) -> bool {
+    for i in 0..t.nargs { if c.types[c.tylist[t.args + i]].kind == TyK.Slice { return true } }
+    return c.types[t.elem].kind == TyK.Slice
+}
+fn Comp.glue_c(mut self, g: str) {
+    var i = 0
+    while i < g.len {
+        if g[i] == '@' {
+            self.wn(if g[i + 1] == '0' { self.rt[4] } else { self.rt[5] })
+            i += 2
+        } else {
+            self.out.push(g[i])
+            i += 1
+        }
+    }
+}

@@ -1,0 +1,30 @@
+fn read_nums() -> List<i64> {
+    var nums: List<i64> = []
+    for line in read_stdin().lines() {
+        for part in line.split(' ') {
+            let t = part.trim()
+            if t.len > 0 { nums.push(t.parse_int() ?? 0) }
+        }
+    }
+    return nums
+}
+
+fn main() {
+    let nums = read_nums()
+    let n = nums[0]
+    let cap = nums[1]
+    var dp: List<i64> = []
+    for j in 0..cap + 1 {
+        dp.push(0)
+    }
+    for i in 0..n {
+        let w = nums[2 + 2 * i]
+        let v = nums[3 + 2 * i]
+        var j = cap
+        while j >= w {
+            dp[j] = max(dp[j], dp[j - w] + v)
+            j -= 1
+        }
+    }
+    print(dp[cap])
+}

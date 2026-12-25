@@ -1,0 +1,90 @@
+// `fang fmt` and `fang new`
+
+// Sets indentation from the brackets, drops trailing spaces and extra blank lines. Never changes what is inside a line.
+fn format(src: str) -> str {
+    var out = List<u8>{}
+    var opened = List<i64>{}          // indentation of the line each open bracket is on
+    var blank = false
+    var prev = 0
+    for raw in src.split('\n') {
+        let line = raw.trim()
+        if line.len == 0 {
+            blank = out.len > 0
+            continue
+        }
+        if blank and line[0] != '}' and line[0] != ')' and line[0] != ']' { out.push('\n') }
+        blank = false
+        // brackets that close at the start of the line belong to the line that opened them
+        var k = 0
+        var at = if opened.len > 0 { opened[opened.len - 1] + 4 } else { 0 }
+        var left = opened.len
+        while k < line.len and (line[k] == ')' or line[k] == ']' or line[k] == '}') and left > 0 {
+            left -= 1
+            at = opened[left]
+            k += 1
+        }
+        if k == 0 and (line.starts_with("requires ") or line.starts_with("ensures ")) { at += 4 }
+        for i in 0..at { out.push(' ') }
+        out.add(line)
+        out.push('\n')
+        prev = at
+        if k == 0 and (line.starts_with("requires ") or line.starts_with("ensures ")) { prev -= 4 }
+        var i = 0
+        while i < line.len {
+            let c = line[i]
+            if c == '/' and i + 1 < line.len and line[i + 1] == '/' { break }
+            if c == '"' {
+                i += 1
+                var braces = 0
+                while i < line.len and (line[i] != '"' or braces > 0) {
+                    if line[i] == '\\' { i += 1 } else if line[i] == '{' { braces += 1 } else if line[i] == '}' and braces > 0 { braces -= 1 }
+                    i += 1
+                }
+            } else if c == '\'' { i += if i + 1 < line.len and line[i + 1] == '\\' { 3 } else { 2 } } else if c == '(' or c == '[' or c == '{' { opened.push(prev) } else if (c == ')' or c == ']' or c == '}') and opened.len > 0 { opened.truncate(opened.len - 1) }
+            i += 1
+        }
+    }
+    return out.str()
+}
+
+fn format_files(files: []str, only_check: bool) {
+    var off = 0
+    for f in files {
+        let s = read_file(f) else {
+            eprint("error: cannot read `{f}`")
+            exit(1)
+            return
+        }
+        let t = format(s)
+        if s == t { continue }
+        off += 1
+        if only_check { print(f) } else {
+            // written next to the file first, so that a full disk cannot destroy it
+            let tmp = "{f}.fmt-{process_id()}"
+            if not write_file(tmp, t) or run_process(["mv", "-f", "--", tmp, f]) != 0 {
+                eprint("error: cannot write `{f}`")
+                exit(1)
+            }
+            print("formatted {f}")
+        }
+    }
+    exit(if only_check and off > 0 { 1 } else { 0 })
+}
+
+const APP_MAIN = embed("../examples/tasks/main.fang")
+const APP_PAGE = embed("../examples/tasks/page.html")
+const APP_TEST = embed("../examples/tasks/test.sh")
+const APP_READ = embed("../examples/tasks/README.md")
+fn new_app(dir: str) {
+    if dir.starts_with("-") or run_process(["mkdir", "--", dir]) != 0 {
+        eprint("error: cannot create `{dir}`: choose a folder name that does not exist yet")
+        exit(1)
+    }
+    write_file("{dir}/main.fang", APP_MAIN)
+    write_file("{dir}/page.html", APP_PAGE)
+    write_file("{dir}/test.sh", APP_TEST)
+    write_file("{dir}/README.md", APP_READ)
+    write_file("{dir}/.gitignore", "data/\napp\n")
+    print("created {dir}: a web app with accounts, a JSON API and storage\n\n  cd {dir}\n  fang run main.fang        then open http://127.0.0.1:8080\n  sh test.sh                its tests\n")
+    exit(0)
+}

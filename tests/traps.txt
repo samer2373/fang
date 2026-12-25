@@ -1,0 +1,140 @@
+### index 5 out of bounds (len 3)
+fn at(xs: []i64, i: i64) -> i64 { return xs[i] }
+fn main() { print(at([1, 2, 3], 5)) }
+### index -1 out of bounds (len 3)
+fn at(xs: []i64, i: i64) -> i64 { return xs[i] }
+fn main() { print(at([1, 2, 3], -1)) }
+### out of bounds
+fn main() {
+    let xs = [1, 2, 3]
+    print(sum(xs[1..args().len + 8]))
+}
+### slice start is past its end
+fn cut(s: str, a: i64, b: i64) -> str { return s[a..b] }
+fn main() { print(cut("hello", 3, 2)) }
+### division by zero
+fn d(a: i64, b: i64) -> i64 { return a / b }
+fn main() { print(d(1, 0)) }
+### division by zero
+fn d(a: i64, b: i64) -> i64 { return a % b }
+fn main() { print(d(1, 0)) }
+### unwrapped `none`
+fn main() { print("x".parse_int()!) }
+### not a valid enum value
+enum E { A, B }
+fn f(x: i64) -> E { return x as E }
+fn main() { print(f(7)) }
+### assertion failed
+fn f(x: i64) { assert x > 0 }
+fn main() { f(-1) }
+### requires
+fn f(x: i64) -> i64 requires x > 0 { return x }
+fn g(x: i64) -> i64 { return f(x) }
+fn main() { print(g(-1)) }
+### ensures
+fn f(x: i64) -> i64 ensures result > 0 { return x }
+fn main() { print(f(-1)) }
+### overlaps
+fn f(a: [mut]i64, b: []i64) { par for i in 0..4 { a[i] = b[i + 1] } }
+fn main() {
+    let xs = [0; 10]
+    f(xs, xs)
+}
+### boom
+fn main() { panic("boom") }
+### integer overflow
+fn main() {
+    var i = 9223372036854775800
+    if args().len > 5 { i = 0 }
+    let xs = [1, 2, 3]
+    var s = 0
+    for k in 0..100 {
+        i += 1
+        if i < xs.len { s += xs[i] }
+    }
+    print(s)
+}
+### out of memory
+fn huge(n: i64) -> [mut]u8 { return [0; n] }
+fn main() { print(huge(1 << 39).len) }
+### overlaps
+struct W { s: [mut]i64 }
+fn main() {
+    var w = W{s: [0; 10]}
+    var v = w.s
+    par for i in 0..10 { v[i] = w.s[0] }
+}
+### overlaps
+struct W { a: [mut]i64, b: [mut]i64 }
+fn main() {
+    let x = [0; 100]
+    let w = W{a: x, b: x}
+    par for i in 0..99 { w.a[i] = w.b[i + 1] }
+}
+### overlaps
+struct W { a: [mut]i64 }
+fn main() {
+    let x = [0; 100]
+    let w = W{a: x}
+    par for i in 0..99 { w.a[i] = x[i + 1] }
+}
+### postcondition failed
+fn f(s: str) -> ?i64 ensures result != none {
+    let n = try s.parse_int()
+    return n
+}
+fn main() {
+    print(f("12"))
+    print(f("zz"))
+}
+### postcondition failed
+fn g(x: i64) -> Result<i64, str> {
+    if x > 2 { return .Err("big") }
+    return .Ok(x)
+}
+fn f(x: i64) -> Result<i64, str> ensures x != 5 {
+    let n = try g(x)
+    return .Ok(n + 1)
+}
+fn main() {
+    match f(1) { .Ok(v) => print(v), .Err(e) => print(e) }
+    match f(3) { .Ok(v) => print(v), .Err(e) => print(e) }
+    match f(5) { .Ok(v) => print(v), .Err(e) => print(e) }
+}
+### postcondition failed
+fn f(x: i64) -> i64 ensures result > x {
+    let x = -1000
+    return 0
+}
+fn main() { print(f(args().len + 4)) }
+### precondition failed
+const TOP = 5
+fn f(x: i64) -> i64 requires x < TOP { return x }
+fn main() {
+    let TOP = 1000 + args().len
+    print(f(TOP - 1))
+}
+### index -1000000 out of bounds
+fn f(mut i: i64) -> bool {
+    i = -1000000
+    return false
+}
+fn main() {
+    let xs = [1, 2, 3]
+    var i = 0
+    while f(mut i) { i = 0 }
+    print(xs[i])
+}
+### index 1000001 out of bounds
+fn check(x: i64) -> i64 ensures x >= 0 and x < 3 {
+    if x < 0 or x >= 3 { panic("bad index") }
+    return x
+}
+fn main() {
+    let xs = [1, 2, 3]
+    let i = args().len + 1000000
+    let o: ?i64 = if args().len > 0 { 5 } else { none }
+    let r = o ?? check(i)
+    print(r)
+    print(xs[i])
+}

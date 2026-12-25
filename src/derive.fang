@@ -1,0 +1,166 @@
+// Generated bodies of `__to_json` and `__from_json` in std/json: one per type, written as Fang source.
+use "types"
+
+fn Comp.json_err(mut self, pos: i64, t: i64, why: str) -> str {
+    self.err(pos, "json-type", "`{self.type_name(t)}` cannot be used with JSON: {why}", "convert it to a type made of numbers, strings, lists, maps, structs and enums")
+    return "\{ panic(\"json\") \}"
+}
+fn Comp.hidden(self, t: i64) -> bool {
+    let ty = self.types[t]
+    if self.is_list(t) or self.is_map(t) { return false }
+    for i in 0..ty.nfields { if self.syms[self.fields[ty.fields + i].sym].starts_with("__") { return true } }
+    return false
+}
+
+fn Comp.to_json_text(mut self, t: i64, pos: i64) -> str {
+    self.layout(t)
+    let ty = self.types[t]
+    var o = List<u8>{}
+    o.add("\{\n")
+    match ty.kind {
+        .Str => { o.add("__json_text(mut b, x)\n") }
+        .Int => { o.add(if ty.signed { "b.add_int(x)\n" } else { "b.add_u64(x)\n" }) }
+        .Float => { o.add(if ty.bits == 32 { "if x - x != 0.0 \{ b.add(\"null\") \} else \{ b.add_f32(x as f64) \}\n" } else { "__json_num(mut b, x)\n" }) }
+        .Bool => { o.add("b.add(if x \{ \"true\" \} else \{ \"false\" \})\n") }
+        .Slice, .Array => { o.add("b.push('[')\nfor i in 0..x.len \{\nif i > 0 \{ b.push(',') \}\n__to_json(mut b, x[i])\n\}\nb.push(']')\n") }
+        .Opt => { o.add("if let v = x \{ __to_json(mut b, v) \} else \{ b.add(\"null\") \}\n") }
+        .Ref => { o.add("let v: {self.type_name(ty.elem)} = x\n__to_json(mut b, v)\n") }
+        .Struct => {
+            if self.is_list(t) {
+                o.add("b.push('[')\nfor i, v in x \{\nif i > 0 \{ b.push(',') \}\n__to_json(mut b, v)\n\}\nb.push(']')\n")
+            } else if self.is_map(t) {
+                let k = self.types[self.tylist[ty.args]].kind
+                o.add("b.push('\{')\nfor i, k in x.keys \{\nif i > 0 \{ b.push(',') \}\n__json_text(mut b, {if k == TyK.Str { "k" } else { "\"\{k\}\"" }})\nb.push(':')\n__to_json(mut b, x.vals[i])\n\}\nb.push('\}')\n")
+            } else {
+                if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
+                o.add("b.push('\{')\n")
+                for i in 0..ty.nfields {
+                    let nm = self.syms[self.fields[ty.fields + i].sym]
+                    o.add("b.add(\"{if i > 0 { "," } else { "" }}\\\"{nm}\\\":\")\n__to_json(mut b, x.{nm})\n")
+                }
+                o.add("b.push('\}')\n")
+            }
+        }
+        .Enum => {
+            if self.files[self.file_of(ty.decl)].module and self.syms[self.tdecls[ty.decl].sym] == "Json" { return "\{ __json_value(mut b, x) \}" }
+            o.add("match x \{\n")
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                let nm = self.syms[f.sym]
+                if f.nptys == 0 {
+                    o.add(".{nm} => \{ b.add(\"\\\"{nm}\\\"\") \}\n")
+                    continue
+                }
+                o.add(".{nm}(")
+                for j in 0..f.nptys { o.add("{if j > 0 { ", " } else { "" }}p{j}") }
+                o.add(") => \{\nb.add(\"\\\{\\\"{nm}\\\":{if f.nptys > 1 { "[" } else { "" }}\")\n")
+                for j in 0..f.nptys { o.add("{if j > 0 { "b.push(',')\n" } else { "" }}__to_json(mut b, p{j})\n") }
+                o.add("b.add(\"{if f.nptys > 1 { "]" } else { "" }}\\\}\")\n\}\n")
+            }
+            o.add("\}\n")
+        }
+        else => { return self.json_err(pos, t, "it has no text form") }
+    }
+    o.add("\}\n")
+    return o.str()
+}
+
+fn Comp.file_of(self, decl: i64) -> i64 {
+    let pos = self.tdecls[decl].pos as i64
+    for i, f in self.files { if pos >= f.start and pos <= f.start + f.len { return i } }
+    return 0
+}
+
+fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
+    self.layout(t)
+    let ty = self.types[t]
+    let tn = self.type_name(t)
+    var o = List<u8>{}
+    o.add("\{\n")
+    match ty.kind {
+        .Str => { o.add("return r.text()\n") }
+        .Bool => { o.add("return r.truth()\n") }
+        .Float => { o.add(if ty.bits == 32 { "let v = r.number() as f32\nif v - v != 0.0 \{ r.fail(\"the number is too large for f32\") \}\nreturn v\n" } else { "return r.number()\n" }) }
+        .Int => {
+            if ty.bits == 64 and not ty.signed { o.add("return r.unsigned()\n") } else if ty.bits == 64 { o.add("return r.integer()\n") } else {
+                o.add("let v = r.integer()\nif v as {tn} as i64 != v \{ r.fail(\"\{v\} does not fit in {tn}\") \}\nreturn v as {tn}\n")
+            }
+        }
+        .Opt => { o.add("if r.null() \{ return none \}\nlet v: {self.type_name(ty.elem)} = __from_json(mut r)\nreturn v\n") }
+        .Ref => {
+            if not self.zeroable(ty.elem) { return self.json_err(pos, t, "`{self.type_name(ty.elem)}` has no zero value") }
+            o.add("let v: {self.type_name(ty.elem)} = __from_json(mut r)\nreturn new v\n")
+        }
+        .Slice => { o.add("var v: List<{self.type_name(ty.elem)}> = __from_json(mut r)\nreturn v.view_mut()\n") }
+        .Array => {
+            if not self.zeroable(t) { return self.json_err(pos, t, "its elements have no zero value") }
+            o.add("var v: {tn} = [__zero_of(); {ty.n}]\nvar i = 0\nr.open('[')\nwhile r.item() \{\nif i < {ty.n} \{ v[i] = __from_json(mut r) \} else \{ r.fail(\"expected {ty.n} elements\") \}\ni += 1\n\}\nif i < {ty.n} \{ r.fail(\"expected {ty.n} elements\") \}\nreturn v\n")
+        }
+        .Struct => {
+            if self.is_list(t) {
+                o.add("var v = {tn}\{\}\nr.open('[')\nwhile r.item() \{ v.push(__from_json(mut r)) \}\nreturn v\n")
+            } else if self.is_map(t) {
+                let kt = self.tylist[ty.args] as i64
+                let k = self.types[kt].kind
+                if k != TyK.Str and k != TyK.Int { return self.json_err(pos, t, "map keys must be strings or integers") }
+                o.add("var v = {tn}\{\}\nr.open('\{')\nwhile r.member() \{\n")
+                if k == TyK.Str { o.add("let k = r.key\n") } else {
+                    o.add("let q = r.key.parse_int() ?? 0\nif \"\{q as {self.type_name(kt)}\}\" != r.key \{ r.fail(\"the key is not a {self.type_name(kt)}\") \}\nlet k = q as {self.type_name(kt)}\n")
+                }
+                o.add("v.set(k, __from_json(mut r))\n\}\nreturn v\n")
+            } else {
+                if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
+                if not self.zeroable(t) { return self.json_err(pos, t, "it has a field without a zero value") }
+                o.add("var v = {tn}\{\}\n")
+                for i in 0..ty.nfields { if self.types[self.fields[ty.fields + i].ty].kind != TyK.Opt { o.add("var got{i} = false\n") } }
+                o.add("r.open('\{')\nwhile r.member() \{\nmatch r.key \{\n")
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    let nm = self.syms[f.sym]
+                    o.add("\"{nm}\" => \{\nv.{nm} = __from_json(mut r)\n")
+                    if self.types[f.ty].kind != TyK.Opt { o.add("got{i} = true\n") }
+                    o.add("\}\n")
+                }
+                o.add("else => \{ r.skip() \}\n\}\n\}\n")
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    if self.types[f.ty].kind != TyK.Opt { o.add("if not got{i} \{ r.fail(\"missing field `{self.syms[f.sym]}` of {tn}\") \}\n") }
+                }
+                o.add("return v\n")
+            }
+        }
+        .Enum => {
+            if self.files[self.file_of(ty.decl)].module and self.syms[self.tdecls[ty.decl].sym] == "Json" { return "\{ return r.value() \}" }
+            if not self.zeroable(t) { return self.json_err(pos, t, "its first variant has no zero value") }
+            o.add("var v: {tn} = __zero_of()\nif r.at_text() \{\nmatch r.text() \{\n")
+            var plain = 0
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if f.nptys == 0 {
+                    o.add("\"{self.syms[f.sym]}\" => \{ v = .{self.syms[f.sym]} \}\n")
+                    plain += 1
+                }
+            }
+            o.add("else => \{ r.fail(\"not a variant of {tn}\") \}\n\}\nreturn v\n\}\nr.open('\{')\nvar n = 0\nwhile r.member() \{\nn += 1\nmatch r.key \{\n")
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if f.nptys == 0 { continue }
+                let nm = self.syms[f.sym]
+                o.add("\"{nm}\" => \{\n")
+                if f.nptys > 1 { o.add("r.open('[')\n") }
+                for j in 0..f.nptys {
+                    if f.nptys > 1 { o.add("if not r.item() \{ r.fail(\"`{nm}` needs {f.nptys} values\") \}\n") }
+                    o.add("let p{j}: {self.type_name(self.tylist[f.ptys + j * 2])} = __from_json(mut r)\n")
+                }
+                if f.nptys > 1 { o.add("if r.item() \{ r.fail(\"`{nm}` needs {f.nptys} values\") \}\n") }
+                o.add("v = .{nm}(")
+                for j in 0..f.nptys { o.add("{if j > 0 { ", " } else { "" }}p{j}") }
+                o.add(")\n\}\n")
+            }
+            o.add("else => \{ r.fail(\"not a variant of {tn}\") \}\n\}\n\}\nif n != 1 \{ r.fail(\"expected one variant of {tn}\") \}\nreturn v\n")
+        }
+        else => { return self.json_err(pos, t, "it has no text form") }
+    }
+    o.add("\}\n")
+    return o.str()
+}

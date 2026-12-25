@@ -1,0 +1,30 @@
+fn main() {
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t.len == 0 { continue }
+        var m = t.parse_int() ?? 0
+        if m < 2 { continue }
+        var b: List<u8> = []
+        var first = true
+        var p: i64 = 2
+        while p * p <= m {
+            if m % p == 0 {
+                var e: i64 = 0
+                while m % p == 0 {
+                    m = m / p
+                    e += 1
+                }
+                if not first { b.add(" * ") }
+                first = false
+                b.add("{p}")
+                if e > 1 { b.add("^{e}") }
+            }
+            p += 1
+        }
+        if m > 1 {
+            if not first { b.add(" * ") }
+            b.add("{m}")
+        }
+        print(b.str())
+    }
+}

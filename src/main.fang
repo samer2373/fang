@@ -1,0 +1,559 @@
+// The Fang compiler driver.
+use "tools"
+use "ast"
+use "lex"
+use "parse"
+use "types"
+use "check"
+use "prove"
+use "emit_c"
+use "emit_x86"
+use "hunt"
+use "derive"
+
+const VERSION = "0.2.0"
+const CORE = embed("../std/core.fang")
+const PRELUDE = embed("prelude.c")
+const HUNT = embed("../std/hunt.fang")
+const MODULES = "json fs time random crypto csv store http fetch"
+fn module_text(name: str) -> str {
+    return match name {
+        "json" => embed("../std/json.fang"),
+        "fs" => embed("../std/fs.fang"),
+        "time" => embed("../std/time.fang"),
+        "random" => embed("../std/random.fang"),
+        "crypto" => embed("../std/crypto.fang"),
+        "csv" => embed("../std/csv.fang"),
+        "heap" => embed("../std/heap.fang"),
+        "store" => embed("../std/store.fang"),
+        "http" => embed("../std/http.fang"),
+        "fetch" => embed("../std/fetch.fang"),
+        else => "",
+    }
+}
+const GUIDE = embed("../docs/LANGUAGE.md")
+
+fn new_comp() -> Comp {
+    var c = Comp{}
+    c.tmp = 100
+    c.symtab = [0 as i32; 4096]
+    c.syms.push("")
+    c.sym_fn.push(0)
+    c.sym_type.push(0)
+    c.sym_const.push(0)
+    c.sym_local.push(0)
+    c.nodes.push(Node{})
+    c.types.push(Ty{})
+    c.fns.push(FnDecl{})
+    c.tdecls.push(TypeDecl{})
+    c.consts.push(ConstDecl{})
+    c.insts.push(FnInst{done: true})
+    c.locals.push(LocalV{})
+    c.regions.push(Region{})
+    c.strs.push("")
+    c.tylist.push(0)
+    c.fields.push(FieldT{})
+    for p in PNAMES.split(' ') { c.intern(p) }
+    c.t_err = c.mk_type(Ty{kind: TyK.Err, size: 8, align: 8, done: true})
+    c.t_void = c.mk_type(Ty{kind: TyK.Void, done: true, align: 1})
+    c.basic("i8", TyK.Int, 8, true)
+    c.basic("i16", TyK.Int, 16, true)
+    c.t_i32 = c.basic("i32", TyK.Int, 32, true)
+    c.t_i64 = c.basic("i64", TyK.Int, 64, true)
+    c.t_u8 = c.basic("u8", TyK.Int, 8, false)
+    c.basic("u16", TyK.Int, 16, false)
+    c.basic("u32", TyK.Int, 32, false)
+    c.t_u64 = c.basic("u64", TyK.Int, 64, false)
+    c.t_f32 = c.basic("f32", TyK.Float, 32, true)
+    c.t_f64 = c.basic("f64", TyK.Float, 64, true)
+    c.t_bool = c.basic("bool", TyK.Bool, 8, false)
+    c.t_str = c.basic("str", TyK.Str, 0, false)
+    c.s_self = c.intern("self")
+    c.s_len = c.intern("len")
+    c.s_List = c.intern("List")
+    c.s_items = c.intern("items")
+    c.s_Result = c.intern("Result")
+    c.s_wild = c.intern("_")
+    c.s_result = c.intern("result")
+    c.s_show = c.intern("show")
+    c.s_bytes = c.intern("bytes")
+    c.s_it = c.intern("$s")
+    c.s_ix = c.intern("$i")
+    c.s_min = c.intern("min")
+    c.s_max = c.intern("max")
+    for n in INNAMES.split(' ') { c.intrin.push(c.intern(n) as i32) }
+    return c
+}
+
+fn dir_of(p: str) -> str {
+    var i = p.len
+    while i > 0 {
+        if p[i - 1] == '/' { return p[0..i] }
+        i -= 1
+    }
+    return ""
+}
+
+// Collect a file and everything it `use`s.
+fn load(mut c: Comp, mut buf: List<u8>, path: str) -> bool {
+    for f in c.files { if f.name == path { return true } }
+    let module = path.starts_with("std/") and path.ends_with(".fang")
+    var text = ""
+    if module {
+        text = module_text(path[4..path.len - 5])
+        if text.len == 0 { return false }
+    } else {
+        let t = read_file(path) else { return false }
+        text = t
+    }
+    let start = buf.len
+    buf.add(text)
+    buf.push('\n')
+    c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module})
+    for line in text.lines() {
+        if line.starts_with("use \"") {
+            let rest = line[5..line.len]
+            let q = rest.index('"') ?? 0
+            let own = rest[0..q].starts_with("std/")
+            let dep = "{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang"
+            if not load(mut c, mut buf, dep) {
+                if own {
+                    eprint("error: {path}: there is no standard module `{rest[0..q]}`; there are: {MODULES}")
+                    exit(1)
+                }
+                eprint("error: {path}: cannot read `{dep}`")
+                exit(1)
+            }
+        }
+    }
+    return true
+}
+
+fn json_str(mut b: List<u8>, s: str) {
+    b.push('"')
+    for ch in s {
+        if ch == '"' or ch == '\\' {
+            b.push('\\')
+            b.push(ch)
+        } else if ch < 32 { b.push(' ') } else { b.push(ch) }
+    }
+    b.push('"')
+}
+fn report(c: Comp, list: List<Diag>, json: bool) {
+    var b = List<u8>{}
+    for d in list {
+        let loc = c.locate(d.pos)
+        if json {
+            b.add(if d.warn { "\{\"warning\":true,\"code\":" } else { "\{\"code\":" })
+            json_str(mut b, d.code)
+            b.add(",\"at\":")
+            json_str(mut b, loc)
+            b.add(",\"message\":")
+            json_str(mut b, d.msg)
+            b.add(",\"fix\":")
+            json_str(mut b, d.fix)
+            b.add("\}\n")
+        } else {
+            let l = c.line_of(d.pos)
+            let text = c.line_text(d.pos)
+            b.add(if d.warn { "\e[1;33mwarning" } else { "\e[1;31merror" })
+            b.add("\e[0m[{d.code}]: \e[1m{d.msg}\e[0m\n  \e[34m-->\e[0m {loc}\n")
+            b.add("   \e[34m|\e[0m {text}\n   \e[34m|\e[0m ")
+            for i in 0..d.pos - c.lines[l] { b.push(if text[i] == '\t' { '\t' } else { ' ' }) }
+            b.add("\e[31m^\e[0m\n")
+            if d.fix.len > 0 { b.add("   \e[32m= fix:\e[0m {d.fix}\n") }
+        }
+    }
+    if json { write_out(b.str()) } else {
+        eprint(b.str())
+        if c.diags.len > 0 { eprint("{c.diags.len} error(s)") }
+    }
+}
+
+fn usage() {
+    print("\e[1mfang {VERSION}\e[0m - a small, safe, very fast language\n")
+    print("  fang run   FILE [args]   compile natively in milliseconds and run")
+    print("  fang build FILE [-o OUT] optimized executable")
+    print("  fang check FILE          report errors only")
+    print("  fang test  FILE          run its `test` blocks")
+    print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
+    print("  fang prove FILE          show which checks were proven away")
+    print("  fang audit FILE          list everything the program can touch, with proof")
+    print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
+    print("  fang fmt   FILE...       tidy indentation and blank lines (--check only lists the files)")
+    print("  fang guide               print the whole language guide (give it to your coding agent)")
+    print("  fang emit-c FILE         print the generated C\n")
+    print("  --release / --dev        choose the backend for run, build and test")
+    print("  --allow none|read,write,run,net   refuse, at compile time and in the kernel, anything else")
+    print("  --grade                  with hunt: plant bugs and see whether the contracts notice")
+    print("  --only NAME, --runs N    with hunt: one function, inputs per function")
+    print("  --json                   machine-readable errors and results")
+    print("  --time                   show compile phases")
+    print("  --strict-fp              no fused a*b+c and no reordered sums: float results identical to --dev")
+    print("  --no-prove               keep every run-time check (for testing the prover)")
+    print("  --generic                build for any x86-64 CPU instead of this one")
+}
+
+// Load and parse a program, with an optional edit "position:length:text" and extra library source.
+fn front(file: str, patch: str, extra: str) -> Comp {
+    var c = new_comp()
+    var buf = List<u8>{}
+    buf.add(CORE)
+    buf.push('\n')
+    c.files.push(SrcFile{name: "core.fang", start: 0, len: CORE.len, is_std: true})
+    if not load(mut c, mut buf, file) {
+        eprint("error: cannot read `{file}`")
+        exit(1)
+    }
+    if patch.len > 0 {
+        let p = patch.split(':')
+        let at = p[0].parse_int()!
+        let n = p[1].parse_int()!
+        let to = patch[p[0].len + p[1].len + 2..patch.len]
+        let old = buf.str()
+        buf = List<u8>{}
+        buf.add(old[0..at])
+        buf.add(to)
+        buf.add(old[at + n..old.len])
+        for i in 0..c.files.len {
+            var f = c.files[i]
+            if f.start > at { f.start += to.len - n } else if at < f.start + f.len { f.len += to.len - n }
+            c.files[i] = f
+        }
+    }
+    if extra.len > 0 {
+        for t in [HUNT, extra] {
+            c.files.push(SrcFile{name: "hunt.fang", start: buf.len, len: t.len, is_std: true})
+            buf.add(t)
+            buf.push('\n')
+        }
+    }
+    c.src = buf.str()
+    c.lines.push(0)
+    for k in 0..c.src.len { if c.src[k] == '\n' { c.lines.push(k + 1) } }
+    for k in 0..c.files.len {
+        let f = c.files[k]
+        c.toks.clear()
+        c.p = 0
+        c.cur_file = k
+        c.lex(f.start, f.start + f.len, true)
+        c.parse_file()
+    }
+    return c
+}
+
+fn hunt(file: str, only: str, runs: i64, patch: str, quiet: bool, json: bool, grade: bool, me: str) {
+    var c = front(file, patch, "")
+    if c.diags.len == 0 { c.check_all(true) }
+    if c.diags.len > 0 {
+        if not quiet { report(c, c.diags, json) }
+        exit(2)
+    }
+    let text = c.hunt_text(only, runs, quiet, json)
+    if text.len == 0 {
+        eprint("nothing to hunt: no function{if only.len > 0 { " called `{only}`" } else { "" }} has `requires` or `ensures`")
+        exit(2)
+    }
+    var h = front(file, patch, text)
+    h.entry = "__hunt_main"
+    if h.diags.len == 0 { h.check_all(false) }
+    if h.diags.len > 0 {
+        if not quiet {
+            eprint("internal error in the generated hunting code:")
+            report(h, h.diags, false)
+        }
+        exit(3)
+    }
+    let dir = private_dir()
+    let exe = "{dir}/hunt"
+    if not write_exe(exe, h.emit_x86()) {
+        eprint("error: cannot write `{exe}`")
+        exit(3)
+    }
+    let code = run_process([exe])
+    remove_file(exe)
+    drop_private_dir(dir)
+    if code == 0 and grade { grade_contracts(mut c, file, only, json, me) }
+    if code == 1 and grade { eprint("not grading: fix the bug first") }
+    exit(code)
+}
+
+// Plant one small bug at a time and hunt again. A contract that notices none of them says little.
+fn grade_contracts(mut c: Comp, file: str, only: str, json: bool, me: str) {
+    let t0 = clock_ns()
+    let all = c.mutants()
+    var ms_ = List<Mutant>{}
+    var cmds = List<List<str>>{}
+    for m in all {
+        if only.len > 0 and m.title != only { continue }
+        var a = List<str>{}
+        for x in ["/proc/self/exe", "hunt", file, "--quiet", "--runs", "2000", "--only", m.title, "--mutant", "{m.pos}:{m.len}:{m.to}"] { a.push(x) }
+        ms_.push(m)
+        cmds.push(a)
+    }
+    let codes = run_all(cmds.view(), 0)
+    var total = 0
+    var caught = 0
+    if not json { print("\n\e[1mplanted bugs\e[0m") }
+    var i = 0
+    while i < ms_.len {
+        let title = ms_[i].title
+        var n = 0
+        var hit = 0
+        var missed = List<u8>{}
+        while i < ms_.len and ms_[i].title == title {
+            let m = ms_[i]
+            if codes[i] == 1 { hit += 1 }
+            if codes[i] == 0 or codes[i] == 1 { n += 1 }
+            if codes[i] == 0 {
+                let was = c.src[m.pos..m.pos + m.len]
+                if json {
+                    print("\{\"function\":\"{title}\",\"status\":\"unnoticed\",\"at\":\"{c.locate(m.pos)}\",\"was\":\"{was}\",\"planted\":\"{m.to}\"\}")
+                } else { missed.add("        unnoticed \e[34m{c.locate(m.pos)}\e[0m  `{was}` -> `{m.to}`   {c.line_text(m.pos).trim()}\n") }
+            }
+            i += 1
+        }
+        if json { print("\{\"function\":\"{title}\",\"status\":\"grade\",\"planted\":{n},\"caught\":{hit}\}") } else {
+            print("  {hit:3} of {n:3} caught  \e[1m{title}\e[0m")
+            write(missed.str())
+        }
+        total += n
+        caught += hit
+    }
+    if not json { print("\n{caught} of {total} planted bugs caught in {ms(clock_ns() - t0)}. An unnoticed one is a hole in the contract, or a change that makes no difference.") }
+}
+
+fn audit(mut c: Comp, json: bool) {
+    let ps = c.powers()
+    if json {
+        for i, p in c.embeds { print("\{\"power\":\"embed\",\"via\":\"{p}\",\"at\":\"{c.locate(c.embed_pos[i])}\"\}") }
+        for p in ps { print("\{\"power\":\"{p.name}\",\"via\":\"{p.chain}\",\"at\":\"{c.locate(p.pos)}\"\}") }
+        return
+    }
+    print("\e[1mthis program can\e[0m\n  compute, print, read the clock and use threads")
+    for p in ps {
+        let what = match p.name {
+            "read" => "read files",
+            "write" => "write or delete files",
+            "run" => "run other programs (which are not limited by this audit)",
+            "net" => "accept network connections",
+            "args" => "see its command line",
+            "env" => "see environment variables",
+            else => "read standard input",
+        }
+        print("  \e[33m{what}\e[0m   {p.chain}")
+    }
+    for i, p in c.embeds { print("  \e[33mcontain a file read while compiling\e[0m   embed {p}   ({c.locate(c.embed_pos[i])})") }
+    print("\e[1mand nothing else\e[0m: no other files, programs or network, no foreign code, no system calls of its own")
+}
+
+fn refuse(mut c: Comp, allow: i64) {
+    if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
+    for p in c.powers() {
+        let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else { 0 }
+        if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 4 { "run other programs" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
+    }
+}
+
+fn ms(ns: i64) -> str { return "{ns as f64 / 1e6:.2} ms" }
+
+fn main() {
+    let argv = args()
+    if argv.len == 2 and argv[1] == "guide" {
+        write_out(GUIDE)
+        exit(0)
+    }
+    if argv.len < 3 {
+        usage()
+        exit(if argv.len < 2 { 0 } else { 2 })
+    }
+    let cmd = argv[1]
+    if cmd == "new" { new_app(argv[2]) }
+    if cmd == "fmt" {
+        let check = argv[2] == "--check"
+        format_files(argv[if check { 3 } else { 2 }..], check)
+    }
+    var file = ""
+    var out = ""
+    var json = false
+    var time = false
+    var generic = false
+    var noprove = false
+    var doprove = false
+    var strict = false
+    var release = cmd == "build"
+    var rest = List<str>{}
+    var only = ""
+    var runs = 10000
+    var patch = ""
+    var quiet = false
+    var grade = false
+    var allow = 99        // 99 = no limits; else 1 read + 2 write + 4 run + 8 network
+    var i = 2
+    while i < argv.len {
+        let a = argv[i]
+        if file.len > 0 and cmd == "run" { rest.push(a) } else if a == "-o" and i + 1 < argv.len {
+            i += 1
+            out = argv[i]
+        } else if a == "--only" and i + 1 < argv.len {
+            i += 1
+            only = argv[i]
+        } else if a == "--runs" and i + 1 < argv.len {
+            i += 1
+            runs = argv[i].parse_int() ?? 10000
+        } else if a == "--mutant" and i + 1 < argv.len {
+            i += 1
+            patch = argv[i]
+        } else if a == "--allow" and i + 1 < argv.len {
+            i += 1
+            allow = 0
+            for w in argv[i].split(',') {
+                match w {
+                    "none" => {}
+                    "read" => { allow = allow | 1 }
+                    "write" => { allow = allow | 2 }
+                    "run" => { allow = allow | 4 }
+                    "net" => { allow = allow | 8 }
+                    else => {
+                        eprint("--allow takes none, or a list of read,write,run,net")
+                        exit(2)
+                    }
+                }
+            }
+        } else if a == "--quiet" { quiet = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" { release = true } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
+            eprint("unknown option {a}")
+            exit(2)
+        } else { file = a }
+        i += 1
+    }
+    match cmd {
+        "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit" => {}
+        else => {
+            eprint("unknown command `{cmd}`")
+            exit(2)
+        }
+    }
+    let t0 = clock_ns()
+    if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
+    var c = front(file, "", "")
+    if allow != 99 and c.sym_fn[c.intern("main")] != 0 {
+        c = front(file, "", "fn __main() \{\n    __lock({allow})\n    main()\n\}\n")
+        c.entry = "__main"
+    }
+    c.test_mode = cmd == "test"
+    let t1 = clock_ns()
+    if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove") }
+    if c.diags.len == 0 and allow != 99 { refuse(mut c, allow) }
+    let t2 = clock_ns()
+    // dev builds keep every check instead of spending time on proofs, unless the program asks for one
+    if not release and not doprove and not c.has_prove and (cmd == "run" or cmd == "test" or cmd == "build") { noprove = true }
+    if c.diags.len == 0 and not noprove { c.prove_all() }
+    let t3 = clock_ns()
+    if c.diags.len > 0 {
+        report(c, c.diags, json)
+        exit(1)
+    }
+    if c.warns.len > 0 and not quiet and (not json or cmd == "check") { report(c, c.warns, json) }
+    if cmd == "check" {
+        if not json { print("\e[32mok\e[0m {file}: {c.lines.len} lines, {c.insts.len - 1} functions checked in {ms(t3 - t0)}") }
+        exit(0)
+    }
+    if cmd == "audit" {
+        audit(mut c, json)
+        exit(0)
+    }
+    if cmd == "prove" {
+        prove_report(mut c)
+        exit(0)
+    }
+    if cmd == "emit-c" {
+        write_out(emit_text(mut c))
+        exit(0)
+    }
+    // others can write to /tmp too: work in a new folder that only we can enter
+    var tmpbase = ""
+    var tmpdir = ""
+    if release or out.len == 0 and cmd != "build" {
+        tmpdir = private_dir()
+        if tmpdir == "" {
+            eprint("error: cannot create a folder for temporary files in {env("TMPDIR") ?? "/tmp"}")
+            exit(1)
+        }
+        tmpbase = "{tmpdir}/fang"
+    }
+    if out.len == 0 {
+        if cmd == "build" {
+            let d = dir_of(file)
+            out = file[d.len..file.len]
+            if out.ends_with(".fang") { out = out[0..out.len - 5] }
+        } else { out = tmpbase }
+    }
+    if release {
+        let src = "{tmpbase}.c"
+        if not write_file(src, emit_text(mut c)) {
+            eprint("error: cannot write `{src}`")
+            exit(1)
+        }
+        var cc = List<str>{}
+        cc.push("/usr/bin/env")
+        cc.push(env("FANG_CC") ?? "clang")
+        for a in ["-x", "c", "-O3", "-std=gnu11", "-w", "-nostdlib", "-static", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fstack-clash-protection", "-fno-asynchronous-unwind-tables", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", "-fomit-frame-pointer", "-Wl,--build-id=none", "-s"] { cc.push(a) }
+        if strict { cc.push("-DFANG_STRICT") }
+        cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
+        cc.push(if generic { "-march=x86-64-v2" } else { "-march=native" })
+        cc.push(src)
+        cc.push("-o")
+        cc.push(out)
+        let code = run_process(cc.view())
+        if (env("FANG_KEEP_C") ?? "") == "" { remove_file(src) }
+        if cmd == "build" or code != 0 { drop_private_dir(tmpdir) }
+        if code != 0 {
+            eprint("error: the C compiler failed ({code}); release builds need clang")
+            exit(1)
+        }
+    } else if not write_exe(out, c.emit_x86()) {
+        eprint("error: cannot write `{out}`")
+        exit(1)
+    }
+    let t4 = clock_ns()
+    if time { eprint("parse {ms(t1 - t0)} | check {ms(t2 - t1)} | prove {ms(t3 - t2)} | codegen {ms(t4 - t3)} | total {ms(t4 - t0)}  ({c.lines.len} lines)") }
+    if cmd == "build" { exit(0) }
+    var av = List<str>{}
+    av.push(if out.starts_with("/") { out } else { "./{out}" })
+    for a in rest { av.push(a) }
+    let code = run_once(av.view())
+    if code == 139 { eprint("fang: the program crashed with a segmentation fault: most likely a stack overflow from deep recursion") }
+    exit(code)
+}
+
+fn emit_text(mut c: Comp) -> str {
+    let at = PRELUDE.find("//GLUE") ?? PRELUDE.len
+    return c.emit_c(PRELUDE[0..at], PRELUDE[at..PRELUDE.len])
+}
+
+fn prove_report(mut c: Comp) {
+    // only user code is interesting here
+    var total = 0
+    var proven = 0
+    for i in 1..c.insts.len {
+        let d = c.fns[c.insts[i].decl]
+        if not c.files[d.file].is_std { count_checks(mut c, c.insts[i].body, mut total, mut proven) }
+    }
+    print("\e[1mbounds checks\e[0m   {proven} of {total} proven safe and removed; {total - proven} stay as run-time checks")
+    print("\e[1mcontracts\e[0m       {c.contracts_proven} of {c.contracts_total} proven; {c.contracts_total - c.contracts_proven} checked at run time")
+}
+fn count_checks(mut c: Comp, n: i64, mut total: i64, mut proven: i64) {
+    var s = n
+    while s != 0 {
+        let nd = c.nodes[s]
+        if nd.kind == NK.Index or nd.kind == NK.Slice {
+            total += 1
+            if nd.x == 1 { proven += 1 } else { print("  \e[33mchecked\e[0m {c.locate(nd.pos)}  {c.line_text(nd.pos).trim()}") }
+        }
+        count_checks(mut c, nd.a, mut total, mut proven)
+        count_checks(mut c, nd.b, mut total, mut proven)
+        count_checks(mut c, nd.c, mut total, mut proven)
+        if nd.kind == NK.ParFor { count_checks(mut c, nd.d, mut total, mut proven) }
+        s = nd.next
+    }
+}

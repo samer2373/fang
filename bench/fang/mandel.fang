@@ -1,0 +1,21 @@
+fn iters(cx: f64, cy: f64) -> i64 {
+    var x = 0.0
+    var y = 0.0
+    var n = 0
+    while n < 200 and x * x + y * y <= 4.0 {
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        n += 1
+    }
+    return n
+}
+fn main() {
+    let w = 2000
+    let h = 2000
+    var total = 0
+    for y in 0..h {
+        for x in 0..w { total += iters(2.0 * x as f64 / w as f64 - 1.5, 2.0 * y as f64 / h as f64 - 1.0) }
+    }
+    print(total)
+}

@@ -1,0 +1,70 @@
+// Everything happens in the order it is written, in both backends.
+struct Two { x: i64, y: i64 }
+enum E { P(i64, i64), Q(Two) }
+fn bump(mut p: i64) -> i64 {
+    p += 100
+    return p
+}
+fn two(x: i64, y: i64) -> Two { return Two{x: x, y: y} }
+fn swap_in(mut t: Two) -> i64 {
+    t = Two{x: t.y, y: t.x}
+    return t.x
+}
+test "literals and calls" {
+    var p = args().len - args().len
+    assert Two{y: bump(mut p), x: p} == two(100, 100)
+    assert Two{x: p, y: bump(mut p)} == two(100, 200)
+    assert two(p, bump(mut p)) == two(200, 300)
+    assert [p, bump(mut p), p] == [300, 400, 400]
+    assert E.P(p, bump(mut p)) == E.P(400, 500) and E.Q(Two{y: bump(mut p), x: p}) == E.Q(two(600, 600))
+    assert p + bump(mut p) == 1300 and bump(mut p) + p == 1600
+    assert "{p} {bump(mut p)} {p}" == "800 900 900"
+    let f: [3]i64 = [bump(mut p), p, bump(mut p)]
+    assert f == [1000, 1000, 1100]
+}
+test "values built from what they replace" {
+    var t = two(1, 2)
+    t = Two{x: t.y, y: t.x}
+    assert t == two(2, 1)
+    t = two(t.y, t.x)
+    t = Two{x: swap_in(mut t), y: t.x}
+    assert t == two(2, 2)
+    var a: [3]i64 = [1, 2, 3]
+    a = [a[2], a[1], a[0]]
+    assert a == [3, 2, 1]
+    var e = E.P(1, 2)
+    e = match e { .P(x, y) => E.P(y, x), .Q(q) => E.Q(q) }
+    assert e == E.P(2, 1)
+    var o: ?Two = two(5, 6)
+    if let v = o { o = Two{x: v.y, y: v.x} }
+    assert o == two(6, 5)
+    var ts = [two(1, 2), two(3, 4)]
+    ts[0] = Two{x: ts[1].x, y: ts[0].x}
+    ts[1] = Two{x: ts[1].y, y: ts[1].x}
+    assert ts == [two(3, 1), two(4, 3)]
+}
+fn to_two(mut n: i64) -> i64 {
+    n = 2
+    return 1
+}
+struct Boxed { a: [4]i64, l: List<i64> }
+test "an assignment takes the value first, then the place" {
+    let xs = [10, 20, 30]
+    var ys = [0; 8]
+    var i = 0
+    ys[to_two(mut i)] += xs[i]
+    assert ys[1] == 10 and i == 2
+    i = 0
+    ys[to_two(mut i)] = xs[i]
+    assert ys[1] == 10
+    ys[1] = 100
+    i = 0
+    ys[to_two(mut i)] -= xs[i]
+    assert ys[1] == 90
+    var b = Boxed{a: [1, 2, 3, 4], l: [5, 6, 7]}
+    i = 0
+    b.a[to_two(mut i)] *= xs[i]
+    i = 0
+    b.l[to_two(mut i)] = b.a[i] + xs[i]
+    assert b.a == [1, 20, 3, 4] and b.l == [5, 11, 7]
+}

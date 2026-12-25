@@ -1,0 +1,26 @@
+use "std/store"
+// With an argument: write forever, saying what is safely stored. Without: check what is there.
+fn main() {
+    let db = must(open_store(args()[1]))
+    if args().len > 2 {
+        let i = db.get("n") ?? "0"
+        var n = i.parse_int()!
+        while true {
+            n += 1
+            assert db.put("k{n % 500}", "{n}:{"x".repeat(n * 7919 % 3000)}") and db.put("n", "{n}")
+            if n % 10 == 0 {
+                assert db.sync()
+                print(n)
+                flush()
+            }
+        }
+    }
+    let n = (db.get("n") ?? "0").parse_int()!
+    // n was written after k{n}; k{n+1} may exist already
+    for k in 0..500 {
+        let v = db.get("k{k}") else { continue }
+        let m = v[..v.index(':')!].parse_int()!
+        assert m % 500 == k and v.len == "{m}:".len + m * 7919 % 3000 and m <= n + 1 and m > n - 500
+    }
+    print(n)
+}

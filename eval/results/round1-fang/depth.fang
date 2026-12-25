@@ -1,0 +1,228 @@
+struct P { s: str, pos: i64 }
+
+fn peek(p: P) -> u8 {
+    if p.pos >= p.s.len {
+        return 0
+    }
+    return p.s[p.pos]
+}
+
+fn ws(mut p: P) {
+    while true {
+        let c = peek(p)
+        if c == ' ' or c == '\t' or c == '\r' or c == '\n' {
+            p.pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+fn isdigit(c: u8) -> bool {
+    return c >= '0' and c <= '9'
+}
+
+fn ishex(c: u8) -> bool {
+    return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+}
+
+fn simple_esc(e: u8) -> bool {
+    return e == '"' or e == '\\' or e == '/' or e == 'b' or e == 'f' or e == 'n' or e == 'r' or e == 't'
+}
+
+fn jlit(mut p: P, w: str) -> bool {
+    if p.pos + w.len > p.s.len {
+        return false
+    }
+    if p.s[p.pos..p.pos + w.len] == w {
+        p.pos += w.len
+        return true
+    }
+    return false
+}
+
+fn jstr(mut p: P) -> bool {
+    p.pos += 1
+    while true {
+        if p.pos >= p.s.len {
+            return false
+        }
+        let c = p.s[p.pos]
+        if c == '"' {
+            p.pos += 1
+            return true
+        }
+        if c < ' ' {
+            return false
+        }
+        if c == '\\' {
+            p.pos += 1
+            let e = peek(p)
+            if e == 'u' {
+                var k = 0
+                while k < 4 {
+                    p.pos += 1
+                    if not ishex(peek(p)) {
+                        return false
+                    }
+                    k += 1
+                }
+            } else if not simple_esc(e) {
+                return false
+            }
+        }
+        p.pos += 1
+    }
+    return false
+}
+
+fn jnum(mut p: P) -> bool {
+    if peek(p) == '-' {
+        p.pos += 1
+    }
+    let c = peek(p)
+    if c == '0' {
+        p.pos += 1
+    } else if c >= '1' and c <= '9' {
+        while isdigit(peek(p)) {
+            p.pos += 1
+        }
+    } else {
+        return false
+    }
+    if peek(p) == '.' {
+        p.pos += 1
+        if not isdigit(peek(p)) {
+            return false
+        }
+        while isdigit(peek(p)) {
+            p.pos += 1
+        }
+    }
+    if peek(p) == 'e' or peek(p) == 'E' {
+        p.pos += 1
+        if peek(p) == '+' or peek(p) == '-' {
+            p.pos += 1
+        }
+        if not isdigit(peek(p)) {
+            return false
+        }
+        while isdigit(peek(p)) {
+            p.pos += 1
+        }
+    }
+    return true
+}
+
+fn jval(mut p: P) -> i64 {
+    ws(mut p)
+    let c = peek(p)
+    if c == '[' {
+        return jarr(mut p)
+    }
+    if c == '{' {
+        return jobj(mut p)
+    }
+    if c == '"' {
+        if jstr(mut p) {
+            return 0
+        }
+        return -1
+    }
+    if c == '-' or isdigit(c) {
+        if jnum(mut p) {
+            return 0
+        }
+        return -1
+    }
+    if jlit(mut p, "true") or jlit(mut p, "false") or jlit(mut p, "null") {
+        return 0
+    }
+    return -1
+}
+
+fn jarr(mut p: P) -> i64 {
+    p.pos += 1
+    ws(mut p)
+    if peek(p) == ']' {
+        p.pos += 1
+        return 1
+    }
+    var best: i64 = 0
+    while true {
+        let d = jval(mut p)
+        if d < 0 {
+            return -1
+        }
+        if d > best {
+            best = d
+        }
+        ws(mut p)
+        let c = peek(p)
+        if c == ',' {
+            p.pos += 1
+        } else if c == ']' {
+            p.pos += 1
+            return best + 1
+        } else {
+            return -1
+        }
+    }
+    return -1
+}
+
+fn jobj(mut p: P) -> i64 {
+    p.pos += 1
+    ws(mut p)
+    if peek(p) == '}' {
+        p.pos += 1
+        return 1
+    }
+    var best: i64 = 0
+    while true {
+        ws(mut p)
+        if peek(p) != '"' {
+            return -1
+        }
+        if not jstr(mut p) {
+            return -1
+        }
+        ws(mut p)
+        if peek(p) != ':' {
+            return -1
+        }
+        p.pos += 1
+        let d = jval(mut p)
+        if d < 0 {
+            return -1
+        }
+        if d > best {
+            best = d
+        }
+        ws(mut p)
+        let c = peek(p)
+        if c == ',' {
+            p.pos += 1
+        } else if c == '}' {
+            p.pos += 1
+            return best + 1
+        } else {
+            return -1
+        }
+    }
+    return -1
+}
+
+fn main() {
+    let text = read_stdin()
+    for line in text.lines() {
+        var p = P{s: line, pos: 0}
+        let d = jval(mut p)
+        ws(mut p)
+        if d < 0 or p.pos != p.s.len {
+            print("INVALID")
+        } else {
+            print(d)
+        }
+    }
+}

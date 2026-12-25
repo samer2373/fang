@@ -1,0 +1,21 @@
+fn main() {
+    let n = 1000
+    let a = [0.0; n * n]
+    let b = [0.0; n * n]
+    let c = [0.0; n * n]
+    for i in 0..n {
+        for j in 0..n {
+            a[i * n + j] = (i * j % 7 + 1) as f64
+            b[i * n + j] = ((i + j) % 5 - 2) as f64
+        }
+    }
+    par for i, row in rows(c, n) {
+        for k in 0..n {
+            let aik = a[i * n + k]
+            let br = b[k * n..k * n + n]
+            for j in 0..n { row[j] += aik * br[j] }
+        }
+    }
+    print("{sum(c):.0}")
+    print("{c[123 * n + 456]:.0}")
+}

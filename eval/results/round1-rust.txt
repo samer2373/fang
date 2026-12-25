@@ -1,0 +1,13 @@
+calc     final 40/40  first try built  40/40  builds 1  
+words    final 40/40  first try built  40/40  builds 1  
+paths    final 40/40  first try built  40/40  builds 1  
+lru      final 40/40  first try built  40/40  builds 1  
+csv      final 40/40  first try built  40/40  builds 1  
+merge    final 40/40  first try built  40/40  builds 1  
+bigmul   final 40/40  first try built  40/40  builds 1  
+depth    final 40/40  first try built  40/40  builds 1  
+edit     final 40/40  first try built  40/40  builds 1  
+topo     final 40/40  first try built  40/40  builds 1  
+kv       final 40/40  first try built  40/40  builds 1  
+life     final 40/40  first try built  40/40  builds 1  
+rust {'final': 12, 'first_build': 12, 'first_all': 12, 'builds': 12}

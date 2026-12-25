@@ -1,0 +1,94 @@
+struct Calc { s: str, pos: i64, bad: bool }
+
+fn skip(mut c: Calc) {
+    while c.pos < c.s.len and c.s[c.pos] == ' ' {
+        c.pos += 1
+    }
+}
+
+fn parse_factor(mut c: Calc) -> i64 {
+    skip(mut c)
+    if c.pos < c.s.len and c.s[c.pos] == '-' {
+        c.pos += 1
+        return 0 - parse_factor(mut c)
+    }
+    if c.pos < c.s.len and c.s[c.pos] == '(' {
+        c.pos += 1
+        let v = parse_expr(mut c)
+        skip(mut c)
+        if c.pos < c.s.len and c.s[c.pos] == ')' {
+            c.pos += 1
+        }
+        return v
+    }
+    var v: i64 = 0
+    while c.pos < c.s.len and c.s[c.pos] >= '0' and c.s[c.pos] <= '9' {
+        v = (v *% 10) +% ((c.s[c.pos] - '0') as i64)
+        c.pos += 1
+    }
+    return v
+}
+
+fn parse_term(mut c: Calc) -> i64 {
+    var v = parse_factor(mut c)
+    while true {
+        skip(mut c)
+        if c.pos >= c.s.len {
+            break
+        }
+        let op = c.s[c.pos]
+        if op == '*' {
+            c.pos += 1
+            v = v *% parse_factor(mut c)
+        } else if op == '/' {
+            c.pos += 1
+            let d = parse_factor(mut c)
+            if d == 0 {
+                c.bad = true
+                v = 0
+            } else {
+                v = v / d
+            }
+        } else {
+            break
+        }
+    }
+    return v
+}
+
+fn parse_expr(mut c: Calc) -> i64 {
+    var v = parse_term(mut c)
+    while true {
+        skip(mut c)
+        if c.pos >= c.s.len {
+            break
+        }
+        let op = c.s[c.pos]
+        if op == '+' {
+            c.pos += 1
+            v = v +% parse_term(mut c)
+        } else if op == '-' {
+            c.pos += 1
+            v = v -% parse_term(mut c)
+        } else {
+            break
+        }
+    }
+    return v
+}
+
+fn main() {
+    let text = read_stdin()
+    for line in text.lines() {
+        if line.trim().len == 0 {
+            continue
+        }
+        var c = Calc{s: line, pos: 0, bad: false}
+        let v = parse_expr(mut c)
+        if c.bad {
+            print("ERR")
+        } else {
+            print(v)
+        }
+    }
+}

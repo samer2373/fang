@@ -1,0 +1,64 @@
+// The specification is code, and the compiler attacks it.
+//   fang hunt examples/hunt.fang           thousands of generated inputs per function
+//   fang hunt examples/hunt.fang --grade   plant bugs and see whether the contracts notice
+
+fn is_sorted(xs: []i64) -> bool {
+    for i in 1..xs.len { if xs[i - 1] > xs[i] { return false } }
+    return true
+}
+fn count(xs: []i64, v: i64) -> i64 {
+    var n = 0
+    for x in xs { if x == v { n += 1 } }
+    return n
+}
+
+// This contract says everything there is to say about searching.
+fn search(xs: []i64, want: i64) -> i64
+    requires is_sorted(xs)
+    ensures result >= -1 and result < xs.len
+    ensures if result >= 0 { xs[result] == want } else { count(xs, want) == 0 }
+{
+    var lo = 0
+    var hi = xs.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == want { return mid }
+        if xs[mid] < want { lo = mid + 1 } else { hi = mid }
+    }
+    return -1
+}
+
+fn same_items(a: []i64, b: []i64) -> bool {
+    for x in a { if count(a, x) != count(b, x) { return false } }
+    return a.len == b.len
+}
+
+fn merge(a: []i64, b: []i64) -> List<i64>
+    requires is_sorted(a), is_sorted(b)
+    ensures is_sorted(result), result.len == a.len + b.len
+    ensures same_items(result, [a, b].flat())
+{
+    var out: List<i64> = []
+    var i = 0
+    var j = 0
+    while i < a.len and j < b.len {
+        if a[i] <= b[j] {
+            out.push(a[i])
+            i += 1
+        } else {
+            out.push(b[j])
+            j += 1
+        }
+    }
+    out.append(a[i..])
+    out.append(b[j..])
+    return out
+}
+
+fn flat(xs: [][]i64) -> List<i64> {
+    var out: List<i64> = []
+    for x in xs { out.append(x) }
+    return out
+}
+
+fn main() { print("{merge([1, 4, 9], [2, 4])} {search([1, 4, 9], 9)}") }

@@ -1,0 +1,62 @@
+fn fields(line: str) -> List<str> {
+    var out = List<str>{}
+    for p in line.split(' ') {
+        if p.len > 0 {
+            out.push(p)
+        }
+    }
+    return out
+}
+
+fn main() {
+    let text = read_stdin()
+    let ls = text.lines()
+    let cap = ls[0].trim().parse_int() ?? 1
+    // Append-only log: each entry is live or dead. Live entries are in
+    // recency order (index 0 is the least recent).
+    var ks = List<str>{}
+    var vs = List<str>{}
+    var live = List<bool>{}
+    var count: i64 = 0
+    for li in 1..ls.len {
+        let p = fields(ls[li])
+        if p.len == 0 {
+            continue
+        }
+        var at: i64 = -1
+        for i in 0..ks.len {
+            if live[i] and ks[i] == p[1] {
+                at = i
+            }
+        }
+        if p[0] == "put" {
+            if at >= 0 {
+                live[at] = false
+                count -= 1
+            }
+            ks.push(p[1])
+            vs.push(p[2])
+            live.push(true)
+            count += 1
+            if count > cap {
+                var j: i64 = 0
+                while not live[j] {
+                    j += 1
+                }
+                live[j] = false
+                count -= 1
+            }
+        } else {
+            if at < 0 {
+                print("miss")
+            } else {
+                let v = vs[at]
+                live[at] = false
+                ks.push(p[1])
+                vs.push(v)
+                live.push(true)
+                print(v)
+            }
+        }
+    }
+}
