@@ -103,8 +103,10 @@ fn __lit_str(mut b: List<u8>, s: str) {
 
 // ---- processes ----
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
-// `allow`: 1 = may read files, 2 = may write files, 8 = may use the network.
-fn __lock(allow: i64) {
+// `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window.
+fn __lock(may: i64) {
+    // on Linux a window needs a secret from a file: the lock lets it read, the compiler has made sure the program itself does not
+    let allow = if (may & 16) != 0 { may | 1 } else { may }
     let cpu = __host()
     var p = List<i64>{}
     let yes = 0x7FFF0000
@@ -122,6 +124,14 @@ fn __lock(allow: i64) {
     if (allow & 1) != 0 { __permit(mut p, [217]) }
     if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
     if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 54, 232, 233, 288, 291]) }
+    if (allow & 24) == 16 {                            // a window: a socket, but only to this machine
+        p.push(__bpf(0x15, 0, 4, __nr(41)))
+        p.push(__bpf(0x20, 0, 0, 16))
+        p.push(__bpf(0x15, 0, 1, 1))
+        p.push(__bpf(0x06, 0, 0, yes))
+        p.push(__bpf(0x06, 0, 0, 0x50001))
+    }
+    if (allow & 16) != 0 { __permit(mut p, [42]) }
     if (allow & 3) == 3 { __permit(mut p, [2]) } else if (allow & 3) != 0 {
         // open: by whether its flags ask to write (1 and 2: access, 0x440: create or append, 0x200: empty)
         p.push(__bpf(0x15, 0, 4, __nr(2)))

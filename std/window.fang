@@ -1,0 +1,564 @@
+// A window: pixels to draw into, and what the keyboard and mouse do. The same program runs on Linux (X11, spoken
+// directly), Windows, macOS and in a web page (`--target web`).
+//
+//     var w = must(open_window("Hello", 800, 500))
+//     while w.next() {                           // about 60 times a second, false once it is closed
+//         scratch {
+//             for e in w.events { ... }
+//             for i in 0..w.pixels.len { w.pixels[i] = 0x202830 }
+//             w.show()
+//         }
+//     }
+//
+// `width` and `height` count real pixels. `scale` says how many of them make one unit of the system: 2.0 on most Macs.
+// A program that only changes when something happens calls `w.wait(ms)` instead of `w.next()` and uses no power in between.
+
+// Keys that write a character have its lower-case code: 'a', '1', ' '. The others:
+const KEY_ENTER = 13
+const KEY_ESCAPE = 27
+const KEY_BACKSPACE = 8
+const KEY_TAB = 9
+const KEY_LEFT = 1001
+const KEY_RIGHT = 1002
+const KEY_UP = 1003
+const KEY_DOWN = 1004
+const KEY_HOME = 1005
+const KEY_END = 1006
+const KEY_PAGE_UP = 1007
+const KEY_PAGE_DOWN = 1008
+const KEY_DELETE = 1009
+const KEY_SHIFT = 1010
+const KEY_CTRL = 1011
+const KEY_ALT = 1012
+const KEY_F1 = 1021               // to KEY_F1 + 11
+
+struct Mods { shift: bool, ctrl: bool, alt: bool }     // ctrl is also the command key of a Mac
+enum Event {
+    KeyDown(i64, Mods),           // also again and again while it is held
+    KeyUp(i64),
+    Text(str),                    // what was typed, with the keyboard layout of the user
+    MouseMove(i64, i64),
+    MouseDown(i64, i64, i64),     // x, y, button: 1 left, 2 middle, 3 right
+    MouseUp(i64, i64, i64),
+    Wheel(f64),                   // lines, up is positive
+    Resize(i64, i64),
+    Focus(bool),
+}
+
+struct Window {
+    width: i64, height: i64, scale: f64,
+    pixels: [mut]u32,             // 0xRRGGBB, row after row
+    events: List<Event>,          // since the last `next`
+    mouse_x: i64, mouse_y: i64,
+    seconds: f64,                 // since the window was opened
+    __room: [mut]u32, __raw: [mut]i64, __down: Map<i64, bool>, __buttons: i64, __at: i64, __start: i64, __open: bool, __x: X11_,
+}
+
+fn open_window(title: str, width: i64, height: i64) -> Result<Window, str> {
+    if width < 1 or height < 1 or width > 16384 or height > 16384 { return .Err("{width} x {height} is not a size for a window") }
+    var w = Window{width: width, height: height, scale: 1.0, pixels: [0 as u32; 0], __room: [0 as u32; 0], __raw: [0; 1024], __open: true}
+    if __host() >> 4 == 0 or __host() >> 4 == 4 {
+        let why = w.__x.open(title, width, height)
+        if why.len > 0 { return .Err(why) }
+    } else {
+        let size = [0, 0, 0]
+        let r = __syscall(1010, __cstr(title), width, height, __ptr(size), 0, 0)
+        if r == -38 { return .Err("a program for {platform()} has no window; use `--target web` for a page") }
+        if r < 0 { return .Err("the system did not open a window ({r})") }
+        w.width = size[0]
+        w.height = size[1]
+        w.scale = size[2] as f64 / 1000.0
+    }
+    w.__fit()
+    w.__start = clock_ns()
+    w.__at = w.__start
+    return .Ok(w)
+}
+fn Window.__fit(mut self) {
+    let n = self.width * self.height
+    if n > self.__room.len { self.__room = [0 as u32; n + n / 4] }
+    self.pixels = self.__room[0..n]
+}
+
+// Waits for the time of the next picture (60 a second) and collects what happened. False: the window was closed.
+fn Window.next(mut self) -> bool {
+    self.__at += 16666667
+    let now = clock_ns()
+    if self.__at < now { self.__at = now }
+    self.events.clear()
+    while self.__open {
+        let left = self.__at - clock_ns()
+        self.__take(max(left, 0) / 1000000)
+        if self.__at - clock_ns() < 1000000 { break }
+    }
+    self.seconds = (clock_ns() - self.__start) as f64 / 1e9
+    return self.__open
+}
+// Waits until something happens, at most `ms` milliseconds.
+fn Window.wait(mut self, ms: i64) -> bool {
+    self.events.clear()
+    let end = clock_ns() + __clamp(ms, 0, 1 << 30) * 1000000
+    while self.__open and self.events.len == 0 {
+        let left = end - clock_ns()
+        self.__take(max(left, 0) / 1000000)
+        if left <= 0 { break }
+    }
+    self.__at = clock_ns()
+    self.seconds = (clock_ns() - self.__start) as f64 / 1e9
+    return self.__open
+}
+fn __clamp(x: i64, lo: i64, hi: i64) -> i64 { return max(lo, min(x, hi)) }
+fn Window.close(mut self) { self.__open = false }
+// Is this key (or mouse button, with `held`) down now?
+fn Window.key(self, key: i64) -> bool { return self.__down.has(key) }
+fn Window.held(self, button: i64) -> bool { return (self.__buttons >> button & 1) != 0 }
+
+// Puts the pixels on the screen.
+fn Window.show(self) {
+    if not self.__open { return }
+    if self.__x.fd > 0 { self.__x.put(self.pixels, self.width, self.height) } else {
+        __syscall(1011, __ptr(self.pixels), self.width, self.height, 0, 0, 0)
+    }
+}
+
+fn Window.__take(mut self, ms: i64) {
+    // four numbers for each event: kind, a, b, c
+    let n = if self.__x.fd > 0 { self.__x.take(self.__raw, ms) } else { __syscall(1012, __ptr(self.__raw), 256, ms, 0, 0, 0) }
+    if n < 0 { self.__open = false }
+    for i in 0..n {
+        let a = self.__raw[i * 4 + 1]
+        let b = self.__raw[i * 4 + 2]
+        let c = self.__raw[i * 4 + 3]
+        match self.__raw[i * 4] {
+            1 => {
+                self.__down.set(a, true)
+                self.events.push(.KeyDown(a, Mods{shift: (b & 1) != 0, ctrl: (b & 2) != 0, alt: (b & 4) != 0}))
+            }
+            2 => {
+                self.__down.remove(a)
+                self.events.push(.KeyUp(a))
+            }
+            3 => {
+                var t: List<u8> = []
+                t.add_char(a)
+                if a >= 32 and a != 127 { self.events.push(.Text(t.str())) }
+            }
+            4 => {
+                self.mouse_x = a
+                self.mouse_y = b
+                // only the last of several moves in a row matters
+                if self.events.len > 0 {
+                    if let last = self.events.last() {
+                        match last {
+                            .MouseMove(x, y) => { self.events.pop() }
+                            else => {}
+                        }
+                    }
+                }
+                self.events.push(.MouseMove(a, b))
+            }
+            5 => {
+                self.__buttons = self.__buttons | 1 << (c & 31)
+                self.mouse_x = a
+                self.mouse_y = b
+                self.events.push(.MouseDown(a, b, c))
+            }
+            6 => {
+                self.__buttons = self.__buttons - (self.__buttons & 1 << (c & 31))
+                self.events.push(.MouseUp(a, b, c))
+            }
+            7 => { self.events.push(.Wheel(a as f64 / 1000.0)) }
+            8 => {
+                if a > 0 and b > 0 and (a != self.width or b != self.height) {
+                    self.width = a
+                    self.height = b
+                    if c > 0 { self.scale = c as f64 / 1000.0 }
+                    self.__fit()
+                    self.events.push(.Resize(a, b))
+                }
+            }
+            9 => { self.__open = false }
+            10 => {
+                if a == 0 {
+                    self.__down.clear()
+                    self.__buttons = 0
+                }
+                self.events.push(.Focus(a != 0))
+            }
+            else => {}
+        }
+    }
+}
+
+// ---- X11, for Linux and FreeBSD: the protocol itself, over its socket ----
+struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64 }
+
+fn __put16(mut b: List<u8>, v: i64) {
+    b.push((v & 255) as u8)
+    b.push((v >> 8 & 255) as u8)
+}
+fn __put32(mut b: List<u8>, v: i64) {
+    __put16(mut b, v)
+    __put16(mut b, v >> 16)
+}
+fn __pad(mut b: List<u8>) { while b.len % 4 != 0 { b.push(0) } }
+fn __u16(b: []u8, at: i64) -> i64 { return b[at] as i64 | b[at + 1] as i64 << 8 }
+fn __u32(b: []u8, at: i64) -> i64 { return __u16(b, at) | __u16(b, at + 2) << 16 }
+fn __i16(b: []u8, at: i64) -> i64 { return (__u16(b, at) ^ 32768) - 32768 }
+
+// The secret that lets a program use display `n`: name and data
+fn __x_secret(n: str) -> ?str {
+    let path = env("XAUTHORITY") ?? "{env("HOME") ?? ""}/.Xauthority"
+    let t = read_file(path) ?? ""
+    var i = 0
+    while i + 2 <= t.len {
+        var part: List<str> = []
+        i += 2
+        for k in 0..4 {
+            if i + 2 > t.len { return none }
+            let z = t[i] as i64 << 8 | t[i + 1] as i64
+            if i + 2 + z > t.len { return none }
+            part.push(t[i + 2..i + 2 + z])
+            i += 2 + z
+        }
+        if (part[1].len == 0 or part[1] == n) and part[2] == "MIT-MAGIC-COOKIE-1" { return part[3] }
+    }
+    return none
+}
+fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
+    let display = env("DISPLAY") ?? ""
+    if display.len == 0 { return "there is no screen here: DISPLAY is not set (on Wayland, Xwayland provides it)" }
+    let colon = display.rfind(":") ?? 0
+    var n = display[min(colon + 1, display.len)..display.len]
+    n = n[0..n.index('.') ?? n.len]
+    if colon > 0 and display[0..colon] != "unix" { return "DISPLAY={display} is on another machine, which is not supported" }
+    let path = "/tmp/.X11-unix/X{n}"
+    let fd = __syscall(41, 1, 0x80001, 0, 0, 0, 0)
+    if fd < 0 { return "cannot create a socket" }
+    var sa: List<u8> = []
+    __put16(mut sa, 1)
+    sa.add(path)
+    while sa.len < 110 { sa.push(0) }
+    if path.len > 100 or __syscall(42, fd, __ptr(sa.view()), 110, 0, 0, 0) != 0 {
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+        return "cannot reach the screen at {path}"
+    }
+    self.fd = fd
+    self.buf = [0 as u8; 262144]
+    let secret = __x_secret(n) ?? ""
+    var b: List<u8> = []
+    b.push('l')
+    b.push(0)
+    __put16(mut b, 11)
+    __put16(mut b, 0)
+    __put16(mut b, if secret.len > 0 { 18 } else { 0 })
+    __put16(mut b, secret.len)
+    __put16(mut b, 0)
+    if secret.len > 0 {
+        b.add("MIT-MAGIC-COOKIE-1")
+        __pad(mut b)
+        b.add(secret)
+        __pad(mut b)
+    }
+    __write_fd(fd, b.str())
+    if not self.fill(8) { return self.fail("the screen did not answer") }
+    let more = 8 + __u16(self.buf, 6) * 4
+    if not self.fill(more) { return self.fail("the screen did not answer") }
+    var first: List<u8> = []
+    first.append(self.buf[0..more])
+    self.skip(more)
+    let r = first.str()
+    if r[0] != 1 { return self.fail("the screen refused: {r[8..min(8 + r[1] as i64, r.len)].trim()}") }
+    self.base = __u32(r.bytes, 12)
+    self.win = self.base
+    self.gc = self.base + 1
+    let min_key = r[34] as i64
+    let max_key = r[35] as i64
+    let at = 40 + (__u16(r.bytes, 24) + 3) / 4 * 4 + r[29] as i64 * 8
+    let root = __u32(r.bytes, at)
+    let depth = r[at + 38] as i64
+    if depth != 24 and depth != 32 { return self.fail("the screen has {depth} bits a pixel; 24 are needed") }
+
+    b.clear()
+    b.push(1)                               // create the window
+    b.push(0)
+    __put16(mut b, 10)
+    __put32(mut b, self.win)
+    __put32(mut b, root)
+    __put32(mut b, 0)
+    __put16(mut b, w)
+    __put16(mut b, h)
+    __put16(mut b, 0)
+    __put16(mut b, 1)
+    __put32(mut b, 0)
+    __put32(mut b, 0x810)                   // which bits stay when the size changes; events
+    __put32(mut b, 1)
+    __put32(mut b, 0x22804F)
+    b.push(55)                              // a graphics context
+    b.push(0)
+    __put16(mut b, 4)
+    __put32(mut b, self.gc)
+    __put32(mut b, self.win)
+    __put32(mut b, 0)
+    __write_fd(fd, b.str())
+    let names = ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING"]
+    let atom = [0; 4]
+    for i, name in names {
+        b.clear()
+        b.push(16)
+        b.push(0)
+        __put16(mut b, 2 + (name.len + 3) / 4)
+        __put16(mut b, name.len)
+        __put16(mut b, 0)
+        b.add(name)
+        __pad(mut b)
+        __write_fd(fd, b.str())
+        let a = self.answer()
+        if a.len < 12 { return self.fail("the screen did not answer") }
+        atom[i] = __u32(a.bytes, 8)
+    }
+    self.protocols = atom[0]
+    self.delete = atom[1]
+    b.clear()
+    __property(mut b, self.win, atom[2], atom[3], 8, title)
+    __property(mut b, self.win, 39, 31, 8, title)
+    var class: List<u8> = []
+    class.add(title)
+    class.push(0)
+    class.add(title)
+    class.push(0)
+    __property(mut b, self.win, 67, 31, 8, class.str())
+    var words: List<u8> = []
+    __put32(mut words, atom[1])
+    __property(mut b, self.win, atom[0], 4, 32, words.str())
+    b.push(8)                               // show it
+    b.push(0)
+    __put16(mut b, 2)
+    __put32(mut b, self.win)
+    b.push(101)                             // what is written on the keys
+    b.push(0)
+    __put16(mut b, 2)
+    b.push(min_key as u8)
+    b.push((max_key - min_key + 1) as u8)
+    __put16(mut b, 0)
+    __write_fd(fd, b.str())
+    let k = self.answer()
+    if k.len < 32 { return self.fail("the screen did not answer") }
+    self.first = min_key
+    self.per = k[1] as i64
+    let keys = [0 as u32; (k.len - 32) / 4]
+    for i in 0..keys.len { keys[i] = __u32(k.bytes, 32 + i * 4) as u32 }
+    self.keys = keys
+    self.w = w
+    self.h = h
+    return ""
+}
+fn __property(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, data: str) {
+    b.push(18)
+    b.push(0)
+    __put16(mut b, 6 + (data.len + 3) / 4)
+    __put32(mut b, win)
+    __put32(mut b, name)
+    __put32(mut b, kind)
+    b.push(bits as u8)
+    b.push(0)
+    __put16(mut b, 0)
+    __put32(mut b, data.len / (bits / 8))
+    b.add(data)
+    __pad(mut b)
+}
+fn X11_.fail(mut self, why: str) -> str {
+    __syscall(3, self.fd, 0, 0, 0, 0, 0)
+    self.fd = 0
+    return why
+}
+// Reads until `n` bytes are there.
+fn X11_.fill(mut self, n: i64) -> bool {
+    while self.got < n { if not self.read(-1) { return false } }
+    return true
+}
+// Reads what has come, after waiting at most `ms`. False when the connection has ended.
+fn X11_.read(mut self, ms: i64) -> bool {
+    var n = 1
+    scratch {
+        let p = [self.fd | 1 << 32]
+        n = -11
+        if __syscall(7, __ptr(p), 1, ms, 0, 0, 0) > 0 {
+            n = if self.got < self.buf.len { __syscall(0, self.fd, __ptr(self.buf) + self.got, self.buf.len - self.got, 0, 0, 0) } else { 0 }
+        }
+    }
+    if n > 0 { self.got += n }
+    return n > 0 or n == -4 or n == -11
+}
+// Forgets the first `n` bytes.
+fn X11_.skip(mut self, n: i64) {
+    self.got -= n
+    for i in 0..self.got { self.buf[i] = self.buf[i + n] }
+}
+// A message of the screen that starts at `at`: its length, or 0 if there is only a part of it.
+fn X11_.size(self, at: i64) -> i64 {
+    if self.got - at < 32 { return 0 }
+    let kind = self.buf[at] & 127
+    let n = 32 + if kind == 1 or kind == 35 { __u32(self.buf, at + 4) * 4 } else { 0 }
+    return if self.got - at < n { 0 } else { n }
+}
+// The next answer; events before it are not needed yet.
+fn X11_.answer(mut self) -> str {
+    while true {
+        let n = self.size(0)
+        if n == 0 {
+            if not self.read(-1) { return "" }
+            continue
+        }
+        let kind = self.buf[0]
+        var b: List<u8> = []
+        if kind == 1 { b.append(self.buf[0..n]) }
+        self.skip(n)
+        if kind < 2 { return b.str() }
+    }
+    return ""
+}
+fn X11_.put(self, pixels: []u32, w: i64, h: i64) {
+    // the picture in strips: one message holds at most 256 KB
+    let rows = max(1, 65000 / w)
+    var y = 0
+    while y < h {
+        let n = min(rows, h - y)
+        scratch {
+            var b: List<u8> = []
+            b.push(72)
+            b.push(2)
+            __put16(mut b, 6 + w * n)
+            __put32(mut b, self.win)
+            __put32(mut b, self.gc)
+            __put16(mut b, w)
+            __put16(mut b, n)
+            __put16(mut b, 0)
+            __put16(mut b, y)
+            b.push(0)
+            b.push(24)
+            __put16(mut b, 0)
+            __write_fd(self.fd, b.str())
+            __write_fd(self.fd, __mem(__ptr(pixels) + y * w * 4, w * n * 4))
+        }
+        y += n
+    }
+}
+fn __x_key(sym: i64) -> i64 {
+    if sym >= 0x20 and sym < 0x100 { return if sym >= 'A' and sym <= 'Z' { sym + 32 } else { sym } }
+    if sym >= 0xFFB0 and sym <= 0xFFB9 { return sym - 0xFFB0 + '0' }
+    if sym >= 0xFFBE and sym <= 0xFFC9 { return KEY_F1 + sym - 0xFFBE }
+    return match sym {
+        0xFF0D => KEY_ENTER, 0xFF8D => KEY_ENTER, 0xFF1B => KEY_ESCAPE, 0xFF08 => KEY_BACKSPACE, 0xFF09 => KEY_TAB, 0xFE20 => KEY_TAB,
+        0xFF51 => KEY_LEFT, 0xFF52 => KEY_UP, 0xFF53 => KEY_RIGHT, 0xFF54 => KEY_DOWN, 0xFF50 => KEY_HOME, 0xFF57 => KEY_END,
+        0xFF55 => KEY_PAGE_UP, 0xFF56 => KEY_PAGE_DOWN, 0xFFFF => KEY_DELETE, 0xFFE1 => KEY_SHIFT, 0xFFE2 => KEY_SHIFT,
+        0xFFE3 => KEY_CTRL, 0xFFE4 => KEY_CTRL, 0xFFE9 => KEY_ALT, 0xFFEA => KEY_ALT,
+        0xFF96 => KEY_LEFT, 0xFF97 => KEY_UP, 0xFF98 => KEY_RIGHT, 0xFF99 => KEY_DOWN, 0xFF95 => KEY_HOME, 0xFF9C => KEY_END,
+        0xFF9A => KEY_PAGE_UP, 0xFF9B => KEY_PAGE_DOWN, 0xFF9F => KEY_DELETE,
+        else => if sym >= 0x01000100 and sym < 0x01110000 { sym - 0x01000000 } else { 0 },
+    }
+}
+fn __x_char(sym: i64) -> i64 {
+    if sym >= 0x20 and sym < 0x7F or sym >= 0xA0 and sym < 0x100 { return sym }
+    if sym >= 0x01000100 and sym < 0x01110000 { return sym - 0x01000000 }
+    if sym == 0x20AC { return sym }
+    if sym >= 0xFFAA and sym <= 0xFFB9 { return sym - 0xFF80 }
+    return 0
+}
+// What the key writes with the modifiers in `state`.
+fn X11_.sym(self, code: i64, state: i64, plain: bool) -> i64 {
+    let at = (code - self.first) * self.per
+    if at < 0 or self.per < 1 or at + self.per > self.keys.len { return 0 }
+    let shift = (state & 1) != 0
+    var col = 0
+    if not plain {
+        if (state >> 13 & 3) == 1 and self.per > 3 and self.keys[at + 2] != 0 { col = 2 }
+        if (state & 0x80) != 0 and self.per > 5 and self.keys[at + 4] != 0 { col = 4 }
+    }
+    let low = self.keys[at + col] as i64
+    let high = if self.per > col + 1 { self.keys[at + col + 1] as i64 } else { 0 }
+    if plain { return low }
+    let c = __x_char(low)
+    let letter = c >= 'a' and c <= 'z' or c >= 0xE0 and c < 0xFF
+    let up = if letter { shift != ((state & 2) != 0) } else { shift }
+    if (state & 0x10) != 0 and high >= 0xFFAA and high <= 0xFFB9 and not shift { return high }
+    if not up { return low }
+    return if high != 0 { high } else if letter { low - 32 } else { low }
+}
+// Collects events as groups of four numbers.
+fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
+    var n = 0
+    if self.size(0) == 0 { if not self.read(ms) { return -1 } }
+    var from = 0
+    while n + 2 < out.len / 4 {
+        let size = self.size(from)
+        if size == 0 { break }
+        let b = self.buf[from..from + size]
+        let kind = b[0] & 127
+        from += size
+        {
+            let at = n * 4
+            let x = __i16(b, 24)
+            let y = __i16(b, 26)
+            let state = __u16(b, 28)
+            match kind as i64 {
+                2 => {
+                    let key = __x_key(self.sym(b[1] as i64, state, true))
+                    out[at] = 1
+                    out[at + 1] = key
+                    out[at + 2] = (state & 1) | (state >> 1 & 2) | (state >> 1 & 4)
+                    if key != 0 { n += 1 }
+                    let c = if (state & 12) != 0 { 0 } else { __x_char(self.sym(b[1] as i64, state, false)) }
+                    out[n * 4] = 3
+                    out[n * 4 + 1] = c
+                    if c != 0 { n += 1 }
+                }
+                3 => {
+                    out[at] = 2
+                    out[at + 1] = __x_key(self.sym(b[1] as i64, state, true))
+                    // a held key comes as up and down at the same moment; only the downs are wanted
+                    let again = self.size(from) > 0 and (self.buf[from] & 127) == 2 and self.buf[from + 1] == b[1] and __u32(self.buf, from + 4) == __u32(b, 4)
+                    if out[at + 1] != 0 and not again { n += 1 }
+                }
+                4, 5 => {
+                    let button = b[1] as i64
+                    out[at] = if button > 3 { 7 } else if kind == 4 { 5 } else { 6 }
+                    out[at + 1] = if button == 4 { 3000 } else if button == 5 { -3000 } else { x }
+                    out[at + 2] = y
+                    out[at + 3] = button
+                    if button <= 3 or kind == 4 and button <= 5 { n += 1 }
+                }
+                6 => {
+                    out[at] = 4
+                    out[at + 1] = x
+                    out[at + 2] = y
+                    n += 1
+                }
+                9, 10 => {
+                    out[at] = 10
+                    out[at + 1] = if kind == 9 { 1 } else { 0 }
+                    n += 1
+                }
+                12 => { }
+                22 => {
+                    self.w = __u16(b, 20)
+                    self.h = __u16(b, 22)
+                    out[at] = 8
+                    out[at + 1] = self.w
+                    out[at + 2] = self.h
+                    out[at + 3] = 0
+                    n += 1
+                }
+                33 => {
+                    if __u32(b, 8) == self.protocols and __u32(b, 12) == self.delete {
+                        out[at] = 9
+                        n += 1
+                    }
+                }
+                else => {}
+            }
+        }
+    }
+    self.skip(from)
+    return n
+}

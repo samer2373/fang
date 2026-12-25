@@ -12,7 +12,7 @@ button { font: inherit; padding: .5rem 1rem; }
 label { display: block; margin: 1rem 0 .25rem; }
 textarea, input { font: 14px/1.5 ui-monospace, monospace; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; }
 pre { font: 14px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; padding: .75rem; min-height: 8rem; }
-.err { color: #c33; } @media (prefers-color-scheme: dark) { .err { color: #f88; } }
+canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; touch-action: none; } .err { color: #c33; } @media (prefers-color-scheme: dark) { .err { color: #f88; } }
 </style>
 <header><h1>TITLE</h1><span id="state" role="status"></span><button id="go">Run</button></header>
 <pre id="out" aria-label="Output"></pre>
@@ -21,7 +21,11 @@ pre { font: 14px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wr
 <label for="in">Standard input</label><textarea id="in" rows="5"></textarea></details>
 <script id="worker" type="text/plain">
 // The system calls of a WebAssembly program (WASI preview 1): output, input, clock, random numbers, files in memory.
-onmessage = async ({ data: { code, args, input } }) => {
+const happened = []; let wake = () => {}, opened;
+const tick = new MessageChannel; // lets waiting messages in, without the pause of a timer
+onmessage = async ({ data }) => {
+  if (data.event) { happened.push(data.event); wake(); return; } if (data.opened) { opened(data); return; }
+  const { code, args, input } = data;
   let mem; const view = () => new DataView(mem.buffer), bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
   const enc = new TextEncoder, dec = new TextDecoder, files = new Map, fds = new Map, OK = 0, BADF = 8, EXIST = 20, INVAL = 28, ISDIR = 31, NOENT = 44, NOTEMPTY = 55;
   files.set('', { dir: true, t: Date.now() });
@@ -75,11 +79,21 @@ onmessage = async ({ data: { code, args, input } }) => {
       while (performance.now() < end) try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, end - performance.now()); } catch { }
       bytes(q, 32).fill(0); view().setBigUint64(q, view().getBigUint64(p, true), true); view().setUint8(q + 10, view().getUint8(p + 8)); return put(out, 1); },
   };
+  let paper, image, words;
+  const fang = {
+    window: async (title, w, h, size) => { let e = title; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title)), w, h } });
+      const { opened: got, canvas } = await reply; paper = canvas.getContext('2d', { alpha: false }); new Int32Array(mem.buffer, size, 3).set(got); return 0; },
+    show: (p, w, h) => { if (!image || image.width != w || image.height != h) { image = new ImageData(w, h); words = new Uint32Array(image.data.buffer); paper.canvas.width = w; paper.canvas.height = h; }
+      const from = new Uint32Array(mem.buffer, p, w * h); for (let i = 0; i < from.length; i++) { const v = from[i]; words[i] = 0xff000000 | (v & 255) << 16 | v & 0xff00 | v >> 16 & 255; } paper.putImageData(image, 0, 0); },
+    events: async (out, most, ms) => { if (ms > 0 && !happened.length) await new Promise(r => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }); else await new Promise(r => { tick.port1.onmessage = r; tick.port2.postMessage(0); });
+      const now = happened.splice(0, most), f = new Float64Array(mem.buffer, out, now.length * 4); now.forEach((e, i) => f.set(e, i * 4)); return now.length; },
+  };
   const other = new Proxy(sys, { get: (t, k) => t[k] || (() => 52) });
   try {
     const m = await WebAssembly.compile(Uint8Array.from(atob(code), c => c.charCodeAt(0))), use = {};
-    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = other[i.name];
-    const i = await WebAssembly.instantiate(m, use); mem = i.exports.memory; i.exports._start(); postMessage({ exit: 0 });
+    if (WebAssembly.Module.imports(m).some(i => i.module == 'fang') && !WebAssembly.Suspending) throw 'This program opens a window. That needs a newer browser (WebAssembly promise integration: Chrome or Edge 137 and later).';
+    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = i.module == 'fang' ? i.name == 'show' ? fang.show : new WebAssembly.Suspending(fang[i.name]) : other[i.name];
+    const i = await WebAssembly.instantiate(m, use); mem = i.exports.memory; await (use.fang ? WebAssembly.promising(i.exports._start) : i.exports._start)(); postMessage({ exit: 0 });
   } catch (e) { if (e && e.exit !== undefined) postMessage({ exit: e.exit }); else { postMessage({ fd: 2, data: enc.encode(`${e}\n`) }); postMessage({ exit: 1 }); } }
 };
 </script>
@@ -89,10 +103,25 @@ function run() {
   if (w) w.terminate(); $('out').textContent = ''; $('state').textContent = 'running';
   w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }))); const dec = [, new TextDecoder, new TextDecoder];
   w.onmessage = ({ data }) => {
-    if (data.exit !== undefined) { $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
+    if (data.open) return show(w, data.open);
+    if (data.exit !== undefined) { document.querySelector('canvas')?.remove(); $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
     const s = document.createElement('span'); if (data.fd == 2) s.className = 'err'; s.textContent = dec[data.fd].decode(data.data, { stream: true }).replace(/\x1b\[[0-9;]*m/g, ''); $('out').append(s);
   };
   w.postMessage({ code, args: $('args').value.split(' ').filter(Boolean), input: $('in').value });
+}
+// A window of the program: a canvas over the whole page, and what happens on it. Kinds of events: see std/window.
+const KEYS = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ArrowLeft: 1001, ArrowRight: 1002, ArrowUp: 1003, ArrowDown: 1004, Home: 1005, End: 1006, PageUp: 1007, PageDown: 1008, Delete: 1009, Shift: 1010, Control: 1011, Meta: 1011, Alt: 1012 };
+function show(w, { title }) {
+  document.querySelector('canvas')?.remove(); document.title = title; const c = document.createElement('canvas'); c.tabIndex = 0; c.setAttribute('aria-label', title); document.body.append(c); c.focus();
+  const size = () => { const k = devicePixelRatio || 1; return [Math.round(innerWidth * k), Math.round(innerHeight * k), Math.round(k * 1000)]; };
+  const tell = (...event) => { while (event.length < 4) event.push(0); w.postMessage({ event }); }, at = e => [Math.floor(e.clientX * devicePixelRatio), Math.floor(e.clientY * devicePixelRatio)];
+  const key = e => KEYS[e.key] || (/^F([1-9]|1[0-2])$/.test(e.key) ? 1020 + +e.key.slice(1) : /^Digit/.test(e.code) ? e.code.charCodeAt(5) : [...e.key].length == 1 ? e.key.toLowerCase().codePointAt(0) : 0), button = e => [1, 2, 3][e.button] || 1;
+  [c.width, c.height] = size(); const off = c.transferControlToOffscreen(); w.postMessage({ opened: size(), canvas: off }, [off]);
+  if (show.old) show.old.abort(); const signal = (show.old = new AbortController).signal, on = (t, k, f) => t.addEventListener(k, f, { signal, passive: false });
+  on(window, 'resize', () => tell(8, ...size())); on(c, 'focus', () => tell(10, 1)); on(c, 'blur', () => tell(10, 0)); on(c, 'contextmenu', e => e.preventDefault());
+  on(c, 'keydown', e => { const k = key(e), ctrl = e.ctrlKey || e.metaKey; if (k) tell(1, k, e.shiftKey | ctrl << 1 | e.altKey << 2); if (!ctrl && [...e.key].length == 1) tell(3, e.key.codePointAt(0)); if (!(k > 1020 || ctrl && 'rtwnlj'.includes(e.key.toLowerCase()))) e.preventDefault(); });
+  on(c, 'keyup', e => { const k = key(e); if (k) tell(2, k); }); on(c, 'pointermove', e => tell(4, ...at(e))); on(c, 'wheel', e => { e.preventDefault(); tell(7, Math.round(-e.deltaY * (e.deltaMode ? 1000 : 30))); });
+  on(c, 'pointerdown', e => { c.focus(); c.setPointerCapture(e.pointerId); tell(5, ...at(e), button(e)); }); on(c, 'pointerup', e => tell(6, ...at(e), button(e)));
 }
 $('go').onclick = run; run();
 </script>

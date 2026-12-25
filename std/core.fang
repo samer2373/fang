@@ -189,16 +189,42 @@ fn str.chars(self) -> List<i64> {
 }
 fn str.starts_with(self, p: str) -> bool { return self.len >= p.len and self[0..p.len] == p }
 fn str.ends_with(self, p: str) -> bool { return self.len >= p.len and self[self.len - p.len..self.len] == p }
-fn str.find(self, p: str) -> ?i64 {
-    var i = 0
+// One bit (the highest) for each byte of `x` that is zero.
+fn __zeros(x: i64) -> i64 { return (((x & 0x7F7F7F7F7F7F7F7F) +% 0x7F7F7F7F7F7F7F7F) | x | 0x7F7F7F7F7F7F7F7F) ^ -1 }
+fn str.find(self, p: str) -> ?i64 { return self.find_from(p, 0) }
+// The first place of `p` at or after `from`. Looks at eight places at a time for the first and the last byte of `p`.
+fn str.find_from(self, p: str, from: i64) -> ?i64 {
+    var i = max(from, 0)
+    if p.len == 0 { return if i <= self.len { i } else { none } }
+    let last = p.len - 1
+    let at = __ptr(self.bytes)
+    let a = p[0] as i64 *% 0x0101010101010101
+    let b = p[last] as i64 *% 0x0101010101010101
+    while i + last + 8 <= self.len {
+        var m = __zeros((__load(at + i) ^ a) | (__load(at + i + last) ^ b))
+        while m != 0 {
+            let k = i + ctz(m as u64) / 8
+            if last < 2 or self[k..k + p.len] == p { return k }
+            m = m & (m -% 1)
+        }
+        i += 8
+    }
     while i + p.len <= self.len {
         if self[i..i + p.len] == p { return i }
         i += 1
     }
     return none
 }
-fn str.index(self, c: u8) -> ?i64 {
-    var i = 0
+fn str.index(self, c: u8) -> ?i64 { return self.index_from(c, 0) }
+fn str.index_from(self, c: u8, from: i64) -> ?i64 {
+    var i = max(from, 0)
+    let at = __ptr(self.bytes)
+    let a = c as i64 *% 0x0101010101010101
+    while i + 8 <= self.len {
+        let m = __zeros(__load(at + i) ^ a)
+        if m != 0 { return i + ctz(m as u64) / 8 }
+        i += 8
+    }
     while i < self.len {
         if self[i] == c { return i }
         i += 1
@@ -219,13 +245,11 @@ fn str.trim(self) -> str {
 fn str.split(self, sep: u8) -> List<str> {
     var out = List<str>{}
     var a = 0
-    for i in 0..self.len {
-        if self[i] == sep {
-            out.push(self[a..i])
-            a = i + 1
-        }
+    while a <= self.len {
+        let i = self.index_from(sep, a) ?? self.len
+        out.push(self[a..i])
+        a = i + 1
     }
-    out.push(self[a..self.len])
     return out
 }
 fn str.lines(self) -> List<str> {
@@ -533,10 +557,13 @@ fn env(name: str) -> ?str {
     }
     return none
 }
-fn __read_fd(fd: i64) -> ?str {
+fn __read_fd(fd: i64) -> ?str { return __read_all(fd, 0) }
+// Everything up to the end. `size`: how much is expected, if that is known.
+fn __read_all(fd: i64, size: i64) -> ?str {
     var b = List<u8>{}
+    if size > 0 and size < 1 << 40 { b.items = __grow(b.items, size + 1, 0) }
     while true {
-        if b.items.len - b.len < 65536 { b.items = __grow(b.items, b.items.len * 2 + 131072, 0) }
+        if b.items.len - b.len < if size > 0 { 1 } else { 65536 } { b.items = __grow(b.items, b.items.len * 2 + 131072, 0) }
         let r = __syscall(0, fd, __ptr(b.items) + b.len, b.items.len - b.len, 0, 0, 0)
         if r == -4 { continue }
         if r < 0 { return none }
@@ -576,13 +603,28 @@ fn read_line() -> ?str {
     return none
 }
 fn read_stdin() -> str { return __read_fd(0) ?? "" }
+// Also allowed inside `par for`.
 fn read_file(path: str) -> ?str {
     var fd = 0
-    scratch { fd = __syscall(2, __cstr(path), 0, 0, 0, 0, 0) }
+    var size = 0
+    scratch {
+        fd = __syscall(2, __cstr(path), 0, 0, 0, 0, 0)
+        let st = [0; 18]
+        if fd >= 0 and __syscall(5, fd, __ptr(st), 0, 0, 0, 0) == 0 { size = st[6] }
+    }
     if fd < 0 { return none }
-    let r = __read_fd(fd)
+    let r = __read_all(fd, size)
     __syscall(3, fd, 0, 0, 0, 0, 0)
     return r
+}
+// Does what this program prints go to a terminal, rather than to a file or another program?
+fn is_terminal() -> bool {
+    var yes = false
+    scratch {
+        let b = [0; 16]
+        yes = __syscall(16, 1, 0x5401, __ptr(b), 0, 0, 0) == 0
+    }
+    return yes
 }
 fn write_file(path: str, data: str) -> bool { return __write_mode(path, data, 577, 438) }
 fn append_file(path: str, data: str) -> bool { return __write_mode(path, data, 1089, 438) }

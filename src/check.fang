@@ -2062,12 +2062,16 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             var dir = ""
             for f in self.files { if nd.pos >= f.start and nd.pos <= f.start + f.len { dir = dir_of(f.name) } }
             let path = "{dir}{self.strs[self.nodes[nd.b].x]}"
-            let data = read_file(path) else {
-                self.err(nd.pos, "embed", "cannot read `{path}`", "the path is relative to this source file")
-                return self.t_str
+            var data = if dir.starts_with("std/") { module_data(path) } else { "" }     // comes with the compiler
+            if data.len == 0 {
+                let own = read_file(path) else {
+                    self.err(nd.pos, "embed", "cannot read `{path}`", "the path is relative to this source file")
+                    return self.t_str
+                }
+                data = own
+                self.embeds.push(path)
+                self.embed_pos.push(nd.pos)
             }
-            self.embeds.push(path)
-            self.embed_pos.push(nd.pos)
             self.nodes[n].kind = NK.Str
             self.nodes[n].x = self.strs.len
             self.nodes[n].b = 0
@@ -3413,6 +3417,11 @@ fn Comp.call_io(self, c: i64) -> bool {
 // Output inside a parallel loop would interleave: propagate the I/O effect and reject it.
 fn Comp.io_check(mut self) {
     if self.sites.len == 0 { return }
+    // looking at files leaves nothing behind that another thread could notice
+    for i in 1..self.insts.len {
+        let d = self.fns[self.insts[i].decl]
+        if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
+    }
     var changed = true
     while changed {
         changed = false
@@ -3420,7 +3429,7 @@ fn Comp.io_check(mut self) {
             let f = self.insts[i]
             let nm = self.syms[self.fns[f.decl].sym]
             if not f.io {
-                var io = nm == "__write_fd" or nm == "__read_fd" or nm == "write_out" or nm == "flush" or nm == "exit"
+                var io = nm == "__write_fd" or nm == "__read_fd" or nm == "read_line" or nm == "write_out" or nm == "flush" or nm == "exit"
                 if nm.starts_with("__trap") or nm.starts_with("__alloc") or nm == "__regrow" { continue }
                 for j in 0..f.ncalls { if self.call_io(self.calls[f.first_call + j]) { io = true } }
                 if io {

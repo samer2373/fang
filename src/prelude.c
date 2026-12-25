@@ -13,6 +13,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <mmsystem.h>
 #include <string.h>
 #include <stdlib.h>
 BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
@@ -38,6 +39,7 @@ BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
 #include <sys/types.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/event.h>
 #include <sys/file.h>
 #include <sys/time.h>

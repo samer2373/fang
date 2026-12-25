@@ -1,0 +1,664 @@
+// Drawing into pixels: shapes with smooth edges, pictures and text.
+//
+//     let c = w.canvas()                         // of a window, or canvas(width, height) for a picture in memory
+//     c.fill(0xF6F6EE)
+//     c.round(20, 20, 200, 80, 12.0, 0xFA5024)
+//     c.text(ui_font(), 18.0, 40, 66, "Hello", 0xFFFFFF)
+//
+// A colour is 0xRRGGBB; `fade(colour, 0.5)` makes it half transparent. Whole numbers are pixels; points of lines and curves
+// are f64. (0, 0) is the top left corner. Text stands on the line `y`. Nothing is drawn outside the canvas or its `clip`.
+use "std/heap"
+use "std/window"
+
+struct Canvas { pixels: [mut]u32, width: i64, height: i64, left: i64, top: i64, right: i64, bottom: i64 }
+
+fn canvas(width: i64, height: i64) -> Canvas {
+    let w = max(width, 0)
+    let h = max(height, 0)
+    return canvas_on([0 as u32; w * h], w, h)
+}
+fn canvas_on(pixels: [mut]u32, width: i64, height: i64) -> Canvas {
+    if width < 0 or height < 0 or pixels.len < width * height { panic("canvas: {pixels.len} pixels are not enough for {width} x {height}") }
+    return Canvas{pixels: pixels, width: width, height: height, left: 0, top: 0, right: width, bottom: height}
+}
+fn Window.canvas(self) -> Canvas { return canvas_on(self.pixels, self.width, self.height) }
+
+// The same pixels, but drawing stays inside this rectangle.
+fn Canvas.clip(self, x: i64, y: i64, w: i64, h: i64) -> Canvas {
+    let l = max(self.left, min(x, self.right))
+    let t = max(self.top, min(y, self.bottom))
+    return Canvas{pixels: self.pixels, width: self.width, height: self.height, left: l, top: t,
+        right: max(l, min(self.right, x + max(w, 0))), bottom: max(t, min(self.bottom, y + max(h, 0)))}
+}
+fn rgb(r: i64, g: i64, b: i64) -> i64 { return max(0, min(r, 255)) << 16 | max(0, min(g, 255)) << 8 | max(0, min(b, 255)) }
+// 1.0 is solid, 0.0 invisible. Kept above the colour as what is missing, so that a plain 0xRRGGBB is solid.
+fn fade(color: i64, alpha: f64) -> i64 {
+    let solid = (255 - (color >> 24 & 255)) as f64 * max(0.0, min(alpha, 1.0))
+    return (color & 0xFFFFFF) | (255 - (solid + 0.5) as i64) << 24
+}
+// Between two colours: 0.0 gives `a`, 1.0 gives `b`.
+fn blend(a: i64, b: i64, t: f64) -> i64 {
+    let k = (max(0.0, min(t, 1.0)) * 256.0) as i64
+    return __paint(a as u32, b, k) as i64
+}
+// `over` on `under`, with a weight of 0 to 256.
+fn __paint(under: u32, over: i64, k: i64) -> u32 {
+    let u = under as i64
+    let rb = (u & 0xFF00FF) * (256 - k) + (over & 0xFF00FF) * k + 0x800080
+    let g = (u & 0xFF00) * (256 - k) + (over & 0xFF00) * k + 0x8000
+    return ((rb >> 8 & 0xFF00FF) | (g >> 8 & 0xFF00)) as u32
+}
+fn __weight(color: i64) -> i64 {
+    let a = 255 - (color >> 24 & 255)
+    return a + (a >> 7)
+}
+
+fn Canvas.fill(self, color: i64) { self.rect(self.left, self.top, self.right - self.left, self.bottom - self.top, color) }
+fn Canvas.rect(self, x: i64, y: i64, w: i64, h: i64, color: i64) {
+    let x0 = max(x, self.left)
+    let x1 = min(x + w, self.right)
+    let k = __weight(color)
+    if x1 <= x0 or k == 0 { return }
+    for yy in max(y, self.top)..min(y + h, self.bottom) {
+        let row = self.pixels[yy * self.width + x0..yy * self.width + x1]
+        if k == 256 { for i in 0..row.len { row[i] = (color & 0xFFFFFF) as u32 } } else { for i in 0..row.len { row[i] = __paint(row[i], color, k) } }
+    }
+}
+// The outline of a rectangle, `t` pixels thick, inside it.
+fn Canvas.frame(self, x: i64, y: i64, w: i64, h: i64, t: i64, color: i64) {
+    self.rect(x, y, w, t, color)
+    self.rect(x, y + h - t, w, t, color)
+    self.rect(x, y + t, t, h - 2 * t, color)
+    self.rect(x + w - t, y + t, t, h - 2 * t, color)
+}
+fn Canvas.dot(self, x: i64, y: i64, color: i64) { self.rect(x, y, 1, 1, color) }
+
+// Mixes one pixel by how much of it is covered (0.0 to 1.0).
+fn Canvas.__cover(self, x: i64, y: i64, color: i64, part: f64) {
+    if x < self.left or x >= self.right or y < self.top or y >= self.bottom or part <= 0.0 { return }
+    let i = y * self.width + x
+    self.pixels[i] = __paint(self.pixels[i], color, (min(part, 1.0) * __weight(color) as f64) as i64)
+}
+// A rectangle with round corners.
+fn Canvas.round(self, x: i64, y: i64, w: i64, h: i64, radius: f64, color: i64) {
+    if w <= 0 or h <= 0 { return }
+    let r = max(0.0, min(radius, min(w, h) as f64 / 2.0))
+    let n = min((r + 0.999) as i64, h)
+    for j in 0..n {
+        let dy = r - j as f64 - 0.5
+        for i in 0..min(n, w) {
+            let dx = r - i as f64 - 0.5
+            let a = if dx <= 0.0 or dy <= 0.0 { 1.0 } else { r + 0.5 - sqrt(dx * dx + dy * dy) }
+            self.__cover(x + i, y + j, color, a)
+            if w - 1 - i >= n { self.__cover(x + w - 1 - i, y + j, color, a) }
+            if h - 1 - j >= n {
+                self.__cover(x + i, y + h - 1 - j, color, a)
+                if w - 1 - i >= n { self.__cover(x + w - 1 - i, y + h - 1 - j, color, a) }
+            }
+        }
+    }
+    self.rect(x + n, y, w - 2 * n, min(n, h), color)
+    self.rect(x + n, max(y + h - n, y + n), w - 2 * n, min(n, h - n), color)
+    self.rect(x, y + n, w, h - 2 * n, color)
+}
+fn Canvas.circle(self, x: f64, y: f64, r: f64, color: i64) {
+    for yy in max((y - r) as i64 - 1, self.top)..min((y + r) as i64 + 2, self.bottom) {
+        for xx in max((x - r) as i64 - 1, self.left)..min((x + r) as i64 + 2, self.right) {
+            let dx = xx as f64 + 0.5 - x
+            let dy = yy as f64 + 0.5 - y
+            self.__cover(xx, yy, color, r + 0.5 - sqrt(dx * dx + dy * dy))
+        }
+    }
+}
+// A line with round ends, `thick` pixels wide.
+fn Canvas.line(self, x0: f64, y0: f64, x1: f64, y1: f64, thick: f64, color: i64) {
+    let r = max(thick, 0.0) / 2.0
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let n = dx * dx + dy * dy
+    let reach = r + 1.0
+    for yy in max((min(y0, y1) - reach) as i64, self.top)..min((max(y0, y1) + reach) as i64 + 1, self.bottom) {
+        // only the part of the row that can be near the line
+        var from = min(x0, x1) - reach
+        var to = max(x0, x1) + reach
+        if abs(dy) > 0.001 {
+            let slope = dx / dy
+            let mid = x0 + (yy as f64 + 0.5 - y0) * slope
+            let side = reach * sqrt(1.0 + slope * slope) + 1.0
+            from = max(from, mid - side)
+            to = min(to, mid + side)
+        }
+        for xx in max(from as i64, self.left)..min(to as i64 + 1, self.right) {
+            let px = xx as f64 + 0.5 - x0
+            let py = yy as f64 + 0.5 - y0
+            let t = if n > 0.0 { max(0.0, min((px * dx + py * dy) / n, 1.0)) } else { 0.0 }
+            let ex = px - t * dx
+            let ey = py - t * dy
+            self.__cover(xx, yy, color, r + 0.5 - sqrt(ex * ex + ey * ey))
+        }
+    }
+}
+// Fills the shape inside a closed line through the points.
+fn Canvas.polygon(self, points: [][2]f64, color: i64) {
+    if points.len < 3 { return }
+    var x0 = points[0][0]
+    var x1 = x0
+    var y0 = points[0][1]
+    var y1 = y0
+    for p in points {
+        x0 = min(x0, p[0])
+        x1 = max(x1, p[0])
+        y0 = min(y0, p[1])
+        y1 = max(y1, p[1])
+    }
+    let left = max(x0 as i64 - 1, self.left)
+    let top = max(y0 as i64 - 1, self.top)
+    let w = min(x1 as i64 + 2, self.right) - left
+    let h = min(y1 as i64 + 2, self.bottom) - top
+    if w <= 0 or h <= 0 { return }
+    scratch {
+        let acc = [0.0 as f32; (w + 2) * h]
+        for i, p in points {
+            let q = points[(i + 1) % points.len]
+            __edge(acc, w, h, p[0] - left as f64, p[1] - top as f64, q[0] - left as f64, q[1] - top as f64)
+        }
+        for y in 0..h {
+            var sum = 0.0
+            for x in 0..w {
+                sum += acc[y * (w + 2) + x] as f64
+                if abs(sum) > 0.004 { self.__cover(left + x, top + y, color, abs(sum)) }
+            }
+        }
+    }
+}
+// Adds one edge of a shape: how much of each pixel lies to its right, as differences along the row (rows of w + 2).
+fn __edge(acc: [mut]f32, w: i64, h: i64, ax: f64, ay: f64, bx: f64, by: f64) {
+    if ay == by { return }
+    // an edge that crosses the left or right side is cut there, so that the two parts can be treated differently
+    for side in [0.0, w as f64] {
+        if ax < side and bx > side or ax > side and bx < side {
+            let y = ay + (by - ay) * (side - ax) / (bx - ax)
+            __edge(acc, w, h, ax, ay, side, y)
+            __edge(acc, w, h, side, y, bx, by)
+            return
+        }
+    }
+    let dir = if ay < by { 1.0 } else { -1.0 }
+    let x0 = if ay < by { ax } else { bx }
+    let y0 = min(ay, by)
+    let x1 = if ay < by { bx } else { ax }
+    let y1 = max(ay, by)
+    let slope = (x1 - x0) / (y1 - y0)
+    var x = x0
+    if y0 < 0.0 { x -= y0 * slope }
+    let wide = w as f64
+    for y in max(y0, 0.0) as i64..min(h, min(y1 + 1.0, 1e9) as i64) {
+        let row = y * (w + 2)
+        let dy = min((y + 1) as f64, y1) - max(y as f64, y0)
+        if dy <= 0.0 { continue }
+        let next = x + slope * dy
+        let d = dy * dir
+        // what lies left of the picture counts for its first pixel, what lies right of it for none
+        let a = max(0.0, min(min(x, next), wide))
+        let b = max(0.0, min(max(x, next), wide))
+        let ia = a as i64
+        if b <= (ia + 1) as f64 {
+            let mid = (a + b) / 2.0 - ia as f64
+            acc[row + ia] += (d * (1.0 - mid)) as f32
+            acc[row + ia + 1] += (d * mid) as f32
+        } else {
+            let s = 1.0 / (b - a)
+            let f = (ia + 1) as f64 - a
+            let ib = b as i64
+            var had = 0.5 * s * f * f
+            acc[row + ia] += (d * had) as f32
+            for i in ia + 1..ib {
+                // covered so far at the end of this pixel, on average over it
+                let c = s * ((i as f64 - a) + 0.5)
+                acc[row + i] += (d * (c - had)) as f32
+                had = c
+            }
+            let g = b - ib as f64
+            let c = 1.0 - 0.5 * s * g * g - (1.0 - g) * 0.0
+            let last = s * ((ib as f64 - a) * g + 0.5 * g * g) + (1.0 - g)
+            acc[row + ib] += (d * (last - had)) as f32
+            acc[row + ib + 1] += (d * (1.0 - last)) as f32
+        }
+        x = next
+    }
+}
+// Copies a picture, scaled to w x h.
+fn Canvas.picture(self, from: Canvas, x: i64, y: i64, w: i64, h: i64) {
+    if w <= 0 or h <= 0 or from.width <= 0 or from.height <= 0 { return }
+    for yy in max(y, self.top)..min(y + h, self.bottom) {
+        let row = (yy - y) * from.height / h * from.width
+        let to = yy * self.width
+        if w == from.width {
+            let a = max(x, self.left)
+            let b = min(x + w, self.right)
+            if a < b {
+                let out = self.pixels[to + a..to + b]
+                let src = from.pixels[row + a - x..row + b - x]
+                for i in 0..out.len { out[i] = src[i] }
+            }
+        } else { for xx in max(x, self.left)..min(x + w, self.right) { self.pixels[to + xx] = from.pixels[row + (xx - x) * from.width / w] } }
+    }
+}
+
+// ---- text: TrueType outlines ----
+// Words of a font: 0 address of the file, 1 its length, 2 cmap subtable, 3 glyf, 4 loca, 5 hmtx, 6 units per em, 7 long offsets,
+// 8 number of advances, 9 glyphs, 10 ascent, 11 descent, 12 table of drawn glyphs, 13 how many are in it.
+// A drawn glyph: key, address of its coverage, left, top, width, height.
+struct Font { __id: i64 }
+const __GLYPHS = 4096
+
+fn ui_font() -> Font { return __own_font(24) }
+fn mono_font() -> Font { return __own_font(25) }
+fn __own_font(slot: i64) -> Font {
+    if __slot(slot) == 0 { __set_slot(slot, must(open_font(if slot == 24 { embed("fonts/sans.ttf") } else { embed("fonts/mono.ttf") })).__id) }
+    return Font{__id: __slot(slot)}
+}
+fn __be16(p: i64) -> i64 {
+    let v = __load(p)
+    return (v & 255) << 8 | (v >> 8 & 255)
+}
+fn __bes16(p: i64) -> i64 { return (__be16(p) ^ 32768) - 32768 }
+fn __be32(p: i64) -> i64 { return __be16(p) << 16 | __be16(p + 2) }
+
+// Takes the contents of a TrueType file (.ttf): `open_font(read_file("Inter.ttf")!)`.
+fn open_font(data: str) -> Result<Font, str> {
+    if data.len < 12 { return .Err("this is not a font") }
+    let kind = data[0..4]
+    if kind != "\0\x01\0\0" and kind != "true" { return .Err(if kind == "OTTO" { "this font has PostScript outlines; only TrueType ones can be read" } else { "this is not a TrueType font" }) }
+    let p = __heap_get(data.len + 16)                 // a few bytes more, so that reading a word at the end is safe
+    __zero(p + data.len, 16)
+    __copy(p, __ptr(data.bytes), data.len)
+    let s = __heap_get(14 * 8)
+    __zero(s, 14 * 8)
+    __store(s, p)
+    __store(s + 8, data.len)
+    var head = 0
+    var hhea = 0
+    var maxp = 0
+    var cmap = 0
+    for i in 0..min(__be16(p + 4), (data.len - 12) / 16) {
+        let e = p + 12 + i * 16
+        let at = __be32(e + 8)
+        if at + __be32(e + 12) > data.len { return .Err("this font is damaged") }
+        match data[12 + i * 16..16 + i * 16] {
+            "head" => head = p + at,
+            "hhea" => hhea = p + at,
+            "maxp" => maxp = p + at,
+            "cmap" => cmap = p + at,
+            "glyf" => __store(s + 24, at),
+            "loca" => __store(s + 32, at),
+            "hmtx" => __store(s + 40, at),
+            else => {}
+        }
+    }
+    if head == 0 or hhea == 0 or maxp == 0 or cmap == 0 or __load(s + 24) == 0 or __load(s + 32) == 0 or __load(s + 40) == 0 { return .Err("this font lacks a table that is needed") }
+    __store(s + 48, max(__be16(head + 18), 1))
+    __store(s + 56, __be16(head + 50))
+    __store(s + 64, max(__be16(hhea + 34), 1))
+    __store(s + 72, __be16(maxp + 4))
+    __store(s + 80, __bes16(hhea + 4))
+    __store(s + 88, __bes16(hhea + 6))
+    for i in 0..__be16(cmap + 2) {
+        let at = cmap - p + __be32(cmap + 8 + i * 8)
+        if at + 16 > data.len { break }
+        let f = __be16(p + at)
+        if f == 12 or f == 4 and __load(s + 16) == 0 { __store(s + 16, at) }
+    }
+    if __load(s + 16) == 0 { return .Err("this font does not say which character is where") }
+    __store(s + 96, __map_pages(__GLYPHS * 48))
+    return .Ok(Font{__id: __handle_new(s)})
+}
+fn __font(f: Font) -> i64 { return __handle(f.__id, "font") }
+// The address of `n` bytes at `at`, or of zeros when the font is damaged.
+fn __in_font(s: i64, at: i64, n: i64) -> i64 { return if at >= 0 and at + n <= __load(s + 8) { __load(s) + at } else { __load(s) + __load(s + 8) } }
+fn __glyph_of(s: i64, c: i64) -> i64 {
+    let at = __load(s + 16)
+    let p = __load(s) + at
+    if __be16(p) == 12 {
+        var lo = 0
+        var hi = min(__be32(p + 12), __load(s + 8) / 12)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let e = __in_font(s, at + 16 + mid * 12, 12)
+            if c < __be32(e) { hi = mid } else if c > __be32(e + 4) { lo = mid + 1 } else { return __be32(e + 8) + c - __be32(e) }
+        }
+        return 0
+    }
+    if c > 0xFFFF { return 0 }
+    let n = __be16(p + 6)                              // twice the number of segments
+    var i = 0
+    while i < n and __be16(__in_font(s, at + 14 + i, 2)) < c { i += 2 }
+    if i >= n { return 0 }
+    let first = __be16(__in_font(s, at + 16 + n + i, 2))
+    if c < first { return 0 }
+    let delta = __be16(__in_font(s, at + 16 + 2 * n + i, 2))
+    let q = at + 16 + 3 * n + i
+    let r = __be16(__in_font(s, q, 2))
+    if r == 0 { return (c + delta) & 0xFFFF }
+    let g = __be16(__in_font(s, q + r + (c - first) * 2, 2))
+    return if g == 0 { 0 } else { (g + delta) & 0xFFFF }
+}
+fn __advance(s: i64, g: i64) -> i64 { return __be16(__in_font(s, __load(s + 40) + min(g, __load(s + 64) - 1) * 4, 2)) }
+
+// The outline of a glyph as line segments: x0 y0 x1 y1 in pixels, y down. `m` maps font units to pixels.
+struct Matrix_ { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
+fn __outline(s: i64, g: i64, m: Matrix_, mut out: List<f64>, depth: i64) {
+    if g < 0 or g >= __load(s + 72) or depth > 5 or out.len > 200000 { return }
+    let long = __load(s + 56) != 0
+    let l = __load(s + 32) + g * if long { 4 } else { 2 }
+    let e = __in_font(s, l, 8)
+    let from = if long { __be32(e) } else { __be16(e) * 2 }
+    let to = if long { __be32(e + 4) } else { __be16(e + 2) * 2 }
+    if to < from + 10 { return }
+    var at = __load(s + 24) + from
+    let end = __load(s + 24) + to
+    if end > __load(s + 8) { return }
+    let file = __load(s)
+    let contours = __bes16(file + at)
+    at += 10
+    if contours < 0 {
+        var more = true
+        while more and at + 6 <= end {
+            let flags = __be16(file + at)
+            let part = __be16(file + at + 2)
+            at += 4
+            var dx = 0
+            var dy = 0
+            if (flags & 1) != 0 {
+                dx = __bes16(file + at)
+                dy = __bes16(file + at + 2)
+                at += 4
+            } else {
+                dx = (__be16(file + at) >> 8 ^ 128) - 128
+                dy = ((__be16(file + at) & 255) ^ 128) - 128
+                at += 2
+            }
+            if (flags & 2) == 0 {
+                dx = 0
+                dy = 0
+            }
+            var a = 1.0
+            var b = 0.0
+            var c = 0.0
+            var d = 1.0
+            if (flags & 8) != 0 {
+                a = __bes16(file + at) as f64 / 16384.0
+                d = a
+                at += 2
+            } else if (flags & 64) != 0 {
+                a = __bes16(file + at) as f64 / 16384.0
+                d = __bes16(file + at + 2) as f64 / 16384.0
+                at += 4
+            } else if (flags & 128) != 0 and at + 8 <= end {
+                a = __bes16(file + at) as f64 / 16384.0
+                b = __bes16(file + at + 2) as f64 / 16384.0
+                c = __bes16(file + at + 4) as f64 / 16384.0
+                d = __bes16(file + at + 6) as f64 / 16384.0
+                at += 8
+            }
+            let x = dx as f64
+            let y = dy as f64
+            __outline(s, part, Matrix_{a: m.a * a + m.c * b, b: m.b * a + m.d * b, c: m.a * c + m.c * d, d: m.b * c + m.d * d,
+                x: m.a * x + m.c * y + m.x, y: m.b * x + m.d * y + m.y}, mut out, depth + 1)
+            more = (flags & 32) != 0
+        }
+        return
+    }
+    if contours == 0 or at + contours * 2 + 2 > end { return }
+    let ends = at
+    let n = __be16(file + at + contours * 2 - 2) + 1
+    at += contours * 2
+    at += 2 + __be16(file + at)
+    let on = [0 as u8; n]
+    let xs = [0.0; n]
+    let ys = [0.0; n]
+    var i = 0
+    while i < n and at < end {
+        let f = __load(file + at) & 255
+        at += 1
+        var times = 1
+        if (f & 8) != 0 {
+            times += __load(file + at) & 255
+            at += 1
+        }
+        while times > 0 and i < n {
+            on[i] = f as u8
+            i += 1
+            times -= 1
+        }
+    }
+    for axis in 0..2 {
+        var v = 0
+        for k in 0..n {
+            let short = (on[k] >> (1 + axis) & 1) != 0
+            let same = (on[k] >> (4 + axis) & 1) != 0
+            if short {
+                if at >= end { break }
+                let d = __load(file + at) & 255
+                v += if same { d } else { 0 - d }
+                at += 1
+            } else if not same {
+                if at + 1 >= end { break }
+                v += __bes16(file + at)
+                at += 2
+            }
+            if axis == 0 { xs[k] = v as f64 } else { ys[k] = v as f64 }
+        }
+    }
+    for k in 0..n {
+        let x = xs[k]
+        xs[k] = m.a * x + m.c * ys[k] + m.x
+        ys[k] = m.b * x + m.d * ys[k] + m.y
+    }
+    var first = 0
+    for c in 0..contours {
+        let last = __be16(file + ends + c * 2)
+        if last < first or last >= n { break }
+        __contour(on[first..last + 1], xs[first..last + 1], ys[first..last + 1], mut out)
+        first = last + 1
+    }
+}
+fn __contour(on: []u8, xs: []f64, ys: []f64, mut out: List<f64>) {
+    let n = on.len
+    if n < 2 { return }
+    // start on a point of the line, or halfway between two that are not
+    var start = 0
+    while start < n and (on[start] & 1) == 0 { start += 1 }
+    let loose = start == n
+    if loose { start = 0 }
+    let sx = if loose { (xs[n - 1] + xs[0]) / 2.0 } else { xs[start] }
+    let sy = if loose { (ys[n - 1] + ys[0]) / 2.0 } else { ys[start] }
+    var px = sx
+    var py = sy
+    var cx = 0.0
+    var cy = 0.0
+    var bent = false
+    for k in if loose { 0 } else { 1 }..n + 1 {
+        let i = (start + k) % n
+        let closing = k == n
+        let is_on = closing or (on[i] & 1) != 0
+        let x = if closing { sx } else { xs[i] }
+        let y = if closing { sy } else { ys[i] }
+        if is_on {
+            if bent { __curve(mut out, px, py, cx, cy, x, y) } else { __seg(mut out, px, py, x, y) }
+            px = x
+            py = y
+            bent = false
+        } else {
+            if bent {
+                let mx = (cx + x) / 2.0
+                let my = (cy + y) / 2.0
+                __curve(mut out, px, py, cx, cy, mx, my)
+                px = mx
+                py = my
+            }
+            cx = x
+            cy = y
+            bent = true
+        }
+    }
+}
+fn __seg(mut out: List<f64>, x0: f64, y0: f64, x1: f64, y1: f64) {
+    out.push(x0)
+    out.push(y0)
+    out.push(x1)
+    out.push(y1)
+}
+fn __curve(mut out: List<f64>, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
+    let bend = abs(x0 - 2.0 * cx + x1) + abs(y0 - 2.0 * cy + y1)
+    let n = max(1, min(sqrt(bend * 2.0) as i64 + 1, 32))
+    var px = x0
+    var py = y0
+    for i in 1..n + 1 {
+        let t = i as f64 / n as f64
+        let u = 1.0 - t
+        let x = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let y = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        __seg(mut out, px, py, x, y)
+        px = x
+        py = y
+    }
+}
+// The entry of a drawn glyph. `size` in 1/16 pixel, `shift` in quarters of a pixel to the right.
+fn __drawn(s: i64, g: i64, size: i64, shift: i64) -> i64 {
+    let key = g << 24 | size << 2 | shift | 1 << 62
+    let table = __load(s + 96)
+    var i = (key *% 0x9E3779B97F4A7C1 >> 40) & (__GLYPHS - 1)
+    while __load(table + i * 48) != 0 {
+        if __load(table + i * 48) == key { return table + i * 48 }
+        i = (i + 1) & (__GLYPHS - 1)
+    }
+    if __load(s + 104) > __GLYPHS / 2 {
+        // full: starts again
+        for k in 0..__GLYPHS {
+            let e = table + k * 48
+            if __load(e) != 0 and __load(e + 8) != 0 { __heap_put(__load(e + 8), __load(e + 32) * __load(e + 40)) }
+        }
+        __zero(table, __GLYPHS * 48)
+        __store(s + 104, 0)
+        i = (key *% 0x9E3779B97F4A7C1 >> 40) & (__GLYPHS - 1)
+    }
+    let e = table + i * 48
+    __store(s + 104, __load(s + 104) + 1)
+    __zero(e, 48)
+    __store(e, key)
+    scratch {
+        let k = size as f64 / 16.0 / __load(s + 48) as f64
+        var segs: List<f64> = []
+        __outline(s, g, Matrix_{a: k, b: 0.0, c: 0.0, d: 0.0 - k, x: shift as f64 / 4.0, y: 0.0}, mut segs, 0)
+        if segs.len > 0 {
+            var x0 = 1e9
+            var x1 = -1e9
+            var y0 = 1e9
+            var y1 = -1e9
+            for i in 0..segs.len / 2 {
+                x0 = min(x0, segs[i * 2])
+                x1 = max(x1, segs[i * 2])
+                y0 = min(y0, segs[i * 2 + 1])
+                y1 = max(y1, segs[i * 2 + 1])
+            }
+            let left = floor(x0) as i64
+            let top = floor(y0) as i64
+            let w = floor(x1) as i64 + 1 - left
+            let h = floor(y1) as i64 + 1 - top
+            if w > 0 and h > 0 and w <= 4096 and h <= 4096 {
+                let acc = [0.0 as f32; (w + 2) * h]
+                for i in 0..segs.len / 4 {
+                    __edge(acc, w, h, segs[i * 4] - left as f64, segs[i * 4 + 1] - top as f64, segs[i * 4 + 2] - left as f64, segs[i * 4 + 3] - top as f64)
+                }
+                let bits = [0 as u8; w * h]
+                for y in 0..h {
+                    var sum = 0.0
+                    for x in 0..w {
+                        sum += acc[y * (w + 2) + x] as f64
+                        bits[y * w + x] = (min(abs(sum), 1.0) * 255.0 + 0.5) as u8
+                    }
+                }
+                let p = __heap_get(w * h)
+                __copy(p, __ptr(bits), w * h)
+                __store(e + 8, p)
+                __store(e + 16, left)
+                __store(e + 24, top)
+                __store(e + 32, w)
+                __store(e + 40, h)
+            }
+        }
+    }
+    return e
+}
+
+// Writes `text` so that it starts at x and stands on y, and gives the x where it ends. `size` is the height of the font in pixels.
+fn Canvas.text(self, font: Font, size: f64, x: i64, y: i64, text: str, color: i64) -> i64 {
+    let s = __font(font)
+    let z = (max(1.0, min(size, 2000.0)) * 16.0) as i64
+    let k = z as f64 / 16.0 / __load(s + 48) as f64
+    let strong = __weight(color)
+    var at = x as f64
+    var i = 0
+    while i < text.len {
+        var c = 0
+        i = __next_char(text, i, mut c)
+        let g = __glyph_of(s, c)
+        let whole = floor(at) as i64
+        if whole > self.right { break }
+        let shift = if z > 640 { 0 } else { ((at - whole as f64) * 4.0) as i64 }
+        let e = __drawn(s, g, z, shift)
+        let w = __load(e + 32)
+        if w > 0 {
+            let bits = __mem(__load(e + 8), w * __load(e + 40))
+            let left = whole + __load(e + 16)
+            let top = y + __load(e + 24)
+            for yy in max(top, self.top)..min(top + __load(e + 40), self.bottom) {
+                for xx in max(left, self.left)..min(left + w, self.right) {
+                    let a = bits[(yy - top) * w + xx - left] as i64
+                    if a != 0 {
+                        let q = yy * self.width + xx
+                        self.pixels[q] = __paint(self.pixels[q], color, (a + (a >> 7)) * strong >> 8)
+                    }
+                }
+            }
+        }
+        at += __advance(s, g) as f64 * k
+    }
+    return floor(at + 0.5) as i64
+}
+fn Font.width(self, size: f64, text: str) -> i64 {
+    let s = __font(self)
+    let k = max(1.0, min(size, 2000.0)) / __load(s + 48) as f64
+    var units = 0
+    var i = 0
+    while i < text.len {
+        var c = 0
+        i = __next_char(text, i, mut c)
+        units += __advance(s, __glyph_of(s, c))
+    }
+    return floor(units as f64 * k + 0.5) as i64
+}
+// How far letters reach above and below the line they stand on.
+fn Font.above(self, size: f64) -> i64 { return (size * __load(__font(self) + 80) as f64 / __load(__font(self) + 48) as f64 + 0.5) as i64 }
+fn Font.below(self, size: f64) -> i64 { return (0.0 - size * __load(__font(self) + 88) as f64 / __load(__font(self) + 48) as f64 + 0.5) as i64 }
+
+// Decodes the character at `i`; gives where the next one starts. Bytes that are no UTF-8 give U+FFFD.
+fn __next_char(s: str, i: i64, mut c: i64) -> i64 {
+    let a = s[i] as i64
+    if a < 0x80 {
+        c = a
+        return i + 1
+    }
+    let n = if a >= 0xF0 { 4 } else if a >= 0xE0 { 3 } else { 2 }
+    c = 0xFFFD
+    if a < 0xC2 or a > 0xF4 or i + n > s.len { return i + 1 }
+    var v = a & (0x7F >> n)
+    for k in 1..n {
+        let b = s[i + k] as i64
+        if (b & 0xC0) != 0x80 { return i + 1 }
+        v = v << 6 | (b & 0x3F)
+    }
+    c = v
+    return i + n
+}

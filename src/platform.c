@@ -5,8 +5,8 @@
 #define RT_BOOK(w) i64 *w = (i64 *)(b)
 #if RT_FREE
 // ---------------------------------------------------------------- Linux on other processors
-static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{18,68},{28,233},{33,24},
-  {35,101},{38,103},{39,172},{41,198},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
+static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
+  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
   {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
 static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
@@ -255,6 +255,76 @@ static DWORD WINAPI rt_alarm(void *ms) { // ends the program once it has compute
 }
 i64 rt_alarms;
 static i64 rt_net(void) { static b8 on; WSADATA d; if (!on) { if (NET(WSAStartup)(0x202, &d)) return 0; on = 1; } return 1; }
+
+// ---- a window. Events are put into a queue, four numbers each, see std/window
+static i64 rt_q[4 * 512]; static i64 rt_qn; static b8 rt_wclosed;
+static void rt_event(i64 k, i64 a, i64 b, i64 c) {
+  if (rt_qn && k == 4 && rt_q[rt_qn * 4 - 4] == 4) rt_qn--;
+  if (rt_qn < 512) { i64 *q = rt_q + rt_qn++ * 4; q[0] = k; q[1] = a; q[2] = b; q[3] = c; }
+}
+static i64 rt_events(i64 out, i64 most) {
+  i64 n = rt_qn < most ? rt_qn : most; __builtin_memcpy((void *)out, rt_q, n * 32); __builtin_memmove(rt_q, rt_q + n * 4, (rt_qn - n) * 32); rt_qn -= n; return n;
+}
+#define U(f) LIB("user32.dll", f)
+#define G(f) LIB("gdi32.dll", f)
+static HWND rt_win; static const u32 *rt_pic; static int rt_pw, rt_ph; static u32 *rt_copy_of; static i64 rt_copy_size; static WCHAR rt_high;
+static i64 rt_scale(void) { static UINT (WINAPI *f)(HWND); static b8 looked; if (!looked) { looked = 1; f = (void *)GetProcAddress(LoadLibraryExW(L"user32.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "GetDpiForWindow"); } UINT d = f ? f(rt_win) : 96; return d ? d * 1000 / 96 : 1000; }
+static i64 rt_key(WPARAM k) {
+  if (k >= 'A' && k <= 'Z') return k + 32;
+  if (k >= '0' && k <= '9' || k == ' ') return k;
+  if (k >= VK_NUMPAD0 && k <= VK_NUMPAD9) return k - VK_NUMPAD0 + '0';
+  if (k >= VK_F1 && k <= VK_F12) return 1021 + k - VK_F1;
+  switch (k) {
+  case VK_RETURN: return 13; case VK_ESCAPE: return 27; case VK_BACK: return 8; case VK_TAB: return 9; case VK_LEFT: return 1001; case VK_RIGHT: return 1002; case VK_UP: return 1003; case VK_DOWN: return 1004;
+  case VK_HOME: return 1005; case VK_END: return 1006; case VK_PRIOR: return 1007; case VK_NEXT: return 1008; case VK_DELETE: return 1009; case VK_SHIFT: return 1010; case VK_CONTROL: return 1011; case VK_MENU: return 1012;
+  }
+  UINT c = U(MapVirtualKeyW)((UINT)k, MAPVK_VK_TO_CHAR) & 0xFFFF; return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+static void rt_draw(HDC d) {
+  if (!rt_pic) return; RECT r; U(GetClientRect)(rt_win, &r);
+  BITMAPINFO i = {{sizeof(BITMAPINFOHEADER), rt_pw, -rt_ph, 1, 32, BI_RGB}}; G(StretchDIBits)(d, 0, 0, r.right, r.bottom, 0, 0, rt_pw, rt_ph, rt_pic, &i, DIB_RGB_COLORS, SRCCOPY);
+}
+static LRESULT CALLBACK rt_proc(HWND w, UINT m, WPARAM a, LPARAM b) {
+  i64 x = (short)LOWORD(b), y = (short)HIWORD(b);
+  switch (m) {
+  case WM_CLOSE: rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0;
+  case WM_ERASEBKGND: return 1;
+  case WM_PAINT: { PAINTSTRUCT p; HDC d = U(BeginPaint)(w, &p); rt_draw(d); U(EndPaint)(w, &p); return 0; }
+  case WM_SIZE: if (a != SIZE_MINIMIZED && rt_win) rt_event(8, LOWORD(b), HIWORD(b), rt_scale()); return 0;
+  case WM_KEYDOWN: case WM_SYSKEYDOWN: { i64 k = rt_key(a), s = (U(GetKeyState)(VK_SHIFT) < 0) | (U(GetKeyState)(VK_CONTROL) < 0) << 1 | (U(GetKeyState)(VK_MENU) < 0) << 2; if (k) rt_event(1, k, s, 0); if (m == WM_SYSKEYDOWN) break; return 0; }
+  case WM_KEYUP: case WM_SYSKEYUP: { i64 k = rt_key(a); if (k) rt_event(2, k, 0, 0); if (m == WM_SYSKEYUP) break; return 0; }
+  case WM_CHAR: if (a >= 0xD800 && a < 0xDC00) { rt_high = (WCHAR)a; return 0; } rt_event(3, a >= 0xDC00 && a < 0xE000 ? 0x10000 + ((rt_high & 0x3FF) << 10) + (a & 0x3FF) : a, 0, 0); return 0;
+  case WM_MOUSEMOVE: rt_event(4, x, y, 0); return 0;
+  case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: U(SetCapture)(w); rt_event(5, x, y, m == WM_LBUTTONDOWN ? 1 : m == WM_MBUTTONDOWN ? 2 : 3); return 0;
+  case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: if (!(a & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) U(ReleaseCapture)(); rt_event(6, x, y, m == WM_LBUTTONUP ? 1 : m == WM_MBUTTONUP ? 2 : 3); return 0;
+  case WM_MOUSEWHEEL: rt_event(7, (i64)(short)HIWORD(a) * 3000 / 120, 0, 0); return 0;
+  case WM_SETFOCUS: rt_event(10, 1, 0, 0); return 0;
+  case WM_KILLFOCUS: rt_event(10, 0, 0, 0); return 0;
+  case 0x02E0: { RECT *r = (RECT *)b; U(SetWindowPos)(w, 0, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; } // moved to a screen of another density
+  }
+  return U(DefWindowProcW)(w, m, a, b);
+}
+static void rt_pump(void) { MSG m; while (U(PeekMessageW)(&m, 0, 0, 0, PM_REMOVE)) { U(TranslateMessage)(&m); U(DispatchMessageW)(&m); } }
+static i64 rt_window(i64 title, i64 w, i64 h, i64 *size) {
+  if (rt_win) return -16; WCHAR t[512]; if (!MultiByteToWideChar(CP_UTF8, 0, (char *)title, -1, t, 512)) lstrcpyW(t, L"Fang");
+  BOOL (WINAPI *aware)(HANDLE) = (void *)GetProcAddress(LoadLibraryExW(L"user32.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "SetProcessDpiAwarenessContext"); if (aware) aware((HANDLE)-4);
+  WNDCLASSW c = {0}; c.lpfnWndProc = rt_proc; c.hInstance = GetModuleHandleW(0); c.lpszClassName = L"fang"; c.hCursor = U(LoadCursorW)(0, (LPCWSTR)IDC_ARROW); c.style = CS_HREDRAW | CS_VREDRAW; U(RegisterClassW)(&c);
+  RECT r = {0, 0, (LONG)w, (LONG)h}; U(AdjustWindowRect)(&r, WS_OVERLAPPEDWINDOW, 0);
+  HWND x = U(CreateWindowExW)(0, L"fang", t, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, c.hInstance, 0); if (!x) return rt_last_err(); rt_win = x;
+  i64 k = rt_scale(); if (k != 1000) U(SetWindowPos)(x, 0, 0, 0, (int)((r.right - r.left) * k / 1000), (int)((r.bottom - r.top) * k / 1000), SWP_NOMOVE | SWP_NOZORDER);
+  U(ShowWindow)(x, SW_SHOW); U(SetForegroundWindow)(x); rt_pump(); U(GetClientRect)(x, &r); size[0] = r.right; size[1] = r.bottom; size[2] = k;
+  LIB("winmm.dll", timeBeginPeriod)(1); return 0;
+}
+static void rt_show(i64 p, i64 w, i64 h) {
+  if (!rt_win) return; if (rt_copy_size < w * h) { if (rt_copy_of) HeapFree(GetProcessHeap(), 0, rt_copy_of); rt_copy_size = w * h; rt_copy_of = HeapAlloc(GetProcessHeap(), 0, w * h * 4); }
+  if (!rt_copy_of) { rt_copy_size = 0; return; } __builtin_memcpy(rt_copy_of, (void *)p, w * h * 4); rt_pic = rt_copy_of; rt_pw = (int)w; rt_ph = (int)h; // kept, for when the system asks for it
+  HDC d = U(GetDC)(rt_win); rt_draw(d); U(ReleaseDC)(rt_win, d);
+}
+static i64 rt_happened(i64 out, i64 most, i64 ms) {
+  rt_pump(); if (!rt_qn && ms > 0) { U(MsgWaitForMultipleObjectsEx)(0, 0, (DWORD)ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE); rt_pump(); } return rt_events(out, most);
+}
+#undef U
+#undef G
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
   rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
@@ -332,6 +402,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 65536)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }
   case 318: return LIB("advapi32.dll", SystemFunction036)((void *)a, (ULONG)b) ? b : -5;
   case 1000: return RT_HOST;
+  case 16: { DWORD m; return GetConsoleMode(rt_f[1].h, &m) ? 0 : -25; }
   case 1002: return rt_start_program(a, b);
   case 1004: { // commit in steps: 1 MB, or an eighth of what is in use
     rt_thread *t = rt_me; i64 have = t->slot[1], more = (have - t->slot[6]) / 8; if (more < 1 << 20) more = 1 << 20;
@@ -339,6 +410,9 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     i64 end = a + more; if (end > top) end = top;
     end = (end + 65535) & -65536; if (!VirtualAlloc((void *)have, end - have + 65536, MEM_COMMIT, PAGE_READWRITE)) { end = (a + 65535) & -65536; if (!VirtualAlloc((void *)have, end - have + 65536, MEM_COMMIT, PAGE_READWRITE)) return -12; }
     t->slot[1] = end; return 0; }
+  case 1010: return rt_window(a, b, c, (i64 *)d);
+  case 1011: rt_show(a, b, c); return 0;
+  case 1012: return rt_happened(a, b, c);
   case 1005: rt_me->slot[8] = rt_me->slot[0] + a; return 0;
   case 1006: { if (!rt_path(a, w)) return -2; for (WCHAR *s = w; *s; s++) if (*s == '\\' || *s == ':') *s = '_';
     h = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, (DWORD)b, w); void *p = h ? MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, b) : 0; return p ? (i64)p : -12; }
@@ -406,6 +480,119 @@ static i64 rt_give(i64 p, i64 n) { i64 c = rt_class(n); *(i64 *)p = rt_spare[c];
 static i64 rt_take(i64 n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); return p == MAP_FAILED ? -12 : (i64)p; }
 static i64 rt_give(i64 p, i64 n) { return RT_R(munmap((void *)p, n)); }
 #endif
+
+// ---- a window. Events are put into a queue, four numbers each, see std/window
+#ifdef __APPLE__
+static i64 rt_q[4 * 512]; static i64 rt_qn; static b8 rt_wclosed;
+static void rt_event(i64 k, i64 a, i64 b, i64 c) {
+  if (rt_qn && k == 4 && rt_q[rt_qn * 4 - 4] == 4) rt_qn--;
+  if (rt_qn < 512) { i64 *q = rt_q + rt_qn++ * 4; q[0] = k; q[1] = a; q[2] = b; q[3] = c; }
+}
+static i64 rt_events(i64 out, i64 most) {
+  i64 n = rt_qn < most ? rt_qn : most; __builtin_memcpy((void *)out, rt_q, n * 32); __builtin_memmove(rt_q, rt_q + n * 4, (rt_qn - n) * 32); rt_qn -= n; return n;
+}
+#endif
+#ifdef __APPLE__
+// Cocoa, through the Objective-C runtime and loaded at run time, so that no SDK is needed to build
+#include <dlfcn.h>
+typedef void *id_; typedef struct { double x, y; } rt_pt; typedef struct { double x, y, w, h; } rt_box;
+static id_ (*rt_class)(const char *); static id_ (*rt_sel)(const char *); static void *rt_msg, *rt_msg_box; static id_ rt_app, rt_win, rt_view, rt_mode; static i64 rt_ww, rt_wh, rt_wk;
+static id_ (*rt_cgspace)(void), (*rt_cgdata)(void *, const void *, size_t, void *), (*rt_cgimage)(size_t, size_t, size_t, size_t, size_t, id_, u32, id_, const double *, b8, int); static void (*rt_cgfree)(id_), (*rt_cgfreedata)(id_);
+#define SEND(r, o, s) ((r (*)(id_, id_))rt_msg)((id_)(o), rt_sel(s))
+#define SEND1(r, o, s, t, a) ((r (*)(id_, id_, t))rt_msg)((id_)(o), rt_sel(s), a)
+static rt_box rt_getbox(id_ o, const char *s) {
+#ifdef __aarch64__
+  return ((rt_box (*)(id_, id_))rt_msg)(o, rt_sel(s));
+#else
+  rt_box b; ((void (*)(rt_box *, id_, id_))rt_msg_box)(&b, o, rt_sel(s)); return b;
+#endif
+}
+static id_ rt_nsstr(const char *s) { return SEND1(id_, rt_class("NSString"), "stringWithUTF8String:", const char *, s); }
+static b8 rt_should_close(id_ self, id_ cmd, id_ sender) { rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
+static void rt_no_beep(id_ self, id_ cmd, id_ e) {}
+static b8 rt_yes(id_ self, id_ cmd) { return 1; }
+static void rt_focus(id_ self, id_ cmd, id_ n) { rt_event(10, 1, 0, 0); }
+static void rt_unfocus(id_ self, id_ cmd, id_ n) { rt_event(10, 0, 0, 0); }
+static u32 rt_quit(id_ self, id_ cmd, id_ app) { rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
+static void rt_measure(b8 tell) {
+  rt_box b = rt_getbox(rt_view, "bounds"); double k = SEND(double, rt_win, "backingScaleFactor"); if (k < 1) k = 1;
+  i64 w = (i64)(b.w * k + .5), h = (i64)(b.h * k + .5), s = (i64)(k * 1000); if (w == rt_ww && h == rt_wh && s == rt_wk) return;
+  rt_ww = w; rt_wh = h; rt_wk = s; SEND1(void, SEND(id_, rt_view, "layer"), "setContentsScale:", double, k); if (tell) rt_event(8, w, h, s);
+}
+static i64 rt_window(i64 title, i64 w, i64 h, i64 *size) {
+  if (rt_win) return -16;
+  void *o = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY), *g = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+  if (!o || !g || !dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY) || !dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY)) return -2;
+  rt_class = dlsym(o, "objc_getClass"); rt_sel = dlsym(o, "sel_registerName"); rt_msg = dlsym(o, "objc_msgSend"); rt_msg_box = dlsym(o, "objc_msgSend_stret");
+  id_ (*make)(id_, const char *, size_t) = dlsym(o, "objc_allocateClassPair"); void (*ready)(id_) = dlsym(o, "objc_registerClassPair"); b8 (*method)(id_, id_, void *, const char *) = dlsym(o, "class_addMethod");
+  rt_cgspace = dlsym(g, "CGColorSpaceCreateDeviceRGB"); rt_cgdata = dlsym(g, "CGDataProviderCreateWithData"); rt_cgimage = dlsym(g, "CGImageCreate"); rt_cgfree = dlsym(g, "CGImageRelease"); rt_cgfreedata = dlsym(g, "CGDataProviderRelease");
+  if (!rt_class || !rt_sel || !rt_msg || !make || !ready || !method || !rt_cgspace || !rt_cgdata || !rt_cgimage || !rt_cgfree || !rt_cgfreedata) return -2;
+  id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init");
+  rt_app = SEND(id_, rt_class("NSApplication"), "sharedApplication"); if (!rt_app) return -2;
+  SEND1(b8, rt_app, "setActivationPolicy:", long, 0);
+  id_ d = make(rt_class("NSObject"), "FangDelegate", 0); method(d, rt_sel("windowShouldClose:"), rt_should_close, "c@:@"); method(d, rt_sel("windowDidBecomeKey:"), rt_focus, "v@:@"); method(d, rt_sel("windowDidResignKey:"), rt_unfocus, "v@:@");
+  method(d, rt_sel("applicationShouldTerminate:"), rt_quit, "Q@:@"); ready(d); id_ boss = SEND(id_, SEND(id_, d, "alloc"), "init");
+  id_ v = make(rt_class("NSView"), "FangView", 0); method(v, rt_sel("keyDown:"), rt_no_beep, "v@:@"); method(v, rt_sel("acceptsFirstResponder"), rt_yes, "c@:"); ready(v);
+  SEND1(void, rt_app, "setDelegate:", id_, boss);
+  // the menu every Mac program has, with Quit
+  id_ bar = SEND(id_, SEND(id_, rt_class("NSMenu"), "alloc"), "init"), item = SEND(id_, SEND(id_, rt_class("NSMenuItem"), "alloc"), "init"), menu = SEND(id_, SEND(id_, rt_class("NSMenu"), "alloc"), "init");
+  SEND1(void, bar, "addItem:", id_, item); ((id_ (*)(id_, id_, id_, id_, id_))rt_msg)(menu, rt_sel("addItemWithTitle:action:keyEquivalent:"), rt_nsstr("Quit"), rt_sel("terminate:"), rt_nsstr("q")); SEND1(void, item, "setSubmenu:", id_, menu); SEND1(void, rt_app, "setMainMenu:", id_, bar);
+  SEND(void, rt_app, "finishLaunching");
+  rt_box r = {0, 0, (double)w, (double)h}; rt_win = ((id_ (*)(id_, id_, rt_box, unsigned long, unsigned long, b8))rt_msg)(SEND(id_, rt_class("NSWindow"), "alloc"), rt_sel("initWithContentRect:styleMask:backing:defer:"), r, 15, 2, 0); if (!rt_win) return -5;
+  rt_view = ((id_ (*)(id_, id_, rt_box))rt_msg)(SEND(id_, v, "alloc"), rt_sel("initWithFrame:"), r); SEND1(void, rt_view, "setWantsLayer:", b8, 1);
+  SEND1(void, rt_win, "setReleasedWhenClosed:", b8, 0); SEND1(void, rt_win, "setTitle:", id_, rt_nsstr((char *)title)); SEND1(void, rt_win, "setDelegate:", id_, boss); SEND1(void, rt_win, "setContentView:", id_, rt_view); SEND1(b8, rt_win, "makeFirstResponder:", id_, rt_view); SEND1(void, rt_win, "setAcceptsMouseMovedEvents:", b8, 1);
+  SEND(void, rt_win, "center"); SEND1(void, rt_win, "makeKeyAndOrderFront:", id_, 0); SEND1(void, rt_app, "activateIgnoringOtherApps:", b8, 1);
+  rt_mode = SEND(id_, rt_nsstr("kCFRunLoopDefaultMode"), "retain"); rt_measure(0); size[0] = rt_ww; size[1] = rt_wh; size[2] = rt_wk; SEND(void, pool, "drain"); return 0;
+}
+static void rt_show(i64 p, i64 w, i64 h) {
+  if (!rt_win) return; id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init");
+  static id_ space; if (!space) space = rt_cgspace(); static id_ tx; if (!tx) tx = rt_class("CATransaction");
+  // the picture is still being read after this returns: two copies in turn would tear, so each gets its own from the system
+  id_ data = ((id_ (*)(id_, id_, const void *, unsigned long))rt_msg)(rt_class("NSData"), rt_sel("dataWithBytes:length:"), (void *)p, w * h * 4);
+  static id_ (*from)(id_); if (!from) from = dlsym(RTLD_DEFAULT, "CGDataProviderCreateWithCFData");
+  id_ source = from(data), image = rt_cgimage(w, h, 8, 32, w * 4, space, 2 << 12 | 6, source, 0, 0, 0); // 32 bits, little end first, first byte unused
+  SEND(void, tx, "begin"); SEND1(void, tx, "setDisableActions:", b8, 1); SEND1(void, SEND(id_, rt_view, "layer"), "setContents:", id_, image); SEND(void, tx, "commit"); SEND(void, tx, "flush");
+  rt_cgfree(image); rt_cgfreedata(source); SEND(void, pool, "drain");
+}
+static i64 rt_mac_key(int k, id_ e) {
+  switch (k) {
+  case 36: case 76: return 13; case 53: return 27; case 51: return 8; case 48: return 9; case 123: return 1001; case 124: return 1002; case 126: return 1003; case 125: return 1004; case 115: return 1005; case 119: return 1006;
+  case 116: return 1007; case 121: return 1008; case 117: return 1009; case 56: case 60: return 1010; case 59: case 62: case 55: case 54: return 1011; case 58: case 61: return 1012;
+  case 122: return 1021; case 120: return 1022; case 99: return 1023; case 118: return 1024; case 96: return 1025; case 97: return 1026; case 98: return 1027; case 100: return 1028; case 101: return 1029; case 109: return 1030; case 103: return 1031; case 111: return 1032;
+  }
+  if (!e) return 0; id_ s = SEND(id_, e, "charactersIgnoringModifiers"); if (!s || !SEND(unsigned long, s, "length")) return 0;
+  u16 c = SEND1(u16, s, "characterAtIndex:", unsigned long, 0); return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+static void rt_mac_event(id_ e) {
+  unsigned long kind = SEND(unsigned long, e, "type"); i64 k;
+  switch (kind) {
+  case 10: case 11: case 12: { unsigned long f = SEND(unsigned long, e, "modifierFlags"); int code = SEND(u16, e, "keyCode"); i64 s = (f >> 17 & 1) | ((f >> 18 | f >> 20) & 1) << 1 | (f >> 19 & 1) << 2;
+    if (kind == 12) { k = rt_mac_key(code, 0); b8 on = k == 1010 ? f >> 17 & 1 : k == 1011 ? (f >> 18 | f >> 20) & 1 : f >> 19 & 1; if (k) rt_event(on ? 1 : 2, k, s, 0); break; }
+    k = rt_mac_key(code, e); if (k) rt_event(kind == 10 ? 1 : 2, k, s, 0);
+    if (kind == 10 && !(f >> 18 & 1) && !(f >> 20 & 1)) { id_ t = SEND(id_, e, "characters"); unsigned long n = t ? SEND(unsigned long, t, "length") : 0;
+      for (unsigned long i = 0; i < n; i++) { u32 c = SEND1(u16, t, "characterAtIndex:", unsigned long, i); if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) c = 0x10000 + ((c & 0x3FF) << 10) + (SEND1(u16, t, "characterAtIndex:", unsigned long, ++i) & 0x3FF); if (c < 0xF700 || c > 0xF8FF) rt_event(3, c, 0, 0); } }
+    break; }
+  case 1: case 2: case 3: case 4: case 25: case 26: case 5: case 6: case 7: case 27: { if (SEND(id_, e, "window") != rt_win) break;
+    rt_pt p = SEND(rt_pt, e, "locationInWindow"); double s = rt_wk / 1000.0; i64 x = (i64)(p.x * s), y = rt_wh - 1 - (i64)(p.y * s); b8 in = x >= 0 && y >= 0 && x < rt_ww && y < rt_wh;
+    if (kind == 5 || kind == 6 || kind == 7 || kind == 27) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
+  case 22: { double y = SEND(double, e, "scrollingDeltaY"); if (SEND(b8, e, "hasPreciseScrollingDeltas")) y /= 12; else y *= 3; if (y) rt_event(7, (i64)(y * 1000), 0, 0); break; }
+  }
+}
+static i64 rt_happened(i64 out, i64 most, i64 ms) {
+  id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init"); id_ date = rt_class("NSDate");
+  for (b8 first = 1;; first = 0) {
+    id_ until = first && ms > 0 && !rt_qn ? SEND1(id_, date, "dateWithTimeIntervalSinceNow:", double, ms / 1000.0) : SEND(id_, date, "distantPast");
+    id_ e = ((id_ (*)(id_, id_, unsigned long, id_, id_, b8))rt_msg)(rt_app, rt_sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), -1ul, until, rt_mode, 1);
+    if (!e) break; rt_mac_event(e); SEND1(void, rt_app, "sendEvent:", id_, e);
+  }
+  SEND(void, rt_app, "updateWindows"); rt_measure(1); SEND(void, pool, "drain"); return rt_events(out, most);
+}
+#endif
+#ifdef FANG_WEB
+__attribute__((import_module("fang"), import_name("window"))) int rt_web_window(const char *title, int w, int h, i32 *size);
+__attribute__((import_module("fang"), import_name("show"))) void rt_web_show(const void *p, int w, int h);
+__attribute__((import_module("fang"), import_name("events"))) int rt_web_events(double *out, int most, int ms);
+#endif
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   struct stat s;
   switch (n) {
@@ -437,6 +624,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     if (!fcntl(a, F_FULLFSYNC)) return 0; // a plain fsync leaves the data in the drive's memory
 #endif
     return RT_R(fsync(a));
+  case 16: return isatty(a) ? 0 : -25;
   case 77: return RT_R(ftruncate(a, b));
   case 82: return a && b ? RT_R(rename((char *)a, (char *)b)) : -14;
   case 83: return a ? RT_R(mkdir((char *)a, b)) : -14;
@@ -447,6 +635,16 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 231: _exit(a);
   case 318: return getentropy((void *)a, b) ? -5 : b;
   case 1000: return RT_HOST;
+#ifdef __APPLE__
+  case 1010: return rt_window(a, b, c, (i64 *)d);
+  case 1011: rt_show(a, b, c); return 0;
+  case 1012: return rt_happened(a, b, c);
+#endif
+#ifdef FANG_WEB
+  case 1010: { i32 z[3]; int r = rt_web_window((char *)(rt_size)a, (int)b, (int)c, z); i64 *o = (i64 *)(rt_size)d; for (int i = 0; i < 3; i++) o[i] = z[i]; return r; }
+  case 1011: rt_web_show((void *)(rt_size)a, (int)b, (int)c); return 0;
+  case 1012: { static double q[1024]; int n = rt_web_events(q, b < 256 ? (int)b : 256, (int)c); for (int i = 0; i < n * 4; i++) ((i64 *)(rt_size)a)[i] = (i64)q[i]; return n; }
+#endif
 #ifdef __wasi__
   case 39: return 1;
   case 73: case 91: return 0; // one program at a time and no permissions there
@@ -457,7 +655,8 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 33: return RT_R(dup2(a, b));
   case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(ITIMER_VIRTUAL, &q, 0)); }
   case 39: return getpid();
-  case 41: { int k = socket(AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); fcntl(k, F_SETFL, O_NONBLOCK); return k; }
+  case 41: { int k = socket(a == 1 ? AF_UNIX : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
+  case 42: { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
 #ifdef MSG_NOSIGNAL
   case 44: return RT_R(send(a, (void *)b, c, MSG_NOSIGNAL));
 #else
