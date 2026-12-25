@@ -1,0 +1,135 @@
+use "output"
+use "std/fs"
+
+struct Stats { files: i64, bytes: i64, lines: i64, found: i64, errors: i64 }
+fn Stats.error(mut self, path: str, why: str) {
+    eprint("search: {path}: {why}")
+    self.errors += 1
+}
+
+fn process(o: Options, files: []File, mut stats: Stats) {
+    let results = [Report{}; files.len]
+    if files.len == 1 { results[0] = search_file(o, files[0]) } else {
+        par for i in 0..files.len { results[i] = search_file(o, files[i]) }
+    }
+    for i, r in results {
+        if r.binary { continue }
+        stats.files += 1
+        stats.bytes += files[i].data.len
+        stats.lines += r.count
+        if r.count > 0 {
+            stats.found += 1
+            write(r.text)
+        }
+    }
+}
+
+fn allowed(o: Options, rules: []Rule, rel: str, name: str, dir: bool) -> bool {
+    var ignored = false
+    for r in rules {
+        if r.applies(rel, name, dir) { ignored = not r.invert }
+    }
+    if ignored { return false }
+    var include = not o.positive or dir
+    for g in o.globs {
+        if g.applies(rel, name, dir) { include = not g.invert }
+    }
+    if not include or dir or o.types.len == 0 { return include }
+    for ext in o.types { if name.ends_with(ext) { return true } }
+    return false
+}
+
+fn join_path(dir: str, name: str) -> str {
+    if dir == "." { return name }
+    if dir.ends_with("/") { return "{dir}{name}" }
+    return "{dir}/{name}"
+}
+
+// Each directory owns its listing and rules. Child and batch arenas end
+// before advancing to the next sibling, including all worker allocations.
+fn walk(o: Options, dir: str, base: str, inherited: []Rule, depth: i64, mut stats: Stats) {
+    if depth > 64 {
+        stats.error(dir, "directory depth exceeds 64 (possible symlink cycle)")
+        return
+    }
+    let names = list_dir(dir) else {
+        stats.error(dir, "cannot list directory")
+        return
+    }
+    var rules = List<Rule>{}
+    rules.append(inherited)
+    if o.ignore and names.has(".gitignore") {
+        let path = join_path(dir, ".gitignore")
+        if let body = read_file(path) {
+            for raw in body.lines() {
+                let line = trim_cr(raw)
+                if line.starts_with("#") { continue }
+                let r = rule(line, base.len)
+                if r.pat != "" { rules.push(r) }
+            }
+        } else { stats.error(path, "cannot read ignore rules") }
+    }
+    var i = 0
+    while i < names.len {
+        scratch {
+            var files = List<File>{}
+            var size = 0
+            while i < names.len and files.len < 48 and size < 4194304 {
+                let name = names[i]
+                i += 1
+                if not o.hidden and name.starts_with(".") { continue }
+                let path = join_path(dir, name)
+                let rel = "{base}{name}"
+                let info = file_info(path) else {
+                    stats.error(path, "cannot stat")
+                    continue
+                }
+                if not allowed(o, rules.view(), rel, name, info.is_dir) { continue }
+                if info.is_dir {
+                    if files.len > 0 {
+                        i -= 1
+                        break
+                    }
+                    walk(o, path, "{rel}/", rules.view(), depth + 1, mut stats)
+                    break
+                }
+                if let data = read_file(path) {
+                    files.push(File{path: path, data: data, prefix: true})
+                    size += data.len
+                } else { stats.error(path, "cannot read") }
+            }
+            if files.len > 0 { process(o, files.view(), mut stats) }
+        }
+    }
+}
+
+fn main() {
+    let start = clock_ns()
+    let o = options(args().view())
+    var stats = Stats{}
+    for path in o.paths {
+        scratch {
+            let prefix = o.paths.len > 1
+            if path == "-" {
+                process(o, [File{path: "-", data: read_stdin(), prefix: prefix}], mut stats)
+                continue
+            }
+            let info = file_info(path) else {
+                stats.error(path, "cannot stat")
+                continue
+            }
+            if info.is_dir {
+                walk(o, path, "", List<Rule>{}.view(), 0, mut stats)
+            } else if let data = read_file(path) {
+                process(o, [File{path: path, data: data, prefix: prefix}], mut stats)
+            } else { stats.error(path, "cannot read") }
+        }
+    }
+    if o.stats {
+        let ms = (clock_ns() - start) as f64 / 1000000.0
+        let label = if o.list { "first hits" } else { "selected lines" }
+        eprint("{stats.lines} {label} in {stats.found}/{stats.files} files, {stats.bytes} bytes, {stats.errors} errors, {ms:.2} ms")
+    }
+    if stats.errors > 0 { exit(2) }
+    if stats.found == 0 { exit(1) }
+}

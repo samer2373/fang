@@ -1,0 +1,117 @@
+use "glob"
+use "regex"
+
+struct Options {
+    re: Regex, invert: bool, number: bool, count: bool, list: bool,
+    before: i64, after: i64, hidden: bool, binary: bool, ignore: bool,
+    json: bool, stats: bool, color: bool, replacement: ?str,
+    paths: List<str>, globs: List<Rule>, types: List<str>, positive: bool
+}
+
+fn usage() {
+    print("Usage: search [OPTIONS] PATTERN [PATH ...]   (default . or use - for stdin)")
+    print("  -i  ASCII case-insensitive    -w  whole words     -F  literal")
+    print("  -v  invert                    -n  line numbers    -c  matching line counts")
+    print("  -l  list matching paths       -A/-B/-C N  after/before/both")
+    print("  -g GLOB  include (! excludes)    -t TYPE  fang, py, c, cpp, rs, go, js, ts, java, md, json, sh")
+    print("  -r TEXT, --replace TEXT  preview literal replacement of all matches")
+    print("  --hidden  --no-ignore  -a/--text  --color  --json  --stats  --help")
+}
+fn die(msg: str) {
+    eprint("search: {msg} (try --help)")
+    exit(2)
+}
+fn extensions(kind: str) -> str {
+    return match kind {
+        "fang" => "fang",
+        "py" => "py pyi pyw",
+        "c" => "c h",
+        "cpp" => "cc cpp cxx h hpp hh hxx",
+        "rs" => "rs",
+        "go" => "go",
+        "js" => "js jsx mjs cjs",
+        "ts" => "ts tsx",
+        "java" => "java",
+        "md" => "md markdown",
+        "json" => "json jsonl",
+        "sh" => "sh bash zsh",
+        else => "",
+    }
+}
+
+fn options(argv: []str) -> Options {
+    var o = Options{ignore: true}
+    var pattern: ?str = none
+    var flags = true
+    var fixed = false
+    var ic = false
+    var whole = false
+    var i = 1
+    while i < argv.len {
+        let arg = argv[i]
+        i += 1
+        if not flags or not arg.starts_with("-") or arg == "-" {
+            if pattern == none { pattern = arg } else { o.paths.push(arg) }
+            continue
+        }
+        match arg {
+            "--" => flags = false,
+            "--help", "-h" => {
+                usage()
+                exit(0)
+            }
+            "--hidden" => o.hidden = true,
+            "--no-ignore" => o.ignore = false,
+            "--text" => o.binary = true,
+            "--color", "--color=always" => o.color = true,
+            "--color=never" => o.color = false,
+            "--json" => o.json = true,
+            "--stats" => o.stats = true,
+            else => {
+                let short = if arg == "--replace" { "-r" } else { arg }
+                for j in 1..short.len {
+                    let c = short[j]
+                    if "ABCgtr".index(c) != none {
+                        var value = short[j + 1..]
+                        if value.len == 0 {
+                            if i == argv.len { die("{arg} needs an argument") }
+                            value = argv[i]
+                            i += 1
+                        }
+                        if c == 'g' {
+                            let g = rule(value, 0)
+                            o.positive = o.positive or not g.invert
+                            o.globs.push(g)
+                        } else if c == 't' {
+                            let exts = extensions(value)
+                            if exts == "" { die("unknown type '{value}'") }
+                            for ext in exts.split(' ') { o.types.push(".{ext}") }
+                        } else if c == 'r' { o.replacement = value } else {
+                            let n = value.parse_int() ?? -1
+                            if n < 0 or n > 1000000 { die("context must be 0..1000000") }
+                            if c != 'A' { o.before = n }
+                            if c != 'B' { o.after = n }
+                        }
+                        break
+                    }
+                    match c {
+                        'i' => ic = true,
+                        'F' => fixed = true,
+                        'w' => whole = true,
+                        'v' => o.invert = true,
+                        'n' => o.number = true,
+                        'l' => o.list = true,
+                        'c' => o.count = true,
+                        'a' => o.binary = true,
+                        else => die("unknown option {arg}"),
+                    }
+                }
+            }
+        }
+    }
+    if pattern == none { die("missing pattern") }
+    if o.paths.len == 0 { o.paths.push(".") }
+    o.color = o.color and not o.json
+    o.re = regex(pattern!, fixed, ic, whole)
+    return o
+}

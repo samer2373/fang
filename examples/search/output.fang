@@ -1,0 +1,118 @@
+use "options"
+use "std/json"
+
+struct File { path: str, data: str, prefix: bool }
+struct Report { count: i64, text: str, binary: bool }
+struct Event { path: str, line: i64, text: str, context: bool }
+
+fn matches(re: Regex, line: str, buf: [mut]i64) -> bool {
+    if re.fixed and not re.whole { return re.required.locate(line) >= 0 }
+    scratch { return re.scan(line, false, buf).len > 0 }
+    return false
+}
+fn render(o: Options, line: str, buf: [mut]i64) -> str {
+    var b = List<u8>{}
+    var start = 0
+    for hit in o.re.scan(line, true, buf) {
+        b.add(line[start..hit.a])
+        if o.color { b.add("\x1b[1;31m") }
+        b.add(o.replacement ?? line[hit.a..hit.b])
+        if o.color { b.add("\x1b[0m") }
+        start = hit.b
+    }
+    b.add(line[start..])
+    return b.str()
+}
+fn output(mut b: List<u8>, o: Options, f: File, n: i64, line: str, context: bool) {
+    if o.json {
+        b.add(to_json(Event{path: f.path, line: n, text: line, context: context}))
+    } else {
+        let sep = if context { '-' } else { ':' }
+        if f.prefix {
+            b.add(f.path)
+            b.push(sep as u8)
+        }
+        if o.number {
+            b.add_int(n)
+            b.push(sep as u8)
+        }
+        b.add(line)
+    }
+    b.push('\n')
+}
+
+fn line_at(s: str, pos: i64) -> str {
+    let tail = s[pos..]
+    return tail[..tail.index('\n') ?? tail.len]
+}
+fn trim_cr(s: str) -> str = if s.ends_with("\r") { s[..s.len - 1] } else { s }
+
+fn search_file(o: Options, f: File) -> Report {
+    let data = f.data
+    if not o.binary and data.index(0) != none { return Report{binary: true} }
+    let buf = [0; 2 * o.re.code.len]
+    var b = List<u8>{}
+    var count = 0
+    var pos = 0
+    var n = 0
+    var last = 0
+    var through = 0
+    let context = o.before + o.after > 0
+    let ring = [0; min(o.before, data.len) + 1]
+    let jump = not o.invert and not context and o.re.required.text.len > 0 and not o.re.required.text.contains("\n")
+    while pos < data.len {
+        // Skip entire runs of lines that cannot contain the required string.
+        if jump {
+            let off = o.re.required.locate(data[pos..])
+            if off < 0 { break }
+            let at = pos + off
+            if o.number or o.json {
+                for k in pos..at {
+                    if data[k] == '\n' {
+                        n += 1
+                        pos = k + 1
+                    }
+                }
+            } else {
+                var k = at
+                while k > pos and data[k - 1] != '\n' { k -= 1 }
+                pos = k
+            }
+        }
+        n += 1
+        ring[n % ring.len] = pos
+        let raw = line_at(data, pos)
+        let line = trim_cr(raw)
+        pos += raw.len + 1
+        let hit = matches(o.re, line, buf) != o.invert
+        if hit {
+            count += 1
+            if o.list { break }
+        }
+        if o.count or o.list { continue }
+        if hit {
+            let start = max(last + 1, n - o.before)
+            if context and last > 0 and start > last + 1 and not o.json { b.add("--\n") }
+            for k in start..n {
+                output(mut b, o, f, k, trim_cr(line_at(data, ring[k % ring.len])), true)
+            }
+            through = n + o.after
+        }
+        if hit or n <= through {
+            let show = hit and not o.invert and (o.color or o.replacement != none)
+            output(mut b, o, f, n, if show { render(o, line, buf) } else { line }, not hit)
+            last = n
+        }
+    }
+    if count > 0 and (o.list or o.count) {
+        if o.json {
+            if o.list { b.add(to_json(f.path)) } else { b.add(to_json(Tally{path: f.path, count: count})) }
+        } else if o.list { b.add(f.path) } else {
+            if f.prefix { b.add("{f.path}:") }
+            b.add_int(count)
+        }
+        b.push('\n')
+    }
+    return Report{count: count, text: b.str()}
+}
+struct Tally { path: str, count: i64 }

@@ -1,0 +1,15 @@
+// Differential-test adapter. Each row is flag, expression and subject.
+use "regex"
+fn main() {
+    for row in read_stdin().lines() {
+        scratch {
+            let fields = row.split('\t')
+            let re = regex(fields[1], false, fields[0] == "i", false)
+            let text = fields[2]
+            let buf = [0; re.code.len * 2]
+            let hits = re.scan(text, true, buf)
+            if hits.len == 0 { print("-") } else { print("{hits[0].a},{hits[0].b}") }
+            assert (hits.len > 0) == (re.scan(text, false, buf).len > 0)
+        }
+    }
+}
