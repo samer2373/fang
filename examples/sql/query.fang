@@ -1,0 +1,282 @@
+use "eval"
+
+struct OutputSet { names: List<str>, rows: List<Row> }
+struct Source { t: Table, alias: str, left: bool, on: i64 }
+struct SortKey { v: V, desc: bool }
+struct Hit { keys: List<SortKey>, row: Row, seq: i64 }
+struct Bucket { rows: List<Row> }
+fn earlier(a: Hit, b: Hit) -> bool {
+    for i, k in a.keys {
+        let d = cmp(k.v, b.keys[i].v)
+        if d != 0 { return if k.desc { d > 0 } else { d < 0 } }
+    }
+    return a.seq < b.seq
+}
+
+fn alias_of(p: &mut Parser, fallback: str) -> str {
+    if eat(p, "as") { return ident(p) }
+    let w = peek(p)
+    match w {
+        "from", "where", "join", "inner", "left", "right", "outer", "cross", "full", "on", "group", "having", "order", "limit", "offset", "union" => return fallback,
+        else => {}
+    }
+    if w != "" and alpha(w[0]) { return take(p) }
+    return fallback
+}
+
+fn concatenate(a: Row, b: Row) -> Row {
+    var r = Row{}
+    for v in a.cells { r.cells.push(v) }
+    for v in b.cells { r.cells.push(v) }
+    return r
+}
+
+fn combine(p: &mut Parser, rows: List<Row>, s: Source, width: i64) -> List<Row> {
+    let n = p.nodes[s.on]
+    var lhs = -1
+    var rhs = -1
+    if n.op == "=" or n.op == "==" {
+        let a = p.nodes[n.args[0]]
+        let b = p.nodes[n.args[1]]
+        if a.op == "col" and b.op == "col" and min(a.slot, b.slot) < width and max(a.slot, b.slot) >= width {
+            lhs = min(a.slot, b.slot)
+            rhs = max(a.slot, b.slot) - width
+        }
+    }
+    let method = if lhs >= 0 { "HASH" } else { "NESTED LOOP" }
+    let kind = if s.left { "LEFT" } else { "INNER" }
+    p.plan.push("{method} {kind} JOIN {s.t.name}")
+    if p.explain { return List<Row>{} }
+    let right = scan(p, s.t)
+    var blank = Row{}
+    for c in s.t.cols { blank.cells.push(V{}) }
+    // Chain equal build keys in input order. NULLs never match.
+    var heads = Map<V, i64>{}
+    var links = List<i64>{}
+    for i in 0..right.len { links.push(i + 1) }
+    if lhs >= 0 {
+        for j in 0..right.len {
+            let i = right.len - 1 - j
+            let k = key(right[i].cells[rhs])
+            if k.k == 0 { continue }
+            links[i] = heads.get(k) ?? right.len
+            heads.set(k, i)
+        }
+    }
+    var out = List<Row>{}
+    for r in rows {
+        var i = if lhs < 0 { 0 } else { heads.get(key(r.cells[lhs])) ?? right.len }
+        let prior = out.len
+        while i < right.len {
+            let pair = concatenate(r, right[i])
+            if truth(eval(p, s.on, pair, List<Row>{})) { out.push(pair) }
+            i = links[i]
+        }
+        if s.left and out.len == prior { out.push(concatenate(r, blank)) }
+    }
+    return out
+}
+struct Seek { rank: i64, index: i64, op: str, lo: V, hi: V }
+
+// Choose one necessary conjunct. Always evaluate the full predicate after
+// fetching rows. In particular, a predicate on the right of a LEFT JOIN
+// cannot be used to restrict the left input.
+fn choose_seek(p: &mut Parser, t: Table, id: i64) -> Seek {
+    let n = p.nodes[id]
+    if n.op == "and" {
+        let x = choose_seek(p, t, n.args[0])
+        let y = choose_seek(p, t, n.args[1])
+        return if x.rank >= y.rank { x } else { y }
+    }
+    match n.op {
+        "=", "==", ">", "<", ">=", "<=", "between" => {}
+        else => return Seek{},
+    }
+    let a = p.nodes[n.args[0]]
+    let b = p.nodes[n.args[1]]
+    let c = if n.op == "between" { p.nodes[n.args[2]] } else { b }
+    if a.op != "col" or b.op != "literal" or c.op != "literal" { return Seek{} }
+    for j, idx in t.indexes {
+        if idx.col == a.slot {
+            var rank = if n.op == "between" { 2 } else { 1 }
+            if n.op == "=" or n.op == "==" { rank = if t.cols[idx.col].unique { 4 } else { 3 } }
+            return Seek{rank: rank, index: j, op: n.op, lo: b.val, hi: c.val}
+        }
+    }
+    return Seek{}
+}
+
+fn access(p: &mut Parser, t: Table, id: i64) -> List<Row> {
+    let seek = choose_seek(p, t, id)
+    if seek.rank > 0 {
+        p.plan.push("INDEX {t.indexes[seek.index].name} ON {t.name} ({seek.op})")
+        if p.explain { return List<Row>{} }
+        return lookup(p, t, seek.index, seek.op, seek.lo, seek.hi)
+    }
+    p.plan.push("SCAN {t.name}")
+    return if p.explain { List<Row>{} } else { scan(p, t) }
+}
+
+fn ordinal(p: &mut Parser, id: i64, outputs: List<i64>, names: List<str>) -> i64 {
+    let n = p.nodes[id]
+    if n.op == "literal" and n.val.k == 1 {
+        if n.val.i > 0 and n.val.i <= outputs.len { return outputs[n.val.i - 1] }
+        fail(p, "invalid column position")
+    }
+    if n.op == "col" {
+        if let i = names.index_of(n.name) { return outputs[i] }
+    }
+    return id
+}
+
+fn natural(p: &mut Parser) -> i64 {
+    let n = take(p).parse_int() ?? -1
+    if n < 0 { fail(p, "expected nonnegative integer") }
+    return n
+}
+
+fn query(p: &mut Parser) -> OutputSet {
+    var out = OutputSet{}
+    let distinct = eat(p, "distinct")
+    var raw = List<i64>{}
+    var labels = List<str>{}
+    while p.error == "" {
+        let x = expr(p, 1)
+        raw.push(x)
+        let n = p.nodes[x]
+        labels.push(alias_of(p, if n.name != "" { n.name } else { "column{raw.len}" }))
+        if not eat(p, ",") { break }
+    }
+    var sources = List<Source>{}
+    var cols = List<Field>{}
+    if eat(p, "from") {
+        while p.error == "" {
+            var left = false
+            if sources.len > 0 {
+                left = eat(p, "left")
+                if left { eat(p, "outer") } else { eat(p, "inner") }
+                need(p, "join")
+            }
+            let t = table(p, ident(p))
+            let alias = alias_of(p, t.name)
+            for s in sources { if alias == s.alias { fail(p, "duplicate source {alias}") } }
+            for f in fields(t, alias) { cols.push(f) }
+            var on = 0
+            if sources.len > 0 {
+                need(p, "on")
+                on = expr(p, 1)
+                bind(p, on, cols, false)
+            }
+            sources.push(Source{t: t, alias: alias, left: left, on: on})
+            if peek(p) != "left" and peek(p) != "inner" and peek(p) != "join" { break }
+        }
+    }
+    var outputs = List<i64>{}
+    var agg = false
+    for i, id in raw {
+        let n = p.nodes[id]
+        if n.op == "star" {
+            let count = outputs.len
+            for k, c in cols {
+                if n.name == "" or n.name == c.source {
+                    outputs.push(add_node(p, Node{op: "col", slot: k, name: "{c.source}.{c.name}"}))
+                    out.names.push(c.name)
+                }
+            }
+            if outputs.len == count { fail(p, "no columns for *") }
+        } else {
+            outputs.push(id)
+            out.names.push(labels[i])
+            if bind(p, id, cols, true) { agg = true }
+        }
+    }
+    let filter_id = if eat(p, "where") { expr(p, 1) } else { 0 }
+    bind(p, filter_id, cols, false)
+    var by = List<i64>{}
+    if eat(p, "group") {
+        need(p, "by")
+        for id in exprs(p) {
+            let x = ordinal(p, id, outputs, out.names)
+            bind(p, x, cols, false)
+            by.push(x)
+        }
+    }
+    let having = if eat(p, "having") { expr(p, 1) } else { 0 }
+    if bind(p, having, cols, true) { agg = true }
+    var order = List<i64>{}
+    var desc = List<bool>{}
+    if eat(p, "order") {
+        need(p, "by")
+        while p.error == "" {
+            let x = ordinal(p, expr(p, 1), outputs, out.names)
+            if bind(p, x, cols, true) { agg = true }
+            order.push(x)
+            let reverse_order = eat(p, "desc")
+            desc.push(reverse_order)
+            if not reverse_order { eat(p, "asc") }
+            if not eat(p, ",") { break }
+        }
+    }
+    let limit = if eat(p, "limit") { natural(p) } else { 9223372036854775807 }
+    let offset = if eat(p, "offset") { natural(p) } else { 0 }
+    if p.error != "" { return out }
+    var input = List<Row>{}
+    if sources.len == 0 {
+        input.push(Row{})
+        p.plan.push("CONSTANT")
+    }
+    var width = 0
+    for i, s in sources {
+        if i == 0 { input = access(p, s.t, filter_id) } else { input = combine(p, input, s, width) }
+        width += s.t.cols.len
+    }
+    if filter_id != 0 { p.plan.push("FILTER") }
+    if agg or by.len > 0 { p.plan.push("HASH GROUP") }
+    if having != 0 { p.plan.push("HAVING") }
+    if distinct { p.plan.push("DISTINCT") }
+    if order.len > 0 { p.plan.push("SORT") }
+    if limit < 9223372036854775807 { p.plan.push("LIMIT {limit}") }
+    if p.explain { return out }
+    var groups = List<Bucket>{}
+    var buckets = Map<Row, i64>{}
+    if agg and by.len == 0 { groups.push(Bucket{}) }
+    for r in input {
+        if not truth(eval(p, filter_id, r, List<Row>{})) { continue }
+        var j = 0
+        if by.len > 0 {
+            var k = Row{}
+            for x in by { k.cells.push(key(eval(p, x, r, List<Row>{}))) }
+            j = buckets.get(k) ?? groups.len
+            if j == groups.len {
+                buckets.set(k, j)
+                groups.push(Bucket{})
+            }
+        } else if not agg {
+            j = groups.len
+            groups.push(Bucket{})
+        }
+        groups[j].rows.push(r)
+    }
+    var seen = Map<Row, bool>{}
+    var hits = List<Hit>{}
+    for i, b in groups {
+        let r = b.rows.first() ?? Row{}
+        if not truth(eval(p, having, r, b.rows)) { continue }
+        var h = Hit{seq: i}
+        for x in outputs { h.row.cells.push(eval(p, x, r, b.rows)) }
+        if distinct {
+            var k = Row{}
+            for v in h.row.cells { k.cells.push(key(v)) }
+            if seen.has(k) { continue }
+            seen.set(k, true)
+        }
+        for j, x in order { h.keys.push(SortKey{v: eval(p, x, r, b.rows), desc: desc[j]}) }
+        hits.push(h)
+    }
+    if order.len > 0 { sort_by(hits.view_mut(), earlier) }
+    for i in offset..hits.len {
+        if out.rows.len >= limit { break }
+        out.rows.push(hits[i].row)
+    }
+    return out
+}

@@ -1,0 +1,227 @@
+use "query"
+use "std/csv"
+
+fn boundary(p: &mut Parser) -> bool {
+    if peek(p) != "" and peek(p) != ";" { fail(p, "unexpected token") }
+    return p.error == ""
+}
+
+fn create_table(p: &mut Parser) {
+    var t = Table{name: ident(p)}
+    var names = catalog(p.db)
+    if names.has(t.name) { fail(p, "table {t.name} exists") }
+    need(p, "(")
+    var primary = false
+    while p.error == "" {
+        var c = Column{name: ident(p), kind: ident(p)}
+        for other in t.cols { if other.name == c.name { fail(p, "duplicate column {c.name}") } }
+        match c.kind {
+            "integer", "real", "text", "boolean" => {}
+            else => fail(p, "unknown type {c.kind}"),
+        }
+        while p.error == "" {
+            if eat(p, "primary") {
+                need(p, "key")
+                if primary { fail(p, "multiple primary keys") }
+                primary = true
+                c.primary = true
+                c.required = true
+                c.unique = true
+            } else if eat(p, "not") {
+                need(p, "null")
+                c.required = true
+            } else if eat(p, "unique") { c.unique = true } else { break }
+        }
+        if c.unique { t.indexes.push(Index{name: "{t.name}.{c.name}", col: t.cols.len, implicit: true}) }
+        t.cols.push(c)
+        if not eat(p, ",") { break }
+    }
+    need(p, ")")
+    if not boundary(p) { return }
+    names.push(t.name)
+    p.db.pending.save("catalog", names)
+    p.db.pending.save("t/{t.name}", t)
+}
+
+fn create_index(p: &mut Parser) {
+    let name = ident(p)
+    need(p, "on")
+    var t = table(p, ident(p))
+    need(p, "(")
+    let k = resolve(p, fields(t, t.name), ident(p))
+    need(p, ")")
+    for tn in catalog(p.db) {
+        for idx in table(p, tn).indexes { if idx.name == name { fail(p, "index {name} exists") } }
+    }
+    if not boundary(p) { return }
+    t.indexes.push(Index{name: name, col: k})
+    install(p, t, scan(p, t))
+}
+
+fn drop_table(p: &mut Parser) {
+    need(p, "table")
+    let t = table(p, ident(p))
+    if not boundary(p) { return }
+    var names = catalog(p.db)
+    names.remove(names.index_of(t.name)!)
+    install(p, t, List<Row>{})
+    p.db.pending.put("t/{t.name}", "")
+    p.db.pending.save("catalog", names)
+}
+
+fn convert(p: &mut Parser, c: Column, v: V) -> V {
+    if v.k == 0 {
+        if c.required { fail(p, "{c.name} cannot be NULL") }
+        return v
+    }
+    if c.kind == "text" and v.k == 3 { return v }
+    if c.kind == "real" and v.k <= 2 {
+        let x = number(v)
+        if x - x == 0.0 { return real(x) }
+    }
+    if c.kind == "integer" and key(v).k == 1 { return key(v) }
+    if c.kind == "boolean" and v.k == 1 and (v.i == 0 or v.i == 1) { return v }
+    fail(p, "{c.name} expects {c.kind}")
+    return V{}
+}
+
+fn insert_rows(p: &mut Parser) {
+    need(p, "into")
+    let t = table(p, ident(p))
+    var slots = List<i64>{}
+    if eat(p, "(") {
+        while p.error == "" {
+            let k = resolve(p, fields(t, t.name), ident(p))
+            if slots.has(k) { fail(p, "repeated column") }
+            slots.push(k)
+            if not eat(p, ",") { break }
+        }
+        need(p, ")")
+    } else { for i in 0..t.cols.len { slots.push(i) } }
+    need(p, "values")
+    var rows = scan(p, t)
+    while p.error == "" {
+        need(p, "(")
+        let ids = exprs(p)
+        need(p, ")")
+        if ids.len != slots.len {
+            fail(p, "expected {slots.len} values")
+            break
+        }
+        var row = Row{}
+        for c in t.cols { row.cells.push(V{}) }
+        for i, x in ids {
+            bind(p, x, List<Field>{}, false)
+            if p.error != "" { return }
+            row.cells[slots[i]] = eval(p, x, Row{}, List<Row>{})
+        }
+        for i, c in t.cols { row.cells[i] = convert(p, c, row.cells[i]) }
+        rows.push(row)
+        if not eat(p, ",") { break }
+    }
+    if boundary(p) { install(p, t, rows) }
+}
+
+fn change(p: &mut Parser, deleting: bool) {
+    if deleting { need(p, "from") }
+    let t = table(p, ident(p))
+    let cols = fields(t, t.name)
+    var slots = List<i64>{}
+    var ids = List<i64>{}
+    if not deleting {
+        need(p, "set")
+        while p.error == "" {
+            slots.push(resolve(p, cols, ident(p)))
+            need(p, "=")
+            let x = expr(p, 1)
+            bind(p, x, cols, false)
+            ids.push(x)
+            if not eat(p, ",") { break }
+        }
+    }
+    let cond = if eat(p, "where") { expr(p, 1) } else { 0 }
+    bind(p, cond, cols, false)
+    if not boundary(p) { return }
+    var rows = List<Row>{}
+    for old in scan(p, t) {
+        var r = old
+        if truth(eval(p, cond, old, List<Row>{})) {
+            if deleting { continue }
+            for i, k in slots {
+                r.cells[k] = convert(p, t.cols[k], eval(p, ids[i], old, List<Row>{}))
+            }
+        }
+        rows.push(r)
+    }
+    install(p, t, rows)
+}
+// std/csv accepts incomplete quoted fields. Reject them before import.
+fn csv_valid(data: str) -> bool {
+    var start = true
+    var quoted = false
+    var closed = false
+    var i = 0
+    while i < data.len {
+        let c = data[i]
+        i += 1
+        if quoted {
+            if c == '"' {
+                if i < data.len and data[i] == '"' { i += 1 } else {
+                    quoted = false
+                    closed = true
+                }
+            }
+        } else if c == ',' or c == '\n' {
+            start = true
+            closed = false
+        } else if c == '\r' and i < data.len and data[i] == '\n' {
+            continue
+        } else {
+            if closed or c == '"' and not start { return false }
+            quoted = c == '"'
+            start = false
+        }
+    }
+    return not quoted
+}
+
+fn import_rows(p: &mut Parser, t: Table, path: str) {
+    let data = read_file(path) else {
+        fail(p, "cannot read CSV")
+        return
+    }
+    if not csv_valid(data) {
+        fail(p, "malformed CSV quoting")
+        return
+    }
+    let records = parse_csv(data)
+    if records.len == 0 {
+        fail(p, "missing CSV header")
+        return
+    }
+    var rows = scan(p, t)
+    for i, record in records {
+        if record.len != t.cols.len {
+            fail(p, "wrong width at CSV record {i+1}")
+            return
+        }
+        var row = Row{}
+        for j, s in record {
+            let c = t.cols[j]
+            if i == 0 {
+                if s.lower() != c.name {
+                    fail(p, "expected CSV header {c.name}")
+                    return
+                }
+                continue
+            }
+            var v = txt(s)
+            if s == "\\N" { v = V{} } else if c.kind != "text" {
+                if let n = s.parse_int() { v = num(n) } else if let f = s.parse_float() { v = real(f) }
+            }
+            row.cells.push(convert(p, c, v))
+        }
+        if i > 0 { rows.push(row) }
+    }
+    install(p, t, rows)
+}

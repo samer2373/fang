@@ -1,0 +1,144 @@
+use "storage"
+
+struct Field { name: str, source: str }
+fn fields(t: Table, alias: str) -> List<Field> {
+    var out = List<Field>{}
+    for c in t.cols { out.push(Field{name: c.name, source: alias}) }
+    return out
+}
+
+fn resolve(p: &mut Parser, cols: List<Field>, name: str) -> i64 {
+    var slot = -1
+    for i, c in cols {
+        if name == c.name or name == "{c.source}.{c.name}" {
+            if slot >= 0 { fail(p, "ambiguous column {name}") }
+            slot = i
+        }
+    }
+    if slot < 0 { fail(p, "unknown column {name}") }
+    return slot
+}
+
+fn aggregate(name: str) -> bool {
+    match name {
+        "sum", "avg", "min", "max", "count" => return true,
+        else => return false,
+    }
+}
+// Resolve names even if the relation turns out to be empty.
+fn bind(p: &mut Parser, id: i64, cols: List<Field>, allow: bool) -> bool {
+    let n = p.nodes[id]
+    if n.op == "col" { p.nodes[id].slot = resolve(p, cols, n.name) }
+    if n.op == "star" { fail(p, "unexpected *") }
+    var agg = false
+    if n.op == "call" {
+        agg = aggregate(n.name)
+        if agg and not allow { fail(p, "misplaced aggregate {n.name}") }
+        let size = n.args.len
+        var valid = size == 1
+        match n.name {
+            "length", "abs", "upper", "lower", "trim", "sqrt" => {}
+            "coalesce" => valid = size >= 2,
+            "ifnull", "nullif" => valid = size == 2,
+            "substr", "substring" => valid = size == 2 or size == 3,
+            "round" => valid = size == 1 or size == 2,
+            else => { if not agg { fail(p, "unknown function {n.name}") } }
+        }
+        if not valid or n.distinct and not agg { fail(p, "bad arguments to {n.name}") }
+        if n.name == "count" and size == 1 and p.nodes[n.args[0]].op == "star" and not n.distinct { return true }
+    }
+    let nested = allow and not agg
+    for child in n.args { if bind(p, child, cols, nested) { agg = true } }
+    return agg
+}
+
+fn reduce_group(p: &mut Parser, n: Node, group: List<Row>) -> V {
+    var seen = Map<V, bool>{}
+    var total = num(0)
+    var best = V{}
+    var count = 0
+    let arg = n.args[0]
+    if p.nodes[arg].op == "star" { return num(group.len) }
+    for row in group {
+        let v = eval(p, arg, row, List<Row>{})
+        if v.k == 0 { continue }
+        if n.distinct {
+            if seen.has(key(v)) { continue }
+            seen.set(key(v), true)
+        }
+        count += 1
+        if n.name == "sum" or n.name == "avg" { total = binary("+", total, v) }
+        if count == 1 or n.name == "min" and cmp(v, best) < 0 or n.name == "max" and cmp(v, best) > 0 { best = v }
+    }
+    if n.name == "count" { return num(count) }
+    if count == 0 { return V{} }
+    if n.name == "sum" { return total }
+    if n.name == "avg" { return real(number(total) / (count as f64)) }
+    return best
+}
+
+fn eval(p: &mut Parser, id: i64, r: Row, g: List<Row>) -> V {
+    let n = p.nodes[id]
+    let xs = n.args
+    if n.op == "literal" { return n.val }
+    if n.op == "col" { return if n.slot < r.cells.len { r.cells[n.slot] } else { V{} } }
+    if n.op == "case" {
+        for i in 0..xs.len / 2 {
+            if truth(eval(p, xs[i * 2], r, g)) { return eval(p, xs[i * 2 + 1], r, g) }
+        }
+        return eval(p, xs.last()!, r, g)
+    }
+    if n.op == "call" and aggregate(n.name) { return reduce_group(p, n, g) }
+    let a = eval(p, xs[0], r, g)
+    if n.op == "unary" {
+        if n.name == "not" { return negate(a) }
+        if n.name == "-" { return binary("-", num(0), a) }
+        return a
+    }
+    if n.op == "is" { return flag(a.k == 0) }
+    if n.op == "in" {
+        var result = num(0)
+        for i in 1..xs.len {
+            let eq = binary("=", a, eval(p, xs[i], r, g))
+            if truth(eq) { return eq }
+            if eq.k == 0 { result = V{} }
+        }
+        return result
+    }
+    if n.op == "call" {
+        if n.name == "ifnull" or n.name == "coalesce" {
+            if a.k != 0 { return a }
+            for i in 1..xs.len {
+                let v = eval(p, xs[i], r, g)
+                if v.k != 0 { return v }
+            }
+            return V{}
+        }
+        if a.k == 0 { return a }
+        match n.name {
+            "lower" => return txt(display(a).lower()),
+            "upper" => return txt(display(a).upper()),
+            "length" => return num(display(a).len),
+            "trim" => return txt(display(a).trim()),
+            "sqrt" => return if number(a) < 0.0 { V{} } else { real(sqrt(number(a))) },
+            "abs" => return if number(a) < 0.0 { binary("-", num(0), a) } else { a },
+            else => {}
+        }
+        let b = if xs.len > 1 { eval(p, xs[1], r, g) } else { num(0) }
+        if n.name == "nullif" { return if cmp(a, b) == 0 { V{} } else { a } }
+        if b.k == 0 { return V{} }
+        if n.name == "round" {
+            let scale = pow(10.0, min(15.0, max(0.0, number(b))))
+            let x = floor(abs(number(a)) * scale + 0.5) / scale
+            return real(if number(a)<0.0 { -x } else { x })
+        }
+        let s = display(a)
+        let start = min(s.len, max(0, if b.i < 0 { s.len + b.i } else { b.i - 1 }))
+        let size = if xs.len == 3 { eval(p, xs[2], r, g) } else { num(s.len) }
+        if size.k == 0 { return V{} }
+        return txt(s[start..start + min(s.len - start, max(0, size.i))])
+    }
+    let b = eval(p, xs[1], r, g)
+    if n.op == "between" { return binary("and", binary(">=", a, b), binary("<=", a, eval(p, xs[2], r, g))) }
+    return binary(n.op, a, b)
+}

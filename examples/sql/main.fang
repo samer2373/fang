@@ -1,0 +1,215 @@
+use "write"
+
+fn show_rows(q: OutputSet, json: bool, csv: bool) {
+    if json {
+        var data = List<u8>{}
+        data.push('[')
+        for i, r in q.rows {
+            if i > 0 { data.push(',') }
+            data.push('[')
+            for j, v in r.cells {
+                if j > 0 { data.push(',') }
+                data.add(if v.k == 0 { "null" } else if v.k == 3 { to_json(v.s) } else { display(v) })
+            }
+            data.push(']')
+        }
+        data.push(']')
+        print(data.str())
+        return
+    }
+    var lines = List<List<str>>{}
+    lines.push(q.names)
+    var widths = List<i64>{}
+    for name in q.names { widths.push(name.len) }
+    for r in q.rows {
+        var line = List<str>{}
+        for i, v in r.cells {
+            let cell = if v.k == 0 and csv { "\\N" } else { display(v) }
+            widths[i] = max(widths[i], cell.len)
+            line.push(cell)
+        }
+        lines.push(line)
+    }
+    for i, line in lines {
+        if csv {
+            write(csv_row(line.view()))
+            continue
+        }
+        var cells = List<str>{}
+        var rule = List<str>{}
+        for j, s in line {
+            cells.push("{s}{" ".repeat(widths[j]-s.len)}")
+            if i == 0 { rule.push("-".repeat(widths[j])) }
+        }
+        print(cells.join(" | "))
+        if i == 0 { print(rule.join("-+-")) }
+    }
+}
+
+fn schema(t: Table) {
+    var cols = List<str>{}
+    for c in t.cols {
+        var s = "{c.name} {c.kind.upper()}"
+        if c.primary { s = "{s} PRIMARY KEY" } else {
+            if c.unique { s = "{s} UNIQUE" }
+            if c.required { s = "{s} NOT NULL" }
+        }
+        cols.push(s)
+    }
+    print("CREATE TABLE {t.name} ({cols.join(", ")});")
+    for idx in t.indexes {
+        if not idx.implicit { print("CREATE INDEX {idx.name} ON {t.name} ({t.cols[idx.col].name});") }
+    }
+}
+
+fn meta(p: &mut Parser, line: str) {
+    let words = line.split(' ')
+    let db = p.db
+    match words[0] {
+        ".json" => db.json = true,
+        ".table" => db.json = false,
+        ".tables" => print(catalog(db).join("  ")),
+        ".schema" => {
+            for name in catalog(db) {
+                if words.len == 1 or words[1].lower() == name { schema(table(p, name)) }
+            }
+        }
+        ".import" => {
+            if words.len != 3 {
+                fail(p, "usage: .import table path")
+                return
+            }
+            let t = table(p, words[1].lower())
+            if p.error == "" { import_rows(p, t, words[2]) }
+        }
+        ".export" => {
+            if words.len != 2 {
+                fail(p, "usage: .export table")
+                return
+            }
+            let t = table(p, words[1].lower())
+            if p.error != "" { return }
+            var q = OutputSet{rows: scan(p, t)}
+            for c in t.cols { q.names.push(c.name) }
+            show_rows(q, false, true)
+        }
+        else => fail(p, "commands: .tables .schema .import .export .json .table .quit"),
+    }
+}
+
+fn statement(p: &mut Parser) {
+    let db = p.db
+    p.explain = eat(p, "explain")
+    if p.explain {
+        p.plan.clear()
+        if peek(p) != "select" {
+            fail(p, "expected SELECT")
+            return
+        }
+    }
+    let verb = take(p)
+    match verb {
+        "begin", "commit", "rollback" => {
+            eat(p, "transaction")
+            if not boundary(p) { return }
+            if verb == "begin" {
+                if db.active { fail(p, "already in transaction") } else { db.active = true }
+            } else if not db.active { fail(p, "no active transaction") } else { p.error = finish(db, verb == "commit") }
+        }
+        "create" => {
+            if eat(p, "table") { create_table(p) } else {
+                need(p, "index")
+                create_index(p)
+            }
+        }
+        "drop" => drop_table(p),
+        "insert" => insert_rows(p),
+        "update", "delete" => change(p, verb == "delete"),
+        "select" => {
+            var q = query(p)
+            if not boundary(p) { return }
+            if p.explain {
+                q = OutputSet{names: ["plan"]}
+                for step in p.plan { q.rows.push(Row{cells: [txt(step)]}) }
+            }
+            show_rows(q, db.json, false)
+        }
+        else => fail(p, "unknown statement '{verb}'"),
+    }
+}
+
+fn settle(p: &mut Parser) {
+    if not p.db.active and p.db.pending.len() > 0 {
+        let err = finish(p.db, p.error == "")
+        if err != "" {
+            p.error = err
+            finish(p.db, false)
+        }
+    }
+}
+
+fn execute(db: &mut Session, line: str) -> bool {
+    let p = new Parser{db: db}
+    if line.starts_with(".") {
+        p.tokens.push(Token{})
+        meta(p, line)
+        settle(p)
+    } else {
+        lex(p, line)
+        while peek(p) != "" and p.error == "" {
+            if eat(p, ";") { continue }
+            statement(p)
+            settle(p)
+        }
+    }
+    if p.error != "" { eprint("error: {p.error}") }
+    flush()
+    return p.error == ""
+}
+
+fn main() {
+    let argv = args()
+    if argv.len < 2 {
+        eprint("usage: sql FILE.db [SQL]")
+        exit(2)
+    }
+    let disk = if argv[1] == ":memory:" { memory_store() } else { must(open_store(argv[1])) }
+    let db = new Session{disk: disk, pending: memory_store()}
+    if argv.len > 2 {
+        if not execute(db, argv[2].trim()) { exit(1) }
+    } else {
+        while true {
+            scratch {
+                let line = read_line() else { break }
+                if line.trim() == ".quit" { break }
+                execute(db, line.trim())
+            }
+        }
+    }
+    db.pending.close()
+    disk.close()
+}
+
+test "leaf boundaries and repeated high keys" {
+    let high = [num(1), num(1), num(2), num(7)]
+    assert first_leaf(high, num(1), false) == 0
+    assert first_leaf(high, num(1), true) == 2
+    assert first_leaf(high, num(9), false) == 4
+}
+test "quoted CSV" {
+    assert csv_valid("a,b\n1,\"hello,\n\"\"there\"\"\"")
+    assert not csv_valid("a\n\"incomplete")
+}
+test "transaction sees its writes and rollback restores index" {
+    let db = new Session{disk: memory_store(), pending: memory_store()}
+    assert execute(db, "create table t(x integer primary key);insert into t values(1);begin;update t set x=2")
+    let p = new Parser{db: db}
+    lex(p, "")
+    let staged = lookup(p, table(p, "t"), 0, "=", num(2), num(2))
+    assert staged.len == 1 and staged[0].cells[0] == num(2)
+    assert execute(db, "rollback")
+    assert lookup(p, table(p, "t"), 0, "=", num(2), num(2)).len == 0
+    assert lookup(p, table(p, "t"), 0, "=", num(1), num(1)).len == 1
+    db.pending.close()
+    db.disk.close()
+}

@@ -1,0 +1,124 @@
+// Tags in storage order: NULL, integer (including predicates), real, text.
+struct V { k: i64, i: i64, f: f64, s: str }
+struct Row { cells: List<V> }
+fn num(i: i64) -> V = V{k: 1, i: i}
+fn real(f: f64) -> V = if f - f == 0.0 { V{k: 2, f: f} } else { V{} }
+fn txt(s: str) -> V = V{k: 3, s: s}
+fn flag(b: bool) -> V = num(if b { 1 } else { 0 })
+fn number(v: V) -> f64 = if v.k == 1 { v.i as f64 } else { v.f }
+fn truth(v: V) -> bool = if v.k == 3 { (v.s.parse_float() ?? 0.0) != 0.0 } else { number(v) != 0.0 }
+fn display(v: V) -> str {
+    match v.k {
+        1 => return "{v.i}",
+        2 => return "{v.f}",
+        3 => return v.s,
+        else => return "NULL",
+    }
+}
+// Normalize integral reals before hashing for joins, grouping and DISTINCT.
+fn key(v: V) -> V {
+    if v.k == 2 and v.f < 9223372036854775808.0 and v.f as i64 as f64 == v.f { return num(v.f as i64) }
+    return v
+}
+
+fn cmp(a: V, b: V) -> i64 {
+    if a.k == 3 and b.k == 3 { return if a.s == b.s { 0 } else if a.s < b.s { -1 } else { 1 } }
+    if a.k == 0 or b.k == 0 or a.k == 3 or b.k == 3 { return if a.k == b.k { 0 } else if a.k < b.k { -1 } else { 1 } }
+    let x = key(a)
+    let y = key(b)
+    if x.k == 1 and y.k == 1 { return if x.i == y.i { 0 } else if x.i < y.i { -1 } else { 1 } }
+    return if number(x) == number(y) { 0 } else if number(x) < number(y) { -1 } else { 1 }
+}
+
+fn negate(v: V) -> V = if v.k == 0 { V{} } else { flag(not truth(v)) }
+
+// A small dynamic-programming oracle for hunt. The production matcher
+// remembers only the most recent percent and its next retry position.
+fn like_oracle(s: str, pat: str) -> bool {
+    var ok = List<bool>{}
+    ok.push(true)
+    for c in s { ok.push(false) }
+    for c in pat {
+        if c == '%' {
+            for i in 0..s.len { ok[i + 1] = ok[i] or ok[i + 1] }
+        } else {
+            for j in 0..s.len {
+                let i = s.len - 1 - j
+                ok[i + 1] = ok[i] and (c == '_' or c == s[i])
+            }
+            ok[0] = false
+        }
+    }
+    return ok[s.len]
+}
+
+fn wild(s: str, pat: str) -> bool
+    ensures pat.contains("%") or pat.contains("_") or result == (s == pat)
+    ensures pat != "%" or result
+    ensures s.len > 16 or pat.len > 16 or result == like_oracle(s, pat)
+{
+    var i = 0
+    var j = 0
+    var star = -1
+    var retry = 0
+    while i < s.len {
+        if j < pat.len and pat[j] == '%' {
+            star = j
+            retry = i
+            j += 1
+        } else if j < pat.len and (pat[j] == '_' or pat[j] == s[i]) {
+            i += 1
+            j += 1
+        } else if star >= 0 {
+            retry += 1
+            i = retry
+            j = star + 1
+        } else { return false }
+    }
+    while j < pat.len and pat[j] == '%' { j += 1 }
+    return j == pat.len
+}
+
+fn binary(op: str, a: V, b: V) -> V {
+    if op == "and" and (a.k != 0 and not truth(a) or b.k != 0 and not truth(b)) { return num(0) }
+    if op == "or" and (truth(a) or truth(b)) { return num(1) }
+    if a.k == 0 or b.k == 0 { return V{} }
+    let d = cmp(a, b)
+    let x = number(a)
+    let y = number(b)
+    let ints = a.k == 1 and b.k == 1
+    match op {
+        "and" => return num(1),
+        "or" => return num(0),
+        "=", "==" => return flag(d == 0),
+        "<>", "!=" => return flag(d != 0),
+        "<" => return flag(d < 0),
+        ">" => return flag(d > 0),
+        "<=" => return flag(d <= 0),
+        ">=" => return flag(d >= 0),
+        "like" => return flag(wild(display(a).lower(), display(b).lower())),
+        "||" => return txt("{display(a)}{display(b)}"),
+        "+" => return if ints { num(a.i +% b.i) } else { real(x + y) },
+        "-" => return if ints { num(a.i -% b.i) } else { real(x - y) },
+        "*" => return if ints { num(a.i *% b.i) } else { real(x * y) },
+        "/" => {
+            if y == 0.0 { return V{} }
+            if ints and b.i != -1 { return num(a.i / b.i) }
+            if ints { return num(0 -% a.i) }
+            return real(x / y)
+        }
+        "%" => {
+            let divisor = num(if b.k == 1 { b.i } else { y as i64 })
+            if divisor.i == 0 { return V{} }
+            if divisor.i == -1 { return num(0) }
+            return num((if a.k == 1 { a.i } else { x as i64 }) % divisor.i)
+        }
+        else => return V{},
+    }
+}
+test "three-valued logic" {
+    assert binary("and", V{}, num(0)) == num(0)
+    assert binary("or", V{}, num(0)).k == 0
+    assert binary("or", num(1), V{}) == num(1)
+    assert wild("abba", "%b_a") and not wild("abba", "a_a")
+}
