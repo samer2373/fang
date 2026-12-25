@@ -61,7 +61,7 @@ fn format_files(files: []str, only_check: bool) {
         if only_check { print(f) } else {
             // written next to the file first, so that a full disk cannot destroy it
             let tmp = "{f}.fmt-{process_id()}"
-            if not write_file(tmp, t) or run_process(["mv", "-f", "--", tmp, f]) != 0 {
+            if not write_file(tmp, t) or not move_file(tmp, f) {
                 eprint("error: cannot write `{f}`")
                 exit(1)
             }

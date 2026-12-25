@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TITLE</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; --line: #8886; }
+body { margin: 0 auto; max-width: 60rem; padding: 1rem; }
+header { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+h1 { font-size: 1.1rem; margin: 0; flex: 1; overflow-wrap: anywhere; }
+button { font: inherit; padding: .5rem 1rem; }
+label { display: block; margin: 1rem 0 .25rem; }
+textarea, input { font: 14px/1.5 ui-monospace, monospace; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; }
+pre { font: 14px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; padding: .75rem; min-height: 8rem; }
+.err { color: #c33; } @media (prefers-color-scheme: dark) { .err { color: #f88; } }
+</style>
+<header><h1>TITLE</h1><span id="state" role="status"></span><button id="go">Run</button></header>
+<pre id="out" aria-label="Output"></pre>
+<details><summary>Input</summary>
+<label for="args">Arguments</label><input id="args" autocomplete="off">
+<label for="in">Standard input</label><textarea id="in" rows="5"></textarea></details>
+<script id="worker" type="text/plain">
+// The system calls of a WebAssembly program (WASI preview 1): output, input, clock, random numbers, files in memory.
+onmessage = async ({ data: { code, args, input } }) => {
+  let mem; const view = () => new DataView(mem.buffer), bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
+  const enc = new TextEncoder, dec = new TextDecoder, files = new Map, fds = new Map, OK = 0, BADF = 8, EXIST = 20, INVAL = 28, ISDIR = 31, NOENT = 44, NOTEMPTY = 55;
+  files.set('', { dir: true, t: Date.now() });
+  const stdin = { data: enc.encode(input), at: 0 }; let nextFd = 4;
+  const name = (p, n) => dec.decode(bytes(p, n)).split('/').filter(x => x && x != '.').join('/');
+  const lists = (p, n, f) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true), r = f(q, k); sum += r; if (r < k) break; } return sum; };
+  const strings = (list, ptrs, buf) => { for (const s of list) { view().setUint32(ptrs, buf, true); ptrs += 4; const b = enc.encode(s + '\0'); bytes(buf, b.length).set(b); buf += b.length; } return OK; };
+  const sizes = (list, n, size) => { view().setUint32(n, list.length, true); view().setUint32(size, list.reduce((a, s) => a + enc.encode(s).length + 1, 0), true); return OK; };
+  const room = (f, n) => { if (n > f.data.length) { const d = new Uint8Array(Math.max(n, f.data.length * 2)); d.set(f.data.subarray(0, f.size)); f.data = d; } if (n > f.size) f.size = n; };
+  const stat = (f, p) => { bytes(p, 64).fill(0); view().setUint8(p + 16, f.dir ? 3 : 4); view().setBigUint64(p + 24, 1n, true); view().setBigUint64(p + 32, BigInt(f.size || 0), true); view().setBigUint64(p + 48, BigInt(f.t) * 1000000n, true); return OK; };
+  const read = (f, at, p, n) => lists(p, n, (q, k) => { const d = f.data.subarray(at, Math.min(at + k, f.size ?? f.data.length)); bytes(q, d.length).set(d); at += d.length; return d.length; });
+  const write = (f, at, p, n) => lists(p, n, (q, k) => { room(f, at + k); f.data.set(bytes(q, k), at); at += k; f.t = Date.now(); return k; });
+  const put = (p, v) => (view().setUint32(p, v, true), OK);
+  const argv = ['TITLE', ...args];
+  const sys = {
+    args_get: (a, b) => strings(argv, a, b), args_sizes_get: (a, b) => sizes(argv, a, b), environ_get: () => OK, environ_sizes_get: (a, b) => sizes([], a, b),
+    clock_time_get: (id, _, p) => { view().setBigUint64(p, id == 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.round(performance.now() * 1e6)), true); return OK; },
+    clock_res_get: (_, p) => { view().setBigUint64(p, 1000000n, true); return OK; },
+    random_get: (p, n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536)); bytes(p, n).set(b); return OK; },
+    proc_exit: c => { throw { exit: c }; }, sched_yield: () => OK,
+    fd_write: (fd, p, n, out) => {
+      if (fd == 1 || fd == 2) return put(out, lists(p, n, (q, k) => { postMessage({ fd, data: bytes(q, k).slice() }); return k; }));
+      const h = fds.get(fd); if (!h || h.f.dir) return BADF; if (h.append) h.at = h.f.size; const r = write(h.f, h.at, p, n); h.at += r; return put(out, r); },
+    fd_read: (fd, p, n, out) => { const h = fd == 0 ? { f: stdin, at: stdin.at } : fds.get(fd); if (!h || h.f.dir) return BADF; const r = read(h.f, h.at, p, n); if (fd == 0) stdin.at += r; else h.at += r; return put(out, r); },
+    fd_pread: (fd, p, n, at, out) => { const h = fds.get(fd); return h && !h.f.dir ? put(out, read(h.f, Number(at), p, n)) : BADF; },
+    fd_pwrite: (fd, p, n, at, out) => { const h = fds.get(fd); return h && !h.f.dir ? put(out, write(h.f, Number(at), p, n)) : BADF; },
+    fd_seek: (fd, by, from, out) => { const h = fds.get(fd); if (!h || h.f.dir) return BADF; const at = Number(by) + [0, h.at, h.f.size][from]; if (at < 0) return INVAL; h.at = at; view().setBigUint64(out, BigInt(at), true); return OK; },
+    fd_close: fd => fds.delete(fd) || fd < 4 ? OK : BADF, fd_sync: () => OK, fd_datasync: () => OK, fd_fdstat_set_flags: () => OK,
+    fd_filestat_get: (fd, p) => fd < 3 ? (bytes(p, 64).fill(0), view().setUint8(p + 16, 2), OK) : fds.has(fd) ? stat(fds.get(fd).f, p) : BADF,
+    fd_filestat_set_size: (fd, n) => { const h = fds.get(fd); if (!h) return BADF; n = Number(n); room(h.f, n); h.f.data.fill(0, n); h.f.size = n; return OK; },
+    fd_fdstat_get: (fd, p) => { const h = fds.get(fd); if (fd > 3 && !h) return BADF; bytes(p, 24).fill(0); view().setUint8(p, fd < 3 ? 2 : fd == 3 || h.f.dir ? 3 : 4); view().setUint16(p + 2, h && h.append ? 1 : 0, true); view().setBigUint64(p + 8, -1n, true); view().setBigUint64(p + 16, -1n, true); return OK; },
+    fd_prestat_get: (fd, p) => fd == 3 ? (view().setUint32(p, 0, true), put(p + 4, 1)) : BADF, fd_prestat_dir_name: (_, p) => (bytes(p, 1)[0] = 47, OK),
+    fd_readdir: (fd, p, n, from, out) => {
+      const h = fds.get(fd); if (!h || !h.f.dir) return BADF; const base = h.name ? h.name + '/' : ''; let at = 0, i = 0;
+      for (const [k, f] of files) { if (!k || !k.startsWith(base) || k.slice(base.length).includes('/')) continue; if (i++ < Number(from)) continue;
+        const e = new Uint8Array(24 + enc.encode(k.slice(base.length)).length), v = new DataView(e.buffer); e.set(enc.encode(k.slice(base.length)), 24); v.setBigUint64(0, BigInt(i), true); v.setBigUint64(8, 1n, true); v.setUint32(16, e.length - 24, true); v.setUint8(20, f.dir ? 3 : 4);
+        const part = e.subarray(0, n - at); bytes(p + at, part.length).set(part); at += part.length; if (at == n) break; }
+      return put(out, at); },
+    path_open: (_, __, p, n, how, ___, ____, flags, out) => {
+      const k = name(p, n); let f = files.get(k); if (f && how & 4) return EXIST; if (f && f.dir && how & 1) return ISDIR; if (f && !f.dir && how & 2) return 54;
+      if (!f) { if (!(how & 1) || !(files.get(k.split('/').slice(0, -1).join('/')) || {}).dir) return NOENT; files.set(k, f = { data: new Uint8Array(64), size: 0, t: Date.now() }); }
+      if (how & 8 && !f.dir) f.size = 0, f.data = new Uint8Array(64);
+      fds.set(nextFd, { f, name: k, at: 0, append: flags & 1 }); return put(out, nextFd++); },
+    path_filestat_get: (_, __, p, n, out) => { const f = files.get(name(p, n)); return f ? stat(f, out) : NOENT; },
+    path_create_directory: (_, p, n) => { const k = name(p, n); if (files.has(k)) return EXIST; if (!(files.get(k.split('/').slice(0, -1).join('/')) || {}).dir) return NOENT; files.set(k, { dir: true, t: Date.now() }); return OK; },
+    path_unlink_file: (_, p, n) => { const k = name(p, n), f = files.get(k); return !f ? NOENT : f.dir ? ISDIR : (files.delete(k), OK); },
+    path_remove_directory: (_, p, n) => { const k = name(p, n), f = files.get(k); if (!f) return NOENT; if (!f.dir) return 54; for (const o of files.keys()) if (o.startsWith(k + '/')) return NOTEMPTY; files.delete(k); return OK; },
+    path_rename: (_, p, n, __, q, m) => { const a = name(p, n), b = name(q, m), f = files.get(a); if (!f) return NOENT; for (const [k, v] of [...files]) if (k == a || k.startsWith(a + '/')) { files.delete(k); files.set(b + k.slice(a.length), v); } return OK; },
+    poll_oneoff: (p, q, n, out) => { // waiting for a time is all that can be waited for
+      const when = Number(view().getBigUint64(p + 24, true)) / 1e6, abs = view().getUint16(p + 40, true) & 1, end = abs ? when : performance.now() + when;
+      while (performance.now() < end) try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, end - performance.now()); } catch { }
+      bytes(q, 32).fill(0); view().setBigUint64(q, view().getBigUint64(p, true), true); view().setUint8(q + 10, view().getUint8(p + 8)); return put(out, 1); },
+  };
+  const other = new Proxy(sys, { get: (t, k) => t[k] || (() => 52) });
+  try {
+    const m = await WebAssembly.compile(Uint8Array.from(atob(code), c => c.charCodeAt(0))), use = {};
+    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = other[i.name];
+    const i = await WebAssembly.instantiate(m, use); mem = i.exports.memory; i.exports._start(); postMessage({ exit: 0 });
+  } catch (e) { if (e && e.exit !== undefined) postMessage({ exit: e.exit }); else { postMessage({ fd: 2, data: enc.encode(`${e}\n`) }); postMessage({ exit: 1 }); } }
+};
+</script>
+<script>
+const code = "PROGRAM", $ = id => document.getElementById(id); let w;
+function run() {
+  if (w) w.terminate(); $('out').textContent = ''; $('state').textContent = 'running';
+  w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }))); const dec = [, new TextDecoder, new TextDecoder];
+  w.onmessage = ({ data }) => {
+    if (data.exit !== undefined) { $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
+    const s = document.createElement('span'); if (data.fd == 2) s.className = 'err'; s.textContent = dec[data.fd].decode(data.data, { stream: true }).replace(/\x1b\[[0-9;]*m/g, ''); $('out').append(s);
+  };
+  w.postMessage({ code, args: $('args').value.split(' ').filter(Boolean), input: $('in').value });
+}
+$('go').onclick = run; run();
+</script>

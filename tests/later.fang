@@ -126,6 +126,10 @@ test "a zero byte does not cut a path short" {
     let p = "/tmp/fang-later-{process_id()}"
     assert write_file(p, "x") and exists(p)
     assert not exists("{p}\0.txt") and read_file("{p}\0") == none and not write_file("{p}\0b", "y") and not remove_file("{p}\0")
+    if platform().starts_with("w") {
+        assert replace_file(p, "new") and read_file(p) == "new" and remove_file(p)
+        return
+    }
     assert run_process(["true", "a\0b"]) == -1 and run_capture(["echo", "a\0b"], "").code == -1
     assert run_process(["chmod", "600", p]) == 0 and replace_file(p, "new") and read_file(p) == "new"
     assert run_capture(["stat", "-c", "%a", p], "").out == "600\n"

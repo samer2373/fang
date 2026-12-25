@@ -1,0 +1,539 @@
+// The system side of the runtime. Fang's library speaks in Linux x86-64 system calls: number, arguments, and a negative
+// error number as the answer. This file answers them everywhere else, so that std/ and the generated C are the same on all
+// systems. Numbers from 1000 on exist only here: 1000 which system, 1001 a call's own number, 1002 start a program,
+// 1004 more memory for an arena, 1005 limit an arena, 1006 shared memory by name, 1007 path of this program.
+#define RT_BOOK(w) i64 *w = (i64 *)(b)
+#if RT_FREE
+// ---------------------------------------------------------------- Linux on other processors
+static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{18,68},{28,233},{33,24},
+  {35,101},{38,103},{39,172},{41,198},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
+  {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
+  {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
+static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
+static i64 rt_flags(i64 f) { // O_DIRECTORY has another bit on arm64
+#ifdef __aarch64__
+  if (f & 0x10000) f = (f & ~0x10000l) | 0x4000;
+#endif
+  return f;
+}
+static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  enum { HERE = -100 }; i64 r;
+  switch (n) {
+  case 1000: return RT_HOST;
+  case 1001: return rt_native(a);
+  case 2: return rt_raw(56, HERE, a, rt_flags(b), c, 0, 0);
+  case 4: case 5: {
+    r = n == 4 ? rt_raw(79, HERE, a, b, 0, 0, 0) : rt_raw(80, a, b, 0, 0, 0, 0);
+    if (r == 0) { RT_BOOK(w); w[3] = w[2] & 0xFFFFFFFF; }
+    return r; }
+  case 7: { i64 t[2] = {c / 1000, c % 1000 * 1000000}; return rt_raw(73, a, b, c < 0 ? 0 : (i64)t, 0, 8, 0); }
+  case 13: { i64 to[4] = {0}, was[4] = {0}; if (b) to[0] = *(i64 *)b; r = rt_raw(134, a, b ? (i64)to : 0, (i64)was, 8, 0, 0); if (c) *(i64 *)c = was[0]; return r; }
+  case 33: return rt_raw(24, a, b, 0, 0, 0, 0);
+  case 57: return rt_raw(220, 17, 0, 0, 0, 0, 0);
+  case 82: return rt_raw(276, HERE, a, HERE, b, 0, 0);
+  case 83: return rt_raw(34, HERE, a, b, 0, 0, 0);
+  case 84: return rt_raw(35, HERE, a, 0x200, 0, 0, 0);
+  case 87: return rt_raw(35, HERE, a, 0, 0, 0, 0);
+  case 89: return rt_raw(78, HERE, a, b, c, 0, 0);
+  case 232: {
+    struct { u32 what, pad; u64 data; } ev[1]; r = rt_raw(22, a, (i64)ev, 1, d, 0, 8);
+    if (r > 0) { u32 *o = (u32 *)b; o[0] = ev[0].what; __builtin_memcpy(o + 1, &ev[0].data, 8); }
+    return r; }
+  case 233: {
+    struct { u32 what, pad; u64 data; } ev = {0}; if (d) { u32 *o = (u32 *)d; ev.what = o[0]; __builtin_memcpy(&ev.data, o + 1, 8); }
+    return rt_raw(21, a, b, c, (i64)&ev, 0, 0); }
+  }
+  if (n >= 1000 || (n = rt_native(n)) < 0) return -38;
+  return rt_raw(n, a, b, c, d, e, f);
+}
+#elif defined(_WIN32)
+// ---------------------------------------------------------------- Windows
+typedef struct { i32 kind; HANDLE h; i32 how; WIN32_FIND_DATAW *dir; i32 first; } rt_file; // kind: 0 free, 1 file, 2 socket, 3 folder, 4 poll set, 5 pipe
+#define RT_FILES 65536
+static rt_file rt_f[RT_FILES];
+static struct { HANDLE h; i64 code; } rt_child[1024];
+static struct { i32 fd, what; u64 data; } *rt_set_; static i32 rt_nset, rt_cset, rt_last;
+static i64 rt_err(DWORD e) {
+  switch (e) {
+  case 0: return 0;
+  case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_INVALID_NAME: case ERROR_BAD_NETPATH: return -2;
+  case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: case WSAEACCES: return -13;
+  case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return -17;
+  case ERROR_DIR_NOT_EMPTY: return -39;
+  case ERROR_LOCK_VIOLATION: case ERROR_IO_PENDING: case WSAEWOULDBLOCK: return -11;
+  case ERROR_BROKEN_PIPE: case ERROR_NO_DATA: case ERROR_PIPE_NOT_CONNECTED: return -32;
+  case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: return -28;
+  case ERROR_NOT_ENOUGH_MEMORY: case ERROR_COMMITMENT_LIMIT: return -12;
+  case ERROR_INVALID_HANDLE: return -9;
+  case ERROR_NOT_SAME_DEVICE: return -18;
+  case WSAEADDRINUSE: return -98;
+  case WSAECONNABORTED: return -103;
+  case WSAECONNRESET: return -104;
+  }
+  return -5;
+}
+static i64 rt_last_err(void) { i64 r = rt_err(GetLastError()); return r ? r : -5; }
+static i64 rt_net_err(void) { i64 r = rt_err(WSAGetLastError()); return r ? r : -5; }
+static i64 rt_fd(i32 kind, HANDLE h) {
+  for (i32 i = 3; i < RT_FILES; i++) if (!rt_f[i].kind) { __builtin_memset(&rt_f[i], 0, sizeof rt_f[i]); rt_f[i].kind = kind; rt_f[i].h = h; return i; }
+  if (kind == 2) closesocket((SOCKET)h); else CloseHandle(h);
+  return -24;
+}
+// A path for the system. Longer than the old limit of 260: as an absolute path that says so.
+static b8 rt_path(i64 p, WCHAR *w) {
+  if (!p) return 0;
+  const char *s = (const char *)p;
+  if (!*s) return 0;
+  if (!strcmp(s, "/dev/null")) { w[0] = 'N'; w[1] = 'U'; w[2] = 'L'; w[3] = 0; return 1; }
+  static WCHAR t[32768]; int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, t, 32000);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) if (t[i] == '/') t[i] = '\\';
+  if (n > 200 && t[0] != '\\') { __builtin_memcpy(w, L"\\\\?\\", 8); DWORD k = GetFullPathNameW(t, 32000, w + 4, 0); return k > 0 && k < 32000; }
+  __builtin_memcpy(w, t, n * 2); return 1;
+}
+static i64 rt_unix(FILETIME t) { return (i64)(((u64)t.dwHighDateTime << 32 | t.dwLowDateTime) / 10000000) - 11644473600ll; }
+static i64 rt_stat(HANDLE h, i64 b) {
+  RT_BOOK(w); __builtin_memset(w, 0, 144);
+  BY_HANDLE_FILE_INFORMATION x; DWORD type = GetFileType(h);
+  if (type != FILE_TYPE_DISK) { w[3] = type == FILE_TYPE_PIPE ? 0x1180 : 0x2180; return 0; }
+  if (!GetFileInformationByHandle(h, &x)) return rt_last_err();
+  w[0] = x.dwVolumeSerialNumber; w[1] = (i64)((u64)x.nFileIndexHigh << 32 | x.nFileIndexLow); w[2] = x.nNumberOfLinks;
+  w[3] = x.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 0x41FF : x.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0x8124 : 0x81B6;
+  w[6] = (i64)((u64)x.nFileSizeHigh << 32 | x.nFileSizeLow); w[9] = rt_unix(x.ftLastAccessTime); w[11] = w[13] = rt_unix(x.ftLastWriteTime);
+  return 0;
+}
+static i64 rt_open(i64 path, i64 how) {
+  static WCHAR w[33000]; if (!rt_path(path, w)) return -2;
+  DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  if (how & 0x10000) { // a folder, to list it
+    DWORD at = GetFileAttributesW(w); if (at == INVALID_FILE_ATTRIBUTES) return rt_last_err();
+    if (!(at & FILE_ATTRIBUTE_DIRECTORY)) return -20;
+    int n = lstrlenW(w); if (n > 32000) return -36;
+    if (w[n - 1] != '\\') w[n++] = '\\';
+    w[n++] = '*'; w[n] = 0;
+    WIN32_FIND_DATAW *d = HeapAlloc(GetProcessHeap(), 0, sizeof *d); HANDLE h = FindFirstFileW(w, d);
+    if (h == INVALID_HANDLE_VALUE) { i64 r = rt_last_err(); HeapFree(GetProcessHeap(), 0, d); return r; }
+    i64 fd = rt_fd(3, h); if (fd >= 0) { rt_f[fd].dir = d; rt_f[fd].first = 1; } return fd;
+  }
+  DWORD want = (how & 3) == 0 ? GENERIC_READ : (how & 3) == 1 ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
+  if (how & 0x400) want = (want & ~GENERIC_WRITE) | FILE_APPEND_DATA | SYNCHRONIZE | FILE_READ_ATTRIBUTES;
+  DWORD make = (how & 0xC0) == 0xC0 ? CREATE_NEW : how & 0x40 ? how & 0x200 ? CREATE_ALWAYS : OPEN_ALWAYS : how & 0x200 ? TRUNCATE_EXISTING : OPEN_EXISTING;
+  HANDLE h = CreateFileW(w, want, share, 0, make, FILE_ATTRIBUTE_NORMAL, 0);
+  if (h == INVALID_HANDLE_VALUE) return rt_last_err();
+  i64 fd = rt_fd(1, h); if (fd >= 0) rt_f[fd].how = how & 0x400 ? 1 : 0; return fd;
+}
+static i64 rt_read(rt_file *x, i64 p, i64 n) {
+  DWORD got = 0, mode; if (n > 1 << 30) n = 1 << 30;
+  if (x->kind == 2) { int r = recv((SOCKET)x->h, (char *)p, (int)n, 0); return r < 0 ? rt_net_err() : r; }
+  if (x == &rt_f[0] && GetConsoleMode(x->h, &mode)) { // a console speaks UTF-16
+    static WCHAR w[4096]; DWORD k = n / 3 < 4096 ? (DWORD)(n / 3) : 4096;
+    if (!ReadConsoleW(x->h, w, k, &got, 0)) return rt_last_err();
+    if (got && w[0] == 26) return 0;
+    return WideCharToMultiByte(CP_UTF8, 0, w, got, (char *)p, (int)n, 0, 0);
+  }
+  if (!ReadFile(x->h, (void *)p, (DWORD)n, &got, 0)) { DWORD e = GetLastError(); return e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF ? 0 : rt_err(e); }
+  return got;
+}
+static i64 rt_write(rt_file *x, i64 p, i64 n) {
+  DWORD got = 0; if (n > 1 << 30) n = 1 << 30;
+  if (x->kind == 2) { int r = send((SOCKET)x->h, (char *)p, (int)n, 0); return r < 0 ? rt_net_err() : r; }
+  if (x->kind == 5 && x->how) { // a pipe that must not block takes a piece whole or not at all
+    for (DWORD k = n < 4096 ? (DWORD)n : 4096; k; k /= 2) { if (!WriteFile(x->h, (void *)p, k, &got, 0)) return rt_last_err(); if (got) return got; }
+    Sleep(1); return -11;
+  }
+  if (!WriteFile(x->h, (void *)p, (DWORD)n, &got, 0)) return rt_last_err();
+  return got;
+}
+static i64 rt_close(i64 fd) {
+  rt_file *x = &rt_f[fd]; i32 kind = x->kind; HANDLE h = x->h;
+  if (x->dir) { HeapFree(GetProcessHeap(), 0, x->dir); FindClose(h); }
+  else if (kind == 2) { closesocket((SOCKET)h); for (i32 i = 0; i < rt_nset; i++) if (rt_set_[i].fd == fd) { rt_set_[i] = rt_set_[--rt_nset]; break; } }
+  else if (kind == 1 || kind == 5) CloseHandle(h);
+  __builtin_memset(x, 0, sizeof *x); return 0;
+}
+static i64 rt_dents(rt_file *x, i64 p, i64 n) {
+  i64 at = 0; if (!x->dir) return -20;
+  while (at + 1100 < n) {
+    if (!x->first && !FindNextFileW(x->h, x->dir)) break;
+    x->first = 0; u8 *o = (u8 *)p + at; int k = WideCharToMultiByte(CP_UTF8, 0, x->dir->cFileName, -1, (char *)o + 19, 1024, 0, 0);
+    i64 size = (19 + k + 7) & -8; o[16] = size & 255; o[17] = size >> 8; o[18] = 0; at += size;
+  }
+  return at;
+}
+static i64 rt_poll(i64 p, i64 n, i64 ms) {
+  struct { i32 fd; short want, got; } *q = (void *)p; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); i64 wait = 0;
+  for (;;) {
+    i64 hits = 0;
+    for (i64 i = 0; i < n; i++) {
+      q[i].got = 0; if (q[i].fd < 0) continue;
+      rt_file *x = q[i].fd < RT_FILES ? &rt_f[q[i].fd] : 0; DWORD k;
+      if (!x || !x->kind) q[i].got = 32;
+      else if (x->kind == 5 && q[i].want & 1) { if (!PeekNamedPipe(x->h, 0, 0, 0, &k, 0)) q[i].got = 16; else if (k) q[i].got = 1; }
+      else q[i].got = q[i].want;
+      hits += q[i].got != 0;
+    }
+    if (hits || (ms >= 0 && GetTickCount64() >= end)) return hits;
+    Sleep(wait < 5 ? 0 : wait < 20 ? 1 : 5); wait++;
+  }
+}
+static i64 rt_wait_set(i64 b, i64 ms) {
+  static WSAPOLLFD *q; static i32 cap; if (cap < rt_cset) { if (q) VirtualFree(q, 0, MEM_RELEASE); cap = rt_cset; q = VirtualAlloc(0, cap * sizeof *q, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+  if (!rt_nset) { Sleep((DWORD)ms); return 0; }
+  for (i32 i = 0; i < rt_nset; i++) { q[i].fd = (SOCKET)rt_f[rt_set_[i].fd].h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
+  int r = WSAPoll(q, rt_nset, (int)ms); if (r <= 0) return r < 0 ? rt_net_err() : 0;
+  for (i32 k = 0; k < rt_nset; k++) { // go around, so that nobody waits behind a busy connection
+    i32 i = (rt_last + 1 + k) % rt_nset; short g = q[i].revents; if (!g) continue;
+    rt_last = i; u32 what = (g & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (g & POLLWRNORM ? 4 : 0); if (!(rt_set_[i].what & 1) && what == 1) what = 4;
+    *(u32 *)b = what; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1;
+  }
+  return 0;
+}
+static i64 rt_quote(WCHAR *o, i64 at, const char *s, b8 first) { // the rules by which programs take their command line apart
+  static WCHAR w[32768]; int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 32767); if (n <= 0 || at + 2 * n + 8 > 32700) return -1;
+  if (!first) o[at++] = ' ';
+  b8 q = n == 1; for (int i = 0; i < n - 1; i++) if (w[i] == ' ' || w[i] == '\t' || w[i] == '"' || w[i] == '\n') q = 1;
+  if (q) o[at++] = '"';
+  int back = 0;
+  for (int i = 0; i < n - 1; i++) {
+    if (w[i] == '\\') { back++; o[at++] = '\\'; continue; }
+    if (w[i] == '"') { while (back-- >= 0) o[at++] = '\\'; }
+    back = 0; o[at++] = w[i]; if (at > 32600) return -1;
+  }
+  if (q) { while (back-- > 0) o[at++] = '\\'; o[at++] = '"'; }
+  o[at] = 0; return at;
+}
+static i64 rt_start_program(i64 argv, i64 files) {
+  static WCHAR cmd[33000], exe[33000], name[33000]; char **a = (char **)argv; i64 at = 0, slot = 0;
+  while (slot < 1024 && (rt_child[slot].h || rt_child[slot].code)) slot++;
+  if (slot == 1024) return -11;
+  if (!a[0]) return -2;
+  for (i64 i = 0; a[i]; i++) if ((at = rt_quote(cmd, at, a[i], i == 0)) < 0) return -7;
+  b8 found = 0, plain = 1; for (char *s = a[0]; *s; s++) if (*s == '/' || *s == '\\' || *s == ':') plain = 0;
+  if (!strcmp(a[0], "/proc/self/exe")) found = GetModuleFileNameW(0, exe, 32000) > 0;
+  else if (!plain) {
+    if (rt_path((i64)a[0], exe)) { DWORD k = GetFileAttributesW(exe); found = k != INVALID_FILE_ATTRIBUTES && !(k & FILE_ATTRIBUTE_DIRECTORY);
+      if (!found) { lstrcatW(exe, L".exe"); found = GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES; } }
+  } else if (rt_path((i64)a[0], name)) { // only what PATH lists, not the current folder
+    static WCHAR dirs[33000]; DWORD k = GetEnvironmentVariableW(L"PATH", dirs, 32000); if (k && k < 32000) found = SearchPathW(dirs, name, L".exe", 32000, exe, 0) > 0;
+  }
+  if (!found) { rt_child[slot].code = 128; return slot + 1; }
+  i64 *f = (i64 *)files; HANDLE h[3]; STARTUPINFOEXW si = {0}; PROCESS_INFORMATION pi; si.StartupInfo.cb = sizeof si; si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  HANDLE list[3]; int nl = 0;
+  for (int i = 0; i < 3; i++) { h[i] = 0; if (rt_f[f[i]].kind && DuplicateHandle(GetCurrentProcess(), rt_f[f[i]].h, GetCurrentProcess(), &h[i], 0, TRUE, DUPLICATE_SAME_ACCESS)) list[nl++] = h[i]; else h[i] = 0; }
+  si.StartupInfo.hStdInput = h[0]; si.StartupInfo.hStdOutput = h[1]; si.StartupInfo.hStdError = h[2];
+  static _Alignas(16) char mem[512]; SIZE_T room = sizeof mem; DWORD flags = 0;
+  if (nl && InitializeProcThreadAttributeList((void *)mem, 1, 0, &room) && UpdateProcThreadAttribute((void *)mem, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, nl * sizeof *list, 0, 0)) { si.lpAttributeList = (void *)mem; flags = EXTENDED_STARTUPINFO_PRESENT; }
+  b8 ok = CreateProcessW(exe, cmd, 0, 0, TRUE, flags, 0, 0, &si.StartupInfo, &pi); DWORD e = GetLastError();
+  if (flags) DeleteProcThreadAttributeList((void *)mem);
+  for (int i = 0; i < nl; i++) CloseHandle(list[i]);
+  if (!ok) { rt_child[slot].code = 128; return e == ERROR_NOT_ENOUGH_MEMORY ? -12 : slot + 1; }
+  CloseHandle(pi.hThread); rt_child[slot].h = pi.hProcess; return slot + 1;
+}
+static i64 rt_wait_program(i64 pid, i64 st) {
+  i64 i = pid - 1; DWORD code = 0;
+  if (pid < 0) {
+    HANDLE h[64]; i32 who[64], n = 0;
+    for (i64 k = 0; k < 1024; k++) { if (!rt_child[k].h && rt_child[k].code) { n = 1; who[0] = (i32)k; break; } if (rt_child[k].h && n < 64) { h[n] = rt_child[k].h; who[n++] = (i32)k; } }
+    if (!n) return -10;
+    i = rt_child[who[0]].h ? who[WaitForMultipleObjects(n, h, FALSE, INFINITE) & 63] : who[0];
+  }
+  if (i < 0 || i >= 1024) return -10;
+  if (rt_child[i].h) { WaitForSingleObject(rt_child[i].h, INFINITE); GetExitCodeProcess(rt_child[i].h, &code); CloseHandle(rt_child[i].h); } else if (rt_child[i].code) code = 127; else return -10;
+  rt_child[i].h = 0; rt_child[i].code = 0;
+  *(i32 *)st = code >= 0xC0000000u ? 11 : (code & 255) << 8; return i + 1; // a crash reads like a segmentation fault
+}
+static DWORD WINAPI rt_alarm(void *ms) { // ends the program once it has computed that long since the last call
+  static u64 mark; static i64 seen; extern i64 rt_alarms;
+  for (;;) {
+    FILETIME a, b, k, u; GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u); u64 t = ((u64)u.dwHighDateTime << 32 | u.dwLowDateTime) / 10000;
+    i64 now = __atomic_load_n(&rt_alarms, __ATOMIC_ACQUIRE); if (now != seen) { seen = now; mark = t; } else if (t - mark > (u64)ms) TerminateProcess(GetCurrentProcess(), 154);
+    Sleep(10);
+  }
+}
+i64 rt_alarms;
+static i64 rt_net(void) { static b8 on; WSADATA d; if (!on) { if (WSAStartup(0x202, &d)) return 0; on = 1; } return 1; }
+static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
+  rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
+#define NEED(t) if (!x->kind) return -9
+  switch (n) {
+  case 0: NEED(); return rt_read(x, b, c);
+  case 1: NEED(); return rt_write(x, b, c);
+  case 2: return rt_open(a, b);
+  case 3: NEED(); return rt_close(a);
+  case 4: if (!rt_path(a, w)) return -2;
+    h = CreateFileW(w, FILE_READ_ATTRIBUTES, 7, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0); if (h == INVALID_HANDLE_VALUE) return rt_last_err();
+    { i64 r = rt_stat(h, b); CloseHandle(h); return r; }
+  case 5: NEED(); return rt_stat(x->h, b);
+  case 7: return rt_poll(a, b, c);
+  case 8: NEED(); at.QuadPart = b; return SetFilePointerEx(x->h, at, &to, (DWORD)c) ? to.QuadPart : rt_last_err();
+  case 9: { // private memory; a file is read into it
+    if (e < 0) { void *p = VirtualAlloc(0, b, d & 0x4000 ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); return p ? (i64)p : -12; }
+    x = &rt_f[e]; if (b <= 0) return -22;
+    u8 *p = VirtualAlloc(0, b, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); if (!p) return -12;
+    for (i64 got = 0; got < b;) { OVERLAPPED o = {0}; o.Offset = (DWORD)got; o.OffsetHigh = (DWORD)(got >> 32); k = 0;
+      if (!ReadFile(x->h, p + got, b - got > 1 << 30 ? 1 << 30 : (DWORD)(b - got), &k, &o) || !k) { VirtualFree(p, 0, MEM_RELEASE); return -5; } got += k; }
+    return (i64)p; }
+  case 11: return VirtualFree((void *)a, 0, MEM_RELEASE) ? 0 : -22;
+  case 18: { NEED(); OVERLAPPED o = {0}; o.Offset = (DWORD)d; o.OffsetHigh = (DWORD)(d >> 32); return WriteFile(x->h, (void *)b, (DWORD)c, &k, &o) ? k : rt_last_err(); }
+  case 35: { i64 *t = (i64 *)a; Sleep((DWORD)(t[0] * 1000 + (t[1] + 999999) / 1000000)); return 0; }
+  case 38: { static b8 on; __atomic_fetch_add(&rt_alarms, 1, __ATOMIC_ACQ_REL); i64 *t = (i64 *)b; if (!on) { on = 1; CloseHandle(CreateThread(0, 65536, rt_alarm, (void *)(t[2] * 1000 + t[3] / 1000), 0, 0)); } return 0; }
+  case 39: return GetCurrentProcessId();
+  case 41: { if (!rt_net()) return -5; SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; ioctlsocket(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
+  case 44: { NEED(); int r = send((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
+  case 48: NEED(); return shutdown((SOCKET)x->h, (int)b) ? rt_net_err() : 0;
+  case 49: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return bind((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
+  case 50: NEED(); return listen((SOCKET)x->h, SOMAXCONN) ? rt_net_err() : 0;
+  case 51: { NEED(); struct sockaddr_in s; int z = sizeof s; if (getsockname((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); __builtin_memcpy((void *)b, &s, 16); return 0; }
+  case 54: { NEED(); int y = 1; // an address in use must stay refused, which SO_REUSEADDR would change here
+    return (b == 1 ? setsockopt((SOCKET)x->h, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&y, 4) : setsockopt((SOCKET)x->h, IPPROTO_TCP, TCP_NODELAY, (char *)&y, 4)) ? rt_net_err() : 0; }
+  case 61: return rt_wait_program(a, b);
+  case 72: NEED(); if (b == 4 && x->kind == 5) { DWORD m = PIPE_NOWAIT; SetNamedPipeHandleState(x->h, &m, 0, 0); x->how = 1; } return 0;
+  case 73: { NEED(); OVERLAPPED o = {0}; o.OffsetHigh = 0x40000000; return LockFileEx(x->h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o) ? 0 : -11; } // a byte far behind the end: these locks also stop readers
+  case 74: case 75: NEED(); return x->kind == 3 ? 0 : FlushFileBuffers(x->h) ? 0 : rt_last_err();
+  case 77: { NEED(); at.QuadPart = 0; SetFilePointerEx(x->h, at, &to, FILE_CURRENT); at.QuadPart = b; b8 ok = SetFilePointerEx(x->h, at, 0, FILE_BEGIN) && SetEndOfFile(x->h); i64 r = ok ? 0 : rt_last_err(); SetFilePointerEx(x->h, to, 0, FILE_BEGIN); return r; }
+  case 82: { if (!rt_path(a, w) || !rt_path(b, v)) return -2;
+    h = CreateFileW(w, DELETE | SYNCHRONIZE, 7, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0); if (h == INVALID_HANDLE_VALUE) return rt_last_err();
+    static WCHAR full[33000]; DWORD len = GetFullPathNameW(v, 32000, full, 0); static _Alignas(8) char room[70000]; FILE_RENAME_INFO *q = (void *)room; // also over a file that is open, as elsewhere
+    __builtin_memset(q, 0, sizeof *q); *(DWORD *)q = 3; q->FileNameLength = len * 2; __builtin_memcpy(q->FileName, full, len * 2 + 2);
+    b8 ok = len && SetFileInformationByHandle(h, 22, q, sizeof *q + len * 2 + 2); CloseHandle(h);
+    if (ok) return 0;
+    if (MoveFileExW(w, v, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
+    // older systems and some disks: let go of the old file while it is replaced, if it is this program that has it open
+    i64 r = rt_last_err(); i32 own = -1; BY_HANDLE_FILE_INFORMATION p, q2; h = CreateFileW(v, FILE_READ_ATTRIBUTES, 7, 0, OPEN_EXISTING, 0, 0); if (h == INVALID_HANDLE_VALUE) return r;
+    b8 known = GetFileInformationByHandle(h, &p); CloseHandle(h);
+    for (i32 i = 3; known && i < 4096 && own < 0; i++) if (rt_f[i].kind == 1 && GetFileInformationByHandle(rt_f[i].h, &q2) && q2.dwVolumeSerialNumber == p.dwVolumeSerialNumber && q2.nFileIndexHigh == p.nFileIndexHigh && q2.nFileIndexLow == p.nFileIndexLow) own = i;
+    if (own < 0) return r;
+    at.QuadPart = 0; SetFilePointerEx(rt_f[own].h, at, &to, FILE_CURRENT); CloseHandle(rt_f[own].h);
+    ok = MoveFileExW(w, v, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH); r = ok ? 0 : rt_last_err();
+    rt_f[own].h = CreateFileW(ok ? L"NUL" : v, GENERIC_READ | GENERIC_WRITE, 7, 0, OPEN_EXISTING, 0, 0);
+    if (!ok) { SetFilePointerEx(rt_f[own].h, to, 0, FILE_BEGIN); rt_syscall(73, own, 6, 0, 0, 0, 0); }
+    return r; }
+  case 83: return rt_path(a, w) && CreateDirectoryW(w, 0) ? 0 : rt_last_err();
+  case 84: return rt_path(a, w) && RemoveDirectoryW(w) ? 0 : rt_last_err();
+  case 87: return rt_path(a, w) && DeleteFileW(w) ? 0 : rt_last_err();
+  case 91: case 13: case 28: return 0;
+  case 204: { SYSTEM_INFO s; GetSystemInfo(&s); DWORD_PTR mine, all; u64 m = s.dwActiveProcessorMask; if (GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) && mine) m = mine; *(u64 *)c = m; return 8; }
+  case 217: NEED(); return rt_dents(x, b, c);
+  case 228: { i64 *t = (i64 *)b;
+    if (a == 1) { static i64 hz; LARGE_INTEGER q; if (!hz) { QueryPerformanceFrequency(&q); hz = q.QuadPart; } QueryPerformanceCounter(&q); t[0] = q.QuadPart / hz; t[1] = q.QuadPart % hz * 1000000000 / hz; return 0; }
+    FILETIME u; GetSystemTimePreciseAsFileTime(&u); u64 q = (u64)u.dwHighDateTime << 32 | u.dwLowDateTime; t[0] = (i64)(q / 10000000) - 11644473600ll; t[1] = q % 10000000 * 100; return 0; }
+  case 231: ExitProcess((UINT)a);
+  case 232: return rt_wait_set(b, d);
+  case 233: { i32 i = 0; while (i < rt_nset && rt_set_[i].fd != c) i++;
+    if (b == 2) { if (i < rt_nset) rt_set_[i] = rt_set_[--rt_nset]; return 0; }
+    if (i == rt_nset) { if (rt_nset == rt_cset) { i32 z = rt_cset ? rt_cset * 2 : 256; void *p = VirtualAlloc(0, z * sizeof *rt_set_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (!p) return -12; if (rt_nset) __builtin_memcpy(p, rt_set_, rt_nset * sizeof *rt_set_); if (rt_set_) VirtualFree(rt_set_, 0, MEM_RELEASE); rt_set_ = p; rt_cset = z; } rt_nset++; }
+    rt_set_[i].fd = (i32)c; rt_set_[i].what = *(u32 *)d; __builtin_memcpy(&rt_set_[i].data, (u32 *)d + 1, 8); return 0; }
+  case 288: { NEED(); SOCKET s = accept((SOCKET)x->h, 0, 0); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; ioctlsocket(s, FIONBIO, &y); SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0); return rt_fd(2, (HANDLE)s); }
+  case 291: return rt_fd(4, 0);
+  case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 65536)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }
+  case 318: return SystemFunction036((void *)a, (ULONG)b) ? b : -5;
+  case 1000: return RT_HOST;
+  case 1002: return rt_start_program(a, b);
+  case 1004: { // commit in steps: 1 MB, or an eighth of what is in use
+    rt_thread *t = rt_me; i64 have = t->slot[1], more = (have - t->slot[6]) / 8; if (more < 1 << 20) more = 1 << 20;
+    i64 top = t->slot[8]; if (a > top) { VirtualAlloc((void *)have, 65536, MEM_COMMIT, PAGE_READWRITE); return -12; }
+    i64 end = a + more; if (end > top) end = top;
+    end = (end + 65535) & -65536; if (!VirtualAlloc((void *)have, end - have + 65536, MEM_COMMIT, PAGE_READWRITE)) { end = (a + 65535) & -65536; if (!VirtualAlloc((void *)have, end - have + 65536, MEM_COMMIT, PAGE_READWRITE)) return -12; }
+    t->slot[1] = end; return 0; }
+  case 1005: rt_me->slot[8] = rt_me->slot[0] + a; return 0;
+  case 1006: { if (!rt_path(a, w)) return -2; for (WCHAR *s = w; *s; s++) if (*s == '\\' || *s == ':') *s = '_';
+    h = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, (DWORD)b, w); void *p = h ? MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, b) : 0; return p ? (i64)p : -12; }
+  }
+  return -38;
+}
+#else
+// ---------------------------------------------------------------- macOS, FreeBSD, WebAssembly: over the C library
+static i64 rt_no(void) {
+  switch (errno) {
+  case EINTR: return -4; case EAGAIN: return -11; case EPIPE: return -32; case EBADF: return -9; case ENOSPC: return -28; case EACCES: return -13; case EPERM: return -1;
+  case EDQUOT: return -122; case EADDRINUSE: return -98; case ECONNABORTED: return -103; case ECONNRESET: return -104; case EEXIST: return -17; case ENOENT: return -2; case ENOTEMPTY: return -39;
+  case EMFILE: return -24; case ENFILE: return -23; case ENOMEM: return -12; case ENOTDIR: return -20; case EXDEV: return -18; case EFBIG: return -27; case EROFS: return -30;
+  }
+  return -5;
+}
+#define RT_R(x) ({ i64 r_ = (i64)(x); r_ < 0 ? rt_no() : r_; })
+static void rt_stat(struct stat *s, i64 b) {
+  RT_BOOK(w); __builtin_memset(w, 0, 144);
+  w[0] = s->st_dev; w[1] = s->st_ino; w[2] = s->st_nlink; w[3] = s->st_mode & 0xFFFF; w[6] = s->st_size;
+#ifdef __APPLE__
+  w[11] = s->st_mtimespec.tv_sec; w[12] = s->st_mtimespec.tv_nsec;
+#else
+  w[11] = s->st_mtim.tv_sec; w[12] = s->st_mtim.tv_nsec;
+#endif
+#ifdef __wasi__
+  if (!(w[3] & 0777)) w[3] |= 0600; // no permissions there
+#endif
+}
+static i64 rt_dents(i64 fd, i64 p, i64 n) {
+  static DIR *d; static i64 of = -1; i64 at = 0;
+  if (of != fd) { if (d) closedir(d); d = 0; of = -1; 
+#ifdef __wasi__
+  int c = (int)fd; // closed together with the folder
+#else
+  int c = dup((int)fd);
+#endif
+   if (c < 0 || !(d = fdopendir(c))) { if (c >= 0) close(c); return rt_no(); } of = fd; }
+  while (at + 1100 < n) {
+    struct dirent *e = readdir(d); if (!e) { if (!at) { closedir(d); d = 0; of = -1; } return at; }
+    u8 *o = (u8 *)p + at; i64 k = strlen(e->d_name) + 1; if (k > 1024) continue;
+    i64 size = (19 + k + 7) & -8; __builtin_memcpy(o + 19, e->d_name, k); o[16] = size & 255; o[17] = size >> 8; o[18] = 0; at += size;
+  }
+  return at;
+}
+static int rt_how(i64 f) {
+  int o = (f & 3) == 0 ? O_RDONLY : (f & 3) == 1 ? O_WRONLY : O_RDWR;
+  if (f & 0x40) o |= O_CREAT; if (f & 0x80) o |= O_EXCL; if (f & 0x200) o |= O_TRUNC; if (f & 0x400) o |= O_APPEND; if (f & 0x800) o |= O_NONBLOCK; if (f & 0x10000) o |= O_DIRECTORY; if (f & 0x80000) o |= O_CLOEXEC;
+  return o;
+}
+#ifdef __wasi__
+// Memory never goes back there: blocks are kept by size and used again.
+static i64 rt_spare[40];
+static i64 rt_pages(i64 n) { u64 at = __builtin_wasm_memory_grow(0, (u64)(n + 65535) >> 16); return at == (u32)-1 || at == (u64)-1 ? -12 : (i64)(at << 16); }
+static i64 rt_class(i64 n) { i64 c = 12; while (1ll << c < n) c++; return c; }
+static i64 rt_take(i64 n) {
+  if (n <= 0 || n > 1ll << 31) return -12;
+  i64 c = rt_class(n), p = rt_spare[c]; if (p) { rt_spare[c] = *(i64 *)p; memset((void *)p, 0, 1ll << c); return p; }
+  if (c >= 16) return rt_pages(1ll << c);
+  static i64 at, end; if (at + (1ll << c) > end) { if ((at = rt_pages(1 << 20)) < 0) { at = end = 0; return -12; } end = at + (1 << 20); }
+  p = at; at += 1ll << c; return p;
+}
+static i64 rt_give(i64 p, i64 n) { i64 c = rt_class(n); *(i64 *)p = rt_spare[c]; rt_spare[c] = p; return 0; }
+#else
+static i64 rt_take(i64 n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); return p == MAP_FAILED ? -12 : (i64)p; }
+static i64 rt_give(i64 p, i64 n) { return RT_R(munmap((void *)p, n)); }
+#endif
+static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  struct stat s;
+  switch (n) {
+  case 0: return RT_R(read(a, (void *)b, c > 1 << 30 ? 1 << 30 : c));
+  case 1: return RT_R(write(a, (void *)b, c > 1 << 30 ? 1 << 30 : c));
+  case 2: return a ? RT_R(open((char *)a, rt_how(b), (int)c)) : -14;
+  case 3: return RT_R(close(a));
+  case 4: if (!a) return -14; if (stat((char *)a, &s)) return rt_no(); rt_stat(&s, b); return 0;
+  case 5: if (fstat(a, &s)) return rt_no(); rt_stat(&s, b); return 0;
+  case 7: return RT_R(poll((struct pollfd *)a, b, c));
+  case 8: return RT_R(lseek(a, b, c == 0 ? SEEK_SET : c == 1 ? SEEK_CUR : SEEK_END));
+  case 9: {
+#ifndef __wasi__
+    if (e < 0) { void *p = mmap(0, b, c ? PROT_READ | PROT_WRITE : PROT_NONE, (d & 1 ? MAP_SHARED : MAP_PRIVATE) | MAP_ANON | (d & 0x4000 ? MAP_NORESERVE : 0), -1, 0); return p == MAP_FAILED ? -12 : (i64)p; }
+    void *p = mmap(0, b, PROT_READ, d & 1 ? MAP_SHARED : MAP_PRIVATE, e, 0); return p == MAP_FAILED ? rt_no() : (i64)p;
+#else
+    if (b <= 0) return -22;
+    i64 p = rt_take(b); if (e < 0 || p < 0) return p;
+    for (i64 got = 0; got < b;) { i64 r = pread(e, (u8 *)p + got, b - got, got); if (r <= 0) { rt_give(p, b); return -5; } got += r; }
+    return p;
+#endif
+  }
+  case 11: return rt_give(a, b);
+  case 18: return RT_R(pwrite(a, (void *)b, c, d));
+  case 28: case 285: return n == 28 ? 0 : -95;
+  case 35: { i64 *t = (i64 *)a; struct timespec q = {t[0], t[1]}; return RT_R(nanosleep(&q, 0)); }
+  case 74: case 75:
+#ifdef __APPLE__
+    if (!fcntl(a, F_FULLFSYNC)) return 0; // a plain fsync leaves the data in the drive's memory
+#endif
+    return RT_R(fsync(a));
+  case 77: return RT_R(ftruncate(a, b));
+  case 82: return a && b ? RT_R(rename((char *)a, (char *)b)) : -14;
+  case 83: return a ? RT_R(mkdir((char *)a, b)) : -14;
+  case 84: return a ? RT_R(rmdir((char *)a)) : -14;
+  case 87: return a ? RT_R(unlink((char *)a)) : -14;
+  case 217: return rt_dents(a, b, c);
+  case 228: { struct timespec q; i64 *t = (i64 *)b; if (clock_gettime(a == 1 ? CLOCK_MONOTONIC : CLOCK_REALTIME, &q)) return rt_no(); t[0] = q.tv_sec; t[1] = q.tv_nsec; return 0; }
+  case 231: _exit(a);
+  case 318: return getentropy((void *)a, b) ? -5 : b;
+  case 1000: return RT_HOST;
+#ifdef __wasi__
+  case 39: return 1;
+  case 73: case 91: return 0; // one program at a time and no permissions there
+  case 204: *(i64 *)c = 1; return 8;
+#else
+  case 10: return RT_R(mprotect((void *)a, b, PROT_NONE));
+  case 13: { void (*was)(int) = signal(SIGPIPE, b && *(i64 *)b == 1 ? SIG_IGN : b ? (void (*)(int))*(i64 *)b : SIG_DFL); if (c) *(i64 *)c = (i64)was; return 0; }
+  case 33: return RT_R(dup2(a, b));
+  case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(ITIMER_VIRTUAL, &q, 0)); }
+  case 39: return getpid();
+  case 41: { int k = socket(AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); fcntl(k, F_SETFL, O_NONBLOCK); return k; }
+#ifdef MSG_NOSIGNAL
+  case 44: return RT_R(send(a, (void *)b, c, MSG_NOSIGNAL));
+#else
+  case 44: return RT_R(send(a, (void *)b, c, 0));
+#endif
+  case 48: return RT_R(shutdown(a, b));
+  case 49: { struct sockaddr_in q = {0}; q.sin_family = AF_INET; __builtin_memcpy(&q.sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&q.sin_addr, (u8 *)b + 4, 4); q.sin_len = sizeof q; return RT_R(bind(a, (void *)&q, sizeof q)); }
+  case 50: return RT_R(listen(a, b));
+  case 51: { struct sockaddr_in q = {0}; socklen_t z = sizeof q; if (getsockname(a, (void *)&q, &z)) return rt_no(); *(u16 *)b = 2; __builtin_memcpy((u8 *)b + 2, &q.sin_port, 2); __builtin_memcpy((u8 *)b + 4, &q.sin_addr, 4); return 0; }
+  case 54: { int y = 1; return RT_R(b == 1 ? setsockopt(a, SOL_SOCKET, SO_REUSEADDR, &y, sizeof y) : setsockopt(a, IPPROTO_TCP, TCP_NODELAY, &y, sizeof y)); }
+  case 57: return RT_R(fork());
+  case 59: { static char me[4096]; if (a && !strcmp((char *)a, "/proc/self/exe") && rt_syscall(1007, (i64)me, 4096, 0, 0, 0, 0) > 0) a = (i64)me; return a ? RT_R(execve((char *)a, (char **)b, (char **)c)) : -14; }
+  case 61: { int st = 0; i64 r = waitpid(a, &st, 0); if (r < 0) return rt_no(); if ((st & 127) == SIGBUS) st = (st & ~127) | 11; *(i32 *)b = st; return r; } // a stack overflow may be a bus error here
+  case 72: return b == 1030 ? RT_R(fcntl(a, F_DUPFD_CLOEXEC, (int)c)) : b == 2 ? RT_R(fcntl(a, F_SETFD, (int)c)) : b == 4 ? RT_R(fcntl(a, F_SETFL, c & 2048 ? O_NONBLOCK : 0)) : -22;
+  case 73: return RT_R(flock(a, b));
+  case 89: {
+#ifdef F_GETPATH
+    static char me[4096]; const char *p = (char *)a, *k = "/proc/self/fd/"; int fd = 0; while (*k && *p == *k) p++, k++;
+    if (!*k) { while (*p) fd = fd * 10 + *p++ - '0'; if (fcntl(fd, F_GETPATH, me)) return rt_no(); i64 z = strlen(me); if (z > c) z = c; __builtin_memcpy((void *)b, me, z); return z; }
+#endif
+    return a ? RT_R(readlink((char *)a, (char *)b, c)) : -14; }
+  case 91: return RT_R(fchmod(a, b));
+  case 110: return getppid();
+  case 157: return a == 1 ? 0 : -22;
+  case 204: { i64 k = sysconf(_SC_NPROCESSORS_ONLN); if (k < 1) k = 1; if (k > 64 * 16) k = 1024; i64 *m = (i64 *)c, w = 0; for (; k > 0; k -= 64) m[w++] = k >= 64 ? -1 : (i64)((1ull << k) - 1); return w * 8; }
+  case 232: { struct kevent q; struct timespec t = {d / 1000, d % 1000 * 1000000}; int r = kevent(a, 0, 0, &q, 1, d < 0 ? 0 : &t); if (r <= 0) return r < 0 ? rt_no() : 0;
+    *(u32 *)b = q.filter == EVFILT_WRITE ? 4 : 1; i64 v = (i64)q.ident; __builtin_memcpy((u32 *)b + 1, &v, 8); return 1; }
+  case 233: { i64 want = b == 2 ? 0 : *(u32 *)d; struct kevent q; // each direction by itself; taking away what is not there is no error
+    EV_SET(&q, c, EVFILT_READ, want & 1 ? EV_ADD : EV_DELETE, 0, 0, 0); i64 r = kevent(a, &q, 1, 0, 0, 0); if (r < 0 && want & 1) return rt_no();
+    EV_SET(&q, c, EVFILT_WRITE, want & 4 ? EV_ADD : EV_DELETE, 0, 0, 0); r = kevent(a, &q, 1, 0, 0, 0); if (r < 0 && want & 4) return rt_no(); return 0; }
+  case 288: { int k = accept(a, 0, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); fcntl(k, F_SETFL, O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    int y = 1; setsockopt(k, SOL_SOCKET, SO_NOSIGPIPE, &y, sizeof y);
+#endif
+    return k; }
+  case 291: { int k = kqueue(); if (k >= 0) fcntl(k, F_SETFD, FD_CLOEXEC); return k < 0 ? rt_no() : k; }
+  case 293: { int *o = (int *)a; if (pipe(o)) return rt_no(); fcntl(o[0], F_SETFD, FD_CLOEXEC); fcntl(o[1], F_SETFD, FD_CLOEXEC); return 0; }
+  case 319: { char t[] = "/tmp/fang-XXXXXX"; int k = mkstemp(t); if (k < 0) return rt_no(); unlink(t); fcntl(k, F_SETFD, FD_CLOEXEC); return k; }
+  case 1007: {
+#ifdef __APPLE__
+    u32 z = (u32)b; return _NSGetExecutablePath((char *)a, &z) ? -36 : 1;
+#else
+    int q[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1}; u64 z = b; return sysctl(q, 4, (void *)a, (size_t *)&z, 0, 0) ? -2 : 1;
+#endif
+  }
+#endif
+  }
+  return -38;
+}
+#endif
+#if !RT_FREE
+// ---------------------------------------------------------------- the start of a program that has a C library
+// Lays out what Linux gives to every program: count, arguments, 0, environment, 0, and a random number under key 25.
+static i64 *rt_block(i64 n, char **a, i64 m, char **v) {
+  i64 *p = (i64 *)rt_syscall(9, 0, (n + m + 16) * 8, 3, 0x22, -1, 0), k = 0; if ((i64)p < 0) _Exit(1);
+  p[k++] = n; for (i64 i = 0; i < n; i++) p[k++] = (i64)a[i]; p[k++] = 0;
+  for (i64 i = 0; i < m; i++) p[k++] = (i64)v[i]; p[k++] = 0;
+  static i64 r[2]; rt_syscall(318, (i64)r, 16, 0, 0, 0, 0); p[k++] = 25; p[k++] = (i64)r; p[k] = 0; return p;
+}
+#ifdef _WIN32
+static char *rt_utf8(const WCHAR *w) { int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0); char *s = HeapAlloc(GetProcessHeap(), 0, n + 1); WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, 0, 0); return s; }
+static i64 *rt_begin(void) {
+  SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+  DWORD std[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}, mode;
+  for (int i = 0; i < 3; i++) { // colours and UTF-8 in a console; a missing one leads nowhere
+    HANDLE h = GetStdHandle(std[i]); if (!h || h == INVALID_HANDLE_VALUE) h = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, 3, 0, OPEN_EXISTING, 0, 0);
+    rt_f[i].kind = GetFileType(h) == FILE_TYPE_PIPE ? 5 : 1; rt_f[i].h = h;
+    if (i && GetConsoleMode(h, &mode)) { SetConsoleOutputCP(CP_UTF8); SetConsoleMode(h, mode | 4); }
+  }
+  int n; WCHAR **w = CommandLineToArgvW(GetCommandLineW(), &n); char **a = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof *a); for (int i = 0; i < n; i++) a[i] = rt_utf8(w[i]);
+  WCHAR *env = GetEnvironmentStringsW(); i64 m = 0; for (WCHAR *e = env; *e; e += lstrlenW(e) + 1) m++;
+  char **v = HeapAlloc(GetProcessHeap(), 0, (m + 2) * sizeof *v); b8 tmp = 0; m = 0;
+  for (WCHAR *e = env; *e; e += lstrlenW(e) + 1) { if (*e == '=') continue; char *s = rt_utf8(e); if ((s[0] | 32) == 'p' && (s[1] | 32) == 'a' && (s[2] | 32) == 't' && (s[3] | 32) == 'h' && s[4] == '=') __builtin_memcpy(s, "PATH", 4); if (!strncmp(s, "TMPDIR=", 7)) tmp = 1; v[m++] = s; }
+  if (!tmp) { WCHAR t[300] = L"TMPDIR="; DWORD k = GetTempPathW(280, t + 7); if (k) { t[7 + k - 1] = 0; for (WCHAR *s = t; *s; s++) if (*s == '\\') *s = '/'; v[m++] = rt_utf8(t); } }
+  return rt_block(n, a, m, v);
+}
+int main(void) { rt_start(rt_begin()); }
+#else
+extern char **environ;
+int main(int n, char **a) { char **v = environ; i64 m = 0; while (v[m]) m++; rt_start(rt_block(n, a, m, v)); }
+#endif
+#endif

@@ -1,6 +1,85 @@
-// Fang release runtime: freestanding x86-64 Linux. No libc.
-typedef signed char i8; typedef short i16; typedef int i32; typedef long i64;
-typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64;
+// Fang release runtime. On Linux it stands alone; elsewhere it uses the system's C library (see platform.c).
+#ifdef __linux__
+#define RT_FREE 1
+#else
+#define RT_FREE 0
+#endif
+#if RT_FREE
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define UNICODE
+#define _WIN32_WINNT 0x0A00
+#include <winsock2.h>
+#include <windows.h>
+#include <shellapi.h>
+#include <string.h>
+#include <stdlib.h>
+BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
+#else
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#include <mach-o/dyld.h>
+#include <sys/random.h>
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <dirent.h>
+#include <poll.h>
+#include <sys/stat.h>
+#ifndef __wasi__
+#include <signal.h>
+#include <pthread.h>
+#include <sys/types.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/event.h>
+#include <sys/file.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <sys/sysctl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
+#endif
+#endif
+typedef signed char i8; typedef short i16; typedef int i32; typedef long long i64;
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
+#if __SIZEOF_POINTER__ == 8
+typedef u64 rt_size;
+#else
+typedef unsigned long rt_size;
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define RT_CPU 1
+#elif defined(__riscv)
+#define RT_CPU 2
+#elif defined(__wasm__)
+#define RT_CPU 3
+#else
+#define RT_CPU 0
+#endif
+#if RT_FREE
+#define RT_HOST RT_CPU
+#elif defined(__APPLE__)
+#define RT_HOST (16 | RT_CPU)
+#elif defined(_WIN32)
+#define RT_HOST (32 | RT_CPU)
+#elif defined(__wasi__)
+#define RT_HOST (48 | RT_CPU)
+#else
+#define RT_HOST (64 | RT_CPU)
+#endif
+#if defined(_WIN32)
+#define RT_GROWS 1 // an arena starts small there and asks for more
+#endif
 typedef float f32; typedef double f64; typedef _Bool b8;
 #define INL static inline __attribute__((always_inline))
 #define COLD __attribute__((cold, noinline, noreturn))
@@ -12,46 +91,53 @@ typedef struct { void *p; i64 n; } anyslice;
 typedef long long v32 __attribute__((vector_size(32), aligned(1), may_alias));
 typedef u64 u64u __attribute__((aligned(1), may_alias));
 typedef i64 i64u __attribute__((aligned(1), may_alias));
-NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restrict s, u64 n) {
+#if RT_FREE
+NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restrict s, rt_size n) {
   u8 *a = d; const u8 *b = s;
+#ifdef __x86_64__
   if (n >= 2048) { __asm__ volatile("rep movsb" : "+D"(a), "+S"(b), "+c"(n)::"memory"); return d; }
+#endif
   while (n >= 32) { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; n -= 32; }
   while (n >= 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
   while (n) { *a++ = *b++; n--; __asm__ volatile("" ::: "memory"); }
   return d;
 }
-NOIDIOM __attribute__((used)) void *memset(void *d, int c, u64 n) {
+NOIDIOM __attribute__((used)) void *memset(void *d, int c, rt_size n) {
   u8 *a = d;
+#ifdef __x86_64__
   if (n >= 2048) { __asm__ volatile("rep stosb" : "+D"(a), "+c"(n) : "a"(c) : "memory"); return d; }
-  u64 w = (u8)c * 0x0101010101010101ul; v32 v = {w, w, w, w};
+#endif
+  u64 w = (u8)c * 0x0101010101010101ull; v32 v = {w, w, w, w};
   while (n >= 32) { *(v32 *)a = v; a += 32; n -= 32; }
   while (n >= 8) { *(u64u *)a = w; a += 8; n -= 8; }
   while (n) { *a++ = (u8)c; n--; __asm__ volatile("" ::: "memory"); }
   return d;
 }
-NOIDIOM __attribute__((used)) void *memmove(void *d, const void *s, u64 n) {
+NOIDIOM __attribute__((used)) void *memmove(void *d, const void *s, rt_size n) {
   u8 *a = d; const u8 *b = s;
   if ((u64)(a - b) >= n) return memcpy(d, s, n);
   while (n >= 8) { n -= 8; *(u64u *)(a + n) = *(const u64u *)(b + n); }
   while (n) { n--; a[n] = b[n]; __asm__ volatile("" ::: "memory"); }
   return d;
 }
-NOIDIOM __attribute__((used)) int memcmp(const void *x, const void *y, u64 n) {
+NOIDIOM __attribute__((used)) int memcmp(const void *x, const void *y, rt_size n) {
   const u8 *a = x, *b = y;
   while (n >= 8 && *(const u64u *)a == *(const u64u *)b) { a += 8; b += 8; n -= 8; }
   while (n) { if (*a != *b) return *a - *b; a++; b++; n--; }
   return 0;
 }
-__attribute__((used)) int bcmp(const void *x, const void *y, u64 n) { return memcmp(x, y, n); }
+__attribute__((used)) int bcmp(const void *x, const void *y, rt_size n) { return memcmp(x, y, n); }
 // What clang may call for by itself: it turns some loops into strlen or a closed form with a 128-bit division.
 NOIDIOM __attribute__((used)) u64 strlen(const char *s) { u64 n = 0; while (s[n]) { n++; __asm__ volatile("" ::: "memory"); } return n; }
 typedef unsigned __int128 u128;
 static u128 rt_divmod(u128 a, u128 b, u128 *rem) {
   u128 q = 0, r = 0;
+#ifdef __x86_64__
   if (!(u64)(b >> 64) && (u64)(a >> 64) < (u64)b) {
     u64 lo, hi; __asm__("divq %4" : "=a"(lo), "=d"(hi) : "a"((u64)a), "d"((u64)(a >> 64)), "r"((u64)b) : "cc");
     *rem = hi; return lo;
   }
+#endif
   for (int i = 127; i >= 0; i--) { r = r << 1 | (a >> i & 1); if (r >= b) { r -= b; q |= (u128)1 << i; } }
   *rem = r; return q;
 }
@@ -59,31 +145,86 @@ __attribute__((used)) u128 __udivti3(u128 a, u128 b) { u128 r; return rt_divmod(
 __attribute__((used)) u128 __umodti3(u128 a, u128 b) { u128 r; rt_divmod(a, b, &r); return r; }
 __attribute__((used)) __int128 __divti3(__int128 a, __int128 b) { u128 r, q = rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return (a < 0) != (b < 0) ? -q : q; }
 __attribute__((used)) __int128 __modti3(__int128 a, __int128 b) { u128 r; rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return a < 0 ? -r : r; }
+#endif
+#if RT_FREE && RT_CPU == 0
 INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 r10 __asm__("r10") = d; register i64 r8 __asm__("r8") = e; register i64 r9 __asm__("r9") = f; i64 r;
   __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
   return r;
 }
-// ---- per-thread runtime slots, addressed through %fs ----
+#elif RT_FREE && RT_CPU == 1
+INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  register i64 x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+  __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc"); return x0;
+}
+#elif RT_FREE && RT_CPU == 2
+INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  register i64 a7 __asm__("a7") = n, a0 __asm__("a0") = a, a1 __asm__("a1") = b, a2 __asm__("a2") = c, a3 __asm__("a3") = d, a4 __asm__("a4") = e, a5 __asm__("a5") = f;
+  __asm__ volatile("ecall" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory"); return a0;
+}
+#endif
+#if !RT_FREE || RT_CPU != 0
+static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f);
+#endif
+// a pause while waiting for another thread, and a clock that is cheap to read and ticks about four times a nanosecond
+#if RT_CPU == 0
+#define rt_pause() __builtin_ia32_pause()
+#define rt_ticks() __builtin_ia32_rdtsc()
+#else
+#if RT_CPU == 1
+#define rt_pause() __asm__ volatile("yield")
+#else
+#define rt_pause() __asm__ volatile("" ::: "memory")
+#endif
+#if RT_CPU == 1 && !defined(_WIN32)
+static u64 rt_ticks(void) { u64 t, hz; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t)); __asm__("mrs %0, cntfrq_el0" : "=r"(hz)); return t * (4000000000ull / (hz ? hz : 1000000000)); }
+#else
+static u64 rt_ticks(void) { i64 t[2]; rt_syscall(228, 1, (i64)t, 0, 0, 0, 0); return (u64)(t[0] * 1000000000 + t[1]) * 4; }
+#endif
+#endif
+// ---- per-thread runtime slots, addressed through a register where there is one ----
 typedef struct rt_thread { struct rt_thread *self; i64 slot[31]; } rt_thread;
 #define RT_MAXT 256
 static rt_thread rt_t[RT_MAXT];
-#define RT_SELF (*(rt_thread * __seg_fs *)0)
+#if RT_FREE && RT_CPU == 0
 INL i64 rt_get(i64 i) { return ((i64 __seg_fs *)8)[i]; }
 INL void rt_set(i64 i, i64 v) { ((i64 __seg_fs *)8)[i] = v; }
+#define rt_become(t) rt_syscall(158, 0x1002, (i64)(t), 0, 0, 0, 0)
+#else
+#if RT_FREE
+#define rt_me ((rt_thread *)__builtin_thread_pointer())
+#if RT_CPU == 1
+#define rt_become(t) __asm__ volatile("msr tpidr_el0, %0" :: "r"(t))
+#else
+#define rt_become(t) __asm__ volatile("mv tp, %0" :: "r"(t))
+#endif
+#elif defined(FANG_PAR) && !defined(__wasi__)
+static __thread rt_thread *rt_me;
+#define rt_become(t) (rt_me = (t))
+#else
+#define rt_me (&rt_t[0])
+#define rt_become(t) (void)0
+#endif
+INL i64 rt_get(i64 i) { return rt_me->slot[i]; }
+INL void rt_set(i64 i, i64 v) { rt_me->slot[i] = v; }
+#endif
 // slots: 0 arena cur, 1 arena end, 2 dirty high-water, 3 initial sp, 4.. stdout buffer, 10 worker id, 11 in-parallel
-COLD static void rt_oom(void);
+#if RT_GROWS
+__attribute__((cold, noinline)) static void rt_oom(i64 e);
+#else
+COLD static void rt_oom(i64 e);
+#endif
 // one object: the common case of an allocation is an add and a compare
 INL void *rt_new(i64 n) {
   i64 p = rt_get(0), e = p + ((n + 15) & -16);
-  if (UNLIKELY(e > rt_get(1))) rt_oom();
+  if (UNLIKELY(e > rt_get(1))) rt_oom(e);
   rt_set(0, e); return (void *)p;
 }
 // a number from the environment
 static i64 rt_env(const char *name, i64 other) {
-  i64 *sp = (i64 *)rt_t[0].slot[3]; char **env = (char **)(sp + 1 + *sp + 1);
+  i64 *sp = (i64 *)rt_t[0].slot[3]; i64 *env = sp + 1 + *sp + 1;
   for (; *env; env++) {
-    const char *k = name, *e = *env; while (*k && *k == *e) k++, e++;
+    const char *k = name, *e = (const char *)*env; while (*k && *k == *e) k++, e++;
     if (!*k) { i64 v = 0; while (*e >= '0' && *e <= '9') v = v * 10 + (*e++ - '0'); return v; }
   }
   return other;
@@ -108,8 +249,11 @@ INL f32 red_mul_f32(f32 a, f32 b) {
   RED_FREE
   return a * b; }
 static void fang_main(void);
-#define RT_ARENA (1l << 38)
+#define RT_ARENA (1ll << 38)
 static i64 rt_arena;
+#ifdef __wasi__
+static i64 rt_pages(i64 n);
+#endif
 static b8 rt_arena_init(rt_thread *t, i64 size);
 #ifdef FANG_PAR
 // ---- fork/join pool: work is cut into a fixed number of chunks (independent of the
@@ -134,17 +278,32 @@ static void rt_drain(void) {
   }
 }
 static i32 rt_active; // workers currently inside a job
+#if RT_FREE
+#define rt_sleep(seen) rt_syscall(202, (i64)&rt_epoch, 128, seen, 0, 0, 0)
+#define rt_wake() rt_syscall(202, (i64)&rt_epoch, 129, 0x7fffffff, 0, 0, 0)
+#elif defined(_WIN32)
+static SRWLOCK rt_lock = SRWLOCK_INIT; static CONDITION_VARIABLE rt_cond = CONDITION_VARIABLE_INIT;
+static void rt_sleep(i32 seen) { AcquireSRWLockExclusive(&rt_lock); while (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == seen) SleepConditionVariableSRW(&rt_cond, &rt_lock, INFINITE, 0); ReleaseSRWLockExclusive(&rt_lock); }
+static void rt_wake(void) { AcquireSRWLockExclusive(&rt_lock); ReleaseSRWLockExclusive(&rt_lock); WakeAllConditionVariable(&rt_cond); }
+#elif defined(__wasi__)
+#define rt_sleep(seen) (void)0
+#define rt_wake() (void)0
+#else
+static pthread_mutex_t rt_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t rt_cond = PTHREAD_COND_INITIALIZER;
+static void rt_sleep(i32 seen) { pthread_mutex_lock(&rt_lock); while (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == seen) pthread_cond_wait(&rt_cond, &rt_lock); pthread_mutex_unlock(&rt_lock); }
+static void rt_wake(void) { pthread_mutex_lock(&rt_lock); pthread_mutex_unlock(&rt_lock); pthread_cond_broadcast(&rt_cond); }
+#endif
 __attribute__((noreturn, used)) static void rt_worker(i64 id) {
   rt_thread *t = &rt_t[id];
-  rt_syscall(158, 0x1002, (i64)t, 0, 0, 0, 0);
+  rt_become(t);
   i32 seen = 0;
   __atomic_fetch_add(&rt_ready, 1, __ATOMIC_ACQ_REL);
   for (;;) {
     i32 e; i64 spins = 0;
     while ((e = __atomic_load_n(&rt_epoch, __ATOMIC_ACQUIRE)) == seen) {
-      if (++spins < 4000) { __builtin_ia32_pause(); continue; }
+      if (++spins < 4000) { rt_pause(); continue; }
       __atomic_fetch_add(&rt_sleepers, 1, __ATOMIC_SEQ_CST);
-      rt_syscall(202, (i64)&rt_epoch, 128, seen, 0, 0, 0);
+      rt_sleep(seen);
       __atomic_fetch_sub(&rt_sleepers, 1, __ATOMIC_SEQ_CST);
     }
     seen = e;
@@ -153,29 +312,51 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
   }
 }
+#if RT_FREE
 i64 rt_clone(i64 flags, void *stack, i64 id);
+#if RT_CPU == 0
 __asm__(".text\nrt_clone:\n mov %rdx,%r12\n xor %edx,%edx\n xor %r10d,%r10d\n xor %r8d,%r8d\n mov $56,%eax\n syscall\n"
         " test %rax,%rax\n jnz 1f\n xor %ebp,%ebp\n mov %r12,%rdi\n and $-16,%rsp\n call rt_worker_entry\n1: ret\n");
+#elif RT_CPU == 1
+__asm__(".text\nrt_clone:\n mov x9,x2\n mov x2,xzr\n mov x3,xzr\n mov x4,xzr\n mov x8,#220\n svc 0\n cbnz x0,1f\n mov x29,xzr\n mov x0,x9\n bl rt_worker_entry\n1: ret\n");
+#else
+__asm__(".text\nrt_clone:\n mv t0,a2\n li a2,0\n li a3,0\n li a4,0\n li a7,220\n ecall\n bnez a0,1f\n li s0,0\n mv a0,t0\n call rt_worker_entry\n1: ret\n");
+#endif
 __attribute__((noreturn, used)) void rt_worker_entry(i64 id) { rt_worker(id); }
+static b8 rt_thread_start(i64 i) {
+  i64 sz = 64ll << 20, m = rt_syscall(9, 0, sz, 3, 0x4022, -1, 0), tid, fl = 0x50f00;
+  if (m < 0 && m > -4096) return 0;
+  rt_syscall(10, m, 65536, 0, 0, 0, 0); // guard pages below the stack
+#if RT_CPU == 0
+  i64 arg = i; // rt_clone overwrites rdx; step over the red zone before `call`
+  __asm__ volatile("sub $128,%%rsp\n call rt_clone\n add $128,%%rsp" : "=a"(tid), "+d"(arg) : "D"(fl), "S"(m + sz - 64) : "rcx", "r8", "r10", "r11", "r12", "memory");
+#else
+  tid = rt_clone(fl, (void *)(m + sz - 64), i);
+#endif
+  return tid >= 0;
+}
+#elif defined(_WIN32)
+static DWORD WINAPI rt_worker_entry(void *id) { rt_worker((i64)id); }
+static b8 rt_thread_start(i64 i) { HANDLE h = CreateThread(0, 64 << 20, rt_worker_entry, (void *)i, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (h) CloseHandle(h); return h != 0; }
+#elif defined(__wasi__)
+static b8 rt_thread_start(i64 i) { return 0; }
+#else
+static void *rt_worker_entry(void *id) { rt_worker((i64)id); }
+static b8 rt_thread_start(i64 i) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 << 20); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); return !pthread_create(&t, &a, rt_worker_entry, (void *)i); }
+#endif
 static void rt_pool_start(void) {
   rt_started = 1;
   u64 mask[16] = {0}; i64 r = rt_syscall(204, 0, sizeof mask, (i64)mask, 0, 0, 0), n = 0;
-  for (i64 i = 0; i < r / 8; i++) n += __builtin_popcountl(mask[i]);
+  for (i64 i = 0; i < r / 8; i++) n += __builtin_popcountll(mask[i]);
   i64 v = rt_env("FANG_THREADS=", 0); if (v > 0) n = v;
   if (n < 1) n = 1;
   if (n > RT_MAXT) n = RT_MAXT;
   rt_nthreads = n;
   for (i64 i = 1; i < n; i++) {
     rt_t[i].self = &rt_t[i];
-    if (!rt_arena_init(&rt_t[i], rt_arena == RT_ARENA ? RT_ARENA : rt_arena / n)) { rt_nthreads = i; break; }
+    if (!(rt_arena == RT_ARENA && rt_arena_init(&rt_t[i], RT_ARENA)) && !rt_arena_init(&rt_t[i], (rt_arena / n / (rt_arena == RT_ARENA ? 4 : 1)) & -65536)) { rt_nthreads = i; break; }
     rt_t[i].slot[20] = rt_t[0].slot[20]; rt_t[i].slot[10] = i; rt_t[i].slot[11] = 1;
-    i64 sz = 64l << 20, m = rt_syscall(9, 0, sz, 3, 0x4022, -1, 0);
-    i64 tid = m < 0 && m > -4096 ? -1 : 0; i64 fl = 0x50f00;
-    if (!tid) rt_syscall(10, m, 65536, 0, 0, 0, 0); // guard pages below the stack
-    if (!tid) {
-      i64 arg = i; // rt_clone overwrites rdx; step over the red zone before `call`
-      __asm__ volatile("sub $128,%%rsp\n call rt_clone\n add $128,%%rsp" : "=a"(tid), "+d"(arg) : "D"(fl), "S"(m + sz - 64) : "rcx", "r8", "r10", "r11", "r12", "memory"); }
-    if (tid < 0) { rt_nthreads = i; break; }
+    if (!rt_thread_start(i)) { rt_nthreads = i; break; }
   }
 }
 // What each loop did last time (by address; a clash only costs time): 1 = too cheap to share.
@@ -183,7 +364,7 @@ static u8 rt_cheap[256];
 // Runs `fn` over [lo,hi). Returns the number of chunks used (for reductions).
 static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   if (hi <= lo) return 0;
-  i64 n = (i64)((u64)hi - (u64)lo); if (n <= 0) n = (i64)(~0ul >> 1); // a longer loop would never end anyway
+  i64 n = (i64)((u64)hi - (u64)lo); if (n <= 0) n = (i64)(~0ull >> 1); // a longer loop would never end anyway
   i64 k = n < maxchunks ? n : maxchunks;
   if (rt_get(11)) { // nested: run inline, same chunking
     i64 q = n / k, r = n % k, a = lo;
@@ -193,10 +374,10 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   i64 q = n / k, r = n % k, a = lo, c = 0, spent = 0;
   // Run chunks inline until there is evidence that waking threads pays for itself.
   // A loop with few, possibly heavy, chunks is shared at once unless it proved cheap before.
-  u64 t0 = __builtin_ia32_rdtsc(); u8 *cheap = &rt_cheap[((u64)fn >> 4) & 255];
+  u64 t0 = rt_ticks(); u8 *cheap = &rt_cheap[((u64)fn >> 4) & 255];
   if (k > 64 || *cheap) while (c < k) {
     i64 b = a + q + (c < r); rt_set(11, 1); fn(ctx, c, a, b); rt_set(11, 0); a = b; c++;
-    spent = __builtin_ia32_rdtsc() - t0;
+    spent = rt_ticks() - t0;
     if (spent / c * (k - c) > 60000) break;
   }
   if (c == k) return k;
@@ -204,14 +385,14 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   if (rt_nthreads == 1) { rt_set(11, 1); while (c < k) { i64 b = a + q + (c < r); fn(ctx, c, a, b); a = b; c++; } rt_set(11, 0); return k; }
   // epoch odd = closed for joining; wait for stragglers of the previous job, then publish
   __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
-  while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) __builtin_ia32_pause();
+  while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) rt_pause();
   rt_job.fn = fn; rt_job.ctx = ctx; rt_job.lo = lo; rt_job.n = n; rt_job.chunks = k;
   rt_left = k - c; __atomic_store_n(&rt_next, c, __ATOMIC_RELEASE);
   __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
-  if (__atomic_load_n(&rt_sleepers, __ATOMIC_SEQ_CST)) rt_syscall(202, (i64)&rt_epoch, 129, 0x7fffffff, 0, 0, 0);
+  if (__atomic_load_n(&rt_sleepers, __ATOMIC_SEQ_CST)) rt_wake();
   rt_set(11, 1); rt_drain(); rt_set(11, 0);
-  while (__atomic_load_n(&rt_left, __ATOMIC_ACQUIRE) > 0) __builtin_ia32_pause();
-  *cheap = __builtin_ia32_rdtsc() - t0 < 200000;
+  while (__atomic_load_n(&rt_left, __ATOMIC_ACQUIRE) > 0) rt_pause();
+  *cheap = rt_ticks() - t0 < 200000;
   return k;
 }
 #endif
@@ -219,16 +400,27 @@ COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0
 static b8 rt_arena_init(rt_thread *t, i64 size) {
   i64 p = rt_syscall(9, 0, size, 3, 0x4022, -1, 0);
   if (p < 0 && p > -4096) return 0;
-  if (size > (64l << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4l << 20)) & -(2l << 20)), size - (6l << 20), 14, 0, 0, 0); // huge pages past the first MBs
+  if (RT_FREE && size > (64ll << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4ll << 20)) & -(2ll << 20)), size - (6ll << 20), 14, 0, 0, 0); // huge pages past the first MBs
   t->slot[0] = t->slot[2] = t->slot[6] = p + 64; i64 most = rt_env("FANG_MEMORY=", 0); // megabytes, for each thread
   t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
+#if RT_GROWS
+  t->slot[8] = t->slot[1]; if (!VirtualAlloc((void *)p, 1 << 20, MEM_COMMIT, PAGE_READWRITE)) return 0;
+  t->slot[1] = p + (1 << 20) - 65536;
+#endif
   return 1;
 }
 // Address space is only reserved. Where that is limited (ulimit -v), take what fits and leave as much for threads.
 static void rt_arena_main(void) {
+#ifdef __wasi__ // memory there is one growing block: the arena takes its part at once, which costs nothing until it is used
+  for (rt_arena = 1ll << 30; rt_arena >= 1ll << 22; rt_arena >>= 1) {
+    i64 p = rt_pages(rt_arena), most; if (p < 0) continue;
+    rt_t[0].slot[0] = rt_t[0].slot[2] = rt_t[0].slot[6] = p + 64; most = rt_env("FANG_MEMORY=", 0);
+    rt_t[0].slot[1] = p + (most > 0 && most < rt_arena >> 20 ? most << 20 : rt_arena - 65536); return;
+  }
+#endif
   rt_arena = RT_ARENA;
   if (rt_arena_init(&rt_t[0], rt_arena)) return;
-  while ((rt_arena >>= 1) >= (1l << 22)) {
+  while ((rt_arena >>= 1) >= (1ll << 22)) {
     i64 p = rt_syscall(9, 0, rt_arena, 0, 0x4022, -1, 0);
     if (p < 0 && p > -4096) continue;
     rt_syscall(11, p, rt_arena, 0, 0, 0, 0);
@@ -237,19 +429,30 @@ static void rt_arena_main(void) {
   }
   rt_die("fang: cannot reserve memory\n", 28);
 }
-__attribute__((used, noreturn)) void rt_start(i64 *sp) {
+__attribute__((used, noreturn)) static void rt_start(i64 *sp) {
   rt_t[0].self = &rt_t[0]; rt_t[0].slot[3] = (i64)sp;
-  rt_syscall(158, 0x1002, (i64)&rt_t[0], 0, 0, 0, 0);
+  rt_become(&rt_t[0]);
   rt_arena_main();
   i64 *a = sp + 1 + *sp + 1; while (*a) a++; // past the environment: what the system tells every program
   for (a++; *a; a += 2) if (*a == 25) __builtin_memcpy(&rt_t[0].slot[20], (void *)a[1], 8);
   // a closed input or output would give its number to the next file, which would then receive what is printed
+#if !defined(_WIN32) && !defined(__wasi__)
   i64 std[3] = {0, 1, 2};
   if (rt_syscall(7, (i64)std, 3, 0, 0, 0, 0) > 0) for (i64 i = 0; i < 3; i++) if (std[i] >> 48 & 32) rt_syscall(2, (i64)"/dev/null", 2, 0, 0, 0, 0);
+#endif
   fang_main();
   __builtin_unreachable();
 }
+#if RT_FREE && RT_CPU == 0
 __asm__(".globl _start\n_start:\n xor %ebp,%ebp\n mov %rsp,%rdi\n and $-16,%rsp\n call rt_start\n");
+#elif RT_FREE && RT_CPU == 1
+__asm__(".globl _start\n_start:\n mov x29,xzr\n mov x30,xzr\n mov x0,sp\n and x1,x0,#-16\n mov sp,x1\n bl rt_start\n");
+#elif RT_FREE
+__asm__(".globl _start\n_start:\n.option push\n.option norelax\n la gp,__global_pointer$\n.option pop\n li s0,0\n mv a0,sp\n andi sp,sp,-16\n call rt_start\n");
+#endif
+#if !RT_FREE || RT_CPU != 0
+//PLATFORM
+#endif
 // scratch blocks: a mark covers this thread and (outside par) every worker's arena
 INL i64 rt_mark_get(void) { return rt_get(0); }
 #ifdef FANG_POISON // testing aid: given-back memory is overwritten, so a value that outlives its block shows
@@ -261,14 +464,18 @@ INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get
 //GLUE
 COLD static void rt_oob(str at, i64 i, i64 n) { F@0(at, i, n); __builtin_unreachable(); }
 COLD static void rt_trap(str at, str m) { F@1(at, m); __builtin_unreachable(); }
-COLD static void rt_oom(void) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
+#if RT_GROWS
+__attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004, e, 0, 0, 0, 0, 0)) return; rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
+#else
+COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
+#endif
 COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
-INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ul << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
+INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ull << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
 INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
 INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }
 INL void rt_zero(i64 d, i64 n) { __builtin_memset((void *)d, 0, n); }
-INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzl(x) : 64; }
-INL i64 rt_clz(u64 x) { return x ? __builtin_clzl(x) : 64; }
+INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
+INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
 INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }
 INL f64 rt_bits_f64(u64 x) { f64 r; __builtin_memcpy(&r, &x, 8); return r; }
 INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r; }

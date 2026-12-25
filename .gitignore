@@ -6,3 +6,5 @@
 *.db.new
 .power-*/
 __pycache__/
+/fang.exe
+*.pdb

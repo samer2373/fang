@@ -264,7 +264,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
             let k = self.fresh()
             self.w("(\{ i64 i{k}=")
             self.ex(nd.b)
-            self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ul))rt_oob(")
+            self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))rt_oob(")
             self.loc(nd.pos)
             self.w(",i{k},{self.types[bt].n}); i{k}; \})")
         }
@@ -287,7 +287,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
         self.w("; ")
         if isarr {
             if nd.x != 1 {
-                self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ul))rt_oob(")
+                self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))rt_oob(")
                 self.loc(nd.pos)
                 self.w(",i{k},{self.types[bt].n}); ")
             }
@@ -417,14 +417,14 @@ fn Comp.ex(mut self, n: i64) {
             let ty = self.types[nd.ty]
             if ty.bits == 64 {
                 if ty.signed {
-                    if nd.x == 1 << 63 { self.w("(-0x7fffffffffffffffl-1)") } else {
-                        self.w(if nd.x < 0 { "({nd.x}l)" } else { "{nd.x}l" })
+                    if nd.x == 1 << 63 { self.w("(-0x7fffffffffffffffll-1)") } else {
+                        self.w(if nd.x < 0 { "({nd.x}ll)" } else { "{nd.x}ll" })
                     }
-                } else { self.w("{nd.x as u64}ul") }
+                } else { self.w("{nd.x as u64}ull") }
             } else {
                 self.w("((")
                 self.cty(nd.ty)
-                self.w("){nd.x}l)")
+                self.w("){nd.x}ll)")
             }
         }
         .Float => {
@@ -559,7 +559,7 @@ fn Comp.ex(mut self, n: i64) {
                 let k = self.fresh()
                 self.w("(\{ i64 x{k}=")
                 self.ex(nd.a)
-                self.w("; if(UNLIKELY((u64)x{k}>={w.nfields}ul))")
+                self.w("; if(UNLIKELY((u64)x{k}>={w.nfields}ull))")
                 self.trap_c(nd.pos, "number is not a valid enum value")
                 self.w("; (i32)x{k}; \})")
                 return
@@ -818,7 +818,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Store => { name = "rt_store" }
         .Copy => { name = "rt_copy" }
         .Zero => { name = "rt_zero" }
-        .Popcount => { name = "(i64)__builtin_popcountl" }
+        .Popcount => { name = "(i64)__builtin_popcountll" }
         .Ctz => { name = "rt_ctz" }
         .Clz => { name = "rt_clz" }
         .F64Bits => { name = "rt_f64_bits" }
@@ -1131,9 +1131,9 @@ fn Comp.red_identity(mut self, op: Op, t: i64) {
     let fl = ty.kind == TyK.Float
     match op {
         .Mul => { self.w("1") }
-        .And => { self.w("~0l") }
-        .Min => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})((~0ul)>>{65 - ty.bits})") } else { self.w("(u{ty.bits})~0ul") } }
-        .Max => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})(-(i64)((~0ul)>>{65 - ty.bits})-1)") } else { self.w("0") } }
+        .And => { self.w("~0ll") }
+        .Min => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})((~0ull)>>{65 - ty.bits})") } else { self.w("(u{ty.bits})~0ull") } }
+        .Max => { if fl { self.w("__builtin_nan(\"\")") } else if ty.signed { self.w("(i{ty.bits})(-(i64)((~0ull)>>{65 - ty.bits})-1)") } else { self.w("0") } }
         else => { self.w(if fl { "-0.0" } else { "0" }) }
     }
 }

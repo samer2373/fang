@@ -14,6 +14,8 @@ use "derive"
 const VERSION = "0.2.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
+const PLATFORM = embed("platform.c")
+const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
 const MODULES = "json fs time random crypto csv store http fetch"
 fn module_text(name: str) -> str {
@@ -191,7 +193,8 @@ fn usage() {
     print("  --time                   show compile phases")
     print("  --strict-fp              no fused a*b+c and no reordered sums: float results identical to --dev")
     print("  --no-prove               keep every run-time check (for testing the prover)")
-    print("  --generic                build for any x86-64 CPU instead of this one")
+    print("  --generic                build for any CPU of this kind instead of this one")
+    print("  --target NAME            with build: {target_names()}")
 }
 
 // Load and parse a program, with an optional edit "position:length:text" and extra library source.
@@ -264,12 +267,25 @@ fn hunt(file: str, only: str, runs: i64, patch: str, quiet: bool, json: bool, gr
         }
         exit(3)
     }
-    let dir = private_dir()
-    let exe = "{dir}/hunt"
-    if not write_exe(exe, h.emit_x86()) {
-        eprint("error: cannot write `{exe}`")
-        exit(3)
+    let own = platform()
+    if not own.starts_with("linux") {
+        // only Linux can lock a hunted function in: elsewhere, one that touches the system is not run with random inputs
+        for i in 1..h.insts.len { if h.syms[h.fns[h.insts[i].decl].sym] == "__trial" { h.main_inst = i } }
+        for p in h.powers() {
+            if p.name == "read" or p.name == "write" or p.name == "run" or p.name == "net" {
+                eprint("not hunting: {p.chain} touches files, programs or the network, and {own} cannot keep random inputs from doing harm")
+                exit(2)
+            }
+        }
     }
+    let dir = private_dir()
+    let exe = "{dir}/hunt{exe_ending(own)}"
+    if own == "linux-x64" {
+        if not write_exe(exe, h.emit_x86()) {
+            eprint("error: cannot write `{exe}`")
+            exit(3)
+        }
+    } else if not make_c(mut h, "{dir}/hunt.c", exe, own, 1, false, false) { exit(3) }
     let code = run_process([exe])
     remove_file(exe)
     drop_private_dir(dir)
@@ -355,6 +371,7 @@ fn refuse(mut c: Comp, allow: i64) {
     }
 }
 
+fn exe_ending(target: str) -> str { return if target.starts_with("windows") { ".exe" } else if target == "wasm" { ".wasm" } else if target == "web" { ".html" } else { "" } }
 fn ms(ns: i64) -> str { return "{ns as f64 / 1e6:.2} ms" }
 
 fn main() {
@@ -388,6 +405,9 @@ fn main() {
     var patch = ""
     var quiet = false
     var grade = false
+    let own = platform()
+    var target = own
+    var asked = false
     var allow = 99        // 99 = no limits; else 1 read + 2 write + 4 run + 8 network
     var i = 2
     while i < argv.len {
@@ -401,6 +421,13 @@ fn main() {
         } else if a == "--runs" and i + 1 < argv.len {
             i += 1
             runs = argv[i].parse_int() ?? 10000
+        } else if a == "--target" and i + 1 < argv.len {
+            i += 1
+            target = argv[i]
+            if triple(target) == "" {
+                eprint("unknown target `{target}`; there are: {target_names()}")
+                exit(2)
+            }
         } else if a == "--mutant" and i + 1 < argv.len {
             i += 1
             patch = argv[i]
@@ -420,11 +447,29 @@ fn main() {
                     }
                 }
             }
-        } else if a == "--quiet" { quiet = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" { release = true } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
+        } else if a == "--quiet" { quiet = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
+            release = true
+            asked = true
+        } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
             eprint("unknown option {a}")
             exit(2)
         } else { file = a }
         i += 1
+    }
+    if own.starts_with("windows") {
+        file = file.replace("\\", "/")
+        out = out.replace("\\", "/")
+    }
+    // the quick backend writes programs for Linux on x86-64 only; everywhere else the C compiler does it, with less effort
+    let slow = own != "linux-x64" or target != own
+    if slow and cmd != "check" and cmd != "prove" and cmd != "audit" and cmd != "emit-c" and cmd != "hunt" {
+        asked = asked or cmd == "build" and release
+        if not release { doprove = false }
+        release = true
+    }
+    if target != own and (cmd == "run" or cmd == "test" and out.len == 0) {
+        eprint("a program for {target} cannot run on {own}: use `fang {if cmd == "run" { "build" } else { "test -o OUT" }} --target {target}`")
+        exit(2)
     }
     match cmd {
         "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit" => {}
@@ -437,7 +482,8 @@ fn main() {
     if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
     var c = front(file, "", "")
     if allow != 99 and c.sym_fn[c.intern("main")] != 0 {
-        c = front(file, "", "fn __main() \{\n    __lock({allow})\n    main()\n\}\n")
+        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
+        if not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
         c.entry = "__main"
     }
     c.test_mode = cmd == "test"
@@ -446,7 +492,7 @@ fn main() {
     if c.diags.len == 0 and allow != 99 { refuse(mut c, allow) }
     let t2 = clock_ns()
     // dev builds keep every check instead of spending time on proofs, unless the program asks for one
-    if not release and not doprove and not c.has_prove and (cmd == "run" or cmd == "test" or cmd == "build") { noprove = true }
+    if (not release or slow and not asked) and not doprove and not c.has_prove and (cmd == "run" or cmd == "test" or cmd == "build") { noprove = true }
     if c.diags.len == 0 and not noprove { c.prove_all() }
     let t3 = clock_ns()
     if c.diags.len > 0 {
@@ -485,50 +531,123 @@ fn main() {
         if cmd == "build" {
             let d = dir_of(file)
             out = file[d.len..file.len]
-            if out.ends_with(".fang") { out = out[0..out.len - 5] }
-        } else { out = tmpbase }
-    }
+            if out.ends_with(".fang") { out = "{out[0..out.len - 5]}{exe_ending(target)}" }
+        } else { out = "{tmpbase}{exe_ending(target)}" }
+    } else if target.starts_with("windows") and not out.ends_with(".exe") { out = "{out}.exe" }
     if release {
-        let src = "{tmpbase}.c"
-        if not write_file(src, emit_text(mut c)) {
-            eprint("error: cannot write `{src}`")
+        if not make_c(mut c, "{tmpbase}.c", out, target, if cmd == "build" or asked { 3 } else { 1 }, generic, strict) {
+            if cmd == "build" or tmpbase.len > 0 { drop_private_dir(tmpdir) }
             exit(1)
         }
-        var cc = List<str>{}
-        cc.push("/usr/bin/env")
-        cc.push(env("FANG_CC") ?? "clang")
-        for a in ["-x", "c", "-O3", "-std=gnu11", "-w", "-nostdlib", "-static", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fstack-clash-protection", "-fno-asynchronous-unwind-tables", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", "-fomit-frame-pointer", "-Wl,--build-id=none", "-s"] { cc.push(a) }
-        if strict { cc.push("-DFANG_STRICT") }
-        cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
-        cc.push(if generic { "-march=x86-64-v2" } else { "-march=native" })
-        cc.push(src)
-        cc.push("-o")
-        cc.push(out)
-        let code = run_process(cc.view())
-        if (env("FANG_KEEP_C") ?? "") == "" { remove_file(src) }
-        if cmd == "build" or code != 0 { drop_private_dir(tmpdir) }
-        if code != 0 {
-            eprint("error: the C compiler failed ({code}); release builds need clang")
-            exit(1)
-        }
+        if cmd == "build" { drop_private_dir(tmpdir) }
     } else if not write_exe(out, c.emit_x86()) {
         eprint("error: cannot write `{out}`")
         exit(1)
     }
     let t4 = clock_ns()
     if time { eprint("parse {ms(t1 - t0)} | check {ms(t2 - t1)} | prove {ms(t3 - t2)} | codegen {ms(t4 - t3)} | total {ms(t4 - t0)}  ({c.lines.len} lines)") }
-    if cmd == "build" { exit(0) }
+    if cmd == "build" or target != own { exit(0) }
     var av = List<str>{}
-    av.push(if out.starts_with("/") { out } else { "./{out}" })
+    av.push(if out.starts_with("/") or out.contains(":") { out } else { "./{out}" })
     for a in rest { av.push(a) }
     let code = run_once(av.view())
     if code == 139 { eprint("fang: the program crashed with a segmentation fault: most likely a stack overflow from deep recursion") }
     exit(code)
 }
 
+// Every system a program can be built for: Fang's name, and what the C compiler calls it.
+const TARGETS = "linux-x64=x86_64-linux-musl linux-arm64=aarch64-linux-musl linux-riscv64=riscv64-linux-musl macos-arm64=aarch64-macos macos-x64=x86_64-macos windows-x64=x86_64-windows-gnu windows-arm64=aarch64-windows-gnu freebsd-x64=x86_64-freebsd wasm=wasm32-wasi web=wasm32-wasi"
+fn triple(target: str) -> str {
+    for t in TARGETS.split(' ') { if t.starts_with("{target}=") { return t[target.len + 1..] } }
+    return ""
+}
+fn target_names() -> str {
+    var b = List<u8>{}
+    for t in TARGETS.split(' ') { b.add("{if b.len > 0 { " " } else { "" }}{t.split('=')[0]}") }
+    return b.str()
+}
+
+// Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
+fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
+    if not write_file(src, emit_text(mut c)) {
+        eprint("error: cannot write `{src}`")
+        return false
+    }
+    let own = platform()
+    let linux = target.starts_with("linux")
+    let windows = target.starts_with("windows")
+    let wasm = target == "web" or target == "wasm"
+    let given = env("FANG_CC") ?? ""
+    var tries: List<str> = []
+    if given.len > 0 { tries.push(given) } else {
+        if target == own and not windows { tries.push("clang") }
+        tries.push("zig cc")
+        if target == own and windows { tries.push("clang") }
+    }
+    let made = if target == "web" { "{src}.wasm" } else { out }
+    var code = 127
+    for name in tries {
+        let zig = name.contains("zig")
+        var cc: List<str> = name.split(' ')
+        if zig {
+            cc.push("-target")
+            cc.push(triple(target))
+        }
+        for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", "-fomit-frame-pointer", "-fno-sanitize=undefined"] { cc.push(a) }
+        if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
+        if target == "linux-x64" { cc.push("-fstack-clash-protection") }
+        if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
+        if wasm { cc.push("-Wl,-z,stack-size=8388608") }
+        if target != "macos-arm64" and target != "macos-x64" { cc.push("-s") }
+        if strict { cc.push("-DFANG_STRICT") }
+        cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
+        if target == own and not generic { cc.push(if target.ends_with("x64") { "-march=native" } else { "-mcpu=native" }) } else if target.ends_with("x64") {
+            cc.push(if zig { "-mcpu=x86_64_v2" } else { "-march=x86-64-v2" })
+        }
+        cc.push(src)
+        cc.push("-o")
+        cc.push(made)
+        if windows { for a in ["-lws2_32", "-ladvapi32", "-lshell32", "-Wl,--stack,16777216"] { cc.push(a) } }
+        code = run_process(cc.view())
+        if code != 127 { break }
+    }
+    if (env("FANG_KEEP_C") ?? "") == "" { remove_file(src) }
+    if code == 127 {
+        eprint(if target == own { "error: this needs a C compiler: install clang, or zig (https://ziglang.org/download)" } else { "error: building for {target} on {own} needs zig (https://ziglang.org/download); FANG_CC=\"/path/to/zig cc\" if it is not in PATH" })
+        return false
+    }
+    if code != 0 {
+        eprint("error: the C compiler failed ({code})")
+        return false
+    }
+    if target == "web" {
+        let code = read_file(made) ?? ""
+        remove_file(made)
+        let dot = out.rfind(".") ?? out.len
+        let name = out[dir_of(out).len..max(dot, dir_of(out).len)]
+        if not write_file(out, WEB.replace("TITLE", name).replace("PROGRAM", in_base64(code))) {
+            eprint("error: cannot write `{out}`")
+            return false
+        }
+    }
+    return true
+}
+fn in_base64(s: str) -> str {
+    let d = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var b = List<u8>{}
+    var i = 0
+    while i < s.len {
+        let n = s[i] as i64 << 16 | (if i + 1 < s.len { s[i + 1] as i64 } else { 0 }) << 8 | if i + 2 < s.len { s[i + 2] as i64 } else { 0 }
+        for k in 0..4 { b.push(if i + k > s.len { '=' } else { d[n >> (18 - k * 6) & 63] }) }
+        i += 3
+    }
+    return b.str()
+}
+
 fn emit_text(mut c: Comp) -> str {
     let at = PRELUDE.find("//GLUE") ?? PRELUDE.len
-    return c.emit_c(PRELUDE[0..at], PRELUDE[at..PRELUDE.len])
+    let here = PRELUDE.find("//PLATFORM") ?? at
+    return c.emit_c("{PRELUDE[0..here]}{PLATFORM}{PRELUDE[here..at]}", PRELUDE[at..PRELUDE.len])
 }
 
 fn prove_report(mut c: Comp) {

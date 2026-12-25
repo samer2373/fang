@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""The compiler's own commands on the system it runs on: run, check, hunt, grade, fmt, --allow, the web server, the example app."""
+import subprocess, sys, os, tempfile, json, shutil
+fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); t = tempfile.mkdtemp(prefix="fang-tools-"); bad = []; n = 0
+win = os.name == "nt"; linux = sys.platform == "linux"
+def tool(name, args, rc, *wants, **k):
+    global n; n += 1
+    try: r = subprocess.run([fang, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, cwd=here, **k); text = (r.stdout + r.stderr).replace("\r", "")
+    except subprocess.TimeoutExpired: bad.append(f"{name}: too slow"); return ""
+    if r.returncode != rc or any(w not in text for w in wants): bad.append(f"{name}: exit {r.returncode}, wanted {rc} and {wants}\n{text[-1500:]}")
+    return r.stdout
+tool("check", ["check", "std.fang"], 0, "ok")
+tool("run", ["run", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
+tool("run release", ["run", "--release", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
+open(f"{t}/deep.fang", "w").write("fn f(n: i64) -> i64 { return if n == 0 { 0 } else { f(n + 1) + n } }\nfn main() { print(f(1)) }\n")
+tool("stack overflow", ["run", f"{t}/deep.fang"], 139, "stack overflow")
+open(f"{t}/args.fang", "w").write('fn main() {\n    var a = args()\n    a.remove(0)\n    print(a.join("|"))\n    print(env("FANG_X") ?? "none")\n    while true {\n        let l = read_line() else { break }\n        print("<{l}>")\n    }\n    exit(7)\n}\n')
+tool("arguments", ["run", f"{t}/args.fang", "a b", 'q"x', "back\\", "back\\\\ s\\", "", "é✓"], 7, 'a b|q"x|back\\|back\\\\ s\\||é✓\nyes\n<one>\n<two é>\n', input="one\r\ntwo é", env={**os.environ, "FANG_X": "yes"})
+rep = [json.loads(l) for l in tool("hunt", ["hunt", "hunt_bugs.fang", "--json"], 1).splitlines() if l.startswith("{")]
+for f, (status, small) in json.loads(open(f"{here}/hunt_bugs.json", encoding="utf-8").read()).items():
+    n += 1; g = [r for r in rep if r["function"] == f]
+    if not g or g[0]["status"] != status or small not in g[0]["test"]: bad.append(f"hunt {f}: wanted {status} {small}, got {g}")
+tool("grade", ["hunt", "../examples/hunt.fang", "--grade"], 0, "ok ", "planted bugs caught")
+tool("allow none", ["run", "--allow", "none", "power.fang"], 1, "not-allowed")
+tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "2999997", *(["locked true"] if linux else ["no second lock"]))
+open(f"{t}/f.fang", "w", newline="").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1
+if open(f"{t}/f.fang").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")
+# a web server over real sockets, and the example app: accounts, sessions, storage, a crash
+def script(name, args, want):
+    global n; n += 1
+    try: r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, env={**os.environ, "FANG": fang.replace("\\", "/")})
+    except subprocess.TimeoutExpired as e: bad.append(f"{name}: too slow {(e.stdout or b'')[-600:]}"); return
+    if r.returncode or want not in r.stdout: bad.append(f"{name}: exit {r.returncode}\n{r.stdout[-1200:]}{r.stderr[-1200:]}")
+sh = r"C:\Program Files\Git\bin\bash.exe" if win else "sh"
+script("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok")
+script("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine")
+for b in bad: print(b)
+print(f"tools: {n - len(bad)} passed, {len(bad)} failed"); shutil.rmtree(t, ignore_errors=True); sys.exit(bool(bad))

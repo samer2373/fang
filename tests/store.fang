@@ -12,9 +12,11 @@ test "save and load" {
     n.tags.push("x")
     assert db.save("note:2", n) and db.save("note:1", n) and db.put("raw", "") and db.save("n", 5)
     assert db.next_id("note") == 1 and db.next_id("note") == 2
-    match open_store(p) {
-        .Ok(x) => { assert false }
-        .Err(e) => { assert e.contains("in use") }
+    if platform() != "wasm" {
+        match open_store(p) {
+            .Ok(x) => { assert false }
+            .Err(e) => { assert e.contains("in use") }
+        }
     }
     assert db.remove("n") and not db.remove("n") and not db.has("n")
     db.close()
@@ -118,6 +120,13 @@ test "damage and links" {
         let c2 = must(open_store(q))
         assert c2.get("a") == "1"
         c2.close()
+    }
+    if platform().starts_with("w") {
+        let l = must(open_store(p))
+        for i in 0..40 { l.put("big", "x".repeat(50000)) }
+        l.close()
+        assert file_info(p)!.size < 1100000 and remove_file(p) and remove_file(q) and remove_file("{p}.lost") and remove_dir(dir)
+        return
     }
     // rewriting the file goes through a link
     assert run_process(["ln", "-s", "a.db", "{dir}/link.db"]) == 0 and run_process(["chmod", "640", p]) == 0

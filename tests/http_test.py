@@ -3,17 +3,17 @@
 import atexit, socket, subprocess, sys, os, time, http.client, random, threading, json
 fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]
 here = os.path.dirname(os.path.abspath(__file__))
-exe = f"/tmp/fang-http-{os.getpid()}"
+import tempfile
+exe = f"{tempfile.gettempdir()}/fang-http-{os.getpid()}{'.exe' if os.name == 'nt' else ''}"
 r = subprocess.run([fang, "build", mode, f"{here}/http_server.fang", "-o", exe], capture_output=True, text=True)
 if r.returncode: print(r.stdout + r.stderr); sys.exit(1)
 if len(sys.argv) > 3:                 # inside the kernel's lock
     os.unlink(exe); srv = subprocess.Popen([fang, "run", mode, "--allow", sys.argv[3], f"{here}/http_server.fang"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=here)
 else: srv = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=here)
-if os.path.exists(exe): os.unlink(exe)
+if os.path.exists(exe) and os.name != "nt": os.unlink(exe)  # Windows keeps a running program
 atexit.register(srv.kill)
-import select
-if not select.select([srv.stdout], [], [], 10)[0]: print("no start"); srv.kill(); sys.exit(1)
-port = int(srv.stdout.readline().split()[1])
+threading.Timer(20, lambda: started or srv.kill()).start(); started = []
+started.append(srv.stdout.readline()); port = int(started[0].split()[1])
 done = 0
 def ok(what, cond, info=""):
     global done
@@ -100,7 +100,8 @@ def junk(seed):
 errs = []; ts = [threading.Thread(target=junk, args=(i,)) for i in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]
 ok("junk", not errs, errs[:2]); r, d = req("GET", "/"); ok("alive", r.status == 200)
 # many connections at once, and memory that stays flat
-def rss(): return int([l for l in open(f"/proc/{srv.pid}/status") if l.startswith("VmRSS")][0].split()[1])
+proc = os.path.exists("/proc/self/status")
+def rss(): return 0 if not proc else int([l for l in open(f"/proc/{srv.pid}/status") if l.startswith("VmRSS")][0].split()[1])
 conns = [socket.create_connection(("127.0.0.1", port)) for _ in range(900)]
 for round in range(3):
     for i, c in enumerate(conns): c.sendall(one % i)
@@ -116,6 +117,6 @@ def load(n):
             got += d
 load(2000); a = rss(); t = time.time(); load(40000); t = time.time() - t; b = rss()
 ok("load", not errs, errs[:1]); ok("memory", b - a < 600, (a, b))
-fds = len(os.listdir(f"/proc/{srv.pid}/fd")); ok("no leaked sockets", fds < 12, fds)
-srv.terminate(); srv.wait(); ok("stopped by us", srv.returncode == -15, srv.stderr.read())
+fds = len(os.listdir(f"/proc/{srv.pid}/fd")) if proc else 0; ok("no leaked sockets", fds < 12, fds)
+srv.terminate(); srv.wait(); ok("stopped by us", srv.returncode == (1 if os.name == "nt" else -15), srv.stderr.read())
 print(f"ok {done} http checks {mode}; {40000 / t:.0f} requests/s on one connection; memory {a} -> {b} KB")

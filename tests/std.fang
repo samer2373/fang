@@ -104,6 +104,18 @@ test "csv" {
     assert parse_csv(csv_row(["a,", "\"", "", "\n"]))[0].join("|") == "a,|\"||\n"
 }
 test "other programs" {
+    if platform() == "wasm" {
+        assert run_capture(["cat"], "x").code != 0 and run_process(["true"]) != 0
+        return
+    }
+    if platform().starts_with("windows") {
+        let o = run_capture(["cmd", "/c", "echo", "a b", "&", "exit", "3"], "")
+        assert o.code == 3 and o.out.contains("a b")
+        let lines = "{"x".repeat(98)}\r\n".repeat(3000)
+        assert run_capture(["C:/windows/system32/sort.exe"], lines).out == lines or run_capture(["cmd", "/c", "more"], lines).out.len >= lines.len
+        assert run_capture(["cmd", "/c", "exit"], lines).code == 0 and run_capture(["C:/no/such"], "x").code == 127 and run_capture(["no-such-program"], "x").code == 127
+        return
+    }
     let o = run_capture(["sh", "-c", "cat; echo oops >&2; exit 3"], "hello")
     assert o.code == 3 and o.out == "hello" and o.err == "oops\n"
     let big = "x".repeat(300000)

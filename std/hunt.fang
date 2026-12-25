@@ -8,7 +8,7 @@ const __HD = 16              // where they start in the shared slots
 
 struct HuntState_ {
     s: [mut]i64, at: i64, n: i64, replay: bool, small: bool, show: bool, odd: bool, last_len: i64, depth: i64,
-    recent: [8]i64, nrecent: i64, consts: []i64, b: List<u8>, quiet: bool, json: bool, runs: i64, bugs: i64, msg: str, fd: i64,
+    recent: [8]i64, nrecent: i64, consts: []i64, b: List<u8>, quiet: bool, json: bool, runs: i64, bugs: i64, msg: str, fd: i64, name: str, text: str,
 }
 
 fn HuntState_.reset(mut self) {
@@ -105,14 +105,15 @@ fn __lit_str(mut b: List<u8>, s: str) {
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
 // `allow`: 1 = may read files, 2 = may write files, 8 = may use the network.
 fn __lock(allow: i64) {
+    let cpu = __host()
     var p = List<i64>{}
     let yes = 0x7FFF0000
     p.push(__bpf(0x20, 0, 0, 4))                       // architecture
-    p.push(__bpf(0x15, 1, 0, 0xC000003E))
+    p.push(__bpf(0x15, 1, 0, if cpu == 1 { 0xC00000B7 } else if cpu == 2 { 0xC00000F3 } else { 0xC000003E }))
     p.push(__bpf(0x06, 0, 0, 0x80000000))
     p.push(__bpf(0x20, 0, 0, 0))                       // system call number
     __permit(mut p, [0, 1, 3, 7, 9, 10, 11, 28, 35, 38, 39, 60, 158, 202, 204, 228, 231, 318])
-    p.push(__bpf(0x15, 0, 4, 56))                      // clone: only threads of this program
+    p.push(__bpf(0x15, 0, 4, __nr(56)))                      // clone: only threads of this program
     p.push(__bpf(0x20, 0, 0, 16))
     p.push(__bpf(0x45, 0, 1, 0x10000))
     p.push(__bpf(0x06, 0, 0, yes))
@@ -123,8 +124,8 @@ fn __lock(allow: i64) {
     if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 54, 232, 233, 288, 291]) }
     if (allow & 3) == 3 { __permit(mut p, [2]) } else if (allow & 3) != 0 {
         // open: by whether its flags ask to write (1 and 2: access, 0x440: create or append, 0x200: empty)
-        p.push(__bpf(0x15, 0, 4, 2))
-        p.push(__bpf(0x20, 0, 0, 24))
+        p.push(__bpf(0x15, 0, 4, __nr(2)))
+        p.push(__bpf(0x20, 0, 0, if cpu == 0 { 24 } else { 32 }))   // elsewhere it is openat, with a folder in front
         p.push(__bpf(0x54, 0, 0, if (allow & 1) != 0 { 0x643 } else { 3 }))
         p.push(__bpf(0x15, 0, 1, if (allow & 1) != 0 { 0 } else { 1 }))
         p.push(__bpf(0x06, 0, 0, yes))
@@ -138,16 +139,24 @@ fn __lock(allow: i64) {
         exit(3)
     }
 }
+// The number of a call on this processor.
+fn __nr(call: i64) -> i64 { return if __host() == 0 { call } else { __syscall(1001, call, 0, 0, 0, 0, 0) } }
 fn __permit(mut p: List<i64>, calls: []i64) {
-    for nr in calls {
+    for call in calls {
+        let nr = __nr(call)
+        if nr < 0 { continue }
         p.push(__bpf(0x15, 0, 1, nr))
         p.push(__bpf(0x06, 0, 0, 0x7FFF0000))
     }
 }
 fn __bpf(code: i64, t: i64, f: i64, k: i64) -> i64 { return code | t << 16 | f << 24 | k << 32 }
 
-fn __shared(n: i64) -> [mut]i64 {
-    let p = __syscall(9, 0, n * 8 + 64, 3, 0x21, -1, 0)
+fn __shared(n: i64, name: str) -> [mut]i64 {
+    let p = if name.len > 0 { __syscall(1006, __cstr(name), n * 8 + 64, 0, 0, 0, 0) } else { __syscall(9, 0, n * 8 + 64, 3, 0x21, -1, 0) }
+    if p < 0 {
+        eprint("fang: cannot share memory")
+        exit(3)
+    }
     let cur = __slot(0)
     let end = __slot(1)
     __set_slot(0, p)
@@ -162,9 +171,33 @@ fn __timer(ms: i64) {
     __syscall(38, 1, __ptr(t), 0, 0, 0, 0)
 }
 
+fn HuntState_.trials(mut self, k: i64, trials: i64, ms: i64) {
+    let t0 = clock_ns()
+    for t in 0..trials {
+        scratch {
+            __timer(ms)
+            self.s[0] = 0
+            var h = self
+            h.reset()
+            __trial(k, mut h)
+            self.s[2] += 1
+        }
+        if (t & 63) == 63 and clock_ns() - t0 > 1000000000 { break }
+    }
+    self.s[0] = 9
+    __syscall(231, 0, 0, 0, 0, 0, 0)
+}
 // Runs trials in a child until one stops the program. 0 = all fine, 101 = trap, 128+ = signal.
 fn HuntState_.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
     flush()
+    if self.name.len > 0 {
+        // a system without fork: this program again, told by the shared slots what to do
+        for i, v in [k, trials, ms, if self.replay { 1 } else { 0 }, self.n, if self.small { 1 } else { 0 }, if self.odd { 1 } else { 0 }] { self.s[5 + i] = v }
+        self.s[0] = 0
+        let o = run_capture(["/proc/self/exe", "--trial", self.name], "")
+        self.text = o.err
+        return if o.code == 0 and self.s[0] != 9 { 256 } else { o.code }
+    }
     __syscall(77, self.fd, 0, 0, 0, 0, 0)
     __syscall(8, self.fd, 0, 0, 0, 0, 0)
     self.s[0] = 0
@@ -174,21 +207,8 @@ fn HuntState_.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
         __syscall(33, null, 1, 0, 0, 0, 0)
         __syscall(33, self.fd, 2, 0, 0, 0, 0)
         __set_slot(1, __slot(0) + 268435456)
-        __lock(0)
-        let t0 = clock_ns()
-        for t in 0..trials {
-            scratch {
-                __timer(ms)
-                self.s[0] = 0
-                var h = self
-                h.reset()
-                __trial(k, mut h)
-                self.s[2] += 1
-            }
-            if (t & 63) == 63 and clock_ns() - t0 > 1000000000 { break }
-        }
-        self.s[0] = 9
-        __syscall(231, 0, 0, 0, 0, 0, 0)
+        if __host() < 16 { __lock(0) }
+        self.trials(k, trials, ms)
     }
     if pid < 0 {
         eprint("fang: cannot start a process")
@@ -206,8 +226,8 @@ fn HuntState_.message(self, code: i64) -> str {
     if code == 139 { return "crashed: most likely unlimited recursion" }
     if code > 128 and code < 256 { return "killed by signal {code - 128}" }
     if code != 101 { return "ended the whole program with `exit`" }
-    __syscall(8, self.fd, 0, 0, 0, 0, 0)
-    var t = (__read_fd(self.fd) ?? "").trim()
+    if self.name.len == 0 { __syscall(8, self.fd, 0, 0, 0, 0, 0) }
+    var t = (if self.name.len > 0 { self.text } else { __read_fd(self.fd) ?? "" }).trim()
     if t.starts_with("fang: trap at ") { t = t[14..t.len] }
     return t
 }
@@ -381,6 +401,14 @@ fn HuntState_.hunt(mut self, k: i64, name: str, at: str) {
     }
 }
 fn __hunt_new(runs: i64, quiet: bool, json: bool, consts: []i64) -> HuntState_ {
-    let s = __shared(__HD + __HMAX + 8)
-    return HuntState_{s: s, runs: runs, quiet: quiet, json: json, consts: consts, fd: __syscall(319, __cstr("hunt"), 0, 0, 0, 0, 0)}
+    let own = args()
+    if own.len == 3 and own[1] == "--trial" {
+        let s = __shared(__HD + __HMAX + 8, own[2])
+        var h = HuntState_{s: s, runs: runs, quiet: true, consts: consts, replay: s[8] != 0, n: s[9], small: s[10] != 0, odd: s[11] != 0}
+        __syscall(1005, 268435456, 0, 0, 0, 0, 0)
+        h.trials(s[5], s[6], s[7])
+    }
+    let name = if __host() >> 4 == 2 { "fang-hunt-{process_id()}-{(__slot(20) as u64 >> 8) as i64}" } else { "" }
+    let s = __shared(__HD + __HMAX + 8, name)
+    return HuntState_{name: name, s: s, runs: runs, quiet: quiet, json: json, consts: consts, fd: __syscall(319, __cstr("hunt"), 0, 0, 0, 0, 0)}
 }

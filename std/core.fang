@@ -439,6 +439,16 @@ fn max<T>(a: T, b: T) -> T { return if a > b or b != b { a } else { b } }
 fn abs<T>(a: T) -> T { return if a < 0 { 0 - a } else { a } }
 
 // ---- system ----
+// 16 * system + processor. Linux on x86-64 is 0: its kernel does not know this call.
+fn __host() -> i64 { return max(__syscall(1000, 0, 0, 0, 0, 0, 0), 0) }
+// Where the program runs: "linux-x64", "linux-arm64", "macos-arm64", "windows-x64", "wasm", ...
+fn platform() -> str {
+    let h = __host()
+    if h >> 4 == 3 { return "wasm" }
+    let os = ["linux", "macos", "windows", "wasm", "freebsd"]
+    let cpu = ["x64", "arm64", "riscv64", "wasm"]
+    return "{os[min(h >> 4, 4)]}-{cpu[h & 3]}"
+}
 fn exit(code: i64) {
     flush()
     if __slot(21) != 0 {
@@ -626,13 +636,15 @@ fn __init() {
 }
 // The last 64 KB are kept back so that the message can be put together.
 fn __no_memory(bytes: i64) {
+    // on some systems an arena grows as it is used
+    if bytes >= 0 and __syscall(1004, __slot(0) + ((bytes + 15) & -16), 0, 0, 0, 0, 0) == 0 { return }
     __set_slot(1, __slot(1) + 65536)
     __trap("out of memory ({bytes} more bytes wanted)")
 }
 fn __alloc(bytes: i64) -> i64 {
     let p = __slot(0)
     let e = p + ((bytes + 15) & -16)
-    if bytes < 0 or e > __slot(1) or e < p { __no_memory(bytes) }
+    if bytes < 0 or e > __slot(1) or e < p { __no_memory(if e < p { -1 } else { bytes }) }
     __set_slot(0, e)
     return p
 }
@@ -646,7 +658,7 @@ fn __alloc_zero(bytes: i64) -> i64 {
 fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
     if old > 0 and p + ((old + 15) & -16) == __slot(0) {
         let e = p + ((bytes + 15) & -16)
-        if e > __slot(1) or e < p { __no_memory(bytes) }
+        if e > __slot(1) or e < p { __no_memory(if e < p { -1 } else { e - __slot(0) }) }
         __set_slot(0, e)
         let from = p + ((old + 15) & -16)
         let dirty = __slot(2)
@@ -1692,6 +1704,7 @@ fn __spawn(argv: []str, files: []i64) -> i64 {
         ptrs[i] = __cstr(argv[i])
         if ptrs[i] == 0 { return -1 }
     }
+    if __host() >> 4 == 2 { return __syscall(1002, __ptr(ptrs), __ptr(files), 0, 0, 0, 0) }
     let sp = __slot(3)
     let envp = sp + 16 + __load(sp) * 8
     let pid = __syscall(57, 0, 0, 0, 0, 0, 0)
@@ -1729,6 +1742,12 @@ fn run_process(argv: []str) -> i64 {
 // Runs a program file that is not needed afterwards: the file is removed at once, and the program is
 // stopped if this one stops first.
 fn run_once(argv: []str) -> i64 {
+    if __host() >> 4 != 0 {
+        let r = run_process(argv)
+        remove_file(argv[0])
+        drop_private_dir(argv[0][0..argv[0].rfind("/") ?? 0])
+        return r
+    }
     let me = __syscall(39, 0, 0, 0, 0, 0, 0)
     let fd = __syscall(2, __cstr(argv[0]), 0x80000, 0, 0, 0, 0)
     if fd < 0 { return -1 }
@@ -1746,6 +1765,7 @@ struct Output { code: i64, out: str, err: str }
 // Runs a program with `input` as its standard input and collects what it prints.
 fn run_capture(argv: []str, input: str) -> Output {
     let fds = [0 as i32; 6]
+    if platform() == "wasm" { return Output{code: -1, err: "a WebAssembly program cannot start other programs"} }
     for i in 0..3 { if __syscall(293, __ptr(fds) + i * 8, 0x80000, 0, 0, 0, 0) != 0 { panic("run_capture: too many open files") } }
     let pid = __spawn(argv, [fds[0] as i64, fds[3] as i64, fds[5] as i64])
     for i in [0, 3, 5] { __syscall(3, fds[i], 0, 0, 0, 0, 0) }
@@ -1822,6 +1842,12 @@ fn run_all(cmds: []List<str>, jobs: i64) -> [mut]i64 {
 fn write_exe(path: str, data: str) -> bool {
     remove_file(path)                      // a running program cannot be overwritten
     return __write_mode(path, data, 577, 511)
+}
+// Moves a file, replacing the one that has the new name.
+fn move_file(from: str, to: str) -> bool {
+    var r = 0
+    scratch { r = __syscall(82, __cstr(from), __cstr(to), 0, 0, 0, 0) }
+    return r == 0
 }
 fn remove_file(path: str) -> bool {
     var r = 0
