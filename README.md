@@ -179,7 +179,7 @@ them older. They are fixed, with tests in `tests/third_wave.fang`.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
   outside experts yet. It does not ask whether a certificate was revoked.
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
-  `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. WebSockets are served, but there is no client for them. On Windows slow work still
+  `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work still
   makes others wait, and a crash in a handler ends the program.
 - The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library; [examples/postgres](examples/postgres)
   is a client for PostgreSQL to copy. There is none for others yet.
