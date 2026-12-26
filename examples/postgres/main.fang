@@ -1,5 +1,5 @@
 // Tries the client: fang run examples/postgres/main.fang postgres://user:password@localhost/database
-use "lib"
+use "std/postgres"
 
 struct User { id: i64, name: str, age: ?i64, score: f64, tags: List<str> }
 

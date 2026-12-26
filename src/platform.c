@@ -83,7 +83,7 @@ typedef struct { i32 kind; HANDLE h; i32 how; WIN32_FIND_DATAW *dir; i32 first; 
 #define RT_FILES 65536
 static rt_file rt_f[RT_FILES];
 static struct { HANDLE h; i64 code; } rt_child[1024];
-static struct { i32 fd, what; u64 data; } *rt_set_; static i32 rt_nset, rt_cset, rt_last;
+static struct { i32 fd, what; u64 data; b8 deaf; } *rt_set_; static i32 rt_nset, rt_cset, rt_last;
 static i64 rt_err(DWORD e) {
   switch (e) {
   case 0: return 0;
@@ -212,8 +212,8 @@ static i64 rt_poll(i64 p, i64 n, i64 ms) {
 static i64 rt_wait_set(i64 b, i64 ms) {
   static WSAPOLLFD *q; static i32 cap; if (cap < rt_cset) { if (q) VirtualFree(q, 0, MEM_RELEASE); cap = rt_cset; q = VirtualAlloc(0, cap * sizeof *q, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
   if (!rt_nset) { Sleep((DWORD)ms); return 0; }
-  static b8 turn; i32 pipes = 0; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); int r;
-  for (i32 i = 0; i < rt_nset; i++) { rt_file *x = &rt_f[rt_set_[i].fd]; pipes += x->kind == 5; q[i].fd = x->kind == 5 ? INVALID_SOCKET : (SOCKET)x->h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
+  static b8 turn; i32 pipes; again: pipes = 0; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); int r;
+  for (i32 i = 0; i < rt_nset; i++) { rt_file *x = &rt_f[rt_set_[i].fd]; pipes += x->kind == 5; q[i].fd = x->kind == 5 || rt_set_[i].deaf ? INVALID_SOCKET : (SOCKET)x->h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
   for (;;) { // what copies of this process say comes through pipes, which cannot be waited for together with sockets: look at them every now and then
     turn = !turn; if (pipes && turn) for (i32 i = 0; i < rt_nset; i++) { DWORD k = 0; rt_file *x = &rt_f[rt_set_[i].fd]; if (x->kind == 5 && (!PeekNamedPipe(x->h, 0, 0, 0, &k, 0) || k)) { *(u32 *)b = 1; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1; } }
     r = NET(WSAPoll)(q, rt_nset, pipes ? 1 : (int)ms); if (r < 0) return rt_net_err(); if (r) break;
@@ -221,10 +221,11 @@ static i64 rt_wait_set(i64 b, i64 ms) {
   }
   for (i32 k = 0; k < rt_nset; k++) { // go around, so that nobody waits behind a busy connection
     i32 i = (rt_last + 1 + k) % rt_nset; short g = q[i].revents; if (!g) continue;
+    if (!(rt_set_[i].what & 1) && !(g & ~POLLHUP)) { rt_set_[i].deaf = 1; continue; } // the other side only said that it has nothing more to send
     rt_last = i; u32 what = (g & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (g & POLLWRNORM ? 4 : 0); if (!(rt_set_[i].what & 1) && what == 1) what = 4;
     *(u32 *)b = what; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1;
   }
-  return 0;
+  goto again;
 }
 static i64 rt_quote(WCHAR *o, i64 at, const char *s, b8 first) { // the rules by which programs take their command line apart
   static WCHAR w[32768]; int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 32767); if (n <= 0 || at + 2 * n + 8 > 32700) return -1;
@@ -557,7 +558,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 233: { i32 i = 0; while (i < rt_nset && rt_set_[i].fd != c) i++;
     if (b == 2) { if (i < rt_nset) rt_set_[i] = rt_set_[--rt_nset]; return 0; }
     if (i == rt_nset) { if (rt_nset == rt_cset) { i32 z = rt_cset ? rt_cset * 2 : 256; void *p = VirtualAlloc(0, z * sizeof *rt_set_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (!p) return -12; if (rt_nset) __builtin_memcpy(p, rt_set_, rt_nset * sizeof *rt_set_); if (rt_set_) VirtualFree(rt_set_, 0, MEM_RELEASE); rt_set_ = p; rt_cset = z; } rt_nset++; }
-    rt_set_[i].fd = (i32)c; rt_set_[i].what = *(u32 *)d; __builtin_memcpy(&rt_set_[i].data, (u32 *)d + 1, 8); return 0; }
+    rt_set_[i].fd = (i32)c; rt_set_[i].what = *(u32 *)d; rt_set_[i].deaf = 0; __builtin_memcpy(&rt_set_[i].data, (u32 *)d + 1, 8); return 0; }
   case 288: { NEED(); SOCKET s = NET(accept)((SOCKET)x->h, 0, 0); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0); return rt_fd(2, (HANDLE)s); }
   case 291: return rt_fd(4, 0);
   case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 1 << 20)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }

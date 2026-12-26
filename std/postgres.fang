@@ -24,27 +24,30 @@ fn pg_open(url: str) -> Result<Postgres, str> {
     let rest = whole[0..options]
     let at = rest.rfind("@") ?? -1
     let slash = rest.find_from("/", max(at, 0)) ?? rest.len
-    let host = rest[at + 1..slash]
+    let where = rest[at + 1..slash]
+    // [::1]:5432 or name:5432
+    let edge = if where.starts_with("[") { where.index(']') ?? 0 } else { 0 }
+    let port = edge + (where[edge..].index(':') ?? where.len - edge)
+    let host = if edge > 0 { where[1..edge] } else { where[0..port] }
     let who = rest[0..max(at, 0)]
     let colon = who.index(':') ?? who.len
-    let user = unescaped(who[0..colon])
-    let secret = unescaped(who[min(colon + 1, who.len)..who.len])
-    let base = unescaped(rest[min(slash + 1, rest.len)..rest.len])
-    let port = host.index(':') ?? host.len
-    if user.len == 0 or port == 0 { return .Err("the address must look like postgres://user:password@host:5432/database") }
-    let link = try connect(host[0..port], if port == host.len { 5432 } else { host[port + 1..host.len].parse_int() ?? 0 })
+    let user = __pg_unescaped(who[0..colon])
+    let secret = __pg_unescaped(who[min(colon + 1, who.len)..who.len])
+    let base = __pg_unescaped(rest[min(slash + 1, rest.len)..rest.len])
+    if user.len == 0 or host.len == 0 { return .Err("the address must look like postgres://user:password@host:5432/database") }
+    let link = try connect(host, if port == where.len { 5432 } else { where[port + 1..where.len].parse_int() ?? 0 })
     var mode = ""
     for o in whole[options..whole.len].replace("?", "&").split('&') { mode = o.after("sslmode=") ?? mode }
-    let near = host[0..port] == "localhost" or this_computer(host[0..port])
+    let near = host == "localhost" or host == "::1" or __this_computer(host)
     if mode != "disable" and (not near or mode != "") {
-        let why = encrypted(link, host[0..port])
+        let why = __pg_encrypted(link, host)
         if why != "" {
             link.close()
-            return .Err("{host[0..port]}: {why}")
+            return .Err("{host}: {why}")
         }
     }
     let db = Postgres{link: link}
-    match db.log_in(user, secret, if base.len > 0 { base } else { user }) {
+    match db.__log_in(user, secret, if base.len > 0 { base } else { user }) {
         .Ok(x) => { return .Ok(db) }
         .Err(e) => {
             link.close()
@@ -52,14 +55,14 @@ fn pg_open(url: str) -> Result<Postgres, str> {
         }
     }
 }
-fn this_computer(host: str) -> bool {
+fn __this_computer(host: str) -> bool {
     for c in host { if not (c >= '0' and c <= '9' or c == '.') { return false } }
     return host.starts_with("127.")
 }
 // How long one command may take, with its whole answer: 30 seconds at first.
 fn Postgres.limit(self, seconds: i64) { self.link.limit(seconds) }
 // Asks the server to go on encrypted. "" if that went well.
-fn encrypted(link: Connection, host: str) -> str {
+fn __pg_encrypted(link: Connection, host: str) -> str {
     link.send("\0\0\0\x08\x04\xd2\x16\x2f")
     let yes = link.read_exact(1) ?? ""
     if yes != "S" { return if yes == "N" { "the server cannot encrypt; `?sslmode=disable` connects without" } else { "no answer from a PostgreSQL server" } }
@@ -69,7 +72,7 @@ fn encrypted(link: Connection, host: str) -> str {
     }
 }
 fn Postgres.close(self) {
-    self.tell('X', "")
+    self.__tell('X', "")
     self.link.close()
 }
 // Runs one command with the values for $1, $2 ...
@@ -78,7 +81,7 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
     if values.len > 65535 { return .Err("more than 65535 values") }
     for v in values { if let s = v { if s.len > 1 << 30 { return .Err("a value of more than 1 GB") } } }
     self.link.start_clock()
-    var bind = Packet{}
+    var bind = PgPacket__{}
     bind.text("")
     bind.text("")
     bind.short(0)
@@ -91,18 +94,18 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
     }
     bind.short(0)
     // all in one go, so that the answer takes one trip: parse, bind, describe, execute, sync
-    self.link.send("{packet('P', "\0{sql}\0\0\0")}{packet('B', bind.b.str())}{packet('D', "P\0")}{packet('E', "\0\0\0\0\0")}{packet('S', "")}")
+    self.link.send("{__pg_packet('P', "\0{sql}\0\0\0")}{__pg_packet('B', bind.b.str())}{__pg_packet('D', "P\0")}{__pg_packet('E', "\0\0\0\0\0")}{__pg_packet('S', "")}")
     var out = Rows{}
     var wrong = ""
     while true {
-        let m = try self.hear()
-        var p = Packet{b: List<u8>{}, all: m.body}
+        let m = try self.__hear()
+        var p = PgPacket__{b: List<u8>{}, all: m.body}
         match m.kind {
             'T' => {
                 let n = p.read_short()
                 if n * 19 > m.body.len {
                     // the rest of the answer is still read, or it would pass for that of the next command
-                    wrong = NONSENSE
+                    wrong = __PG_NONSENSE
                     continue
                 }
                 for i in 0..n {
@@ -114,7 +117,7 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
                 var row = List<?str>{}
                 let many = p.read_short()
                 if many * 4 > m.body.len {
-                    wrong = NONSENSE
+                    wrong = __PG_NONSENSE
                     continue
                 }
                 for i in 0..many {
@@ -127,10 +130,10 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
                 out.done = p.read_text()
                 out.changed = (out.done.split(' ').last() ?? "").parse_int() ?? 0
             }
-            'E' => { wrong = m.complaint() }
+            'E' => { wrong = m.__complaint() }
             'G' => {
-                self.tell('f', "copy from stdin is not supported\0")
-                self.tell('S', "")
+                self.__tell('f', "copy from stdin is not supported\0")
+                self.__tell('S', "")
             }
             'Z' => { return if wrong.len > 0 { .Err(wrong) } else { .Ok(out) } }
             else => {}
@@ -161,61 +164,61 @@ fn Postgres.together<T>(self, f: fn() -> Result<T, str>) -> Result<T, str> {
 }
 
 // ---- the conversation ----
-const NONSENSE = "the server's answer makes no sense"
-struct Message { kind: u8, body: str }
-struct Packet { b: List<u8>, all: str, at: i64 }
-fn Packet.short(mut self, v: i64) {
+const __PG_NONSENSE = "the server's answer makes no sense"
+struct PgMessage__ { kind: u8, body: str }
+struct PgPacket__ { b: List<u8>, all: str, at: i64 }
+fn PgPacket__.short(mut self, v: i64) {
     self.b.push((v >> 8 & 255) as u8)
     self.b.push((v & 255) as u8)
 }
-fn Packet.long(mut self, v: i64) {
+fn PgPacket__.long(mut self, v: i64) {
     self.short(v >> 16)
     self.short(v)
 }
-fn Packet.text(mut self, s: str) {
+fn PgPacket__.text(mut self, s: str) {
     self.b.add(s)
     self.b.push(0)
 }
-fn Packet.read(mut self, n: i64) -> str {
+fn PgPacket__.read(mut self, n: i64) -> str {
     let from = min(self.at, self.all.len)
     self.at = min(from + max(n, 0), self.all.len)
     return self.all[from..self.at]
 }
-fn Packet.read_short(mut self) -> i64 {
+fn PgPacket__.read_short(mut self) -> i64 {
     let s = self.read(2)
     return if s.len < 2 { 0 } else { s[0] as i64 << 8 | s[1] as i64 }
 }
-fn Packet.read_long(mut self) -> i64 {
+fn PgPacket__.read_long(mut self) -> i64 {
     let v = self.read_short() << 16 | self.read_short()
     return if v >= 1 << 31 { v - (1 << 32) } else { v }
 }
-fn Packet.read_text(mut self) -> str {
+fn PgPacket__.read_text(mut self) -> str {
     let s = self.read((self.all.index_from(0, min(self.at, self.all.len)) ?? self.all.len) - self.at)
     self.at += 1
     return s
 }
-fn packet(kind: u8, body: str) -> str {
-    var p = Packet{}
+fn __pg_packet(kind: u8, body: str) -> str {
+    var p = PgPacket__{}
     if kind != 0 { p.b.push(kind) }
     p.long(body.len + 4)
     p.b.add(body)
     return p.b.str()
 }
-fn Postgres.tell(self, kind: u8, body: str) { self.link.send(packet(kind, body)) }
-fn Postgres.hear(self) -> Result<Message, str> { return self.hear_up_to(1 << 28) }
-fn Postgres.hear_up_to(self, most: i64) -> Result<Message, str> {
+fn Postgres.__tell(self, kind: u8, body: str) { self.link.send(__pg_packet(kind, body)) }
+fn Postgres.__hear(self) -> Result<PgMessage__, str> { return self.__hear_up_to(1 << 28) }
+fn Postgres.__hear_up_to(self, most: i64) -> Result<PgMessage__, str> {
     let head = self.link.read_exact(5) ?? ""
     if head.len == 5 {
-        var p = Packet{all: head, at: 1}
+        var p = PgPacket__{all: head, at: 1}
         let n = p.read_long() - 4
-        if n >= 0 and n <= most { if let body = self.link.read_exact(n) { return .Ok(Message{kind: head[0], body: body}) } }
+        if n >= 0 and n <= most { if let body = self.link.read_exact(n) { return .Ok(PgMessage__{kind: head[0], body: body}) } }
     }
     let why = self.link.failed()
     return .Err(if why.len > 0 { why } else { "the database ended the connection" })
 }
 // What the server says is wrong: fields of a letter and a text.
-fn Message.complaint(self) -> str {
-    var p = Packet{all: self.body}
+fn PgMessage__.__complaint(self) -> str {
+    var p = PgPacket__{all: self.body}
     var what = ""
     var code = ""
     while p.at < self.body.len {
@@ -227,19 +230,19 @@ fn Message.complaint(self) -> str {
     }
     return "{what} ({code})"
 }
-fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str> {
+fn Postgres.__log_in(self, user: str, secret: str, base: str) -> Result<bool, str> {
     if user.index(0) != none or base.index(0) != none { return .Err("a name contains a zero byte") }
     self.link.start_clock()
-    self.tell(0, "\0\x03\0\0user\0{user}\0database\0{base}\0client_encoding\0UTF8\0\0")
+    self.__tell(0, "\0\x03\0\0user\0{user}\0database\0{base}\0client_encoding\0UTF8\0\0")
     let nonce = random_token(18)
     let hello = "n=,r={nonce}"
     var let_in = false
     var proof = ""        // what the server must show to prove that it knows the password too
     while true {
-        let m = try self.hear_up_to(1 << 16)
-        var p = Packet{all: m.body}
+        let m = try self.__hear_up_to(1 << 16)
+        var p = PgPacket__{all: m.body}
         match m.kind {
-            'E' => { return .Err(m.complaint()) }
+            'E' => { return .Err(m.__complaint()) }
             'Z' => { return if let_in { .Ok(true) } else { .Err("the server did not prove that it knows the password") } }
             'R' => {
                 match p.read_long() {
@@ -249,17 +252,17 @@ fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str>
                     }
                     10 => {
                         if not m.body.contains("SCRAM-SHA-256\0") { return .Err("the server wants a way to log in that this client does not know") }
-                        var b = Packet{}
+                        var b = PgPacket__{}
                         b.text("SCRAM-SHA-256")
                         b.long(hello.len + 3)
                         b.b.add("n,,{hello}")
-                        self.tell('p', b.b.str())
+                        self.__tell('p', b.b.str())
                     }
                     11 => {
                         let said = p.read(m.body.len)
-                        let r = scram_part(said, "r=")
-                        let salt = from_base64(scram_part(said, "s=")) ?? ""
-                        let rounds = scram_part(said, "i=").parse_int() ?? 0
+                        let r = __scram_part(said, "r=")
+                        let salt = from_base64(__scram_part(said, "s=")) ?? ""
+                        let rounds = __scram_part(said, "i=").parse_int() ?? 0
                         if not r.starts_with(nonce) or r.len == nonce.len or salt.len == 0 or rounds < 1 or rounds > 1000000 { return .Err("the server's answer to the login makes no sense") }
                         let salted = pbkdf2(secret, salt, rounds).str()
                         let mine = "c=biws,r={r}"
@@ -269,10 +272,10 @@ fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str>
                         var x = List<u8>{}
                         for i in 0..32 { x.push(key[i] ^ sign[i]) }
                         proof = base64(hmac_sha256(hmac_sha256(salted, "Server Key").str(), all).str())
-                        self.tell('p', "{mine},p={base64(x.str())}")
+                        self.__tell('p', "{mine},p={base64(x.str())}")
                     }
                     12 => {
-                        if proof.len == 0 or not same_secret(scram_part(p.read(m.body.len), "v="), proof) { return .Err("the server did not prove that it knows the password") }
+                        if proof.len == 0 or not same_secret(__scram_part(p.read(m.body.len), "v="), proof) { return .Err("the server did not prove that it knows the password") }
                         proof = "seen"
                     }
                     // in the clear the password would be readable on the way, and md5 is broken
@@ -284,11 +287,11 @@ fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str>
         }
     }
 }
-fn scram_part(s: str, name: str) -> str {
+fn __scram_part(s: str, name: str) -> str {
     for w in s.split(',') { if let v = w.after(name) { return v } }
     return ""
 }
-fn unescaped(s: str) -> str {
+fn __pg_unescaped(s: str) -> str {
     var b = List<u8>{}
     var i = 0
     while i < s.len {

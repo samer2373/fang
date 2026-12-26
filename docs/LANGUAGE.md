@@ -513,6 +513,22 @@ Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c
 ask whether a certificate was revoked, offers no certificate of its own as a client, and nobody outside has examined it yet: where lives or
 fortunes hang on it, use a proxy with a proven library.
 
+### std/postgres
+
+```
+use "std/postgres"
+let db = try pg_open("postgres://ann:secret@localhost/shop")
+let old = try db.all<User>("select id, name from users where age > $1", ["60"])     // rows as structs
+let n = (try db.run("update users set age = age + 1 where id = $1", ["7"])).changed
+let r = db.together(|| { ... })                                                      // all or nothing
+```
+
+A client written in Fang alone. Values travel beside the SQL as `$1`, `$2`, so they cannot change it; a missing one is `none`. `run` gives `Rows` with
+`columns rows changed`. It logs in with SCRAM-SHA-256 only and wants proof that the server knows the password too. To other computers the
+connection is encrypted and the certificate checked (`SSL_CERT_FILE` for your own; `?sslmode=disable` turns it off, `require` turns it on for this
+computer too). A command may take 30 seconds, `db.limit(300)` allows more; after that the connection is over. In a web server, open the
+connection inside `req.work(|| ...)`, so that a slow query holds nobody up.
+
 ### std/window and std/draw
 
 ```

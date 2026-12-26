@@ -21,10 +21,10 @@ trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS
 tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 200 KB.
 
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
-survives crashes), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
+survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
 `std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them), `std/image` (PNG and JPEG: read, resize, write). C libraries can be called directly, and `fang bind cairo.h cairo`
-writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
+writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand). `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
 
@@ -194,8 +194,8 @@ would point elsewhere. Constants and structs from 935 headers of a Linux system 
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
   `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work
   that uses the network or starts programs still makes others wait.
-- The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library; [examples/postgres](examples/postgres)
-  is a client for PostgreSQL to copy. There is none for others yet.
+- The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library, PostgreSQL with `std/postgres`; there is
+  no client for other databases yet.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
   and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two
   common forms, not about every one. `FANG_MEMORY` limits the damage.

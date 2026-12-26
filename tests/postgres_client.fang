@@ -1,5 +1,5 @@
 // Asks a server that lies: tests/postgres_test.py
-use "../examples/postgres/lib"
+use "std/postgres"
 
 struct One { id: i64 }
 

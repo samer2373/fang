@@ -1,6 +1,6 @@
 # PostgreSQL
 
-`lib.fang` is a client in one file of Fang, with nothing to install or link: copy it into your project and `use "lib"`.
+A small program with `std/postgres`, a client written in Fang alone: nothing to install or link.
 
 ```
 let db = must(pg_open("postgres://ann:secret@localhost/shop"))
