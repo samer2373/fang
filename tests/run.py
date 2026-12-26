@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fang's test runner: language tests, compile errors and run-time traps on both backends."""
-import subprocess, sys, os, json, tempfile, concurrent.futures as cf
+import subprocess, sys, os, json, tempfile, time, concurrent.futures as cf
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix="fang-tests-")
@@ -131,14 +131,18 @@ tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", 
 tool("debugger names", ["build", "-g", "debug_names.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0); tool("debug the compiler", ["build", "-g", "../src/main.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0)
 os.path.exists(f"{tempfile.gettempdir()}/fang-g{os.getpid()}") and os.unlink(f"{tempfile.gettempdir()}/fang-g{os.getpid()}")
 # a web server over real sockets, on both backends and inside the lock; random programs
+took = []
 def script(name, *a):
-    global n; n += 1
+    t = time.time()
     r = subprocess.run([sys.executable, f"{here}/{name}", fang, *a], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
-with cf.ThreadPoolExecutor(4) as ex:
-    list(ex.map(lambda a: script(*a), [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect")]))
-with cf.ThreadPoolExecutor(3) as ex:
-    list(ex.map(lambda a: script(*a), [("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]))
+    took.append((time.time() - t, " ".join([name, *a])))
+scripts = [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect"),
+    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]
+# many at once, but never more than half of the processors: some of them measure time
+n += len(scripts)
+with cf.ThreadPoolExecutor(max(4, min(10, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))
+if "--times" in sys.argv: print("\n".join(f"{t:6.1f} s {name}" for t, name in sorted(took)[:-9:-1]))
 for m in ("--dev", "--release"): tool("notes " + m, ["test", m, "../examples/notes/main.fang"], 0)
 # the example app, a new app made from it, and the formatter
 for d in (f"{here}/../examples/tasks", f"{tmp}/newapp"):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The compiler's own commands on the system it runs on: run, check, hunt, grade, fmt, --allow, the web server, the example app."""
-import subprocess, sys, os, tempfile, json, shutil
+import subprocess, sys, os, tempfile, json, shutil, concurrent.futures as cf
 fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); t = tempfile.mkdtemp(prefix="fang-tools-"); bad = []; n = 0
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 win = os.name == "nt"; linux = sys.platform == "linux"
@@ -35,23 +35,26 @@ open(f"{t}/f.fang", "w", newline="", encoding="utf-8").write('fn main() {\nif tr
 if open(f"{t}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")
 # a web server over real sockets, and the example app: accounts, sessions, storage, a crash
 def script(name, args, want):
-    global n; n += 1
     try: r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, env={**os.environ, "FANG": fang.replace("\\", "/")})
     except subprocess.TimeoutExpired as e: bad.append(f"{name}: too slow {(e.stdout or b'')[-600:]}"); return
     if r.returncode or want not in r.stdout: bad.append(f"{name}: exit {r.returncode}\n{r.stdout[-1200:]}{r.stderr[-1200:]}")
 sh = r"C:\Program Files\Git\bin\bash.exe" if win else "sh"
-script("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok")
-script("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed")
-script("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine")
-script("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed")
-script("reading headers of C", [sys.executable, f"{here}/bind_test.py", fang], "checks passed")
-script("editors", [sys.executable, f"{here}/lsp_test.py", fang], "0 failed")
-script("https server", [sys.executable, f"{here}/https_test.py", fang, "--release"], "checks passed")
-script("live connections over https", [sys.executable, f"{here}/over_tls.py", fang, "http_live_test.py", "--release"], "checks passed")
-script("the other end", [sys.executable, f"{here}/live_test.py", fang, "--release"], "checks passed")
-script("calls", [sys.executable, f"{here}/fetch_test.py", fang, "--release"], "checks passed")
-script("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed")
-script("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine")
-script("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine")
+scripts = [
+    ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
+    ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),
+    ("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine"),
+    ("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed"),
+    ("reading headers of C", [sys.executable, f"{here}/bind_test.py", fang], "checks passed"),
+    ("editors", [sys.executable, f"{here}/lsp_test.py", fang], "0 failed"),
+    ("https server", [sys.executable, f"{here}/https_test.py", fang, "--release"], "checks passed"),
+    ("live connections over https", [sys.executable, f"{here}/over_tls.py", fang, "http_live_test.py", "--release"], "checks passed"),
+    ("the other end", [sys.executable, f"{here}/live_test.py", fang, "--release"], "checks passed"),
+    ("calls", [sys.executable, f"{here}/fetch_test.py", fang, "--release"], "checks passed"),
+    ("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed"),
+    ("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine"),
+    ("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine"),
+]
+n += len(scripts)
+with cf.ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))
 for b in bad: print(b)
 print(f"tools: {n - len(bad)} passed, {len(bad)} failed"); shutil.rmtree(t, ignore_errors=True); sys.exit(bool(bad))
