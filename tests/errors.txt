@@ -702,10 +702,14 @@ fn main() {
 }
 ### unknown-name
 fn main() { x = 3 }
-### unknown-name
+### immutable
+fn f(g: fn(i64) -> i64) -> i64 = g(1)
 fn main() {
-    let n = 2
-    sort_by([1, 2], |a, b| a + n > b)
+    var n = 2
+    f(|x| {
+        n += x
+        return n
+    })
 }
 ### not-indexable
 fn main() {
@@ -754,3 +758,31 @@ fn main() { print(abs2(1)) }
 ### par-io
 extern "c" { fn rand() -> i32 }
 fn main() { par for i in 0..10 { let x = rand() } }
+
+### par-alias
+fn main() {
+    let xs = [1, 2, 3]
+    let look: fn(i64) -> i64 = |i| xs[i]
+    par for i in 0..3 { xs[i] = look(2 - i) }
+}
+
+### scratch-escape
+fn main() {
+    var keep: fn(i64) -> i64 = |x| x
+    scratch {
+        let ys: List<i64> = [1, 2]
+        keep = |i| ys[i]
+    }
+    print(keep(0))
+}
+
+### extern-type
+extern "c" { fn atexit(f: fn()) -> i32 }
+fn main() {
+    let n = 1
+    atexit(|| print(n))
+}
+
+### extern
+extern "gone.c" { fn gone() }
+fn main() { gone() }

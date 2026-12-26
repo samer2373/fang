@@ -777,6 +777,20 @@ fn Comp.gen(mut self, n: i64) {
             self.load_ty(nd.ty, 0, m)
         }
         .FnRef => {
+            if nd.ty != self.t_i64 {
+                // the value of a function that took nothing along: a constant that holds its address
+                var at = self.statics.get(nd.x) ?? -1
+                if at < 0 {
+                    while self.ro.len & 7 != 0 { self.ro.push(0) }
+                    at = self.ro.len
+                    self.ro64(0)
+                    self.rofns.push(at)
+                    self.rofns.push(nd.x)
+                    self.statics.set(nd.x, at)
+                }
+                self.rm(0, 1, 0x8D, RAX, mem(-2, at), false)
+                return
+            }
             self.b(0xB8)
             self.callfix.push(0 - self.code.len)
             self.callfix.push(nd.x)
@@ -1101,10 +1115,14 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
         a = self.nodes[a].next
     }
     var callee = 0
+    var code = 0
     if nd.flag == 4 {
         self.gen(nd.a)
         callee = self.slot(8)
         self.store(mem(RBP, callee), RAX)
+        self.load(RAX, mem(RAX, 0))
+        code = self.slot(8)
+        self.store(mem(RBP, code), RAX)
     }
     a = nd.b
     while a != 0 {
@@ -1152,6 +1170,12 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
         }
         a = ad.next
     }
+    if nd.flag == 4 {
+        // the function finds what it took along through its own value, the last argument
+        modes.push(mem(RBP, callee))
+        kinds.push(2)
+        cnt += 1
+    }
     for i0 in 0..cnt {
         // those on the stack go first: they pass through registers that carry the others
         let i = if i0 < cnt - 8 { i0 + 8 } else if cnt > 8 { i0 - (cnt - 8) } else { i0 }
@@ -1166,7 +1190,7 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
     }
     if ret != 0 { self.lea(RAX, mem(RBP, ret)) }
     if nd.flag == 4 {
-        self.rm(0, 0, 0xFF, 2, mem(RBP, callee), false)
+        self.rm(0, 0, 0xFF, 2, mem(RBP, code), false)
     } else { self.call_inst(nd.x) }
     self.frame = save
 }
@@ -2540,6 +2564,10 @@ fn Comp.emit_x86(mut self) -> str {
         let at = self.strtab.vals[i]
         let v = at + 16 + robase
         for k in 0..8 { rv[at + k] = ((v >> (k * 8)) & 255) as u8 }
+    }
+    for q in 0..self.rofns.len / 2 {
+        let v = base + self.fnpos[self.rofns[q * 2 + 1]]
+        for k in 0..8 { rv[self.rofns[q * 2] + k] = ((v >> (k * 8)) & 255) as u8 }
     }
     let size = hdr + self.code.len + self.ro.len
     var o = List<u8>{}

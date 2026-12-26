@@ -28,7 +28,8 @@ fn escape_char(c: u8) -> i64 {
 fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
     let s = self.src
     var i = from
-    var depth = 0
+    var depth = 0                       // open parentheses, inside which a line may go on; braces inside them start afresh
+    var outer = List<i64>{}
     while i < to {
         let c = s[i]
         if c == ' ' or c == '\t' or c == '\r' {
@@ -147,6 +148,11 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
         }
         if c == '(' or c == '[' { depth += 1 }
         if (c == ')' or c == ']') and depth > 0 { depth -= 1 }
+        if c == '{' {
+            outer.push(depth)
+            depth = 0
+        }
+        if c == '}' { depth = outer.pop() ?? 0 }
         i += n
         let id = self.intern(s[start..i])
         self.tok(TK.Punct, start, id, 0)

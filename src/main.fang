@@ -186,6 +186,7 @@ fn usage() {
     print("\e[1mfang {VERSION}\e[0m - a small, safe, very fast language\n")
     print("  fang run   FILE [args]   compile natively in milliseconds and run")
     print("  fang build FILE [-o OUT] optimized executable")
+    print("                       -g for debuggers (gdb, lldb): your names and lines, not optimized")
     print("  fang check FILE          report errors only")
     print("  fang test  FILE          run its `test` blocks")
     print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
@@ -408,6 +409,7 @@ fn main() {
     var runs = 10000
     var patch = ""
     var quiet = false
+    var debug = false
     var grade = false
     let own = platform()
     var target = own
@@ -453,6 +455,10 @@ fn main() {
                     }
                 }
             }
+        } else if a == "-g" {
+            debug = true
+            release = true
+            asked = true
         } else if a == "--quiet" { quiet = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
             release = true
             asked = true
@@ -494,6 +500,7 @@ fn main() {
         c.entry = "__main"
     }
     c.test_mode = cmd == "test"
+    c.debug = debug
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove") }
     if c.diags.len == 0 and allow != 99 { refuse(mut c, allow) }
@@ -501,6 +508,7 @@ fn main() {
     if c.diags.len == 0 and c.uses_c() {
         // C code needs the C compiler and the system's C library
         release = true
+        for x in c.externs { if x.name.ends_with(".c") and read_file(c.extern_path(x)) == none { c.err(x.pos, "extern", "there is no C file `{c.extern_path(x)}`", "the path is relative to this source file") } }
         if target == "web" or target == "wasm" { c.err(c.externs[0].pos, "extern", "C functions cannot be called on {target}", "") }
     }
     // dev builds keep every check instead of spending time on proofs, unless the program asks for one
@@ -548,7 +556,7 @@ fn main() {
         } else { out = "{tmpbase}{exe_ending(target)}" }
     } else if target.starts_with("windows") and not out.ends_with(".exe") { out = "{out}.exe" }
     if release {
-        if not make_c(mut c, "{tmpbase}.c", out, target, if cmd == "build" or asked { 3 } else { 1 }, generic, strict) {
+        if not make_c(mut c, "{tmpbase}.c", out, target, if debug { 0 } else if cmd == "build" or asked { 3 } else { 1 }, generic, strict) {
             if cmd == "build" or tmpbase.len > 0 { drop_private_dir(tmpdir) }
             exit(1)
         }
@@ -610,10 +618,11 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", "-fomit-frame-pointer", "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
         if native { cc.push("-pthread") }
         if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
+        if c.debug { cc.push("-g") }
         if target == "linux-x64" { cc.push("-fstack-clash-protection") }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
         if wasm { cc.push("-Wl,-z,stack-size=8388608") }
-        if target != "macos-arm64" and target != "macos-x64" { cc.push("-s") }
+        if target != "macos-arm64" and target != "macos-x64" and not c.debug { cc.push("-s") }
         if target == "web" { cc.push("-DFANG_WEB") }
         if strict { cc.push("-DFANG_STRICT") }
         cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })

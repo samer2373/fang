@@ -50,6 +50,16 @@ fn Comp.emit_type(mut self, t: i64) {
             for i in 0..ty.nfields { self.emit_type(self.fields[ty.fields + i].ty) }
             self.w("struct T{t} \{ ")
             for i in 0..ty.nfields {
+                let name = self.syms[self.fields[ty.fields + i].sym]
+                if self.debug and not name.starts_with("$") {
+                    // a second name for the same place, for debuggers
+                    self.w("union \{ ")
+                    self.cty(self.fields[ty.fields + i].ty)
+                    self.w(" {name}_; ")
+                    self.cty(self.fields[ty.fields + i].ty)
+                    self.w(" f{i}; \}; ")
+                    continue
+                }
                 self.cty(self.fields[ty.fields + i].ty)
                 self.w(" f{i}; ")
             }
@@ -90,15 +100,7 @@ fn Comp.emit_type(mut self, t: i64) {
             self.w("\} u; \};\n")
         }
         .Fn => {
-            self.w("typedef ")
-            self.cty(ty.elem)
-            self.w(" (*T{t})(")
-            for i in 0..ty.nargs {
-                if i > 0 { self.w(", ") }
-                self.cty(self.tylist[ty.args + i])
-            }
-            if ty.nargs == 0 { self.w("void") }
-            self.w(");\n")
+            self.w("typedef void *T{t};\n")      // points to the function's address, which what a lambda took along follows
         }
         else => {}
     }
@@ -376,10 +378,20 @@ fn Comp.call_c(mut self, nd: Node) {
             a = self.nodes[a].next
         }
     }
+    var callee = 0
     if nd.flag == 4 {
-        self.w("(")
+        let ft = self.types[self.nodes[nd.a].ty]
+        callee = self.fresh()
+        self.w("(\{ void *f{callee}=")
         self.ex(nd.a)
-        self.w(")(")
+        self.w("; ((")
+        self.cty(ft.elem)
+        self.w("(*)(")
+        for i in 0..ft.nargs {
+            self.cty(self.tylist[ft.args + i])
+            self.w(",")
+        }
+        self.w("void*))*(void**)f{callee})(")
     } else { self.w("F{nd.x}(") }
     a = nd.b
     var i = 0
@@ -392,7 +404,7 @@ fn Comp.call_c(mut self, nd: Node) {
         i += 1
         a = self.nodes[a].next
     }
-    self.w(")")
+    if callee != 0 { self.w(if i > 0 { ",f{callee}); \})" } else { "f{callee}); \})" }) } else { self.w(")") }
     if hoist { self.w("; \})") }
 }
 
@@ -411,6 +423,40 @@ fn Comp.is_zero(self, n: i64) -> bool {
 }
 
 fn Comp.ex(mut self, n: i64) {
+    self.in_expr += 1
+    self.ex_in(n)
+    self.in_expr -= 1
+}
+// For debuggers: which line of which file the next statement comes from. Not inside expressions, where macros are in the way.
+fn Comp.line_c(mut self, pos: i64) {
+    let at = self.locate(pos)
+    let end = at.rfind(":") ?? 0
+    let mid = at[..end].rfind(":") ?? 0
+    self.w("\n#line {at[mid + 1..end]} \"{at[..mid]}\"\n")
+}
+// For debuggers: the names of the source instead of numbers. Macros do it, so that the rest of the backend need not know.
+fn Comp.names_c(mut self) {
+    let bad = " w base unused ctx auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while str main environ i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 b8 v32 true false bool log exp sin cos tan pow sqrt floor abs exit read write open close "
+    for i in 1..self.insts.len {
+        let f = self.insts[i]
+        let d = self.fns[f.decl]
+        if d.is_test { continue }
+        self.w("#define F{i} {if d.recv != 0 { "{self.syms[d.recv]}_" } else { "" }}{self.syms[d.sym]}{if f.next_inst != 0 or bad.contains(" {self.syms[d.sym]} ") or d.recv == 0 { "_{i}" } else { "" }}\n")
+        var seen = Map<i64, i64>{}
+        for l in f.first_local as i64..f.first_local as i64 + f.nlocals { seen.bump(self.locals[l].name, 1) }
+        for l in f.first_local as i64..f.first_local as i64 + f.nlocals {
+            let s = self.locals[l].name as i64
+            if s == 0 or self.syms[s].starts_with("$") { continue }
+            let nm = self.syms[s]
+            self.w("#define l{l} {nm}{if (seen.get(s) ?? 0) > 1 { "_{l}" } else if bad.contains(" {nm} ") or nm.starts_with("rt_") or nm.len > 1 and nm[1] >= '0' and nm[1] <= '9' { "_" } else { "" }}\n")
+        }
+    }
+    for t in 1..self.types.len {
+        let ty = self.types[t]
+        if ty.done and ty.kind == TyK.Struct and ty.decl != 0 and not self.syms[self.tdecls[ty.decl].sym].contains(" ") { self.w("#define T{t} {self.syms[self.tdecls[ty.decl].sym]}_{t}\n") }
+    }
+}
+fn Comp.ex_in(mut self, n: i64) {
     let nd = self.nodes[n]
     match nd.kind {
         .Int => {
@@ -438,7 +484,7 @@ fn Comp.ex(mut self, n: i64) {
             self.w(if self.is_scalar(nd.ty) { ")0)" } else { ")\{0\})" })
         }
         .Local => { self.local_c(nd.x) }
-        .FnRef => { self.w("F{nd.x}") }
+        .FnRef => { self.w(if nd.ty == self.t_i64 { "(i64)K{nd.x}" } else { "(void*)&C{nd.x}" }) }
         .Bin => { self.bin_c(n, nd) }
         .Un => {
             if nd.op == Op.Not { self.w("(!") } else {
@@ -890,6 +936,7 @@ fn Comp.assert_text(self, nd: Node) -> str {
 
 fn Comp.st(mut self, n: i64) {
     let nd = self.nodes[n]
+    if self.debug and self.in_expr == 0 and nd.pos > 0 and nd.kind != NK.Block { self.line_c(nd.pos) }
     match nd.kind {
         .Block => {
             self.w("\{ ")
@@ -1342,7 +1389,7 @@ fn Comp.extern_c(mut self, i: i64) {
             self.w("rt_to_c(l{n},")
             self.loc(d.pos)
             self.w(")")
-        } else if ty.kind == TyK.Slice and ty.elem == self.t_u8 { self.w("l{n}.p") } else if ty.kind == TyK.Slice { self.w("l{n}.p") } else if self.is_handle(l.ty) { self.w(if l.by_ref { "(i64*)l{n}" } else { "l{n}.f0" }) } else { self.w("l{n}") }
+        } else if ty.kind == TyK.Slice and ty.elem == self.t_u8 { self.w("l{n}.p") } else if ty.kind == TyK.Slice { self.w("l{n}.p") } else if self.is_handle(l.ty) { self.w(if l.by_ref { "(i64*)l{n}" } else { "l{n}.f0" }) } else { self.w(if ty.kind == TyK.Fn { "*(void**)l{n}" } else { "l{n}" }) }
     }
     self.w(")")
     if not text and self.is_handle(f.ret) { self.w("\}") }
@@ -1362,6 +1409,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.uses_c() { self.w("#define FANG_C 1\n") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
+    if self.debug { self.names_c() }
     self.tdone = List<i32>{}
     for i in 0..self.types.len { self.tdone.push(0) }
     for t in 1..self.types.len {
@@ -1391,6 +1439,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         self.proto_c(i)
         self.w(";\n")
     }
+    self.values_c()
     self.glue_c(glue)
     let head = self.out
     self.out = List<u8>{}
@@ -1415,9 +1464,36 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.w(body)
     return self.out.str()
 }
+// Functions used as values: K takes a last argument, the value itself, and C is the value of one that took nothing along.
+fn Comp.values_c(mut self) {
+    let done = [false; self.insts.len]
+    for i in self.fnvals {
+        if done[i] { continue }
+        done[i] = true
+        let f = self.insts[i]
+        self.w("static ")
+        self.cty(f.ret)
+        self.w(" K{i}(")
+        var n = f.nparams as i64
+        var env = false
+        if n > 0 { env = self.syms[self.locals[f.first_local + n - 1].name] == "$env" }
+        if env { n -= 1 }
+        for j in 0..n {
+            self.cty(self.locals[f.first_local + j].ty)
+            self.w(" x{j},")
+        }
+        self.w("void *e) \{ {if f.ret != self.t_void { "return " } else { "" }}F{i}(")
+        for j in 0..n { self.w(if j > 0 { ",x{j}" } else { "x{j}" }) }
+        if env { self.w(if n > 0 { ",e" } else { "e" }) }
+        self.w("); \}\nstatic void *const C{i}[1]=\{(void*)K{i}\};\n")
+    }
+}
 fn Comp.uses_c(self) -> bool {
     for i in 1..self.insts.len { if self.fns[self.insts[i].decl].ext != 0 { return true } }
     return false
+}
+fn Comp.extern_path(self, x: Extern) -> str {
+    return if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir == "" { "./" } else { x.dir }}{x.name}" } else { x.name }
 }
 // What the C functions in use come from. A name with a `/` or an ending in `.c` is a file next to the Fang source.
 fn Comp.used_c(self) -> List<str> {
@@ -1426,7 +1502,7 @@ fn Comp.used_c(self) -> List<str> {
         let e = self.fns[self.insts[i].decl].ext as i64
         if e == 0 { continue }
         let x = self.externs[e - 1]
-        let name = if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir == "" { "./" } else { x.dir }}{x.name}" } else { x.name }
+        let name = self.extern_path(x)
         if not out.has(name) { out.push(name) }
     }
     return out

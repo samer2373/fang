@@ -538,7 +538,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
             }
             if not l.mutable {
                 let nm = self.syms[l.name]
-                self.err(nd.pos, "immutable", "cannot {why} `{nm}`: it is not mutable", if l.loopvar { "loop variables are fixed; copy it into a `var`" } else if l.is_param { "declare the parameter as `mut {nm}`" } else { "declare it with `var {nm}`" })
+                self.err(nd.pos, "immutable", "cannot {why} `{nm}`: it is not mutable", if l.loopvar { "loop variables are fixed; copy it into a `var`" } else if l.taken { "a lambda works with a copy of it: return the result instead, or use a loop" } else if l.is_param { "declare the parameter as `mut {nm}`" } else { "declare it with `var {nm}`" })
                 return false
             }
             return true
@@ -764,6 +764,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             if when_ == pass {
                 let p = self.params[d.params + i]
                 if lam {
+                    self.may_lend(d, args, i, bind)
                     if d.ntparams > 0 and exp != 0 and d.ret != 0 { self.unify(d.ret, exp, d, bind) }
                     self.lambda_ret(arg, p.tnode, d, bind)
                 }
@@ -775,6 +776,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 let t = self.check(arg, pt)
                 self.in_path = false
                 self.ro_hint = false
+                self.lend = false
+                if d.ext != 0 and self.types[t].kind == TyK.Fn and self.nodes[arg].kind != NK.FnRef {
+                    self.err(self.nodes[arg].pos, "extern-type", "C can only call a function that takes nothing along", "pass the name of a function, or a lambda that uses no variables from outside")
+                }
                 self.unify(p.tnode, t, d, bind)
             }
         }
@@ -1157,6 +1162,12 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
     let q = self.quiet
     let nc = self.calls.len
     self.quiet = true
+    if self.nodes[n].flag == 1 {
+        // a block: the type of its first `return`, as far as that can be told without running through the statements
+        self.quiet = q
+        self.pop_scope(base)
+        return
+    }
     let c = self.clone(self.nodes[n].b)
     let rt = self.check(c, 0)
     self.quiet = q
@@ -1185,22 +1196,162 @@ fn Comp.lambda(mut self, n: i64, exp: i64) -> i64 {
         self.err(nd.pos, "arg-count", "lambda has {np} parameter(s), expected {ty.nargs}", "")
         return self.t_err
     }
+    // the variables it uses from outside become fields of a struct; the lambda gets a pointer to it as its last argument
+    var taken = List<i64>{}
+    self.free_names(nd.b, nd.a, mut taken)
+    var ptys = List<i32>{}
+    for i in 0..ty.nargs { ptys.push(self.tylist[ty.args + i]) }
+    var value = 0
+    var body = nd.b as i64
+    if nd.flag == 0 {
+        let r = self.node(if ty.elem == self.t_void { NK.ExprStmt } else { NK.Return }, nd.pos, body, 0)
+        body = self.node(NK.Block, nd.pos, r, 0)
+        self.nodes[body].x = nd.pos
+    }
+    let id = self.insts.len
+    self.insts.push(FnInst{})          // its place; copying what it takes along makes others
+    if taken.len > 0 {
+        value = self.take_along(nd.pos, taken, id, exp)
+        let env = self.intern("$env")
+        self.params.push(Param{sym: env as i32, pos: nd.pos})
+        ptys.push(self.nodes[value].ty)
+        np += 1
+        // let x = $env.x
+        var first = 0
+        var last = 0
+        for l in taken {
+            let sym = self.locals[l].name
+            let f = self.node(NK.Field, nd.pos, self.name_node(nd.pos, env), 0)
+            self.nodes[f].sym = sym
+            let st = self.node(NK.Let, nd.pos, 0, f)
+            self.nodes[st].sym = sym
+            self.nodes[st].flag = 2
+            if first == 0 { first = st } else { self.nodes[last].next = st as i32 }
+            last = st
+        }
+        self.nodes[last].next = self.nodes[body].a
+        self.nodes[body].a = first as i32
+    }
     d.nparams = np as i32
-    let r = if ty.elem == self.t_void { self.node(NK.ExprStmt, nd.pos, nd.b, 0) } else { self.node(NK.Return, nd.pos, nd.b, 0) }
-    d.body = self.node(NK.Block, nd.pos, r, 0) as i32
-    self.nodes[d.body].x = nd.pos
+    d.body = body as i32
     d.sym = self.intern("lambda") as i32
     let di = self.fns.len
     self.fns.push(d)
-    let id = self.insts.len
-    self.insts.push(FnInst{decl: di as i32, targs: cur.targs, ptys: ty.args, nparams: np as i32, ret: ty.elem})
+    let at = self.tylist.len
+    for t in ptys { self.tylist.push(t) }
+    self.insts[id] = FnInst{decl: di as i32, targs: cur.targs, ptys: at as i32, nparams: np as i32, ret: ty.elem}
     self.fns[di].insts = id as i32
     self.calls.push(id as i32)
     self.fnvals.push(id as i32)
     self.fntys.push(exp as i32)
+    if value != 0 {
+        self.nodes[n].kind = NK.Retype
+        self.nodes[n].a = value as i32
+        self.nodes[n].b = 0
+        return exp
+    }
     self.nodes[n].kind = NK.FnRef
+    self.nodes[n].a = 0
+    self.nodes[n].b = 0
     self.nodes[n].x = id
     return exp
+}
+// The local variables that a lambda's body names. One that is declared again inside is taken along for nothing.
+fn Comp.free_names(self, n0: i64, params: i64, mut out: List<i64>) {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Name {
+            var own = false
+            var p = params
+            while p != 0 {
+                if self.nodes[p].sym == nd.sym { own = true }
+                p = self.nodes[p].next
+            }
+            let l = self.sym_local[nd.sym] as i64
+            if not own and l != 0 and not out.has(l) { out.push(l) }
+        }
+        self.free_names(nd.a, params, mut out)
+        self.free_names(nd.b, params, mut out)
+        self.free_names(nd.c, params, mut out)
+        self.free_names(nd.d, params, mut out)
+        n = nd.next
+    }
+}
+// new { $code: the function, x: x, ... }
+fn Comp.take_along(mut self, pos: i64, taken: List<i64>, id: i64, exp: i64) -> i64 {
+    let lend = self.lend
+    let code = self.tnode(NK.FnRef, pos, 0, 0, self.t_i64)
+    self.nodes[code].x = id
+    var vals = List<i64>{}
+    vals.push(code)
+    for l in taken {
+        let v = self.locals[l]
+        let name = self.syms[v.name]
+        let nm = self.name_node(pos, v.name)
+        let ty = self.types[v.ty]
+        // a slice or reference is only looked through
+        let want = if ty.kind == TyK.Slice and ty.mutable { self.slice_of(ty.elem, false) } else if ty.kind == TyK.Ref and ty.mutable { self.ref_to(ty.elem, false) } else { v.ty as i64 }
+        self.ro_hint = ty.kind == TyK.Slice
+        var c = self.check_to(nm, want, "variable `{name}`")
+        self.ro_hint = false
+        if self.has_ptr(want, 1) { self.err(pos, "lambda-write", "`{name}` gives write access (`{self.type_name(want)}`), which a lambda cannot take along", "pass it as an argument, or use a loop") }
+        if self.listy(want) {
+            let o = self.origin(c)
+            if not lend or o <= 0 or self.busy.has(o as i32) { c = self.own(c) }
+        }
+        vals.push(c)
+    }
+    // the struct
+    let dn = self.tdecls.len
+    self.tdecls.push(TypeDecl{sym: self.intern("variables of a lambda") as i32, pos: pos as i32})
+    var fs = List<FieldT>{}
+    var off = 0
+    var last = 0
+    var first = 0
+    for i, v in vals {
+        let t = self.nodes[v].ty as i64
+        self.layout(t)
+        let tt = self.types[t]
+        let al = max(tt.align, 1) as i64
+        off = (off + al - 1) & (0 - al)
+        fs.push(FieldT{sym: if i == 0 { self.intern("$code") as i32 } else { self.locals[taken[i - 1]].name }, ty: t as i32, off: off as i32})
+        off += tt.size
+    }
+    let at = self.fields.len
+    for i, f in fs {
+        self.fields.push(f)
+        let init = self.node(NK.FieldInit, pos, vals[i], 0)
+        self.nodes[init].x = at + i
+        if first == 0 { first = init } else { self.nodes[last].next = init as i32 }
+        last = init
+    }
+    let st = self.mk_type(Ty{kind: TyK.Struct, decl: dn as i32, fields: at as i32, nfields: fs.len as i32, size: ((off + 7) & -8) as i32, align: 8, done: true})
+    let lit = self.tnode(NK.StructLit, pos, 0, first, st)
+    self.taken.push(exp as i32)
+    self.taken.push(st as i32)
+    return self.tnode(NK.New, pos, lit, 0, self.ref_to(st, false))
+}
+// Can the lambda that is argument `i` share lists with the caller? Only if the call neither keeps it nor changes them.
+fn Comp.may_lend(mut self, d: FnDecl, args: List<i64>, i: i64, bind: [mut]i32) {
+    self.lend = false
+    self.busy.clear()
+    if self.nodes[self.params[d.params + i].tnode].kind != NK.TFn { return }
+    if not self.files[d.file].is_std {
+        let r = self.resolve_with(d.ret, d, bind, true)
+        if d.ret != 0 and (r == 0 or self.has_ptr(r, 3)) { return }
+    }
+    for j in 0..args.len {
+        let t = self.nodes[args[j]].ty as i64
+        if j == i or t == 0 { continue }
+        let p = self.params[d.params + j]
+        if p.mutable or self.has_ptr(t, 1) {
+            let o = self.origin(args[j])
+            if o <= 0 and not self.is_new(args[j]) or self.has_ptr(t, 3) { return }
+            if o > 0 { self.busy.push(o as i32) }
+        }
+    }
+    self.lend = true
 }
 
 // ---- expressions ----
@@ -1539,9 +1690,6 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if nm == "null" or nm == "None" or nm == "nil" or nm == "undefined" or nm == "NULL" or nm == "nullptr" { fix = "a missing value is `none`, in a variable of an optional type such as `?i64`" }
     if nm == "True" or nm == "TRUE" { fix = "use `true`" }
     if nm == "False" or nm == "FALSE" { fix = "use `false`" }
-    if self.syms[self.fns[self.insts[self.cur_inst].decl].sym] == "lambda" {
-        for l in self.locals { if l.name == nd.sym { fix = "a lambda cannot use variables from outside it: use a loop, or pass the value as an argument" } }
-    }
     self.err(nd.pos, "unknown-name", "unknown name `{nm}`", fix)
     return self.t_err
 }
@@ -2960,6 +3108,10 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         self.nodes[e].ty = self.t_err as i32
     }
     self.nodes[n].x = self.new_local(nd.sym, self.nodes[e].ty, nd.flag == 1, nd.pos)
+    if nd.flag == 2 {
+        self.nodes[n].flag = 0
+        self.locals[self.nodes[n].x].taken = true
+    }
     if nd.flag == 1 and self.types[t].kind != TyK.Slice { self.locals[self.nodes[n].x].owned = true } else { self.look(self.nodes[n].x, e, n, false) }
 }
 
@@ -3291,6 +3443,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     let own = self.nodes[r.path].kind == NK.Index and r.ty == w.ty
                     let rp = if own { self.nodes[r.path].a as i64 } else { r.path as i64 }
                     if r.ty < 0 {
+                        if self.has_ptr(0 - r.ty, 3) { self.valued.push(ValueUse{pos: self.nodes[r.path].pos, ty: 0 - r.ty, elem: w.ty}) }
                         if self.reaches(0 - r.ty, w.ty, 0) { self.err(self.nodes[r.path].pos, "par-alias", "this value may contain the slice being written", "copy the slices you need into a `let` before the loop") }
                     } else if r.ty == w.ty {
                         if self.stable_path(rp) and self.same_path(w.path, rp) {
@@ -3478,7 +3631,54 @@ fn Comp.check_all(mut self, all: bool) {
         }
         j += 1
     }
+    self.value_check()
     self.io_check()
+}
+// A loop that writes slices and uses a function from outside: does any lambda of that type look at such a slice?
+fn Comp.value_check(mut self) {
+    for u in self.valued {
+        for i in 0..self.taken.len / 2 {
+            var seen = List<i64>{}
+            if self.contains(u.ty, self.taken[i * 2], mut seen) and self.looks_at(self.taken[i * 2 + 1], u.elem, 0) {
+                self.err(u.pos, "par-alias", "a lambda of this type looks at a slice like the one being written", "make the lambda inside the loop, or let it use a `List`, of which it gets a copy")
+                break
+            }
+        }
+    }
+}
+// Like `reaches`, but a List or Map that a lambda took along is its own.
+fn Comp.looks_at(mut self, t: i64, e: i64, depth: i64) -> bool {
+    let ty = self.types[t]
+    if depth > 12 { return true }
+    if self.is_list(t) or self.is_map(t) {
+        for i in 0..ty.nargs { if self.looks_at(self.tylist[ty.args + i], e, depth + 1) { return true } }
+        return false
+    }
+    if ty.kind == TyK.Struct {
+        for i in 0..ty.nfields { if self.looks_at(self.fields[ty.fields + i].ty, e, depth + 1) { return true } }
+        return false
+    }
+    if ty.kind == TyK.Opt or ty.kind == TyK.Array { return self.looks_at(ty.elem, e, depth + 1) }
+    return self.reaches(t, e, depth)
+}
+fn Comp.contains(mut self, t: i64, x: i64, mut seen: List<i64>) -> bool {
+    if t == x { return true }
+    if seen.has(t) { return false }
+    seen.push(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Slice, .Ref, .Array, .Opt => { return self.contains(ty.elem, x, mut seen) }
+        .Fn => { for i in 0..self.taken.len / 2 { if self.taken[i * 2] == t and self.contains(self.taken[i * 2 + 1], x, mut seen) { return true } } }
+        .Struct => { for i in 0..ty.nfields { if self.contains(self.fields[ty.fields + i].ty, x, mut seen) { return true } } }
+        .Enum => {
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { if self.contains(self.tylist[f.ptys + j * 2], x, mut seen) { return true } }
+            }
+        }
+        else => {}
+    }
+    return false
 }
 
 // Calls through a value have the effects of every function of that type used as a value.

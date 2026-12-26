@@ -51,6 +51,7 @@ struct LocalV {
     owned: bool, moved: bool, origin: i32,
     // `fresh`: a `var` slice that so far only held arrays made for it; `relied`: a `par for` was accepted because of that
     fresh: bool, relied: bool,
+    taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
     reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool,
@@ -71,8 +72,14 @@ struct Diag { code: str, msg: str, pos: i64, fix: str, warn: bool }
 // `extern "name" { ... }`: a C library, or a C file next to the source file that names it
 struct Extern { name: str, dir: str, pos: i32 }
 
+// a `par for` that writes slices of `elem` and uses a value of type `ty`, which contains functions
+struct ValueUse { pos: i32, ty: i32, elem: i32 }
+
 struct Comp {
     externs: List<Extern>,
+    // lambdas: may the one being checked share lists with its surroundings, and which variables the same call changes;
+    // (function type, type of what it took along) of each; loops that use a function value while they write
+    lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
     src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>,
     toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,
@@ -92,6 +99,7 @@ struct Comp {
     // interned ids used by name
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     s_self: i64, s_len: i64, s_List: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
+    debug: bool, in_expr: i64,
     has_par: bool, test_mode: bool, entry: str,
     // code generation
     out: List<u8>, pre: List<u8>, tmp: i64, marks: List<i64>, loops: List<i64>, loop_marks: List<i64>, nest: i64, ifs: i64, heights: List<i32>, tdone: List<i32>, call_pos: i64, bad_layout: bool, has_prove: bool,

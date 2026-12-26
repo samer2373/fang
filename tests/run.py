@@ -37,7 +37,7 @@ def one_file(a):
     if r.returncode: bad.append(f"{f} {m}\n{r.stdout[-400:]}{r.stderr}")
     return r.stdout.count("ok\033")
 with cf.ThreadPoolExecutor(8) as ex:
-    n += sum(ex.map(one_file, [(f, m) for f in sorted(x for x in os.listdir(here) if x.endswith(".fang")) for m in ("--dev", "--release")]))
+    n += sum(ex.map(one_file, [(f, m) for f in sorted(x for x in os.listdir(here) if x.endswith(".fang")) for m in ("--dev", "--release", "-g") if m != "-g" or f in ("lambdas.fang", "lang.fang", "extern.fang", "slices.fang")]))
 # hunting, grading and permissions
 def tool(name, args, rc, *wants, no=()):
     global n; n += 1

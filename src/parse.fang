@@ -564,8 +564,13 @@ fn Comp.primary(mut self) -> i64 {
             }
             self.want(P.Pipe, "after lambda parameters")
         } else { self.p += 1 }
-        let body = self.expr()
-        return self.node(NK.Lambda, pos, first, body)
+        let block = self.at(P.LBrace)
+        // a single statement such as `|x| print(x)` is a block too
+        let one = self.at(P.Print) or self.at(P.Write) or self.at(P.Assert)
+        let body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt(), 0) } else { self.expr() }
+        let n = self.node(NK.Lambda, pos, first, body)
+        if block or one { self.nodes[n].flag = 1 }
+        return n
     }
     if self.eat(P.If) {
         let ns = self.nostruct
@@ -616,6 +621,7 @@ fn Comp.primary(mut self) -> i64 {
 fn Comp.generic_ahead(self, call: bool) -> bool {
     var i = self.p
     var d = 0
+    var func = false                    // past an `fn`, so parentheses and `->` belong to a type
     while i < self.toks.len {
         let s = self.toks[i].sym as i64
         let k = self.toks[i].kind
@@ -624,8 +630,9 @@ fn Comp.generic_ahead(self, call: bool) -> bool {
             let nm = self.syms[s]
             if not is_type_name(nm) and not (" i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str ").contains(" {nm} ") { return false }
         }
+        if k == TK.Ident and s == P.Fn as i64 { func = true }
         if k == TK.Punct {
-            if s == P.Lt as i64 { d += 1 } else if s == P.Gt as i64 {
+            if func and (s == P.LParen as i64 or s == P.RParen as i64 or s == P.Arrow as i64) { } else if s == P.Lt as i64 { d += 1 } else if s == P.Gt as i64 {
                 d -= 1
                 if d == 0 {
                     let n = self.toks[i + 1].sym as i64

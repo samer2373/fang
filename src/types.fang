@@ -244,7 +244,7 @@ fn Comp.is_scalar(self, t: i64) -> bool {
 fn Comp.is_num(self, t: i64) -> bool { return self.types[t].kind == TyK.Int or self.types[t].kind == TyK.Float }
 fn Comp.is_list(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.tdecls[self.types[t].decl].sym == self.s_List }
 
-// mode 0: contains any pointer; 1: contains a pointer that permits writes; 2: permits storing pointers through it
+// mode 0: contains any pointer; 1: contains a pointer that permits writes; 2: permits storing pointers through it; 3: contains a function
 fn Comp.is_map(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.files[0].is_std and self.syms[self.tdecls[self.types[t].decl].sym] == "Map" }
 // Does a value of this type contain a List or Map directly, so that copying it means copying their elements?
 fn Comp.listy(mut self, t: i64) -> bool {
@@ -281,9 +281,10 @@ fn Comp.has_ptr_in(mut self, t: i64, mode: i64, depth: i64) -> bool {
     if depth > 200 { return true }
     match ty.kind {
         .Str => { return mode == 0 }
+        .Fn => { return mode == 0 or mode == 3 }        // what a lambda took along; it cannot change that
         .Slice, .Ref => {
             if mode == 0 { return true }
-            if ty.mutable {
+            if ty.mutable and mode != 3 {
                 if mode == 1 { return true }
                 if self.has_ptr_in(ty.elem, 0, depth + 1) { return true }
             }
