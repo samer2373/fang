@@ -90,3 +90,98 @@ fn __keep(s: str) -> str {
     b.add(s)
     return b.str()
 }
+
+// ---- addresses ----
+// An address is its 4 or 16 bytes, "" if `s` is none.
+fn __ip_bytes(s: str) -> str {
+    if not s.contains(":") {
+        let q = s.split('.')
+        var b = List<u8>{}
+        for part in q {
+            for ch in part { if ch < '0' or ch > '9' { return "" } }
+            let v = part.parse_int() ?? -1
+            if q.len != 4 or part.len > 3 or v < 0 or v > 255 { return "" }
+            b.push(v as u8)
+        }
+        return b.str()
+    }
+    // `::` stands for as many zeros as are missing
+    let gap = s.find("::") ?? -1
+    let head = __ip_groups(if gap < 0 { s } else { s[0..gap] }) else { return "" }
+    var b = head
+    if gap >= 0 {
+        let tail = __ip_groups(s[gap + 2..]) else { return "" }
+        if b.len + tail.len > 14 { return "" }
+        while b.len + tail.len < 16 { b.push(0) }
+        b.append(tail.view())
+    }
+    return if b.len == 16 { b.str() } else { "" }
+}
+fn __ip_groups(s: str) -> ?List<u8> {
+    var b = List<u8>{}
+    if s == "" { return b }
+    let q = s.split(':')
+    for i, g in q {
+        if i == q.len - 1 and g.contains(".") {
+            let four = __ip_bytes(g)
+            if four == "" { return none }
+            b.add(four)
+            continue
+        }
+        if g.len < 1 or g.len > 4 or b.len > 14 { return none }
+        var v = 0
+        for c in g.lower() {
+            if (c < '0' or c > '9') and (c < 'a' or c > 'f') { return none }
+            v = v * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }) as i64
+        }
+        b.push((v >> 8) as u8)
+        b.push((v & 255) as u8)
+    }
+    return b
+}
+// The other way round; the longest row of zeros becomes `::`.
+fn __ip_text(ip: str) -> str {
+    if ip.len == 4 { return "{ip[0]}.{ip[1]}.{ip[2]}.{ip[3]}" }
+    var from = -1
+    var count = 1
+    var i = 0
+    while i < 8 {
+        var n = 0
+        while i + n < 8 and ip[(i + n) * 2] == 0 and ip[(i + n) * 2 + 1] == 0 { n += 1 }
+        if n > count {
+            from = i
+            count = n
+        }
+        i += max(n, 1)
+    }
+    var b = List<u8>{}
+    i = 0
+    while i < 8 {
+        if i == from {
+            b.add("::")
+            i += count
+            continue
+        }
+        if b.len > 0 and b[b.len - 1] != ':' { b.push(':') }
+        let v = ip[i * 2] as i64 << 8 | ip[i * 2 + 1] as i64
+        var started = false
+        for k in 0..4 {
+            let d = v >> (12 - k * 4) & 15
+            if d == 0 and not started and k < 3 { continue }
+            started = true
+            b.push(("0123456789abcdef")[d])
+        }
+        i += 1
+    }
+    return b.str()
+}
+// In an url and with a port, an IPv6 address stands in brackets.
+fn __ip_host(host: str) -> str { return if host.contains(":") { "[{host}]" } else { host } }
+// What the system wants to have; the length is 16 or 28.
+fn __ip_place(ip: str, port: i64) -> [mut]i64 {
+    let sa = [0; 4]
+    sa[0] = (if ip.len == 16 { 10 } else { 2 }) | (port >> 8) << 16 | (port & 255) << 24
+    if ip.len == 4 { for i in 0..4 { sa[0] = sa[0] | ip[i] as i64 << (32 + i * 8) } } else { for i in 0..16 { sa[1 + i / 8] = sa[1 + i / 8] | ip[i] as i64 << (i % 8 * 8) } }
+    return sa
+}
+fn __ip_place_len(ip: str) -> i64 { return if ip.len == 16 { 28 } else { 16 } }

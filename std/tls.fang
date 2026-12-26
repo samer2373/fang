@@ -277,7 +277,7 @@ fn __not_for(leaf: Certificate, host: str) -> str {
     return "the certificate is not for `{host}`{if all != "" { " but for {all[0..min(all.len, 200)]}" } else { "" }}"
 }
 fn Handshake.hello(self, mine: KeyPair, chance: str, session: str, cookie: str) -> str {
-    let who = if __ip(self.host) >= 0 { "" } else { __part(0, __sized(2, "\0{__sized(2, self.host)}")) }
+    let who = if __ip_bytes(self.host) != "" { "" } else { __part(0, __sized(2, "\0{__sized(2, self.host)}")) }
     let versions = "\0\x2b\0\x05\x04\x03\x04\x03\x03"
     let groups = "\0\x0a\0\x08\0\x06\0\x1d\0\x17\0\x18"
     let signs = "\0\x0d\0\x12\0\x10\x04\x03\x05\x03\x08\x04\x08\x05\x08\x06\x04\x01\x05\x01\x06\x01"
@@ -743,9 +743,9 @@ fn __within(name: str, limit: str, some: bool) -> bool {
     return bare.ends_with(below) or some and star and below.ends_with(".{bare}")
 }
 fn __is_for(c: Certificate, host: str) -> bool {
-    let ip = __ip(host)
-    if ip >= 0 {
-        for a in c.addresses { if a.len == 4 and __number(a, 0, 4) == (ip & 255) << 24 | (ip >> 8 & 255) << 16 | (ip >> 16 & 255) << 8 | ip >> 24 { return true } }
+    let ip = __ip_bytes(host)
+    if ip != "" {
+        for a in c.addresses { if a == ip { return true } }
         return false
     }
     for n in c.names {

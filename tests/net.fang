@@ -33,6 +33,7 @@ fn main() {
         .Err(x) => { print(x) }
     }
     for h in ["127.0.0.1", "LOCALHOST", "a b", "", "x..y", "http://x", "1.2.3.456", "no-such-name.invalid"] { print("{h}: {lookup(h)}") }
+    for h in ["::1", "::", "2001:DB8:0:0:1:0:0:1", "1:2:3:4:5:6:7:8", "::ffff:1.2.3.4", "1::8:0:0:0", "fe80::1%eth0", ":::", "1:2:3:4:5:6:7", "1::2::3", "12345::", "1:2:3:4:5:6:7:8:9", "::1.2.3", "1:2:3:4:5:6:7::8"] { print("{h}: {lookup(h)}") }
 }
 
 fn bytes(v: List<i64>) -> List<u8> {
@@ -44,11 +45,20 @@ fn bytes(v: List<i64>) -> List<u8> {
 fn reply(flags: i64, code: i64, records: i64, rest: List<i64>) -> i64 {
     var b = bytes([0, 1, flags, code, 0, 1, 0, records, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1])
     b.append(bytes(rest))
-    return dns_address(b.view(), 19)
+    let all = dns_addresses(b.view(), 19) else { return -2 }
+    if all.len == 0 { return -1 }
+    // the last byte first, as before there was IPv6
+    var v = 0
+    for i in 0..all[0].len { if i < 7 { v = v | all[0][i] as i64 << (i * 8) } }
+    return v
 }
 test "answers of name servers" {
     let a: List<i64> = [192, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 1, 2, 3, 4]
     assert reply(129, 128, 1, a) == 0x04030201 and reply(129, 131, 0, []) == -1 and reply(129, 130, 0, []) == -2
+    let six: List<i64> = [192, 12, 0, 28, 0, 1, 0, 0, 0, 9, 0, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    assert reply(129, 128, 1, six) == 1
+    // the wrong size for its kind
+    assert reply(129, 128, 1, [192, 12, 0, 28, 0, 1, 0, 0, 0, 9, 0, 4, 1, 2, 3, 4]) == -1
     // another name for it first
     assert reply(129, 128, 2, [192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 3, 1, 98, 0, 1, 98, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 8, 7, 6, 5]) == 0x05060708
     // cut short, wrong lengths, an endless name

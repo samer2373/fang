@@ -285,7 +285,7 @@ A missing optional field is `none`; any other missing field is an error; unknown
 
 ```
 fn main() {
-    let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone
+    let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone, "::" with IPv6
     while true {
         scratch { handle(srv.next()) }        // each request's memory is given back
     }
@@ -293,6 +293,7 @@ fn main() {
 fn handle(req: Request) {                     // req.method path query headers body
     match req.path {
         "/" => { req.html("<h1>Hello {escape(req.query.get("name") ?? "you")}</h1>") }
+        // req.address() is who asks: "203.0.113.7"; behind a proxy it is the proxy
         else => { req.error(404, "not found") }
     }
 }
@@ -461,7 +462,7 @@ c.close()
 ```
 
 For any protocol: `wait(ms)`, `open()`, `read_most(n)`, `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
-(10), `lookup(name)`. IPv4 only. In a web server, talk to others inside `req.work`.
+(10), `lookup(name)`, `lookup_all(name)`. IPv4 and IPv6: all addresses of a name are tried, a silent one holds the others up for a quarter of a second. In an url an IPv6 address stands in brackets: `http://[::1]:8080/`. In a web server, talk to others inside `req.work`.
 
 ### std/tls
 

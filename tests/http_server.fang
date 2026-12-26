@@ -27,6 +27,7 @@ fn main() {
                         }
                     } else if let i = db.load<Item>("item:{req.query.get("id") ?? ""}") { req.json(i) } else { req.error(404, "no such item") }
                 }
+                "/who" => { req.text(req.address()) }
                 "/cookie" => {
                     req.set_cookie("sid", "abc", 60)
                     req.set_header("X-Evil", "a\r\nX-Bad: 1")

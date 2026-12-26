@@ -2252,7 +2252,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let rs = self.recv_sym(t)
         for i in 1..self.fns.len {
             let o = self.fns[i]
-            if o.recv == rs and rs != 0 {
+            if o.recv == rs and rs != 0 and not self.syms[o.sym].starts_with("__") {
                 let dist = edit_distance(mn, self.syms[o.sym])
                 if dist < bd {
                     bd = dist

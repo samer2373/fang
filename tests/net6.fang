@@ -1,0 +1,29 @@
+use "std/http"
+use "std/fetch"
+use "std/net"
+
+// For tests/net_test.py and tests/names_test.py: `serve ADDRESS` answers with the Host line it got, `get URL...` prints answers,
+// `reach HOST PORT` says which address was reached and in how many milliseconds, `names HOST...` what they stand for.
+fn main() {
+    let a = args()
+    match a[1] {
+        "serve" => {
+            let s = must(listen_on(a[2], if a.len > 3 { a[3].parse_int()! } else { 0 }))
+            print(s.port())
+            flush()
+            while true {
+                let r = s.next()
+                r.text("host {r.headers.get("host") ?? "?"} from {r.address()}")
+            }
+        }
+        "get" => { for u in a[2..] { match fetch(Call{url: u}) { .Ok(x) => print(x.body), .Err(e) => print(e) } } }
+        "reach" => {
+            let t = clock_ns()
+            match connect_in(a[2], a[3].parse_int()!, 3) {
+                .Ok(c) => { print("{c.read_line() ?? "none"} {(clock_ns() - t) / 1000000}") }
+                .Err(e) => { print("{e} {(clock_ns() - t) / 1000000}") }
+            }
+        }
+        else => { for h in a[2..] { print(lookup_all(h)) } }
+    }
+}

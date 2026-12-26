@@ -3,12 +3,38 @@
 // systems. Numbers from 1000 on exist only here: 1000 which system, 1001 a call's own number, 1002 start a program,
 // 1004 more memory for an arena, 1005 limit an arena, 1006 shared memory by name, 1007 path of this program.
 #define RT_BOOK(w) i64 *w = (i64 *)(b)
+#if !RT_LINUX && !defined(__wasi__)
+// Addresses as Linux writes them (2 for IPv4, 10 for IPv6) and as this system does.
+static int rt_to_sa(i64 b, struct sockaddr_storage *o) {
+  __builtin_memset(o, 0, sizeof *o); int z;
+  if (*(u16 *)b == 10) { struct sockaddr_in6 *s = (void *)o; s->sin6_family = AF_INET6; __builtin_memcpy(&s->sin6_port, (u8 *)b + 2, 2); __builtin_memcpy(&s->sin6_addr, (u8 *)b + 8, 16); __builtin_memcpy(&s->sin6_scope_id, (u8 *)b + 24, 4); z = sizeof *s; }
+  else { struct sockaddr_in *s = (void *)o; s->sin_family = AF_INET; __builtin_memcpy(&s->sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&s->sin_addr, (u8 *)b + 4, 4); z = sizeof *s; }
+#ifndef _WIN32
+  o->ss_len = z;
+#endif
+  return z;
+}
+static void rt_from_sa(struct sockaddr_storage *o, i64 b) {
+  if (o->ss_family == AF_INET6) { struct sockaddr_in6 *s = (void *)o; __builtin_memset((void *)b, 0, 28); *(u16 *)b = 10; __builtin_memcpy((u8 *)b + 2, &s->sin6_port, 2); __builtin_memcpy((u8 *)b + 8, &s->sin6_addr, 16); __builtin_memcpy((u8 *)b + 24, &s->sin6_scope_id, 4); }
+  else { struct sockaddr_in *s = (void *)o; __builtin_memset((void *)b, 0, 16); *(u16 *)b = 2; __builtin_memcpy((u8 *)b + 2, &s->sin_port, 2); __builtin_memcpy((u8 *)b + 4, &s->sin_addr, 4); }
+}
+// What a name stands for: for each address its length and its bytes, 24 bytes in all.
+static i64 rt_addresses(struct addrinfo *r, i64 *out, i64 most) {
+  i64 n = 0;
+  for (; r && n < most; r = r->ai_next) {
+    i64 *o = out + n * 3; o[1] = o[2] = 0;
+    if (r->ai_family == AF_INET) { o[0] = 4; __builtin_memcpy(o + 1, &((struct sockaddr_in *)r->ai_addr)->sin_addr, 4); n++; }
+    else if (r->ai_family == AF_INET6 && !((struct sockaddr_in6 *)r->ai_addr)->sin6_scope_id) { o[0] = 16; __builtin_memcpy(o + 1, &((struct sockaddr_in6 *)r->ai_addr)->sin6_addr, 16); n++; }
+  }
+  return n;
+}
+#endif
 #if RT_LINUX && RT_CPU == 0
 // the kernel answers by itself
 #elif RT_LINUX
 // ---------------------------------------------------------------- Linux on other processors
 static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
-  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{55,209},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
+  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{52,205},{54,208},{55,209},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
   {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
 static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
@@ -388,17 +414,18 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 35: { i64 *t = (i64 *)a; Sleep((DWORD)(t[0] * 1000 + (t[1] + 999999) / 1000000)); return 0; }
   case 38: { static b8 on; __atomic_fetch_add(&rt_alarms, 1, __ATOMIC_ACQ_REL); i64 *t = (i64 *)b; if (!on) { on = 1; CloseHandle(CreateThread(0, 65536, rt_alarm, (void *)(t[2] * 1000 + t[3] / 1000), 0, 0)); } return 0; }
   case 39: return GetCurrentProcessId();
-  case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
-  case 42: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(connect)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
+  case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(a == 10 ? AF_INET6 : AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
+  case 42: { NEED(); struct sockaddr_storage s; int z = rt_to_sa(b, &s); return NET(connect)((SOCKET)x->h, (void *)&s, z) ? rt_net_err() : 0; }
   case 55: { NEED(); int v = 0, z = sizeof v; if (NET(getsockopt)((SOCKET)x->h, SOL_SOCKET, SO_ERROR, (char *)&v, &z)) return rt_net_err(); *(i32 *)d = v ? (i32)-(rt_err(v) ? rt_err(v) : -5) : 0; return 0; }
   case 1041: return rt_trusted((u8 *)a, b, (char *)c);
-  case 1040: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; NET(freeaddrinfo)(r); return 0; }
+  case 1040: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_UNSPEC; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; i64 n = rt_addresses(r, (i64 *)b, c); NET(freeaddrinfo)(r); return n; }
   case 44: { NEED(); int r = NET(send)((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
   case 48: NEED(); return NET(shutdown)((SOCKET)x->h, (int)b) ? rt_net_err() : 0;
-  case 49: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(bind)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
+  case 49: { NEED(); struct sockaddr_storage s; int z = rt_to_sa(b, &s); return NET(bind)((SOCKET)x->h, (void *)&s, z) ? rt_net_err() : 0; }
   case 50: NEED(); return NET(listen)((SOCKET)x->h, SOMAXCONN) ? rt_net_err() : 0;
-  case 51: { NEED(); struct sockaddr_in s; int z = sizeof s; if (NET(getsockname)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); __builtin_memcpy((void *)b, &s, 16); return 0; }
-  case 54: { NEED(); int y = 1; // an address in use must stay refused, which SO_REUSEADDR would change here
+  case 51: { NEED(); struct sockaddr_storage s; int z = sizeof s; if (NET(getsockname)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); rt_from_sa(&s, b); return 0; }
+  case 52: { NEED(); struct sockaddr_storage s; int z = sizeof s; if (NET(getpeername)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); rt_from_sa(&s, b); return 0; }
+  case 54: { NEED(); if (b == 41) { int no = 0; return NET(setsockopt)((SOCKET)x->h, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&no, 4) ? rt_net_err() : 0; } int y = 1; // an address in use must stay refused, which SO_REUSEADDR would change here
     return (b == 1 ? NET(setsockopt)((SOCKET)x->h, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&y, 4) : NET(setsockopt)((SOCKET)x->h, IPPROTO_TCP, TCP_NODELAY, (char *)&y, 4)) ? rt_net_err() : 0; }
   case 61: return rt_wait_program(a, b);
   case 72: NEED(); if (b == 4 && x->kind == 5) { DWORD m = PIPE_NOWAIT; SetNamedPipeHandleState(x->h, &m, 0, 0); x->how = 1; } return 0;
@@ -757,10 +784,10 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 33: return RT_R(dup2(a, b));
   case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(a == 0 ? ITIMER_REAL : ITIMER_VIRTUAL, &q, 0)); }
   case 39: return getpid();
-  case 41: { int k = socket(a == 1 ? AF_UNIX : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
+  case 41: { int k = socket(a == 1 ? AF_UNIX : a == 10 ? AF_INET6 : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
   case 55: { socklen_t z = 4; int v = 0; if (getsockopt(a, SOL_SOCKET, SO_ERROR, &v, &z)) return rt_no(); if (v) errno = v; *(i32 *)d = v ? (i32)-rt_no() : 0; return 0; }
-  case 1040: { struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (getaddrinfo((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; freeaddrinfo(r); return 0; }
-  case 42: if (*(u16 *)b == 2) { struct sockaddr_in q = {0}; q.sin_family = AF_INET; __builtin_memcpy(&q.sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&q.sin_addr, (u8 *)b + 4, 4); q.sin_len = sizeof q; return RT_R(connect(a, (void *)&q, sizeof q)); }
+  case 1040: { struct addrinfo q = {0}, *r; q.ai_family = AF_UNSPEC; q.ai_socktype = SOCK_STREAM; if (getaddrinfo((char *)a, 0, &q, &r)) return -2; i64 n = rt_addresses(r, (i64 *)b, c); freeaddrinfo(r); return n; }
+  case 42: if (*(u16 *)b != 1) { struct sockaddr_storage q; int z = rt_to_sa(b, &q); return RT_R(connect(a, (void *)&q, z)); }
     { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
 #ifdef MSG_NOSIGNAL
   case 44: return RT_R(send(a, (void *)b, c, MSG_NOSIGNAL));
@@ -768,10 +795,11 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 44: return RT_R(send(a, (void *)b, c, 0));
 #endif
   case 48: return RT_R(shutdown(a, b));
-  case 49: { struct sockaddr_in q = {0}; q.sin_family = AF_INET; __builtin_memcpy(&q.sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&q.sin_addr, (u8 *)b + 4, 4); q.sin_len = sizeof q; return RT_R(bind(a, (void *)&q, sizeof q)); }
+  case 49: { struct sockaddr_storage q; int z = rt_to_sa(b, &q); return RT_R(bind(a, (void *)&q, z)); }
   case 50: return RT_R(listen(a, b));
-  case 51: { struct sockaddr_in q = {0}; socklen_t z = sizeof q; if (getsockname(a, (void *)&q, &z)) return rt_no(); *(u16 *)b = 2; __builtin_memcpy((u8 *)b + 2, &q.sin_port, 2); __builtin_memcpy((u8 *)b + 4, &q.sin_addr, 4); return 0; }
-  case 54: { int y = 1; return RT_R(b == 1 ? setsockopt(a, SOL_SOCKET, SO_REUSEADDR, &y, sizeof y) : setsockopt(a, IPPROTO_TCP, TCP_NODELAY, &y, sizeof y)); }
+  case 51: { struct sockaddr_storage q; socklen_t z = sizeof q; if (getsockname(a, (void *)&q, &z)) return rt_no(); rt_from_sa(&q, b); return 0; }
+  case 52: { struct sockaddr_storage q; socklen_t z = sizeof q; if (getpeername(a, (void *)&q, &z)) return rt_no(); rt_from_sa(&q, b); return 0; }
+  case 54: { int y = b != 41; if (b == 41) return RT_R(setsockopt(a, IPPROTO_IPV6, IPV6_V6ONLY, &y, sizeof y)); return RT_R(b == 1 ? setsockopt(a, SOL_SOCKET, SO_REUSEADDR, &y, sizeof y) : setsockopt(a, IPPROTO_TCP, TCP_NODELAY, &y, sizeof y)); }
   case 57: return RT_R(fork());
   case 59: { static char me[4096]; if (a && !strcmp((char *)a, "/proc/self/exe") && rt_syscall(1007, (i64)me, 4096, 0, 0, 0, 0) > 0) a = (i64)me; return a ? RT_R(execve((char *)a, (char **)b, (char **)c)) : -14; }
   case 61: { int st = 0; i64 r = waitpid(a, &st, (int)c); if (r < 0) return rt_no(); if ((st & 127) == SIGBUS) st = (st & ~127) | 11; *(i32 *)b = st; return r; } // a stack overflow may be a bus error here

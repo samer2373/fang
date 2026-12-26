@@ -26,11 +26,14 @@ fn __fetch_place(url: str) -> Result<UrlParts, str> {
     }
     let at = rest[0..end].rfind("@") ?? -1
     let name = rest[at + 1..end]
-    let colon = name.rfind(":") ?? name.len
+    // an IPv6 address stands in brackets
+    let six = if name.starts_with("[") { name.index(']') ?? 0 } else { 0 }
+    if name.starts_with("[") and (__ip_bytes(name[1..max(six, 1)]).len != 16 or six + 1 < name.len and name[six + 1] != ':') { return .Err("`{name}` is not a server") }
+    let colon = (name[six..].rfind(":") ?? name.len - six) + six
     let port = if colon + 1 >= name.len { if secure { 443 } else { 80 } } else { name[colon + 1..name.len].parse_int() ?? 0 }
     if colon == 0 or port < 1 or port > 65535 { return .Err("`{name}` is not a server") }
     let path = rest[end..rest.len]
-    return .Ok(UrlParts{secure: secure, host: name[0..colon], port: port, path: if path.starts_with("/") { path } else { "/{path}" }, login: rest[0..max(at, 0)]})
+    return .Ok(UrlParts{secure: secure, host: if six > 0 { name[1..six] } else { name[0..colon] }, port: port, path: if path.starts_with("/") { path } else { "/{path}" }, login: rest[0..max(at, 0)]})
 }
 // The proxy to use for this place, from the usual variables, or "".
 fn __proxy(p: UrlParts) -> str {
@@ -233,7 +236,7 @@ fn __call_as(call: Call, until: i64, how_long: str) -> Result<Stream, str> {
     let p = try __fetch_place(call.url)
     let method = if call.method.len > 0 { call.method } else if call.body.len > 0 { "POST" } else { "GET" }
     for ch in method { if ch < 'A' or ch > 'Z' { return .Err("`{method}` is not a method") } }
-    let where_ = if p.port == (if p.secure { 443 } else { 80 }) { p.host } else { "{p.host}:{p.port}" }
+    let where_ = if p.port == (if p.secure { 443 } else { 80 }) { __ip_host(p.host) } else { "{__ip_host(p.host)}:{p.port}" }
     var b = List<u8>{}
     var given = List<str>{}
     for k, v in call.headers {
@@ -261,7 +264,7 @@ fn __call_as(call: Call, until: i64, how_long: str) -> Result<Stream, str> {
         let login = if x.login == "" { "" } else { "Proxy-Authorization: {__login(x.login)}\r\n" }
         if p.secure {
             c.__finish(until)
-            c.send("CONNECT {p.host}:{p.port} HTTP/1.1\r\nHost: {p.host}:{p.port}\r\n{login}\r\n")
+            c.send("CONNECT {__ip_host(p.host)}:{p.port} HTTP/1.1\r\nHost: {__ip_host(p.host)}:{p.port}\r\n{login}\r\n")
             let said = c.read_until("\r\n\r\n", 65536) ?? ""
             let w = said.split(' ')
             if w.len < 2 or not w[1].starts_with("2") {
@@ -339,7 +342,7 @@ fn __whole_url(to: str, p: UrlParts) -> str {
     if to == "" or to.starts_with("http://") or to.starts_with("https://") { return to }
     let scheme = if p.secure { "https" } else { "http" }
     if to.starts_with("//") { return "{scheme}:{to}" }
-    let base = "{scheme}://{p.host}{if p.port == (if p.secure { 443 } else { 80 }) { "" } else { ":{p.port}" }}"
+    let base = "{scheme}://{__ip_host(p.host)}{if p.port == (if p.secure { 443 } else { 80 }) { "" } else { ":{p.port}" }}"
     if to.starts_with("/") { return "{base}{to}" }
     let path = p.path[0..p.path.index('?') ?? p.path.len]
     return if to.starts_with("?") { "{base}{path}{to}" } else { "{base}{path[0..(path.rfind("/") ?? 0) + 1]}{to}" }

@@ -139,7 +139,7 @@ fn __lock(may: i64) {
     if (allow & 3) != 0 { __permit(mut p, [4, 5, 8]) }
     if (allow & 1) != 0 { __permit(mut p, [217]) }
     if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
-    if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 54, 232, 233, 288, 291]) }
+    if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 52, 54, 232, 233, 288, 291]) }
     if (allow & 64) != 0 { __permit(mut p, [41, 42, 44, 48, 54, 55]) }
     if (allow & 88) == 16 {                            // a window: a socket, but only to this machine
         p.push(__bpf(0x15, 0, 4, __nr(41)))

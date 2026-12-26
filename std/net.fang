@@ -15,28 +15,25 @@ struct Connection { __id: i64 }
 // 12 nothing in time is no failure, 13 when everything must be done, whatever single calls may take (0: open).
 const __LINK = 14
 
-// The IPv4 address of a computer: `lookup("example.org")` is something like "93.184.215.14".
+// The address of a computer: `lookup("example.org")` is something like "93.184.215.14". An IPv6 address like "2606:2800:21f::1" only if it
+// has no other.
 fn lookup(host: str) -> Result<str, str> {
-    let ip = try __find(host, 5000)
-    return .Ok("{ip & 255}.{ip >> 8 & 255}.{ip >> 16 & 255}.{ip >> 24 & 255}")
+    let all = try lookup_all(host)
+    for a in all { if not a.contains(":") { return .Ok(a) } }
+    return .Ok(all[0])
+}
+// All its addresses, in the order in which `connect` tries them.
+fn lookup_all(host: str) -> Result<List<str>, str> {
+    var out = List<str>{}
+    for ip in try __find(host, 5000) { out.push(__ip_text(ip)) }
+    return .Ok(out)
 }
 fn connect(host: str, port: i64) -> Result<Connection, str> { return connect_in(host, port, 10) }
 // Gives up after `seconds`.
 fn connect_in(host: str, port: i64, seconds: i64) -> Result<Connection, str> {
     if port < 1 or port > 65535 { return .Err("{port} is not a port") }
     let until = clock_ns() + min(max(seconds, 1), 1 << 30) * 1000000000
-    let ip = try __find(host, (until - clock_ns()) / 1000000)
-    let fd = __syscall(41, 2, 0x80801, 0, 0, 0, 0)
-    if fd < 0 { return .Err(if fd == -1 or fd == -13 { "not permitted to connect" } else { "this system has no network connections" }) }
-    let sa = [2 | (port >> 8) << 16 | (port & 255) << 24 | ip << 32, 0]
-    var r = __syscall(42, fd, __ptr(sa), 16, 0, 0, 0)
-    if r == -115 or r == -11 or r == -4 {
-        r = if __ready(fd, 4, until) { __socket_error(fd) } else { -110 }
-    }
-    if r != 0 {
-        __syscall(3, fd, 0, 0, 0, 0, 0)
-        return .Err("{host}:{port}: {__net_text(r)}")
-    }
+    let fd = try __race(host, port, try __find(host, (until - clock_ns()) / 1000000), until)
     let one = [1]
     __syscall(54, fd, 6, 1, __ptr(one), 4, 0)
     let c = __heap_get(__LINK * 8)
@@ -45,6 +42,54 @@ fn connect_in(host: str, port: i64, seconds: i64) -> Result<Connection, str> {
     __store(c + 32, 30000)
     return .Ok(Connection{__id: __handle_new(c)})
 }
+// The first of these addresses that answers. One that is silent does not hold up the others: after a quarter of a second the next is tried too.
+fn __race(host: str, port: i64, places: List<str>, until: i64) -> Result<i64, str> {
+    var tries = List<i64>{}
+    var next = 0
+    var last = 0
+    var why = 0
+    while next < places.len or tries.len > 0 {
+        let t = clock_ns()
+        if t >= until { break }
+        if next < places.len and (tries.len == 0 or t - last > 250000000) {
+            let ip = places[next]
+            next += 1
+            last = t
+            let fd = __syscall(41, if ip.len == 16 { 10 } else { 2 }, 0x80801, 0, 0, 0, 0)
+            let sa = __ip_place(ip, port)
+            let r = if fd < 0 { fd } else { __syscall(42, fd, __ptr(sa), __ip_place_len(ip), 0, 0, 0) }
+            if fd >= 0 and (r == 0 or r == -115 or r == -11 or r == -4) { tries.push(fd | 4 << 32) } else {
+                if fd >= 0 { __syscall(3, fd, 0, 0, 0, 0, 0) } else if fd == -1 or fd == -13 { return .Err("not permitted to connect") }
+                // a system without IPv6 says so about every such address
+                if why == 0 or __no_way(why) { why = if fd < 0 and fd != -97 { -1000200 } else { r } }
+            }
+            continue
+        }
+        let wait = min(until, if next < places.len { last + 250000001 } else { t + 1000000000 }) - t
+        __syscall(7, __ptr(tries.view()), tries.len, (wait + 999999) / 1000000, 0, 0, 0)
+        var i = 0
+        while i < tries.len {
+            let fd = tries[i] & 0xFFFFFFFF
+            if tries[i] >> 48 == 0 {
+                i += 1
+                continue
+            }
+            let r = __socket_error(fd)
+            tries.remove(i)
+            if r == 0 {
+                for x in tries { __syscall(3, x & 0xFFFFFFFF, 0, 0, 0, 0, 0) }
+                return .Ok(fd)
+            }
+            __syscall(3, fd, 0, 0, 0, 0, 0)
+            if why == 0 or __no_way(why) { why = r }
+        }
+    }
+    for x in tries { __syscall(3, x & 0xFFFFFFFF, 0, 0, 0, 0, 0) }
+    if tries.len > 0 or why == 0 { why = -110 }
+    return .Err(if why == -1000200 { "this system has no network connections" } else { "{__ip_host(host)}:{port}: {__net_text(why)}" })
+}
+// Not a word from the other side, only this system that knows no way.
+fn __no_way(r: i64) -> bool { return r == -101 or r == -113 or r == -97 or r == -99 or r == -22 }
 // The most time one `read` or `send` may take, 30 seconds at first.
 fn Connection.limit(self, seconds: i64) { __store(__handle(self.__id, "connection") + 32, min(max(seconds, 1), 1 << 30) * 1000) }
 // From now on all calls together may take as long as `limit` says, until this is called again: for a question and its answer, so that
@@ -176,7 +221,7 @@ fn __net_text(code: i64) -> str {
     return match -code {
         110 => "no answer in time"
         111 => "nobody listens there"
-        101, 113 => "there is no way to that address"
+        101, 113, 97, 99 => "there is no way to that address"
         104, 32, 103 => "the other side broke the connection"
         1, 13 => "not permitted"
         1000001 => "the other side broke off an encrypted connection"
@@ -254,51 +299,51 @@ fn __take_away(c: i64, n: i64) {
 }
 
 // ---- names ----
-fn __ip(s: str) -> i64 {
-    let q = s.split('.')
-    var ip = 0
-    for i in 0..q.len {
-        for ch in q[i] { if ch < '0' or ch > '9' { return -1 } }
-        let v = q[i].parse_int() ?? -1
-        if q.len != 4 or q[i].len > 3 or v < 0 or v > 255 { return -1 }
-        ip = ip | v << (i * 8)
+// What a name stands for: addresses of 4 or 16 bytes.
+fn __find(host: str, ms: i64) -> Result<List<str>, str> {
+    var out = List<str>{}
+    let plain = __ip_bytes(host)
+    if plain != "" {
+        out.push(plain)
+        return .Ok(out)
     }
-    return ip
-}
-// The address as a number, first part lowest.
-fn __find(host: str, ms: i64) -> Result<i64, str> {
-    let plain = __ip(host)
-    if plain >= 0 { return .Ok(plain) }
     var good = host.len > 0 and host.len < 254
     for part in (if host.ends_with(".") { host[0..host.len - 1] } else { host }).split('.') { if part.len == 0 or part.len > 63 { good = false } }
     for ch in host { if ch <= 32 or ch >= 127 or ch == '/' or ch == ':' or ch == '@' { good = false } }
     if not good { return .Err("`{host}` is not the name of a computer") }
     if not platform().starts_with("linux") {
         // the system knows
-        let out = [0]
-        let r = __syscall(1040, __cstr(host), __ptr(out), 0, 0, 0, 0)
-        return if r == 0 { .Ok(out[0]) } else if r == -38 { .Err("this system has no network connections") } else { .Err("there is no computer called `{host}`") }
+        let got = [0; 48]
+        let n = __syscall(1040, __cstr(host), __ptr(got), 16, 0, 0, 0)
+        if n == -38 { return .Err("this system has no network connections") }
+        for i in 0..max(n, 0) { out.push(__keep(__mem(__ptr(got) + i * 24 + 8, got[i * 3]))) }
+        return if out.len > 0 { .Ok(__by_turns(out)) } else { .Err("there is no computer called `{host}`") }
     }
     let name = host.lower()
     for l in (__system_text("/etc/hosts") ?? "127.0.0.1 localhost").lines() {
         let w = __words_of(l)
-        if w.len > 1 and __ip(w[0]) >= 0 { for i in 1..w.len { if w[i].lower() == name { return .Ok(__ip(w[0])) } } }
+        let ip = if w.len > 1 { __ip_bytes(w[0]) } else { "" }
+        if ip != "" { for i in 1..w.len { if w[i].lower() == name and not out.has(ip) { out.push(ip) } } }
     }
-    if name == "localhost" or name.ends_with(".localhost") { return .Ok(0x0100007F) }
-    var servers = List<i64>{}
+    if out.len > 0 { return .Ok(__by_turns(out)) }
+    if name == "localhost" or name.ends_with(".localhost") {
+        out.push(__ip_bytes("127.0.0.1"))
+        return .Ok(out)
+    }
+    var servers = List<str>{}
     var search = List<str>{}
     var dots = 1
     for l in (__system_text("/etc/resolv.conf") ?? "").lines() {
         let w = __words_of(l)
         if w.len < 2 { continue }
-        if w[0] == "nameserver" and __ip(w[1]) >= 0 and servers.len < 3 { servers.push(__ip(w[1])) }
+        if w[0] == "nameserver" and __ip_bytes(w[1]) != "" and servers.len < 3 { servers.push(__ip_bytes(w[1])) }
         if w[0] == "search" or w[0] == "domain" {
             search.clear()
             search.append(w[1..w.len])
         }
         if w[0] == "options" { for o in w { if o.starts_with("ndots:") { dots = o[6..o.len].parse_int() ?? 1 } } }
     }
-    if servers.len == 0 { servers.push(0x0100007F) }
+    if servers.len == 0 { servers.push(__ip_bytes("127.0.0.1")) }
     var names = List<str>{}
     if name.ends_with(".") { names.push(name[0..name.len - 1]) } else {
         let whole = name.split('.').len - 1 >= dots
@@ -313,10 +358,8 @@ fn __find(host: str, ms: i64) -> Result<i64, str> {
         for turn in 0..2 {
             for s in servers {
                 if known { break }
-                let ip = __ask(s, n, min(until, clock_ns() + (if turn == 0 { 1500 } else { 3500 }) * 1000000))
-                if ip >= 0 { return .Ok(ip) }
-                // -1: there is no such name; -2: no useful answer
-                if ip == -1 {
+                if __ask(s, n, min(until, clock_ns() + (if turn == 0 { 1500 } else { 3500 }) * 1000000), mut out) {
+                    if out.len > 0 { return .Ok(__by_turns(out)) }
                     known = true
                     silent = false
                 }
@@ -341,16 +384,28 @@ fn __words_of(line: str) -> List<str> {
     for w in line[0..line.index('#') ?? line.len].replace("\t", " ").split(' ') { if w.len > 0 { out.push(w) } }
     return out
 }
-// Asks one name server for the address of `name`: the address, -1 if there is none, -2 if it did not say.
-fn __ask(server: i64, name: str, until: i64) -> i64 {
-    let fd = __syscall(41, 2, 0x80802, 0, 0, 0, 0)
-    if fd < 0 { return -2 }
-    let sa = [2 | 53 << 24 | server << 32, 0]
+// IPv6 and IPv4 by turns, so that one kind that does not work costs little. This computer itself is reached by IPv4 first.
+fn __by_turns(all: List<str>) -> List<str> {
+    var six = List<str>{}
+    var four = List<str>{}
+    for a in all { if a.len == 16 { six.push(a) } else { four.push(a) } }
+    let here = four.len > 0 and four[0][0] == 127
+    var out = List<str>{}
+    for i in 0..all.len {
+        if here and i < four.len { out.push(four[i]) }
+        if i < six.len { out.push(six[i]) }
+        if not here and i < four.len { out.push(four[i]) }
+    }
+    return out
+}
+// Asks one name server for the addresses of `name`, of both kinds at once. False: it did not say.
+fn __ask(server: str, name: str, until: i64, mut out: List<str>) -> bool {
+    let fd = __syscall(41, if server.len == 16 { 10 } else { 2 }, 0x80802, 0, 0, 0, 0)
+    if fd < 0 { return false }
+    let sa = __ip_place(server, 53)
     var r = random_rng()
-    let id = r.range(0, 65536)
     var q = List<u8>{}
-    for v in [id, 0x0100, 1, 0, 0, 0] { __two_bytes(mut q, v) }
-    let body = q.len
+    for v in [0, 0x0100, 1, 0, 0, 0] { __two_bytes(mut q, v) }
     for part in name.split('.') {
         q.push(part.len as u8)
         q.add(part)
@@ -358,49 +413,68 @@ fn __ask(server: i64, name: str, until: i64) -> i64 {
     q.push(0)
     __two_bytes(mut q, 1)
     __two_bytes(mut q, 1)
+    let ids = [r.range(0, 65536), r.range(0, 65536)]
+    let kinds = [1, 28]
     // connected, so that only this server is heard
-    var out = -2
-    if __syscall(42, fd, __ptr(sa), 16, 0, 0, 0) == 0 and __syscall(44, fd, __ptr(q.view()), q.len, 0x4000, 0, 0) == q.len {
-        let room = [0 as u8; 4096]
-        while out == -2 and __ready(fd, 1, until) {
-            let n = __syscall(0, fd, __ptr(room), room.len, 0, 0, 0)
-            if n <= 0 { break }
+    var sent = __syscall(42, fd, __ptr(sa), __ip_place_len(server), 0, 0, 0) == 0
+    for k in 0..2 {
+        q[0] = (ids[k] >> 8) as u8
+        q[1] = (ids[k] & 255) as u8
+        q[q.len - 3] = kinds[k] as u8
+        if sent and __syscall(44, fd, __ptr(q.view()), q.len, 0x4000, 0, 0) != q.len { sent = false }
+    }
+    let heard = [not sent, not sent]
+    var sure = 0
+    var by = until
+    let room = [0 as u8; 4096]
+    while not (heard[0] and heard[1]) and __ready(fd, 1, by) {
+        let n = __syscall(0, fd, __ptr(room), room.len, 0, 0, 0)
+        if n <= 0 { break }
+        for k in 0..2 {
             // an answer to this very question, or it is somebody's guess
-            var same = n >= q.len and room[2] >= 128
-            for i in 0..q.len { if same and (i < 2 or i >= body) and __small(room[i]) != __small(q[i]) { same = false } }
-            if same {
-                out = dns_address(room[0..n], q.len)
-                if out == -2 { break }
+            q[0] = (ids[k] >> 8) as u8
+            q[1] = (ids[k] & 255) as u8
+            q[q.len - 3] = kinds[k] as u8
+            var same = not heard[k] and n >= q.len and room[2] >= 128
+            for i in 0..q.len { if same and (i < 2 or i >= 12) and __small(room[i]) != __small(q[i]) { same = false } }
+            if not same { continue }
+            heard[k] = true
+            if let list = dns_addresses(room[0..n], q.len) {
+                sure += 1
+                for a in list { if out.len < 16 { out.push(a) } }
             }
+            // the other answer should be here in a moment, but some servers never give it
+            if out.len > 0 { by = min(until, clock_ns() + 100000000) }
         }
     }
     __syscall(3, fd, 0, 0, 0, 0, 0)
-    return out
+    return out.len > 0 or sure == 2
 }
 fn __small(c: u8) -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
 fn __two_bytes(mut b: List<u8>, v: i64) {
     b.push((v >> 8 & 255) as u8)
     b.push((v & 255) as u8)
 }
-// The first IPv4 address in the answer of a name server, whose records begin at `start`: -1 if there is no such name, -2 if it does not say.
-fn dns_address(d: []u8, start: i64) -> i64 {
+// The addresses in the answer of a name server, whose records begin at `start`: 4 or 16 bytes each. `none` if it does not say.
+fn dns_addresses(d: []u8, start: i64) -> ?List<str> {
+    var out = List<str>{}
     let two: fn(i64) -> i64 = |i| d[i] as i64 << 8 | d[i + 1] as i64
     let what = d[3] & 15
-    if what == 3 { return -1 }
-    if what != 0 { return -2 }
+    if what == 3 { return out }
+    if what != 0 { return none }
     var at = start
     for k in 0..two(6) {
         // a name: parts with their length, or a pointer to one that came before
         while at < d.len and d[at] != 0 and d[at] < 192 { at += 1 + d[at] as i64 }
-        if at >= d.len { return -2 }
+        if at >= d.len { return none }
         at += if d[at] >= 192 { 2 } else { 1 }
-        if at + 10 > d.len { return -2 }
+        if at + 10 > d.len { return none }
         let kind = two(at)
         let size = two(at + 8)
         at += 10
-        if at + size > d.len { return -2 }
-        if kind == 1 and size == 4 and two(at - 8) == 1 { return d[at] as i64 | d[at + 1] as i64 << 8 | d[at + 2] as i64 << 16 | d[at + 3] as i64 << 24 }
+        if at + size > d.len { return none }
+        if (kind == 1 and size == 4 or kind == 28 and size == 16) and two(at - 8) == 1 { out.push(__keep(__str(d[at..at + size]))) }
         at += size
     }
-    return if (d[2] & 2) != 0 { -2 } else { -1 }
+    return if (d[2] & 2) != 0 and out.len == 0 { none } else { out }
 }

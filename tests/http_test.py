@@ -51,6 +51,7 @@ r, d = req("GET", "/cookie", h={"Cookie": "a=1; sid=zz"}); ok("cookie", d == b"z
 r, d = req("GET", "/cookie?v=a%3B%20%C3%A9%25%0Ab"); ok("any text as a cookie", "name=a%3B%20%C3%A9%25%0Ab; Path" in str(r.headers), r.headers)
 r, d = req("GET", "/cookie", h={"Cookie": "sid=a%3B%20%C3%A9%25"}); ok("cookie turned back", d == "a; é%".encode(), d)
 out = raw(b"GET / HTTP/1.1\nHost: x\n\n"); ok("lines without \\r", out.startswith(b"HTTP/1.1 400"), out)
+r, d = req("GET", "/who"); ok("who asks", d == b"127.0.0.1", d)
 r, d = req("HEAD", "/big?n=5"); ok("head", d == b"" and r.headers["content-length"] == "50")
 r, d = req("GET", "/silent"); 
 ok("silent", r.status == 500, d)

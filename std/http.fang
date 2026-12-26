@@ -46,27 +46,25 @@ const __SERVER = 24
 const __JOB = 6
 
 fn listen(port: i64) -> Result<Server, str> { return listen_on("127.0.0.1", port) }
-// `listen_on("0.0.0.0", 80)` accepts connections from other machines.
+// `listen_on("0.0.0.0", 80)` accepts connections from other machines, `listen_on("::", 80)` those by IPv6 as well.
 fn listen_on(address: str, port: i64) -> Result<Server, str> {
-    let q = address.split('.')
-    var ip = 0
-    for i in 0..q.len {
-        let v = q[i].parse_int() ?? -1
-        if q.len != 4 or v < 0 or v > 255 { return .Err("`{address}` is not an IPv4 address") }
-        ip = ip | v << (i * 8)
-    }
+    let ip = __ip_bytes(address)
+    if ip == "" { return .Err("`{address}` is not an address of this computer, such as 127.0.0.1, or `::` for all") }
     if port < 0 or port > 65535 { return .Err("{port} is not a port") }
-    let sa = [2 | (port >> 8) << 16 | (port & 255) << 24 | ip << 32, 0]
+    let sa = __ip_place(ip, port)
     // started again after a trap: the socket stayed open, so nobody was turned away meanwhile
-    let kept = __kept(sa[0])
-    let fd = if kept >= 0 { kept } else { __syscall(41, 2, 0x80801, 0, 0, 0, 0) }
+    let kept = __kept(sa, ip.len)
+    let fd = if kept >= 0 { kept } else { __syscall(41, if ip.len == 16 { 10 } else { 2 }, 0x80801, 0, 0, 0, 0) }
     if fd < 0 { return .Err("cannot create a socket") }
     let one = [1]
     if kept < 0 { __syscall(54, fd, 1, 2, __ptr(one), 4, 0) }
-    let r = if kept < 0 { __syscall(49, fd, __ptr(sa), 16, 0, 0, 0) } else { 0 }
+    // `::` takes IPv4 too, whatever this system does by itself
+    let no = [0]
+    if kept < 0 and ip.len == 16 { __syscall(54, fd, 41, 26, __ptr(no), 4, 0) }
+    let r = if kept < 0 { __syscall(49, fd, __ptr(sa), __ip_place_len(ip), 0, 0, 0) } else { 0 }
     if r < 0 or __syscall(50, fd, 1024, 0, 0, 0, 0) < 0 {
         __syscall(3, fd, 0, 0, 0, 0, 0)
-        return .Err(if r == -98 { "port {port} is already in use" } else if r == -13 { "no permission to use port {port}" } else { "cannot listen on {address}:{port}" })
+        return .Err(if r == -98 { "port {port} is already in use" } else if r == -13 { "no permission to use port {port}" } else { "cannot listen on {__ip_host(address)}:{port}" })
     }
     let s = __heap_get(__SERVER * 8)
     __zero(s, __SERVER * 8)
@@ -98,14 +96,15 @@ fn __kept_part(i: i64) -> i64 {
     return if v.len == 4 { v[i].parse_int() ?? -1 } else { -1 }
 }
 // The listening socket that `__restart` left open for this address, or -1.
-fn __kept(want: i64) -> i64 {
+fn __kept(want: []i64, size: i64) -> i64 {
     if __kept_part(0) != process_id() { return -1 }
     let fd = __kept_part(1)
-    let sa = [0, 0]
-    let n = [16]
+    let sa = [0, 0, 0, 0]
+    let n = [32]
     if fd < 3 or __syscall(51, fd, __ptr(sa), __ptr(n), 0, 0, 0) != 0 { return -1 }
     // 0 for the port takes any
-    if sa[0] != want and ((want >> 16 & 0xFFFF) != 0 or (sa[0] & (0xFFFF0000 ^ -1)) != want) { return -1 }
+    if sa[0] != want[0] and ((want[0] >> 16 & 0xFFFF) != 0 or (sa[0] & (0xFFFF0000 ^ -1)) != want[0]) { return -1 }
+    if size == 16 and (sa[1] != want[1] or sa[2] != want[2]) { return -1 }
     // a second server for the same address must find it taken, as always
     let flags = __syscall(72, fd, 1, 0, 0, 0, 0)
     if flags != 0 { return -1 }
@@ -161,8 +160,8 @@ fn Server.port(self) -> i64 {
     let s = __handle(self.__id, "server")
     var p = 0
     scratch {
-        let sa = [0, 0]
-        let n = [16]
+        let sa = [0, 0, 0, 0]
+        let n = [32]
         __syscall(51, __load(s + 8), __ptr(sa), __ptr(n), 0, 0, 0)
         p = (sa[0] >> 16 & 255) << 8 | sa[0] >> 24 & 255
     }
@@ -1181,6 +1180,19 @@ fn Request.reply(self, code: i64, kind: str, body: str) {
     if self.__live != 0 { panic("a message over a WebSocket has no answer: use `req.socket().send(...)`") }
     let s = self.__open()
     __answer(s, self.__conn, min(max(code, 200), 599), kind, body)
+}
+// The address of whoever sent this, like "203.0.113.7" or "2001:db8::7"; "" once it is gone. Behind a proxy that is the proxy: what it
+// says itself is in a header such as `x-forwarded-for`, which anybody else can write too.
+fn Request.address(self) -> str {
+    let c = __load(__load(__handle(self.__srv, "server") + 16) + self.__conn * 8)
+    if c <= 0 { return "" }
+    let sa = [0; 4]
+    let n = [32]
+    if __syscall(52, __load(c), __ptr(sa), __ptr(n), 0, 0, 0) != 0 { return "" }
+    if sa[0] & 0xFFFF == 2 { return "{sa[0] >> 32 & 255}.{sa[0] >> 40 & 255}.{sa[0] >> 48 & 255}.{sa[0] >> 56 & 255}" }
+    let ip = __mem(__ptr(sa) + 8, 16)
+    // IPv4 at a server for both
+    return __ip_text(if sa[1] == 0 and sa[2] & 0xFFFFFFFF == 0xFFFF0000 { ip[12..16] } else { __keep(ip) })
 }
 fn Request.html(self, body: str) { self.reply(200, "text/html; charset=utf-8", body) }
 fn Request.text(self, body: str) { self.reply(200, "text/plain; charset=utf-8", body) }
