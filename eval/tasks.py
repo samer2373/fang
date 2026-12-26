@@ -2,7 +2,7 @@
 """Two sets of small programs (stdin -> stdout) for measuring how well an AI model writes a language.
 tasks.py setup DIR LANG    write task texts, samples and a logging ./try into DIR
 tasks.py grade DIR LANG    run hidden tests (generated here, never shown) and read the log
-$FANG names the fang binary; SET=2 selects the second set."""
+$FANG names the fang binary; SET=2 and SET=3 select the later sets."""
 import sys, os, random, subprocess, collections, heapq, json, tempfile
 R = random.Random(20261225)
 def expr(d=0):
@@ -302,6 +302,7 @@ T2 = {
  "vm": (vm, code, "Run a program for a stack machine, one instruction per line, numbered from 0: `push n`, `pop`, `dup`, `swap`, `add`, `sub`, `mul`, `print` (pops), `jmp i`, `jz i` (pops, jumps if it was 0). For add/sub/mul with y popped first and then x, push x+y, x-y or x*y modulo 1000003, always in 0..1000002. print writes one number per line. An instruction lacking operands on the stack prints UNDERFLOW and stops. The program ends when the instruction number reaches the end; a jump to the end is fine. Before executing instruction number 10001 print LIMIT and stop."),
 }
 if os.environ.get("SET") == "2": T = T2
+if os.environ.get("SET") == "3": sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tasks3 import T3 as T
 EXT = {"fang": "fang", "rust": "rs"}
 def tests(name, n=40):
     f, g, _ = T[name]; return [(i, f(i)) for i in (g() for _ in range(n))]
