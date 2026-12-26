@@ -375,7 +375,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
   case 42: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(connect)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
   case 55: { NEED(); int v = 0, z = sizeof v; if (NET(getsockopt)((SOCKET)x->h, SOL_SOCKET, SO_ERROR, (char *)&v, &z)) return rt_net_err(); *(i32 *)d = v ? (i32)-(rt_err(v) ? rt_err(v) : -5) : 0; return 0; }
-  case 1010: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; NET(freeaddrinfo)(r); return 0; }
+  case 1040: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; NET(freeaddrinfo)(r); return 0; }
   case 44: { NEED(); int r = NET(send)((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
   case 48: NEED(); return NET(shutdown)((SOCKET)x->h, (int)b) ? rt_net_err() : 0;
   case 49: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(bind)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
@@ -742,7 +742,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 39: return getpid();
   case 41: { int k = socket(a == 1 ? AF_UNIX : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
   case 55: { socklen_t z = 4; int v = 0; if (getsockopt(a, SOL_SOCKET, SO_ERROR, &v, &z)) return rt_no(); if (v) errno = v; *(i32 *)d = v ? (i32)-rt_no() : 0; return 0; }
-  case 1010: { struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (getaddrinfo((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; freeaddrinfo(r); return 0; }
+  case 1040: { struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (getaddrinfo((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; freeaddrinfo(r); return 0; }
   case 42: if (*(u16 *)b == 2) { struct sockaddr_in q = {0}; q.sin_family = AF_INET; __builtin_memcpy(&q.sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&q.sin_addr, (u8 *)b + 4, 4); q.sin_len = sizeof q; return RT_R(connect(a, (void *)&q, sizeof q)); }
     { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
 #ifdef MSG_NOSIGNAL

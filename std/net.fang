@@ -212,7 +212,7 @@ fn __find(host: str, ms: i64) -> Result<i64, str> {
     if not platform().starts_with("linux") {
         // the system knows
         let out = [0]
-        let r = __syscall(1010, __cstr(host), __ptr(out), 0, 0, 0, 0)
+        let r = __syscall(1040, __cstr(host), __ptr(out), 0, 0, 0, 0)
         return if r == 0 { .Ok(out[0]) } else if r == -38 { .Err("this system has no network connections") } else { .Err("there is no computer called `{host}`") }
     }
     let name = host.lower()
