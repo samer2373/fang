@@ -479,7 +479,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
   rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
 #define NEED(t) if (!x->kind) return -9
-  if (rt_is_copy && (n == 1002 || n == 41 || n == 1040 || n == 1041 || x->kind == 2 && n < 60 && n != 3)) TerminateProcess(GetCurrentProcess(), 153);
+  if (rt_is_copy && (n == 1002 || n == 293 || n == 41 || n == 1040 || n == 1041 || x->kind == 2 && n < 60 && n != 3)) TerminateProcess(GetCurrentProcess(), 153);
   switch (n) {
   case 0: NEED(); return rt_read(x, b, c);
   case 1: NEED(); return rt_write(x, b, c);
