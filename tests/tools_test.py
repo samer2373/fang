@@ -39,6 +39,30 @@ def script(name, args, want):
     except subprocess.TimeoutExpired as e: bad.append(f"{name}: too slow {(e.stdout or b'')[-600:]}"); return
     if r.returncode or want not in r.stdout: bad.append(f"{name}: exit {r.returncode}\n{r.stdout[-1200:]}{r.stderr[-1200:]}")
 sh = r"C:\Program Files\Git\bin\bash.exe" if win else "sh"
+# what a crash says: the way there
+open(f"{t}/way.fang", "w", encoding="utf-8").write("""struct Cart { items: List<i64> }
+fn Cart.price(self, i: i64) -> i64 { return self.items[i] }
+fn total(c: Cart, n: i64) -> i64 {
+    var t = 0
+    for i in 0..n { t += c.price(i) }
+    return t
+}
+fn deep(n: i64) -> i64 { return if n == 0 { 0 } else { deep(n + 1) * 3 + deep(n + 2) } }
+fn main() {
+    var out = [0; 900]
+    match args()[1] {
+        "index" => { print(total(Cart{items: [1, 2]}, 3)) }
+        "threads" => { par for i in 0..900 { out[i] = total(Cart{items: [1, 2]}, i + 3) } }
+        else => { print(deep(1)) }
+    }
+}
+""")
+tool("way of a crash", ["run", "--release", f"{t}/way.fang", "index"], 101, "index 2 out of bounds", "way.fang:5 in total\n", "way.fang:12 in main\n")
+tool("way of a crash in a thread", ["run", "--release", f"{t}/way.fang", "threads"], 101, "index 2 out of bounds", "way.fang:5 in total\n", "way.fang:13 in main\n")
+for k in ("index", "threads"):
+    n += 1; r = subprocess.run([fang, "run", "--release", f"{t}/way.fang", k], capture_output=True)
+    if r.stderr.count(b"called from") != 2: bad.append(f"way of a crash, {k}: {r.stderr.decode()}")
+tool("way of a deep crash", ["run", "--release", f"{t}/way.fang", "deep"], 101, "stack overflow", "way.fang:8 in deep\n")
 scripts = [
     ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
     ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),

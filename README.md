@@ -202,7 +202,7 @@ would point elsewhere. Constants and structs from 935 headers of a Linux system 
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - `--release` wraps on integer overflow, except where a proof depends on it; `--dev` traps. The dev backend runs `par for` on one thread.
-- A crash names its line; the way there (which function called which) is shown on Linux only (x64, and arm64 with `--release`).
+- A crash names its line; the way there (which function called which) is shown on Linux (x64, and arm64 with `--release`), Windows and macOS, but not in programs for macOS that were built on another system, nor on FreeBSD, RISC-V and the web.
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It skips generic functions, maps and function
   parameters, and cannot meet very narrow `requires`.

@@ -523,12 +523,58 @@ static void rt_there(i64 pc, i64 sp, i64 fp, i64 back) {
 #define rt_here() do { i64 a, b, c; __asm__ volatile("mov %2,x29\n mov %1,sp\n adr %0,." : "=&r"(a), "=&r"(b), "=&r"(c)); rt_there(a + 4, b, c, 0); } while (0)
 #define rt_there_from(more) rt_there(((i64 *)(more))[55] + 1, ((i64 *)(more))[54], ((i64 *)(more))[52], ((i64 *)(more))[53])
 #endif
+#elif defined(_WIN32) && defined(FANG_TRACE)
+// Here the system knows how to find the callers: 34 is their list, 35 how many.
+__attribute__((noinline)) static void rt_there(void *more);
+__attribute__((used)) static const volatile struct { u8 a[16]; void *one; } rt_table = {"\x11" "FANG\x22\x33\x44" "TRACE\x55\x66\x77", (void *)rt_there};
+__attribute__((noinline)) static void rt_there(void *more) {
+  static __thread void *a[62]; const volatile i64 *t = (const volatile i64 *)&rt_table; i64 n = 0;
+  if (rt_get(33) || rt_table.a[0] == 0x11 && rt_table.a[1] == 'F' && rt_table.a[2] == 'A') return;
+#if RT_CPU == 1 // the short way there only follows frame pointers, and there are none
+  CONTEXT c; if (more) c = *((EXCEPTION_POINTERS *)more)->ContextRecord; else RtlCaptureContext(&c);
+  while (n < 62 && c.Pc) {
+    a[n] = (void *)c.Pc; DWORD64 at = c.Pc - (n || !more ? 4 : 0), base = 0, frame = 0; void *data = 0; n++; // a call may be the last thing in a function
+    RUNTIME_FUNCTION *f = RtlLookupFunctionEntry(at, &base, 0);
+    if (f) RtlVirtualUnwind(0, base, at, f, &c, &data, &frame, 0); else if (n == 1 && c.Lr != c.Pc) c.Pc = c.Lr; else break;
+  }
+#else
+  (void)more; n = RtlCaptureStackBackTrace(0, 62, a, 0);
+#endif
+  if (n < 1) return;
+  rt_set(38, (i64)t - t[0]); rt_set(37, t[1] + (i64)t - t[0]); rt_set(33, (i64)a[0]); rt_set(34, (i64)a); rt_set(35, n);
+}
+#define rt_here() rt_there(0)
+#define rt_there_from(more) rt_there(more)
+#elif defined(__APPLE__) && defined(FANG_TRACE)
+#include <mach-o/getsect.h>
+#include <sys/ucontext.h>
+extern const struct mach_header_64 _mh_execute_header;
+// Every function keeps the frame pointer there. Only memory is read: a copy of a process with threads may not ask the system for much.
+__attribute__((noinline)) static void rt_there(void *more) {
+  static __thread i64 a[62]; unsigned long size = 0; if (rt_get(33)) return; i64 n = 0;
+  i64 t = (i64)getsectiondata(&_mh_execute_header, "__FANG", "__calls", &size); if (!t || size < 64) return;
+  i64 *f = __builtin_frame_address(0); i64 top = (i64)pthread_get_stackaddr_np(pthread_self());
+  if (more) {
+    _STRUCT_MCONTEXT64 *m = ((ucontext_t *)more)->uc_mcontext;
+#if RT_CPU == 1
+    f = (i64 *)__darwin_arm_thread_state64_get_fp(m->__ss); a[n++] = (i64)__darwin_arm_thread_state64_get_pc(m->__ss);
+#else
+    f = (i64 *)m->__ss.__rbp; a[n++] = m->__ss.__rip;
+#endif
+  } else a[n++] = (i64)__builtin_return_address(0);
+  if (!more) f = (i64 *)*f;
+  while (n < 62 && (i64)f > 4096 && !((i64)f & 7) && (i64)f < top - 16) { a[n++] = f[1]; i64 *up = (i64 *)f[0]; if (up <= f) break; f = up; }
+  rt_set(38, (i64)&_mh_execute_header - 0x100000000); rt_set(37, t); rt_set(33, a[0]); rt_set(34, (i64)a); rt_set(35, n);
+}
+#define rt_here() rt_there(0)
+#define rt_there_from(more) rt_there(more)
 #else
 #define rt_here() (void)0
 #define rt_there_from(more) (void)(more)
 #endif
 __attribute__((cold, noinline, unused)) static void rt_fault(i64 addr, b8 deep) { F@2(deep ? rt_get(27) - 1 : addr, rt_get(27), rt_get(28)); }
 #ifdef _WIN32
+static void rt_crashed(void *more) { rt_there_from(more); }
 static void rt_guard(i64 size) { ULONG keep = 65536; SetThreadStackGuarantee(&keep); rt_set(27, (i64)&keep); rt_set(28, size); }
 #elif defined(__wasi__)
 static void rt_guard(i64 size) { (void)size; }
@@ -550,7 +596,7 @@ static void rt_guard(i64 size) {
 #endif
 }
 #else
-static void rt_on_fault(int n, siginfo_t *info, void *more) { (void)n; (void)more; rt_fault((i64)info->si_addr, 0); }
+static void rt_on_fault(int n, siginfo_t *info, void *more) { (void)n; rt_there_from(more); rt_fault((i64)info->si_addr, 0); }
 static void rt_guard(i64 size) {
   static __thread char room[65536]; stack_t small = {0}; small.ss_sp = room; small.ss_size = sizeof room; if (sigaltstack(&small, 0)) return;
   rt_set(27, (i64)&small); rt_set(28, size);

@@ -195,7 +195,7 @@ stop the program with a message and exit code 101. `--dev` also traps integer ov
 where a proof depends on the number not wrapping. A program whose output cannot be written ends with exit code 1.
 `+% -% *%` always wrap.
 
-On Linux it also says how the program got there. Other systems name only the place:
+It also says how the program got there (on Linux, Windows and macOS; a program for macOS only if it was built on a Mac):
 
 ```
 fang: trap at shop.fang:2:55: index 2 out of bounds (len 2)

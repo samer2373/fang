@@ -742,7 +742,7 @@ fn __trap_leb(at: [mut]i64) -> i64 {
     }
     return v
 }
-// The calls that led here, in release builds for Linux. The table: first address of the code and its end, then where its parts begin: how to find the
+// The calls that led here, in release builds. The table: first address of the code and its end, then where its parts begin: how to find the
 // caller from every place, the line behind every call, names of the functions, lines; then where the way back is kept if nothing else is said, end.
 fn __trap_unwind() {
     let t = __slot(37)
@@ -755,7 +755,15 @@ fn __trap_unwind() {
     var shown = 0
     // where it happened was said already, except by `panic`
     var skip = __slot(39) != 0
+    // where the system finds the callers, they are a list already
+    let listed = __load(t + 48) == -1
+    var first = 0
     for depth in 0..64 {
+        if listed {
+            if depth >= fp { return }
+            pc = __load(sp + depth * 8) - from
+            if pc <= 0 or pc > size { continue }
+        }
         if pc <= 0 or pc > size { return }
         at[0] = t + __load(t + 24)
         var here = 0
@@ -764,6 +772,11 @@ fn __trap_unwind() {
             here += __trap_leb(at)
             let x = __trap_leb(at)
             if here == pc { place = x }
+        }
+        // Apple's compiler moves what hardly ever runs into a function of its own: the same place twice, but only one call
+        if listed and place != 0 {
+            if place == first { place = 0 }
+            first = if first == 0 { place } else { -1 }
         }
         while place != 0 {
             at[0] = t + __load(t + 40)
@@ -788,6 +801,7 @@ fn __trap_unwind() {
             eprint("    called from {name[0..nl]}:{line} in {name[nl + 1..name.len]}")
             shown += 1
         }
+        if listed { continue }
         // and who called
         at[0] = t + __load(t + 16)
         here = 0

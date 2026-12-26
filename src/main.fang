@@ -671,7 +671,7 @@ fn target_names() -> str {
 
 // Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
 fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
-    c.notes_for_trace = not c.debug and (target == "linux-x64" or target == "linux-arm64") and (env("FANG_TRACE") ?? "") != "0"
+    c.notes_for_trace = not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0"
     if not write_file(src, emit_text(mut c)) {
         eprint("error: cannot write `{src}`")
         return false
@@ -697,7 +697,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             cc.push("-target")
             cc.push(triple(target))
         }
-        for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", "-fomit-frame-pointer", "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
+        for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", if target.starts_with("macos") { "-fno-omit-frame-pointer" } else { "-fomit-frame-pointer" }, "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
         if native { cc.push("-pthread") }
         if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
         if c.debug { cc.push("-g") }
@@ -705,7 +705,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             cc.push("-gdwarf-4")
             cc.push("-gline-tables-only")
             // so that the rules for finding callers end up among the notes
-            if native { cc.push("-fno-asynchronous-unwind-tables") }
+            if native and linux { cc.push("-fno-asynchronous-unwind-tables") }
         }
         if target == "linux-x64" { cc.push("-fstack-clash-protection") }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
@@ -717,7 +717,25 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         if target == own and not generic { cc.push(if target.ends_with("x64") { "-march=native" } else { "-mcpu=native" }) } else if target.ends_with("x64") {
             cc.push(if zig { "-mcpu=x86_64_v2" } else { "-march=x86-64-v2" })
         }
-        cc.push(src)
+        let apart = c.notes_for_trace and not linux
+        if apart {
+            // first the object file, whose notes say where every call stands, then the program without any
+            var first: List<str> = []
+            first.append(cc.view())
+            for a in ["-c", src, "-o", "{src}.o"] { first.push(a) }
+            code = run_process(first.view())
+            if code == 127 { continue }
+            if code != 0 { break }
+            var rest: List<str> = []
+            var before = ""
+            for a in cc {
+                if not (a == "-x" or before == "-x" or a.starts_with("-g")) { rest.push(a) }
+                before = a
+            }
+            cc = rest
+            cc.push(if windows { "-s" } else { "-Wl,-sectcreate,__FANG,__calls,{src}.calls" })
+            cc.push("{src}.o")
+        } else { cc.push(src) }
         if native {
             // C files are compiled along with the program; everything else is a library
             for f in c.used_c() { if f.ends_with(".c") { cc.push(f) } }
@@ -735,10 +753,25 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         cc.push("-o")
         cc.push(made)
         if windows { cc.push("-Wl,--stack,16777216") }
+        let mac = apart and not windows
+        if mac { write_file("{src}.calls", "\0".repeat(8)) }
         code = run_process(cc.view())
+        if mac and code == 0 {
+            // the program is linked again: now with the table, and without the notes about notes
+            let notes = "{src}.dSYM"
+            run_capture(["dsymutil", out, "-o", notes], "")
+            let table = mac_table(c, out, "{notes}/Contents/Resources/DWARF/{out[dir_of(out).len..].replace("/", "")}")
+            if table != "" { write_file("{src}.calls", table) }
+            cc.push("-Wl,-S")
+            code = run_process(cc.view())
+            remove_file("{src}.calls")
+            remove_file("{src}.o")
+            run_process(["rm", "-rf", notes])
+        }
         if code != 127 { break }
     }
     if (env("FANG_KEEP_C") ?? "") == "" { remove_file(src) }
+    if code != 0 { remove_file("{src}.o") }
     if code == 127 {
         eprint(if target == own { "error: this needs a C compiler: install clang, or zig (https://ziglang.org/download)" } else { "error: building for {target} on {own} needs zig (https://ziglang.org/download); FANG_CC=\"/path/to/zig cc\" if it is not in PATH" })
         return false
@@ -747,7 +780,10 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         eprint("error: the C compiler failed ({code})")
         return false
     }
-    if c.notes_for_trace { add_trace(c, out) }
+    if c.notes_for_trace and windows {
+        add_trace_exe(c, "{src}.o", out)
+        remove_file("{src}.o")
+    } else if c.notes_for_trace and linux { add_trace(c, out) }
     if target == "web" {
         let code = read_file(made) ?? ""
         remove_file(made)
