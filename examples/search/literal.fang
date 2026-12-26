@@ -1,0 +1,84 @@
+// ASCII folding leaves every UTF-8 continuation byte intact.
+fn fold(c: i64) -> i64 = if c >= 65 and c <= 90 { c + 32 } else { c }
+fn word(c: i64) -> bool = c == 95 or c >= 48 and c <= 57 or fold(c) >= 97 and fold(c) <= 122
+
+struct Needle { text: str, insensitive: bool, shift: []i64, failure: []i64 }
+
+fn needle(text: str, insensitive: bool) -> Needle {
+    let p = if insensitive { text.lower() } else { text }
+    let skip = [p.len; 256]
+    for i in 0..p.len - 1 { skip[p[i]] = p.len - i - 1 }
+    if insensitive {
+        for c in 65..91 { skip[c] = skip[c + 32] }
+    }
+    let fail = [0; p.len]
+    var j = 0
+    for i in 1..p.len {
+        while j > 0 and p[i] != p[j] { j = fail[j - 1] }
+        if p[i] == p[j] { j += 1 }
+        fail[i] = j
+    }
+    return Needle{text: p, insensitive: insensitive, shift: skip, failure: fail}
+}
+
+// Bound the number of comparisons per alignment. Long needles use KMP.
+fn Needle.locate(self, s: str) -> i64 {
+    let p = self.text
+    if p.len == 0 { return 0 }
+    if p.len == 1 and not self.insensitive { return s.index(p[0]) ?? -1 }
+    if p.len <= 32 and not self.insensitive { return s.find(p) ?? -1 }
+    if p.len > 32 {
+        var j = 0
+        for i, b in s {
+            let c = if self.insensitive { fold(b) } else { b as i64 }
+            while j > 0 and c != p[j] { j = self.failure[j - 1] }
+            if c == p[j] { j += 1 }
+            if j == p.len { return i + 1 - j }
+        }
+        return -1
+    }
+    var i = p.len - 1
+    while i < s.len {
+        let c = s[i]
+        if fold(c) == p[p.len - 1] {
+            var k = 1
+            while k < p.len {
+                let b = s[i - k]
+                if fold(b) != p[p.len - 1 - k] { break }
+                k += 1
+            }
+            if k == p.len { return i + 1 - p.len }
+        }
+        i += self.shift[c]
+    }
+    return -1
+}
+
+fn literal(s: str, p: str, ic: bool) -> i64
+    ensures result == (if ic { s.lower().find(p.lower()) ?? -1 } else { s.find(p) ?? -1 })
+{
+    return needle(p, ic).locate(s)
+}
+
+test "long needle" {
+    assert literal("a".repeat(80), "A".repeat(50), true) == 0
+    assert literal("a".repeat(80), "a".repeat(40).replace("a", "b"), false) == -1
+}
+
+struct Rune { value: i64, width: i64 }
+fn decode(s: str, at: i64) -> Rune {
+    let c = s[at] as i64
+    if c < 128 { return Rune{value: c, width: 1} }
+    let bad = Rune{value: 65533, width: 1}
+    if c < 194 or c > 244 { return bad }
+    let n = if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+    if at + n > s.len { return bad }
+    var v = c & (127 >> n)
+    for k in 1..n {
+        let d = s[at + k] as i64
+        if (d & 192) != 128 { return bad }
+        v = v * 64 + (d & 63)
+    }
+    if n == 3 and (v < 2048 or v >= 55296 and v < 57344) or n == 4 and (v < 65536 or v > 1114111) { return bad }
+    return Rune{value: v, width: n}
+}

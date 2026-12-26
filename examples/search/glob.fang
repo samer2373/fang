@@ -1,0 +1,102 @@
+// One frontier bit per path offset. **/ consumes zero or more complete
+// components. Ordinary stars, classes and question marks stop at '/'.
+fn wild(p: str, s: str) -> bool {
+    if p.index('*') == none and p.index('?') == none and p.index('[') == none and p.index('\\') == none { return s == p }
+    let ok = [false; s.len + 1]
+    let allowed = [false; 256]
+    ok[0] = true
+    var i = 0
+    while i < p.len {
+        let start = i
+        var c = p[i]
+        i += 1
+        if c == '*' {
+            while i < p.len and p[i] == '*' { i += 1 }
+            let deep = i - start >= 2 and (start == 0 or p[start - 1] == '/') and (i == p.len or p[i] == '/')
+            if deep and i < p.len {
+                i += 1
+                var seen = false
+                for j in 0..s.len {
+                    seen = seen or ok[j]
+                    if seen and s[j] == '/' { ok[j + 1] = true }
+                }
+            } else {
+                for j in 0..s.len {
+                    if ok[j] and (deep or s[j] != '/') { ok[j + 1] = true }
+                }
+            }
+            continue
+        }
+        let any = c == '?'
+        var cls = false
+        var neg = false
+        if c == '\\' and i < p.len {
+            c = p[i]
+            i += 1
+        } else if c == '[' {
+            for b in 0..256 { allowed[b] = false }
+            var k = i
+            neg = k < p.len and (p[k] == '!' or p[k] == '^')
+            if neg { k += 1 }
+            let first = k
+            while k < p.len and (k == first or p[k] != ']') {
+                let lo = p[k] as i64
+                k += 1
+                var hi = lo
+                if k + 1 < p.len and p[k] == '-' and p[k + 1] != ']' {
+                    hi = p[k + 1]
+                    k += 2
+                }
+                for b in lo..hi + 1 { allowed[b] = true }
+            }
+            if k < p.len {
+                cls = true
+                i = k + 1
+            }
+        }
+        var j = s.len
+        while j > 0 {
+            let b = s[j - 1]
+            ok[j] = ok[j - 1] and (if cls { b != '/' and allowed[b] != neg } else if any { b != '/' } else { b == c })
+            j -= 1
+        }
+        ok[0] = false
+    }
+    return ok[s.len]
+}
+
+fn simple(p: str) -> bool {
+    for c in p { if c == '*' or c == '?' or c == '[' or c == '\\' or c == '/' { return false } }
+    return true
+}
+fn glob(p: str, s: str) -> bool
+    ensures not simple(p) or result == (p == s)
+    ensures p != "*" or result == (s.index('/') == none)
+    ensures p != "**" or result
+{
+    var hit = false
+    scratch { hit = wild(p, s) }
+    return hit
+}
+
+struct Rule { base: i64, pat: str, dir: bool, invert: bool, relative: bool }
+fn rule(line: str, base: i64) -> Rule {
+    var p = line
+    while p.ends_with(" ") and not p.ends_with("\\ ") { p = p[..p.len - 1] }
+    let neg = p.starts_with("!")
+    if neg { p = p[1..] }
+    let dir = p.ends_with("/")
+    if dir { p = p[..p.len - 1] }
+    let relative = p.contains("/")
+    if p.starts_with("/") { p = p[1..] }
+    return Rule{base: base, pat: p, dir: dir, invert: neg, relative: relative}
+}
+fn Rule.applies(self, path: str, name: str, dir: bool) -> bool {
+    return (dir or not self.dir) and glob(self.pat, if self.relative { path[self.base..] } else { name })
+}
+
+test "globstar respects components" {
+    assert glob("a/**/z", "a/z") and glob("a/**/z", "a/b/c/z")
+    assert not glob("a/**/z", "a/bz")
+    assert glob("[!a-c]?.*", "de.rs") and not glob("*", "a/b")
+}

@@ -1,0 +1,243 @@
+use "output"
+use "std/fs"
+
+struct Stats { files: i64, bytes: i64, lines: i64, found: i64, errors: i64 }
+fn Stats.error(mut self, path: str, why: str) {
+    eprint("search: {path}: {why}")
+    self.errors += 1
+}
+
+fn allowed(o: Options, rules: []Rule, rel: str, name: str, dir: bool) -> bool {
+    var ignored = false
+    for r in rules {
+        if r.applies(rel, name, dir) { ignored = not r.invert }
+    }
+    if ignored { return false }
+    var include = not o.positive or dir
+    for g in o.globs {
+        if g.applies(rel, name, dir) { include = not g.invert }
+    }
+    if not include or dir or o.types.len == 0 { return include }
+    for ext in o.types { if name.ends_with(ext) { return true } }
+    return false
+}
+
+fn join_path(dir: str, name: str) -> str {
+    if dir == "." { return name }
+    if dir.ends_with("/") { return "{dir}{name}" }
+    return "{dir}/{name}"
+}
+
+struct Job { path: str, size: i64, dir: bool, rules: []Rule, error: str }
+
+// A folder owns its ignore rules. Workers share immutable ancestor slices.
+fn expand(o: Options, d: Job, root: i64) -> []Job {
+    let names = list_dir(d.path) else {
+        return [Job{path: d.path, error: "cannot list directory"}]
+    }
+    var jobs = List<Job>{}
+    var rules = d.rules
+    if o.ignore and names.has(".gitignore") {
+        let path = join_path(d.path, ".gitignore")
+        if not is_link(path) and (file_info(path) ?? FileInfo{}).size > 0 {
+            if let body = read_file(path) {
+                var local = List<Rule>{}
+                local.append(rules)
+                let offset = if d.path.len <= root or d.path == "." { 0 } else { d.path.len + 1 - root }
+                for raw in body.lines() {
+                    let line = trim_cr(raw)
+                    if line.starts_with("#") { continue }
+                    let r = rule(line, offset)
+                    if r.pat != "" { local.push(r) }
+                }
+                rules = local.view()
+            } else { jobs.push(Job{path: path, error: "cannot read ignore rules"}) }
+        }
+    }
+    for name in names {
+        if not o.hidden and name.starts_with(".") { continue }
+        let path = join_path(d.path, name)
+        if is_link(path) { continue }
+        let info = file_info(path) else {
+            jobs.push(Job{path: path, error: "cannot stat"})
+            continue
+        }
+        // FileInfo lacks a mode. Skip zero-size pipes, sockets, devices and empty files.
+        if not info.is_dir and info.size <= 0 { continue }
+        if not allowed(o, rules, path[root..], name, info.is_dir) { continue }
+        jobs.push(Job{path: path, size: info.size, dir: info.is_dir, rules: rules})
+    }
+    return jobs.view()
+}
+
+fn work(o: Options, job: Job, prefix: bool) -> Report {
+    // Just two scalars survive a count or list operation. Reuse worker
+    // storage for the next file even within the same batch.
+    if o.count or o.list {
+        var count = -1
+        var binary = false
+        scratch {
+            if let data = read_file(job.path) {
+                let r = search_file(o, File{path: job.path, data: data, prefix: prefix})
+                binary = r.binary
+                count = r.count
+            }
+        }
+        if binary or count < 0 { return Report{binary: binary, count: count} }
+        return summary(o, File{path: job.path, prefix: prefix}, count)
+    }
+    let data = read_file(job.path) else { return Report{count: -1} }
+    return search_file(o, File{path: job.path, data: data, prefix: prefix})
+}
+
+fn collect(mut stats: Stats, job: Job, r: Report) {
+    if r.count < 0 {
+        stats.error(job.path, "cannot read")
+        return
+    }
+    if r.binary { return }
+    stats.files += 1
+    stats.bytes += job.size
+    stats.lines += r.count
+    if r.count > 0 {
+        stats.found += 1
+        write(r.text)
+    }
+}
+
+fn batch(o: Options, jobs: []Job, mut stats: Stats) {
+    let reports = [Report{}; jobs.len]
+    // The runtime divides a range into at most 256 contiguous chunks.
+    // Give each chunk a large file early, filling gaps with small ones.
+    let stride = (jobs.len + 255) / 256
+    let order = [-1; jobs.len]
+    let slot = [0; jobs.len]
+    var big = 0
+    var small = 0
+    for i, job in jobs {
+        if job.size >= 65536 and big < jobs.len {
+            slot[i] = big
+            order[big] = i
+            big += stride
+        }
+    }
+    for i, job in jobs {
+        if order[slot[i]] == i { continue }
+        while order[small] >= 0 { small += 1 }
+        slot[i] = small
+        order[small] = i
+    }
+    let schedule: []i64 = order
+    par for i in 0..jobs.len { reports[i] = work(o, jobs[schedule[i]], true) }
+    for i, job in jobs { collect(mut stats, job, reports[slot[i]]) }
+}
+
+struct Listing { jobs: []Job }
+
+// Replace each directory with its sorted children. Split wide frontiers
+// into independent windows before descending, keeping logical output order.
+fn walk(o: Options, jobs: []Job, root: i64, depth: i64, mut stats: Stats) {
+    var dirs = List<Job>{}
+    // Bound simultaneous directory listings even on a wide, deep tree.
+    var start = 0
+    for i, job in jobs {
+        if job.dir and dirs.len == 128 {
+            scratch { walk(o, jobs[start..i], root, depth, mut stats) }
+            start = i
+            dirs.clear()
+        }
+        if job.dir { dirs.push(job) }
+    }
+    if start > 0 {
+        scratch { walk(o, jobs[start..], root, depth, mut stats) }
+        return
+    }
+    if dirs.len > 0 {
+        if depth > 128 {
+            stats.error(dirs[0].path, "directory depth exceeds 128")
+            return
+        }
+        let pending = dirs.view()
+        let lists = [Listing{}; pending.len]
+        if pending.len == 1 { lists[0] = Listing{jobs: expand(o, pending[0], root)} } else {
+            par for i in 0..pending.len { lists[i] = Listing{jobs: expand(o, pending[i], root)} }
+        }
+        var size = jobs.len - dirs.len
+        for group in lists { size += group.jobs.len }
+        let next = [Job{}; size]
+        var k = 0
+        var j = 0
+        for job in jobs {
+            if job.dir {
+                for child in lists[j].jobs {
+                    next[k] = child
+                    k += 1
+                }
+                j += 1
+            } else {
+                next[k] = job
+                k += 1
+            }
+        }
+        var at = 0
+        while at < size {
+            let end = min(at + 8192, size)
+            scratch { walk(o, next[at..end], root, depth + 1, mut stats) }
+            at = end
+        }
+        return
+    }
+    var i = 0
+    while i < jobs.len {
+        if jobs[i].error != "" {
+            stats.error(jobs[i].path, jobs[i].error)
+            i += 1
+            continue
+        }
+        let from = i
+        var bytes = 0
+        while i < jobs.len and jobs[i].error == "" and i - from < 2048 and (o.count or o.list or bytes < 16777216) {
+            bytes += jobs[i].size
+            i += 1
+        }
+        scratch { batch(o, jobs[from..i], mut stats) }
+    }
+}
+
+fn main() {
+    let start = clock_ns()
+    let o = options(args().view())
+    var stats = Stats{}
+    for path in o.paths {
+        scratch {
+            let prefix = o.paths.len > 1
+            if path == "-" {
+                let data = read_stdin()
+                let file = File{path: "-", data: data, prefix: prefix}
+                let r = search_file(o, file)
+                let result = if (o.list or o.count) and not r.binary { summary(o, file, r.count) } else { r }
+                collect(mut stats, Job{path: "-", size: data.len}, result)
+                continue
+            }
+            var end = path.len
+            while end > 1 and path[end - 1] == '/' { end -= 1 }
+            if is_link(path[..end]) { continue }
+            let info = file_info(path) else {
+                stats.error(path, "cannot stat")
+                continue
+            }
+            let job = Job{path: path, size: info.size, dir: info.is_dir}
+            if info.is_dir {
+                let root = if path == "." { 0 } else if path.ends_with("/") { path.len } else { path.len + 1 }
+                walk(o, [job], root, 0, mut stats)
+            } else if info.size > 0 { collect(mut stats, job, work(o, job, prefix)) }
+        }
+    }
+    if o.stats {
+        let ms = (clock_ns() - start) as f64 / 1000000.0
+        let label = if o.list { "first hits" } else { "selected lines" }
+        eprint("{stats.lines} {label} in {stats.found}/{stats.files} files, {stats.bytes} bytes, {stats.errors} errors, {ms:.2} ms")
+    }
+    if stats.errors > 0 { exit(2) }
+    if stats.found == 0 { exit(1) }
+}

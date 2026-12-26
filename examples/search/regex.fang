@@ -1,0 +1,385 @@
+use "literal"
+use "dfa"
+
+// Parse into a small tree. Sequences link right to left, the order in
+// which the compiler knows the continuation of each term.
+enum Op { Accept, Char, Any, Set, Start, End, Boundary, Left, Right, Choice, Seq, Repeat, Loop, Patch }
+struct Range { lo: i64, hi: i64 }
+struct Node {
+    op: Op, x: i64, y: i64, value: i64, ranges: []Range, negate: bool,
+    low: i64, high: i64, lazy: bool
+}
+struct Parser { s: str, pos: i64, nodes: List<Node>, code: List<Node>, work: i64 }
+
+fn Parser.fail(self, why: str) {
+    eprint("search: {why} at byte {self.pos + 1}\n{self.s}\n{" ".repeat(self.pos)}^")
+    exit(2)
+}
+fn Parser.take(mut self, c: u8) -> bool {
+    if self.pos == self.s.len or self.s[self.pos] != c { return false }
+    self.pos += 1
+    return true
+}
+fn Parser.add(mut self, n: Node) -> i64 {
+    self.nodes.push(n)
+    return self.nodes.len - 1
+}
+
+fn Parser.symbol(mut self) -> Range {
+    if self.take('\\') {
+        if self.pos == self.s.len { self.fail("unfinished escape") }
+        let c = self.s[self.pos]
+        self.pos += 1
+        match c {
+            'd' => return Range{lo: -1},
+            'w' => return Range{lo: -2},
+            's' => return Range{lo: -3},
+            'n' => return Range{lo: 10, hi: 10},
+            'r' => return Range{lo: 13, hi: 13},
+            't' => return Range{lo: 9, hi: 9},
+            else => {
+                self.pos -= 1
+                if word(c) and c != '_' { self.fail("unsupported escape") }
+            }
+        }
+    }
+    let r = decode(self.s, self.pos)
+    self.pos += r.width
+    return Range{lo: r.value, hi: r.value}
+}
+
+fn Parser.atom(mut self, depth: i64) -> i64 {
+    if self.take('(') {
+        if depth >= 64 { self.fail("groups nested too deeply") }
+        if self.take('?') and not self.take(':') { self.fail("expected ':' for noncapturing group") }
+        let sub = self.expr(depth + 1)
+        if not self.take(')') { self.fail("missing ')'") }
+        return sub
+    }
+    if self.take('[') {
+        let neg = self.take('^')
+        var rs = List<Range>{}
+        while rs.len == 0 or not self.take(']') {
+            if self.pos == self.s.len { self.fail("missing ']'") }
+            var r = self.symbol()
+            if self.pos + 1 < self.s.len and self.s[self.pos + 1] != ']' and self.take('-') {
+                let end = self.symbol()
+                if r.lo < 0 or end.lo < r.lo { self.fail("invalid class range") }
+                r.hi = end.lo
+            }
+            rs.push(r)
+        }
+        return self.add(Node{op: Op.Set, ranges: rs.view(), negate: neg})
+    }
+    if self.take('.') { return self.add(Node{op: Op.Any}) }
+    if self.take('^') { return self.add(Node{op: Op.Start}) }
+    if self.take('$') { return self.add(Node{op: Op.End}) }
+    if self.s[self.pos..].starts_with("\\b") {
+        self.pos += 2
+        return self.add(Node{op: Op.Boundary})
+    }
+    if "*+?\{".index(self.s[self.pos]) != none { self.fail("repeat without an atom") }
+    let r = self.symbol()
+    if r.lo >= 0 { return self.add(Node{op: Op.Char, value: r.lo}) }
+    return self.add(Node{op: Op.Set, ranges: [r]})
+}
+
+fn Parser.number(mut self) -> i64 {
+    let start = self.pos
+    var n = 0
+    while self.pos < self.s.len {
+        let c = self.s[self.pos] as i64
+        if c < 48 or c > 57 { break }
+        n = n * 10 + c - 48
+        if n > 1000 { self.fail("repeat count exceeds 1000") }
+        self.pos += 1
+    }
+    if start == self.pos { self.fail("expected repeat count") }
+    return n
+}
+
+fn Parser.term(mut self, depth: i64) -> i64 {
+    let a = self.atom(depth)
+    var lo = 0
+    var hi = -1
+    if self.take('+') { lo = 1 } else if self.take('?') { hi = 1 } else if self.take('{') {
+        lo = self.number()
+        hi = lo
+        if self.take(',') {
+            hi = -1
+            if self.pos < self.s.len and self.s[self.pos] != '}' { hi = self.number() }
+        }
+        if hi >= 0 and hi < lo { self.fail("reversed repeat bounds") }
+        if not self.take('}') { self.fail("missing '}'") }
+    } else if not self.take('*') { return a }
+    let lazy = self.take('?')
+    return self.add(Node{op: Op.Repeat, x: a, low: lo, high: hi, lazy: lazy})
+}
+
+fn Parser.expr(mut self, depth: i64) -> i64 {
+    var either = -1
+    while true {
+        var seq = 0
+        while self.pos < self.s.len and self.s[self.pos] != '|' and self.s[self.pos] != ')' {
+            let a = self.term(depth)
+            seq = self.add(Node{op: Op.Seq, x: a, y: seq})
+        }
+        either = if either < 0 { seq } else { self.add(Node{op: Op.Choice, x: either, y: seq}) }
+        if not self.take('|') { break }
+    }
+    return either
+}
+
+fn Parser.emit(mut self, n: Node) -> i64 {
+    if self.code.len >= 4096 { self.fail("expanded program exceeds 4096 states") }
+    self.code.push(n)
+    return self.code.len - 1
+}
+
+// State 0 accepts. For a loop, emit a provisional exit before its body.
+// An empty iteration exits immediately. Patch only the value carried to
+// the next input position, where a consuming path may iterate again.
+fn Parser.compile(mut self, id: i64, next: i64, depth: i64) -> i64 {
+    if depth > 256 { self.fail("expression too deeply nested") }
+    self.work += 1
+    if self.work > 20000 { self.fail("repeat expansion too large") }
+    var n = self.nodes[id]
+    var pc = next
+    match n.op {
+        .Accept => return pc,
+        .Seq => {
+            while n.op == Op.Seq {
+                pc = self.compile(n.x, pc, depth + 1)
+                n = self.nodes[n.y]
+            }
+        }
+        .Choice => {
+            let a = self.compile(n.x, next, depth + 1)
+            let b = self.compile(n.y, next, depth + 1)
+            pc = self.emit(Node{op: Op.Choice, x: a, y: b})
+        }
+        .Repeat => {
+            if n.high < 0 {
+                let loop = self.emit(Node{op: Op.Loop, x: next})
+                let body = self.compile(n.x, loop, depth + 1)
+                pc = self.emit(Node{op: Op.Patch, x: body, y: next, lazy: n.lazy, value: loop})
+            } else {
+                for i in n.low..n.high {
+                    let body = self.compile(n.x, pc, depth + 1)
+                    pc = self.emit(Node{op: Op.Choice, x: body, y: next, lazy: n.lazy})
+                }
+            }
+            for i in 0..n.low { pc = self.compile(n.x, pc, depth + 1) }
+        }
+        else => {
+            n.x = next
+            pc = self.emit(n)
+        }
+    }
+    return pc
+}
+
+struct Regex { dfa: Machine, code: []Node, start: i64, required: Needle, fixed: bool, whole: bool }
+
+fn regex(s: str, fixed: bool, ic: bool, whole: bool) -> Regex {
+    if fixed or s.len == 0 {
+        return Regex{fixed: true, required: needle(s, ic), whole: whole}
+    }
+    if s.len > 8192 {
+        eprint("search: regex exceeds 8192 bytes, use -F for long strings")
+        exit(2)
+    }
+    var p = Parser{s: s}
+    p.add(Node{})
+    let root = p.expr(0)
+    if p.pos != s.len { p.fail("unexpected ')'") }
+
+    // Only unconditionally executed literal runs qualify as filters.
+    var seq = root
+    var parts = List<Node>{}
+    while p.nodes[seq].op == Op.Seq {
+        parts.push(p.nodes[p.nodes[seq].x])
+        seq = p.nodes[seq].y
+    }
+    var best = ""
+    var run = List<u8>{}
+    var plain = parts.len > 0
+    while parts.len > 0 {
+        let n = parts.pop()!
+        if n.op == Op.Char { run.add_char(n.value) } else {
+            plain = false
+            if run.len > best.len { best = run.str() }
+            run = List<u8>{}
+        }
+    }
+    if run.len > best.len { best = run.str() }
+    let filter = needle(best, ic)
+    if plain { return Regex{fixed: true, required: filter, whole: whole} }
+    p.emit(Node{op: Op.Accept})
+    var end = 0
+    if whole { end = p.emit(Node{op: Op.Right}) }
+    var start = p.compile(root, end, 0)
+    if whole { start = p.emit(Node{op: Op.Left, x: start}) }
+    // Link each loop to its enclosing patch for the resolution sweep.
+    var parent = 0
+    var k = p.code.len
+    while k > 0 {
+        k -= 1
+        if p.code[k].op == Op.Patch {
+            let slot = p.code[k].value
+            p.code[slot].high = parent
+            parent = k
+        } else if p.code[k].op == Op.Loop { parent = p.code[k].high }
+    }
+    return Regex{dfa: machine(p.code.view(), start, ic), code: p.code.view(), start: start, required: filter}
+}
+
+fn includes(n: Node, c: i64, ic: bool) -> bool {
+    for r in n.ranges {
+        if r.lo == -1 and c >= 48 and c <= 57 or r.lo == -2 and word(c) or r.lo == -3 and (c == 32 or c >= 9 and c <= 13) { return not n.negate }
+        if r.lo >= 0 {
+            if c >= r.lo and c <= r.hi { return not n.negate }
+            if ic and fold(c) >= 97 and fold(c) <= 122 {
+                let other = c ^ 32
+                if other >= r.lo and other <= r.hi { return not n.negate }
+            }
+        }
+    }
+    return n.negate
+}
+
+struct Span { a: i64, b: i64 }
+
+// Evaluate the ordered NFA from the end of the line. Each cell holds
+// failure (-1) or the preferred end reachable from (instruction, offset).
+// Epsilon edges read this row, consuming edges read the preceding row.
+// No recursive matching, no cache eviction and no rescanning suffixes.
+// Inside a loop the continuation X is not known until the whole body
+// has been evaluated. Every answer is either a constant, failure (-1),
+// or "X, otherwise fallback" encoded as -3 - fallback. Two references
+// to the same X collapse to one, preserving branch priority.
+fn prefer(a: i64, b: i64) -> i64 {
+    if a == -1 { return b }
+    if a != -2 { return a }
+    return if b < 0 { min(a, b) } else { -3 - b }
+}
+fn resolve(v: i64, x: i64) -> i64 = if v < -1 { prefer(x, -3 - v) } else { v }
+
+fn Regex.scan(self, s: str, all: bool, buf: [mut]i64) -> List<Span> {
+    var hits = List<Span>{}
+    let ic = self.required.insensitive
+    let m = self.required.text.len
+    if self.fixed {
+        var i = 0
+        var j = 0
+        while i <= s.len {
+            var at = i
+            if m > 32 and self.whole {
+                // Retain the failure link across rejected word boundaries.
+                while i < s.len {
+                    let c = if ic { fold(s[i]) } else { s[i] as i64 }
+                    while j > 0 and self.required.text[j] != c { j = self.required.failure[j - 1] }
+                    if self.required.text[j] == c { j += 1 }
+                    i += 1
+                    if j == m { break }
+                }
+                if j != m { break }
+                at = i - m
+                j = self.required.failure[m - 1]
+            } else {
+                let k = self.required.locate(s[i..])
+                if k < 0 { break }
+                at = i + k
+                i = at + 1
+                if m == 0 and at < s.len { i = at + decode(s, at).width }
+            }
+            let end = at + m
+            if self.whole and (at > 0 and word(s[at - 1]) or end < s.len and word(s[end])) { continue }
+            hits.push(Span{a: at, b: end})
+            if not all { break }
+            i = max(i, end)
+            j = 0
+        }
+        return hits
+    }
+    if m > 0 and self.required.locate(s) < 0 { return hits }
+    let size = self.code.len
+    var row = 0
+    var prev = size
+    let ends = [-1; if all { s.len + 1 } else { 0 }]
+    var i = s.len
+    while true {
+        var c = -1
+        if i < s.len { c = decode(s, i).value }
+        let left = i > 0 and word(s[i - 1])
+        let right = word(c)
+        buf[row] = i
+        for k in 1..size {
+            let n = self.code[k]
+            let x = row + n.x
+            var v = -1
+            match n.op {
+                .Choice, .Patch => {
+                    let b = buf[row + n.y]
+                    let a = if n.op == Op.Patch { resolve(buf[x], b) } else { buf[x] }
+                    v = if n.lazy { prefer(b, a) } else { prefer(a, b) }
+                }
+                .Loop => v = -2,
+                .Start => { if i == 0 { v = buf[x] } }
+                .End => { if i == s.len { v = buf[x] } }
+                .Boundary => { if left != right { v = buf[x] } }
+                .Left => { if not left { v = buf[x] } }
+                .Right => { if not right { v = buf[x] } }
+                else => {
+                    if c >= 0 and (n.op == Op.Any or n.op == Op.Char and (c == n.value or ic and fold(c) == fold(n.value)) or n.op == Op.Set and includes(n, c, ic)) {
+                        v = buf[prev + n.x]
+                    }
+                }
+            }
+            buf[row + k] = v
+        }
+        // Substitute the chosen loop results from outside in. A path
+        // that consumed input may now repeat even after a nullable suffix.
+        var parent = 0
+        var k = size
+        while k > 1 {
+            k -= 1
+            if buf[row + k] < -1 { buf[row + k] = resolve(buf[row + k], buf[row + parent]) }
+            if self.code[k].op == Op.Patch { parent = k }
+            if self.code[k].op == Op.Loop { parent = self.code[k].high }
+        }
+        let end = buf[row + self.start]
+        if all { ends[i] = end } else if end >= 0 {
+            hits.push(Span{a: i, b: end})
+            return hits
+        }
+        if i == 0 { break }
+        prev = row
+        row = size - row
+        i -= 1
+        if (s[i] & 192) == 128 {
+            var start = i
+            while start > 0 and i - start < 3 and (s[start] & 192) == 128 { start -= 1 }
+            if start + decode(s, start).width == i + 1 { i = start }
+        }
+    }
+    var from = 0
+    for a, b in ends {
+        if a >= from and b >= a {
+            hits.push(Span{a: a, b: b})
+            from = max(a + 1, b)
+        }
+    }
+    return hits
+}
+
+test "ordered alternatives and nested loops" {
+    let r = regex("(a*)*b|a+?", false, false, false)
+    let hits = r.scan("aaab aa", true, [0; 2 * r.code.len])
+    assert hits.len == 3 and hits[0].b == 4 and hits[1].b == 6
+}
+
+test "consuming loop with nullable suffix" {
+    let r = regex("(a0?)+", false, false, false)
+    assert r.scan("aaa", true, [0; 2 * r.code.len])[0].b == 3
+}
