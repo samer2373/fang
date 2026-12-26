@@ -1114,11 +1114,18 @@ fn Comp.assign_c(mut self, nd: Node) {
     let k = self.fresh()
     // the value comes first, then the place, as in the dev backend and the prover
     let hoist = nd.op != Op.None or self.impure(nd.b) or self.impure(nd.a)
+    // `x += a * b`: the product stays part of the sum, so that the processor can do both in one step
+    let mb = self.nodes[nd.b]
+    let fused = ty.kind == TyK.Float and (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag != 1 and mb.kind == NK.Bin and mb.op == Op.Mul and mb.ty == lt
     if hoist {
         self.w("\{ ")
         self.cty(lt)
         self.w(" v{k}=")
-        self.ex(nd.b)
+        self.ex(if fused { mb.a as i64 } else { nd.b as i64 })
+        if fused {
+            self.w(",w{k}=")
+            self.ex(mb.b)
+        }
         self.w("; ")
     }
     if nd.op == Op.None {
@@ -1142,7 +1149,7 @@ fn Comp.assign_c(mut self, nd: Node) {
         return
     }
     self.w("*d{k}=")
-    if nd.op == Op.Min { self.w("*d{k}<v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.op == Op.Max { self.w("*d{k}>v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.flag == 1 and fl and (nd.op == Op.Add or nd.op == Op.Mul) { self.w("red_{if nd.op == Op.Add { "add" } else { "mul" }}_f{ty.bits}(*d{k},v{k})") } else if (nd.op == Op.Div or nd.op == Op.Rem) and not fl {
+    if fused { self.w("*d{k}{op_c(nd.op)}v{k}*w{k}") } else if nd.op == Op.Min { self.w("*d{k}<v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.op == Op.Max { self.w("*d{k}>v{k}||v{k}!=v{k}?*d{k}:v{k}") } else if nd.flag == 1 and fl and (nd.op == Op.Add or nd.op == Op.Mul) { self.w("red_{if nd.op == Op.Add { "add" } else { "mul" }}_f{ty.bits}(*d{k},v{k})") } else if (nd.op == Op.Div or nd.op == Op.Rem) and not fl {
         self.w("(\{ if(UNLIKELY(!v{k}))")
         self.trap_c(nd.pos, "division by zero")
         self.w(";")
