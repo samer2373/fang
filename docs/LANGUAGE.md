@@ -236,7 +236,7 @@ Always there:
 `pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly.
 **str** `len split(u8) split_on(str) lines trim find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
-repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points.
+repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. `lines()` and `read_line()` drop the end of a line, `\r\n` too.
 
 ### std/json
 

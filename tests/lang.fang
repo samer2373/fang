@@ -276,6 +276,8 @@ test "strings" {
     for c in "abc" { b.push(c + 1) }
     assert b.str() == "bcd"
     assert "l1\nl2\n".lines().len == 2
+    assert "a\r\n\r\nb\r\nc\r".lines().join("|") == "a||b|c\r"
+    assert "".lines().len == 0 and "\r\n".lines().join("|") == ""
     assert "abc" < "abd" and not ("b" < "abc")
     assert "abcdefghijklmnop" == "abcdefghijklmnop" and "abcdefghijklmnop" != "abcdefghijklmnoq"
 }

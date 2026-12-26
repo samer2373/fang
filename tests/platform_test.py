@@ -4,6 +4,7 @@ usage: platform_test.py FANG TARGET WORKDIR [RUNNER...]     RUNNER gets a progra
 WORKDIR must be visible to the runner under the same path."""
 import subprocess, sys, os, concurrent.futures as cf
 fang, target, work, runner = os.path.abspath(sys.argv[1]), sys.argv[2], os.path.abspath(sys.argv[3]), sys.argv[4:]
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 here = os.path.dirname(os.path.abspath(__file__)); os.makedirs(work, exist_ok=True); bad = []; n = 0
 end = ".exe" if "windows" in target else ".wasm" if target == "wasm" else ""
 skip = {"wasm": {"power_files.fang"}}.get(target, set())

@@ -527,12 +527,14 @@ static rt_box rt_getbox(id_ o, const char *s) {
 #endif
 }
 static id_ rt_nsstr(const char *s) { return SEND1(id_, rt_class("NSString"), "stringWithUTF8String:", const char *, s); }
-static b8 rt_should_close(id_ self, id_ cmd, id_ sender) { rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
+static b8 rt_held; static void rt_capture(b8 on);
+static void rt_let_go(void) { if (rt_held) { rt_capture(0); rt_event(12, 0, 0, 0); } } // a closed window gives the mouse back
+static b8 rt_should_close(id_ self, id_ cmd, id_ sender) { rt_let_go(); rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
 static void rt_no_beep(id_ self, id_ cmd, id_ e) {}
 static b8 rt_yes(id_ self, id_ cmd) { return 1; }
 static void rt_focus(id_ self, id_ cmd, id_ n) { rt_event(10, 1, 0, 0); }
 static void rt_unfocus(id_ self, id_ cmd, id_ n) { rt_event(10, 0, 0, 0); }
-static u32 rt_quit(id_ self, id_ cmd, id_ app) { rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
+static u32 rt_quit(id_ self, id_ cmd, id_ app) { rt_let_go(); rt_wclosed = 1; rt_event(9, 0, 0, 0); return 0; }
 static void rt_measure(b8 tell) {
   rt_box b = rt_getbox(rt_view, "bounds"); double k = SEND(double, rt_win, "backingScaleFactor"); if (k < 1) k = 1;
   i64 w = (i64)(b.w * k + .5), h = (i64)(b.h * k + .5), s = (i64)(k * 1000); if (w == rt_ww && h == rt_wh && s == rt_wk) return;
@@ -566,6 +568,25 @@ static i64 rt_window(i64 title, i64 w, i64 h, i64 *size) {
 static void rt_show(i64 p, i64 w, i64 h) {
   if (!rt_win) return; id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init");
   static id_ space; if (!space) space = rt_cgspace(); static id_ tx; if (!tx) tx = rt_class("CATransaction");
+  // A surface is shown as it is; an image is copied again by Core Animation, which takes 8 ms for a whole Retina screen.
+  // Never the one on the screen now, nor one still in use; the unused first byte becomes 255, as the screen counts it.
+  static void *io, *sf[3], *(*make)(id_), (*lock)(void *, u32, u32 *), (*unlock)(void *, u32, u32 *), *(*base)(void *), (*tag)(void *, id_, id_), (*drop)(void *); static size_t (*row)(void *); static b8 (*busy)(void *); static i64 sw, sh; static int last = -1;
+  if (!io && (io = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY))) { make = dlsym(io, "IOSurfaceCreate"); lock = dlsym(io, "IOSurfaceLock"); unlock = dlsym(io, "IOSurfaceUnlock"); base = dlsym(io, "IOSurfaceGetBaseAddress"); row = dlsym(io, "IOSurfaceGetBytesPerRow"); busy = dlsym(io, "IOSurfaceIsInUse"); tag = dlsym(io, "IOSurfaceSetValue"); drop = dlsym(RTLD_DEFAULT, "CFRelease"); }
+  id_ *srgb = dlsym(RTLD_DEFAULT, "kCGColorSpaceSRGB");
+  if (make && lock && unlock && base && row && busy && tag && drop && srgb) {
+    if (w != sw || h != sh) { for (int i = 0; i < 3; i++) { if (sf[i]) drop(sf[i]); sf[i] = 0; } sw = w; sh = h; last = -1; }
+    int k = 0; while (k < 3 && (k == last || (sf[k] && busy(sf[k])))) k++; if (k == 3) k = last == 0;
+    if (!sf[k]) { id_ d = SEND(id_, rt_class("NSMutableDictionary"), "dictionary"); i64 v[4] = {w, h, 4, 0x42475241}; const char *n[4] = {"IOSurfaceWidth", "IOSurfaceHeight", "IOSurfaceBytesPerElement", "IOSurfacePixelFormat"};
+      for (int i = 0; i < 4; i++) ((void (*)(id_, id_, id_, id_))rt_msg)(d, rt_sel("setObject:forKey:"), SEND1(id_, rt_class("NSNumber"), "numberWithLongLong:", i64, v[i]), rt_nsstr(n[i]));
+      if ((sf[k] = make(d))) tag(sf[k], rt_nsstr("IOSurfaceColorSpace"), *srgb); }
+    if (sf[k]) {
+      lock(sf[k], 0, 0); u8 *o = base(sf[k]); size_t r = row(sf[k]);
+      for (i64 y = 0; y < h; y++) { u32 *to = (u32 *)(o + y * r), *from = (u32 *)p + y * w; for (i64 x = 0; x < w; x++) to[x] = from[x] | 0xFF000000; }
+      unlock(sf[k], 0, 0); last = k;
+      SEND(void, tx, "begin"); SEND1(void, tx, "setDisableActions:", b8, 1); SEND1(void, SEND(id_, rt_view, "layer"), "setContents:", id_, sf[k]); SEND(void, tx, "commit"); SEND(void, tx, "flush");
+      SEND(void, pool, "drain"); return;
+    }
+  }
   // the picture is still being read after this returns: two copies in turn would tear, so each gets its own from the system
   id_ data = ((id_ (*)(id_, id_, const void *, unsigned long))rt_msg)(rt_class("NSData"), rt_sel("dataWithBytes:length:"), (void *)p, w * h * 4);
   static id_ (*from)(id_); if (!from) from = dlsym(RTLD_DEFAULT, "CGDataProviderCreateWithCFData");
@@ -583,7 +604,6 @@ static i64 rt_paste(i64 out, i64 most) {
   id_ t = SEND1(id_, board, "stringForType:", id_, rt_nsstr("public.utf8-plain-text")); const char *s = t ? SEND(const char *, t, "UTF8String") : 0; i64 n = s ? (i64)strlen(s) : 0;
   if (most) { if (n > most) n = most; if (n) __builtin_memcpy((void *)out, s, n); } SEND(void, pool, "drain"); return n;
 }
-static b8 rt_held;
 static void rt_capture(b8 on) { // the mouse stays where it is; its events still say how far it moved
   static int (*tie)(unsigned int); if (!tie) tie = dlsym(RTLD_DEFAULT, "CGAssociateMouseAndMouseCursorPosition"); if (!rt_win || !tie || on == rt_held) return;
   rt_held = on; tie(!on); SEND(void, rt_class("NSCursor"), on ? "hide" : "unhide");
@@ -609,10 +629,12 @@ static void rt_mac_event(id_ e) {
     if (kind == 10 && !(f >> 18 & 1) && !(f >> 20 & 1)) { id_ t = SEND(id_, e, "characters"); unsigned long n = t ? SEND(unsigned long, t, "length") : 0;
       for (unsigned long i = 0; i < n; i++) { u32 c = SEND1(u16, t, "characterAtIndex:", unsigned long, i); if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) c = 0x10000 + ((c & 0x3FF) << 10) + (SEND1(u16, t, "characterAtIndex:", unsigned long, ++i) & 0x3FF); if (c < 0xF700 || c > 0xF8FF) rt_event(3, c, 0, 0); } }
     break; }
-  case 1: case 2: case 3: case 4: case 25: case 26: case 5: case 6: case 7: case 27: { if (SEND(id_, e, "window") != rt_win) break;
+  case 1: case 2: case 3: case 4: case 25: case 26: case 5: case 6: case 7: case 27: {
+    b8 moved = kind == 5 || kind == 6 || kind == 7 || kind == 27; // a captured mouse turns, whatever window is under the hidden pointer
+    if (moved && rt_held) { i64 dx = (i64)(SEND(double, e, "deltaX") * 1000), dy = (i64)(SEND(double, e, "deltaY") * 1000); if (dx || dy) rt_event(11, dx, dy, 0); break; }
+    if (SEND(id_, e, "window") != rt_win) break;
     rt_pt p = SEND(rt_pt, e, "locationInWindow"); double s = rt_wk / 1000.0; i64 x = (i64)__builtin_floor(p.x * s), y = (i64)__builtin_floor(rt_wh - p.y * s); b8 in = x >= 0 && y >= 0 && x < rt_ww && y < rt_wh;
-    b8 moved = kind == 5 || kind == 6 || kind == 7 || kind == 27;
-    if (moved && rt_held) { i64 dx = (i64)(SEND(double, e, "deltaX") * 1000), dy = (i64)(SEND(double, e, "deltaY") * 1000); if (dx || dy) rt_event(11, dx, dy, 0); } else if (moved) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
+    if (moved) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
   case 22: { double y = SEND(double, e, "scrollingDeltaY"); if (SEND(b8, e, "hasPreciseScrollingDeltas")) y /= 12; else y *= 3; if (y) rt_event(7, (i64)(y * 1000), 0, 0); break; }
   }
 }

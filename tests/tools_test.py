@@ -2,15 +2,19 @@
 """The compiler's own commands on the system it runs on: run, check, hunt, grade, fmt, --allow, the web server, the example app."""
 import subprocess, sys, os, tempfile, json, shutil
 fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); t = tempfile.mkdtemp(prefix="fang-tools-"); bad = []; n = 0
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 win = os.name == "nt"; linux = sys.platform == "linux"
 def tool(name, args, rc, *wants, **k):
     global n; n += 1
-    try: r = subprocess.run([fang, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, cwd=here, **k); text = (r.stdout + r.stderr).replace("\r", "")
+    if "input" in k: k["input"] = k["input"].encode()  # bytes, so that Python leaves the ends of lines alone
+    try: r = subprocess.run([fang, *args], capture_output=True, timeout=240, cwd=here, **k)
     except subprocess.TimeoutExpired: bad.append(f"{name}: too slow"); return ""
+    r.stdout, r.stderr = (x.decode("utf-8", "replace").replace("\r", "") for x in (r.stdout, r.stderr)); text = r.stdout + r.stderr
     if r.returncode != rc or any(w not in text for w in wants): bad.append(f"{name}: exit {r.returncode}, wanted {rc} and {wants}\n{text[-1500:]}")
     return r.stdout
 tool("check", ["check", "std.fang"], 0, "ok")
 tool("run", ["run", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
+tool("lines from Windows", ["run", "../examples/wordcount.fang"], 0, "3 a", input="a b a\r\na\r\n")
 tool("run release", ["run", "--release", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
 open(f"{t}/deep.fang", "w", encoding="utf-8").write("fn f(n: i64) -> i64 { return if n == 0 { 0 } else { f(n + 1) * 3 + f(n + 2) } }\nfn main() { print(f(1)) }\n")
 tool("stack overflow", ["run", f"{t}/deep.fang"], 139, "stack overflow")

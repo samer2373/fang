@@ -188,7 +188,10 @@ fn play(file: str, seed0: i64) {
                 }
                 .MouseDown(x, y, b) => {
                     help = false
-                    if not w.captured { w.capture(true) } else {
+                    if not w.captured {
+                        w.capture(true)
+                        again = w.seconds + 0.3          // the click that takes the mouse does not dig too
+                    } else {
                         dig = b == 1
                         build = b == 3
                         again = w.seconds + 0.3

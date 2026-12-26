@@ -254,6 +254,7 @@ fn str.split(self, sep: u8) -> List<str> {
 }
 fn str.lines(self) -> List<str> {
     var out = self.split('\n')
+    for i in 0..out.len - 1 { if out[i].ends_with("\r") { out[i] = out[i][..out[i].len - 1] } } // from Windows
     if out.len > 0 and out[out.len - 1].len == 0 { out.len -= 1 }
     return out
 }

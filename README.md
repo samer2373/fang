@@ -125,11 +125,13 @@ compiles its own 13,500 lines in about 30 ms.
 | | how it was tested |
 |---|---|
 | Linux x86-64 | everything, on this machine |
-| Linux arm64, riscv64 | 94 language, library and trap tests in an emulator |
-| Windows x64 | the same tests in Wine, plus hunting and the web server; not yet on a real Windows |
-| WebAssembly | the same tests in Node, and a page with files, storage and input in Chrome |
-| macOS arm64 | the same tests, the tools, the example web app and windows, on a real M5 Mac |
-| macOS x64, Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
+| Linux arm64 | the language, library and trap tests, the tools and the example web app, on GitHub's ARM machines |
+| macOS arm64 | the same, there and on a real M5 Mac, where windows, the spreadsheet and the voxel world were tried too |
+| macOS x64 | the same on GitHub's Intel Macs; no window opened there yet |
+| Windows x64 | the same on GitHub's Windows machines; windows only in Wine |
+| WebAssembly | the language, library and trap tests in Node, and a page with files, storage and input in Chrome |
+| Linux riscv64 | those tests in an emulator |
+| Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
 
 `fang build --target NAME` builds for any of them from any of them. `tests/platform_test.py` runs the tests elsewhere, and
 `.github/workflows/test.yml` does it on real machines. On Windows `build.ps1` builds the compiler. What differs between systems is in
@@ -137,7 +139,7 @@ compiles its own 13,500 lines in about 30 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 399 checks on both backends in about 30 s, including the web server over real sockets, the
+`python3 tests/run.py ./fang` runs 401 checks on both backends in about 30 s, including the web server over real sockets, the
 example app, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.

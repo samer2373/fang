@@ -27,18 +27,18 @@ clock, L is a lamp, I shows numbers, Escape frees the mouse.
 
 ## Numbers
 
-On a laptop with an i7-11800H (8 cores), release build:
+Release build, time for one picture:
 
-| size | time for one picture |
-|---|---|
-| 480 x 270 | 7 to 8 ms |
-| 960 x 540 | 26 to 32 ms |
-| 1920 x 1080 | 124 to 133 ms |
+| size | laptop, i7-11800H (8 cores) | Mac, M5 (18 cores) |
+|---|---|---|
+| 480 x 270 | 7 to 8 ms | 3.3 ms |
+| 960 x 540 | 26 to 32 ms | 13 ms |
+| 1920 x 1080 | 124 to 133 ms | 47 ms |
 
 The world is made in under 0.1 s. The program is one file of 256 KB on Linux, 310 KB on Windows.
 
 This is slow next to a graphics card, which does the same thing hundreds of times faster: at 60 pictures a second this laptop manages
-about 640 x 360 points, so pictures look soft in a large window. In the browser there is one core only, and it is softer still. There is no
+about 640 x 360 points and the Mac about 780 x 440, so pictures look soft in a large window. In the browser there is one core only, and it is softer still. There is no
 sound, no multiplayer and no other creature.
 
 `fang test main.fang` compares the fast ray with one that walks slowly, the empty room with a full search, and checks that the player does not
