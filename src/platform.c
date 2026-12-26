@@ -326,6 +326,16 @@ static void rt_show(i64 p, i64 w, i64 h) {
   if (!rt_copy_of) { rt_copy_size = 0; return; } __builtin_memcpy(rt_copy_of, (void *)p, w * h * 4); rt_pic = rt_copy_of; rt_pw = (int)w; rt_ph = (int)h; // kept, for when the system asks for it
   HDC d = U(GetDC)(rt_win); rt_draw(d); U(ReleaseDC)(rt_win, d);
 }
+static void rt_give_text(i64 p, i64 n) {
+  int w = n ? MultiByteToWideChar(CP_UTF8, 0, (char *)p, (int)n, 0, 0) : 0; HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, ((u64)w + 1) * 2); if (!g) return;
+  WCHAR *t = GlobalLock(g); if (n) MultiByteToWideChar(CP_UTF8, 0, (char *)p, (int)n, t, w); t[w] = 0; GlobalUnlock(g);
+  if (!U(OpenClipboard)(rt_win)) { GlobalFree(g); return; } U(EmptyClipboard)(); if (!U(SetClipboardData)(CF_UNICODETEXT, g)) GlobalFree(g); U(CloseClipboard)();
+}
+static i64 rt_paste(i64 out, i64 most) {
+  if (!U(OpenClipboard)(rt_win)) return 0; HGLOBAL g = U(GetClipboardData)(CF_UNICODETEXT); WCHAR *t = g ? GlobalLock(g) : 0; int n = 0;
+  if (t) { int w = 0; while (w < 1 << 28 && t[w]) w++; if (w) n = most ? WideCharToMultiByte(CP_UTF8, 0, t, w, (char *)out, (int)most, 0, 0) : WideCharToMultiByte(CP_UTF8, 0, t, w, 0, 0, 0, 0); GlobalUnlock(g); }
+  U(CloseClipboard)(); return n;
+}
 static i64 rt_happened(i64 out, i64 most, i64 ms) {
   rt_pump(); if (!rt_qn && ms > 0) { U(MsgWaitForMultipleObjectsEx)(0, 0, (DWORD)ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE); rt_pump(); } return rt_events(out, most);
 }
@@ -420,6 +430,8 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 1011: rt_show(a, b, c); return 0;
   case 1012: return rt_happened(a, b, c);
   case 1013: rt_capture(a != 0); return 0;
+  case 1014: rt_give_text(a, b); return 0;
+  case 1015: return rt_paste(a, b);
   case 1005: rt_me->slot[8] = rt_me->slot[0] + a; return 0;
   case 1006: { if (!rt_path(a, w)) return -2; for (WCHAR *s = w; *s; s++) if (*s == '\\' || *s == ':') *s = '_';
     h = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, (DWORD)b, w); void *p = h ? MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, b) : 0; return p ? (i64)p : -12; }
@@ -561,6 +573,16 @@ static void rt_show(i64 p, i64 w, i64 h) {
   SEND(void, tx, "begin"); SEND1(void, tx, "setDisableActions:", b8, 1); SEND1(void, SEND(id_, rt_view, "layer"), "setContents:", id_, image); SEND(void, tx, "commit"); SEND(void, tx, "flush");
   rt_cgfree(image); rt_cgfreedata(source); SEND(void, pool, "drain");
 }
+static void rt_give_text(i64 p, i64 n) {
+  id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init"), board = SEND(id_, rt_class("NSPasteboard"), "generalPasteboard");
+  id_ t = ((id_ (*)(id_, id_, const void *, unsigned long, unsigned long))rt_msg)(SEND(id_, rt_class("NSString"), "alloc"), rt_sel("initWithBytes:length:encoding:"), (void *)p, n, 4);
+  if (t) { SEND(long, board, "clearContents"); ((b8 (*)(id_, id_, id_, id_))rt_msg)(board, rt_sel("setString:forType:"), t, rt_nsstr("public.utf8-plain-text")); SEND(void, t, "release"); } SEND(void, pool, "drain");
+}
+static i64 rt_paste(i64 out, i64 most) {
+  id_ pool = SEND(id_, SEND(id_, rt_class("NSAutoreleasePool"), "alloc"), "init"), board = SEND(id_, rt_class("NSPasteboard"), "generalPasteboard");
+  id_ t = SEND1(id_, board, "stringForType:", id_, rt_nsstr("public.utf8-plain-text")); const char *s = t ? SEND(const char *, t, "UTF8String") : 0; i64 n = s ? (i64)strlen(s) : 0;
+  if (most) { if (n > most) n = most; if (n) __builtin_memcpy((void *)out, s, n); } SEND(void, pool, "drain"); return n;
+}
 static b8 rt_held;
 static void rt_capture(b8 on) { // the mouse stays where it is; its events still say how far it moved
   static int (*tie)(unsigned int); if (!tie) tie = dlsym(RTLD_DEFAULT, "CGAssociateMouseAndMouseCursorPosition"); if (!rt_win || !tie || on == rt_held) return;
@@ -605,6 +627,8 @@ static i64 rt_happened(i64 out, i64 most, i64 ms) {
 __attribute__((import_module("fang"), import_name("window"))) int rt_web_window(const char *title, int w, int h, i32 *size);
 __attribute__((import_module("fang"), import_name("show"))) void rt_web_show(const void *p, int w, int h);
 __attribute__((import_module("fang"), import_name("capture"))) void rt_web_capture(int on);
+__attribute__((import_module("fang"), import_name("copy"))) void rt_web_copy(const void *p, int n);
+__attribute__((import_module("fang"), import_name("paste"))) int rt_web_paste(void *p, int most);
 __attribute__((import_module("fang"), import_name("events"))) int rt_web_events(double *out, int most, int ms);
 #endif
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
@@ -654,10 +678,14 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 1011: rt_show(a, b, c); return 0;
   case 1012: return rt_happened(a, b, c);
   case 1013: rt_capture(a != 0); return 0;
+  case 1014: rt_give_text(a, b); return 0;
+  case 1015: return rt_paste(a, b);
 #endif
 #ifdef FANG_WEB
   case 1010: { i32 z[3]; int r = rt_web_window((char *)(rt_size)a, (int)b, (int)c, z); i64 *o = (i64 *)(rt_size)d; for (int i = 0; i < 3; i++) o[i] = z[i]; return r; }
   case 1013: rt_web_capture((int)a); return 0;
+  case 1014: rt_web_copy((void *)(rt_size)a, (int)b); return 0;
+  case 1015: return rt_web_paste((void *)(rt_size)a, (int)b);
   case 1011: rt_web_show((void *)(rt_size)a, (int)b, (int)c); return 0;
   case 1012: { static double q[1024]; int n = rt_web_events(q, b < 256 ? (int)b : 256, (int)c); for (int i = 0; i < n * 4; i++) ((i64 *)(rt_size)a)[i] = (i64)q[i]; return n; }
 #endif

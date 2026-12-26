@@ -166,7 +166,17 @@ fn App.commit(mut self) {
         if open > 0 and not quoted { text = "{text}{")".repeat(open)}" }
     }
     if text == self.book.text(self.row, self.col) { return }
-    self.apply([Change{row: self.row, col: self.col, text: text, style: self.book.style(self.row, self.col)}])
+    var style = self.book.style(self.row, self.col)
+    if style == 0 and text.starts_with("=") { style = self.like(text) }
+    self.apply([Change{row: self.row, col: self.col, text: text, style: style}])
+}
+// A formula looks like the first number that it uses: the sum of prices is a price.
+fn App.like(self, formula: str) -> i64 {
+    for i in 1..formula.len {
+        if letter(formula[i - 1]) or digit(formula[i - 1]) { continue }
+        if let p = spot_at(formula, i) { return self.book.style(p.row, p.col) & 0xF6 }
+    }
+    return 0
 }
 fn App.apply(mut self, changes: List<Change>) {
     if changes.len == 0 { return }
@@ -1199,18 +1209,18 @@ fn main() {
 }
 fn clipboard(mut app: App, mut w: Window, k: i64) {
     if k == 'v' {
-        let text = app.clip.text
+        let text = w.paste()
         if app.ask.len > 0 { app.asked.replace(first_line(text)) } else if app.editing { app.edit.replace(first_line(text)) } else { app.paste(text) }
         return
     }
     if app.editing or app.ask.len > 0 {
         var f = if app.editing { app.edit } else { app.asked }
         let part = f.text[min(f.caret, f.mark)..max(f.caret, f.mark)]
-        if part.len > 0 { app.clip = Clip{text: part} }
+        if part.len > 0 { w.copy(part) }
         if k == 'x' { if app.editing { app.edit.replace("") } else { app.asked.replace("") } }
         return
     }
-    app.copy()
+    w.copy(app.copy())
     if k == 'x' { app.clear() }
 }
 fn first_line(s: str) -> str { return s[0..s.index('\n') ?? s.len] }

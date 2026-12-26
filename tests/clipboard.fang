@@ -1,0 +1,26 @@
+// clipboard give TEXT TIMES     puts it on the clipboard and stays for six seconds
+// clipboard take                prints the length and the hash of what is there
+// In one program: copies, and pastes its own.
+use "std/window"
+use "std/crypto"
+fn main() {
+    let a = args()
+    var w = must(open_window("clipboard", 200, 100))
+    if a.len > 3 and a[1] == "give" {
+        w.copy(a[2].repeat(a[3].parse_int() ?? 1))
+        while w.next() and w.seconds < 6.0 { }
+        return
+    }
+    if a.len == 1 {
+        w.copy("Zürich 東京 \n end")
+        for i in 0..5 { w.next() }
+        if w.paste() != "Zürich 東京 \n end" { panic("not the same") }
+        w.copy("")
+        if w.paste() != "" { panic("not empty") }
+        print("ok")
+        return
+    }
+    for i in 0..5 { w.next() }
+    let t = w.paste()
+    print("{t.len} {hex(sha256(t))[0..16]} {t[0..min(t.len, 20)]}")
+}

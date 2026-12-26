@@ -123,6 +123,21 @@ fn Window.capture(mut self, on: bool) {
     if self.__x.fd > 0 { self.__x.capture(on) } else { __syscall(1013, if on { 1 } else { 0 }, 0, 0, 0, 0, 0) }
 }
 
+// What the user copied, here or in another program, and giving a text to other programs. In a web page `paste` knows only
+// what came with the last Ctrl+V.
+fn Window.copy(mut self, text: str) {
+    if self.__x.fd > 0 { self.__x.offer(text) } else { __syscall(1014, __ptr(text.bytes), text.len, 0, 0, 0, 0) }
+}
+fn Window.paste(mut self) -> str {
+    if self.__x.fd > 0 { return self.__x.fetch() }
+    let n = __syscall(1015, 0, 0, 0, 0, 0, 0)
+    if n <= 0 { return "" }
+    var b: List<u8> = []
+    b.append([0 as u8; n])
+    let got = __syscall(1015, __ptr(b.view()), n, 0, 0, 0, 0)
+    return b.str()[0..max(0, min(got, n))]
+}
+
 // Puts the pixels on the screen.
 fn Window.show(self) {
     if not self.__open { return }
@@ -204,7 +219,7 @@ fn Window.__take(mut self, ms: i64) {
 }
 
 // ---- X11, for Linux and FreeBSD: the protocol itself, over its socket ----
-struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64, held: bool, back: bool, px: i64, py: i64 }
+struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64, held: bool, back: bool, px: i64, py: i64, clip: str, own: bool, now: i64, atoms: List<i64> }
 
 fn __put16(mut b: List<u8>, v: i64) {
     b.push((v & 255) as u8)
@@ -214,7 +229,7 @@ fn __put32(mut b: List<u8>, v: i64) {
     __put16(mut b, v)
     __put16(mut b, v >> 16)
 }
-fn __pad(mut b: List<u8>) { while b.len % 4 != 0 { b.push(0) } }
+fn __pad4(mut b: List<u8>) { while b.len % 4 != 0 { b.push(0) } }
 fn __u16(b: []u8, at: i64) -> i64 { return b[at] as i64 | b[at + 1] as i64 << 8 }
 fn __u32(b: []u8, at: i64) -> i64 { return __u16(b, at) | __u16(b, at + 2) << 16 }
 fn __i16(b: []u8, at: i64) -> i64 { return (__u16(b, at) ^ 32768) - 32768 }
@@ -269,9 +284,9 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     __put16(mut b, 0)
     if secret.len > 0 {
         b.add("MIT-MAGIC-COOKIE-1")
-        __pad(mut b)
+        __pad4(mut b)
         b.add(secret)
-        __pad(mut b)
+        __pad4(mut b)
     }
     __write_fd(fd, b.str())
     if not self.fill(8) { return self.fail("the screen did not answer") }
@@ -306,7 +321,7 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     __put32(mut b, 0)
     __put32(mut b, 0x810)                   // which bits stay when the size changes; events
     __put32(mut b, 1)
-    __put32(mut b, 0x22804F)
+    __put32(mut b, 0x62804F)
     b.push(55)                              // a graphics context
     b.push(0)
     __put16(mut b, 4)
@@ -314,8 +329,8 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     __put32(mut b, self.win)
     __put32(mut b, 0)
     __write_fd(fd, b.str())
-    let names = ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING"]
-    let atom = [0; 4]
+    let names = ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "FANG_CLIPBOARD", "INCR"]
+    let atom = [0; 8]
     for i, name in names {
         b.clear()
         b.push(16)
@@ -324,11 +339,12 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
         __put16(mut b, name.len)
         __put16(mut b, 0)
         b.add(name)
-        __pad(mut b)
+        __pad4(mut b)
         __write_fd(fd, b.str())
         let a = self.answer()
         if a.len < 12 { return self.fail("the screen did not answer") }
         atom[i] = __u32(a.bytes, 8)
+        self.atoms.push(atom[i])
     }
     self.protocols = atom[0]
     self.delete = atom[1]
@@ -366,9 +382,10 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     self.h = h
     return ""
 }
-fn __property(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, data: str) {
+fn __property(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, data: str) { __property_more(mut b, win, name, kind, bits, data, false) }
+fn __property_more(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, data: str, more: bool) {
     b.push(18)
-    b.push(0)
+    b.push(if more { 2 } else { 0 })
     __put16(mut b, 6 + (data.len + 3) / 4)
     __put32(mut b, win)
     __put32(mut b, name)
@@ -378,7 +395,7 @@ fn __property(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, data: 
     __put16(mut b, 0)
     __put32(mut b, data.len / (bits / 8))
     b.add(data)
-    __pad(mut b)
+    __pad4(mut b)
 }
 fn X11_.fail(mut self, why: str) -> str {
     __syscall(3, self.fd, 0, 0, 0, 0, 0)
@@ -430,6 +447,130 @@ fn X11_.answer(mut self) -> str {
         if kind < 2 { return b.str() }
     }
     return ""
+}
+// ---- the clipboard. The program that has the text keeps it, and hands it to each one that asks.
+fn X11_.offer(mut self, text: str) {
+    self.clip = text
+    self.own = true
+    var b: List<u8> = []
+    b.push(22)
+    b.push(0)
+    __put16(mut b, 4)
+    __put32(mut b, self.win)
+    __put32(mut b, self.atoms[4])
+    __put32(mut b, self.now)
+    __write_fd(self.fd, b.str())
+}
+// Another program asks: `e` says who, for what and where to put it.
+fn X11_.hand_over(self, e: []u8) {
+    let who = __u32(e, 12)
+    let kind = __u32(e, 20)
+    var place = __u32(e, 24)
+    if place == 0 { place = kind }
+    var b: List<u8> = []
+    if self.own and kind == self.atoms[5] {
+        for a in [self.atoms[5], self.atoms[3], 31] { __put32(mut b, a) }
+        let list = b.str()
+        b.clear()
+        __property(mut b, who, place, 4, 32, list)
+    } else if self.own and (kind == self.atoms[3] or kind == 31) {
+        // a message holds at most 256 KB: the rest is added to it
+        var at = 0
+        while at == 0 or at < self.clip.len {
+            let end = min(at + 200000, self.clip.len)
+            __property_more(mut b, who, place, kind, 8, self.clip[at..end], at > 0)
+            at = max(end, 1)
+        }
+    } else { place = 0 }
+    b.push(25)                                  // tell it that the text is there
+    b.push(0)
+    __put16(mut b, 11)
+    __put32(mut b, who)
+    __put32(mut b, 0)
+    __put32(mut b, 31)
+    __put32(mut b, __u32(e, 4))
+    __put32(mut b, who)
+    __put32(mut b, __u32(e, 16))
+    __put32(mut b, kind)
+    __put32(mut b, place)
+    for i in 0..2 { __put32(mut b, 0) }
+    __write_fd(self.fd, b.str())
+}
+// The next message of this kind, taken from among the others, which stay. Empty if none comes within a second.
+fn X11_.await(mut self, kind: i64) -> str {
+    let end = clock_ns() + 1000000000
+    var at = 0
+    while true {
+        let n = self.size(at)
+        if n == 0 {
+            let left = (end - clock_ns()) / 1000000
+            if left <= 0 or self.got == self.buf.len or not self.read(left) { return "" }
+            continue
+        }
+        let k = (self.buf[at] & 127) as i64
+        if k == kind or kind == 1 and k == 0 {
+            var b: List<u8> = []
+            b.append(self.buf[at..at + n])
+            self.got -= n
+            for i in at..self.got { self.buf[i] = self.buf[i + n] }
+            return b.str()
+        }
+        at += n
+    }
+    return ""
+}
+fn X11_.fetch(mut self) -> str {
+    if self.own { return self.clip }
+    var b: List<u8> = []
+    b.push(24)
+    b.push(0)
+    __put16(mut b, 6)
+    __put32(mut b, self.win)
+    __put32(mut b, self.atoms[4])
+    __put32(mut b, self.atoms[3])
+    __put32(mut b, self.atoms[6])
+    __put32(mut b, self.now)
+    __write_fd(self.fd, b.str())
+    let told = self.await(31)
+    if told.len < 24 or __u32(told.bytes, 20) == 0 { return "" }
+    var out: List<u8> = []
+    if self.piece(mut out) != self.atoms[7] { return out.str() }
+    // a long text comes in pieces: each time the last one is taken, the next is put there; an empty one ends it
+    out.clear()
+    while true {
+        let e = self.await(28)
+        if e.len < 32 { break }
+        if __u32(e.bytes, 8) != self.atoms[6] or e[16] != 0 { continue }
+        let was = out.len
+        // type 0: this message was about a piece already taken
+        if self.piece(mut out) != 0 and out.len == was { break }
+    }
+    return out.str()
+}
+// Takes what another program put on the window, and gives its type.
+fn X11_.piece(mut self, mut out: List<u8>) -> i64 {
+    var at = 0
+    var kind = 0
+    while true {
+        var b: List<u8> = []
+        b.push(20)
+        b.push(1)                               // and removes it once all of it is read
+        __put16(mut b, 6)
+        __put32(mut b, self.win)
+        __put32(mut b, self.atoms[6])
+        __put32(mut b, 0)
+        __put32(mut b, at)
+        __put32(mut b, 16384)
+        __write_fd(self.fd, b.str())
+        let a = self.await(1)
+        if a.len < 32 or a[0] != 1 { return kind }
+        kind = __u32(a.bytes, 8)
+        let n = min(__u32(a.bytes, 16) * (a[1] as i64 / 8), a.len - 32)
+        out.append(a.bytes[32..32 + n])
+        at += 16384
+        if __u32(a.bytes, 12) == 0 { return kind }
+    }
+    return kind
 }
 // Holds the mouse inside the window, without a picture for it.
 fn X11_.capture(mut self, on: bool) {
@@ -576,6 +717,7 @@ fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
             let x = __i16(b, 24)
             let y = __i16(b, 26)
             let state = __u16(b, 28)
+            if kind >= 2 and kind <= 6 { self.now = __u32(b, 4) }
             match kind as i64 {
                 2 => {
                     let key = __x_key(self.sym(b[1] as i64, state, true))
@@ -624,6 +766,8 @@ fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
                     n += 1
                 }
                 12 => { }
+                29 => self.own = false,
+                30 => { scratch { self.hand_over(b) } }
                 22 => {
                     self.w = __u16(b, 20)
                     self.h = __u16(b, 22)

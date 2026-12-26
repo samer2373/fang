@@ -1,0 +1,14 @@
+use "std/crypto"
+use "std/csv"
+use "std/draw"
+use "std/fetch"
+use "std/fs"
+use "std/heap"
+use "std/http"
+use "std/json"
+use "std/random"
+use "std/store"
+use "std/time"
+use "std/window"
+// Every module that comes with Fang can be used together with every other.
+test "all modules at once" { assert sha256("").len > 0 and csv_row(["a"]).len > 0 }
