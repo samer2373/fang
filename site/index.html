@@ -28,6 +28,7 @@
     <a href="#hunt">Bug hunt</a>
     <a href="#language">Language</a>
     <a href="#build">Speed</a>
+    <a href="#made">Made with it</a>
     <a href="#start">Get started <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4L20 20M5 20H20V5"/></svg></a>
   </nav>
 </header>
@@ -136,21 +137,40 @@ and nothing else: no other files, programs or network, no foreign code, no syste
       <div>
         <h3>Where it runs</h3>
         <p>Linux, Windows, macOS, FreeBSD and WebAssembly. Build for any of them with <code>--target</code>.</p>
-        <p class="note">Tested on Linux x64. Linux on ARM and RISC-V ran in an emulator, Windows x64 in Wine, WebAssembly in Node and Chrome. macOS, FreeBSD and Windows on ARM build but haven’t been run yet.</p>
+        <p class="note">Tested on Linux x64 and a real M5 Mac. Linux on ARM and RISC-V ran in an emulator, Windows x64 in Wine, WebAssembly in Node and Chrome. FreeBSD and Windows on ARM build but haven't been run yet.</p>
       </div>
     </div>
   </section>
+  <section class="wrap made" id="made">
+    <h2>Made with Fang</h2>
+    <p>Each program is a single file. The window programs run on Windows, macOS, Linux and in a browser from the same source.</p>
+    <figure>
+      <img src="sheet.png" width="1440" height="900" loading="lazy" alt="A spreadsheet window with a yearly budget and a bar chart of what is left over each month">
+      <figcaption><h3>A spreadsheet</h3><p>44 functions, charts, undo, and the clipboard of your system. 200,000 formulas take 40 milliseconds.</p><a href="https://github.com/samer2373/fang/tree/main/examples/sheet">Source of the spreadsheet</a></figcaption>
+    </figure>
+    <figure class="turned">
+      <img src="voxel.jpg" width="1280" height="720" loading="lazy" alt="A world of blocks with trees, a lake and long shadows">
+      <figcaption><h3>A 3D world</h3><p>Shadows and reflections come from following light, on the processor alone. Dig in it, build on it.</p><a href="https://github.com/samer2373/fang/tree/main/examples/voxel">Source of the 3D world</a></figcaption>
+    </figure>
+    <div class="pair">
+      <div><h3>An SQL database</h3><p>15,000 random queries gave the answers of SQLite. Point reads were faster in our test, joins and bulk inserts slower.</p><a href="https://github.com/samer2373/fang/tree/main/examples/sql">Source of the database</a></div>
+      <div><h3>A code search</h3><p>Its own regular expressions, in linear time. Between GNU grep and ripgrep in four of five tests, ahead of both in one.</p><a href="https://github.com/samer2373/fang/tree/main/examples/search">Source of the search</a></div>
+    </div>
+  </section>
+
   <section id="start">
     <div class="wrap split">
       <div>
         <h2>Build Fang</h2>
-        <!-- Future repository link goes here when the source is public. -->
         <p>From a Fang 0.2 source checkout on Linux, build with Clang and run the word counter on the README. Then grade the example contracts.</p>
         <p>Run <code>./fang guide</code> for a one-page language reference you can give your agent.</p>
+        <a class="button" href="https://github.com/samer2373/fang">Source on GitHub</a>
       </div>
       <div class="shell" data-ui>
         <div class="file">Terminal<button type="button" hidden>Copy commands</button><span role="status"></span></div>
-        <pre><code>./build.sh
+        <pre><code>git clone https://github.com/samer2373/fang
+cd fang
+./build.sh
 ./fang run examples/wordcount.fang &lt; README.md
 ./fang hunt examples/hunt.fang --grade
 ./fang guide</code></pre>
