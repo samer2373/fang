@@ -15,12 +15,13 @@ use "std/json"
 
 struct Server { __id: i64 }
 struct Request { method: str, path: str, query: Map<str, str>, headers: Map<str, str>, body: str, __srv: i64, __conn: i64, __turn: i64, __live: i64 }
-// A live connection (WebSocket). Once it is gone, `send` does nothing. `id` does not come twice while the server runs;
-// `srv.socket(id)` gives the connection back, also for an id kept in a store.
+// A live connection (WebSocket). Once it is gone, `send` does nothing. `id` does not come twice while the program runs,
+// also when the server starts again after a trap; `srv.socket(id)` gives the connection back. What belongs to an `id`
+// goes into a `memory_store()`: after the program was started anew, the same numbers belong to others.
 struct Socket { id: i64, __srv: i64 }
 
 // Words of a server: 0 epoll, 1 listening socket, 2 table of connections by file number, 3 largest body,
-// 4 file number to look at first (+1), 5 last clean-up, 6 open connections, 7 accepting, 8 turn, 9 connection waiting for a reply (+1), 10 event buffer.
+// 4 first connection whose input may hold another request (+1), 5 last clean-up, 6 open connections, 7 accepting, 8 turn, 9 connection waiting for a reply (+1), 10 event buffer.
 // Words of a connection: 0 file number, 1-3 input buffer, 4-6 output buffer, 7 bytes sent, 8 last activity,
 // 9 close after sending, 10 waiting for its reply, 11-13 extra response headers, 14 watching for writes,
 // 15 asked for by HEAD, 16 start of the current request (ns), 17 told to continue, 18 input ended,
@@ -30,14 +31,16 @@ struct Socket { id: i64, __srv: i64 }
 // 27 the job at work for it, 28-30 results of its finished jobs, 31 results asked for in this turn,
 // 32 in the queue for a job, 33 the next one there (+1), 34 the request came before,
 // 35 a WebSocket (1) that is being closed (2), 36-38 its path (length first) and the request it began with,
-// 39-41 the message so far, 42 what kind, 43 asked for a sign of life, 44 its id.
-const __CONN = 45
+// 39-41 the message so far, 42 what kind, 43 asked for a sign of life, 44 its id,
+// 45 it waits among those whose input may hold another request, 46 the next there (+1), 47 the one before (+1).
+const __CONN = 48
 const __FILES = 65536
 // More words of a server: 11 jobs at work, 12 how many may be, 13 seconds each may take, 14 first in the queue (+1), 15 last (+1),
-// 16 first WebSocket whose end is not told yet, 17 last, 18 the highest file number so far, +1.
+// 16 first WebSocket whose end is not told yet, 17 last, 18 the highest file number so far, +1, 19 last of word 4 (+1),
+// 20 the program has a request in its hands, 21 whose turn it is: the ones of word 4 (0) or new arrivals (1).
 // Words of a job, a copy of this process that computes one thing: 0 its pipe, 1 process, 2-4 what it said so far,
 // 5 its connection (+1), 0 if that is gone. The table holds a job as a negative number.
-const __SERVER = 19
+const __SERVER = 22
 const __JOB = 6
 
 fn listen(port: i64) -> Result<Server, str> { return listen_on("127.0.0.1", port) }
@@ -74,6 +77,8 @@ fn listen_on(address: str, port: i64) -> Result<Server, str> {
     __store(s + 56, 1)
     __store(s + 96, 64)
     __store(s + 104, 60)
+    // numbers of WebSockets go on where they were before the trap
+    if kept >= 0 { __store(s + 64, __kept_part(2) + 1) }
     if __slot(22) == 0 {
         // what a trap calls: a function value is the address of a place that holds the address of its code
         let last = [__restart]
@@ -85,11 +90,15 @@ fn listen_on(address: str, port: i64) -> Result<Server, str> {
     }
     return .Ok(Server{__id: __handle_new(s)})
 }
+// What `__restart` left behind: process, socket, turn.
+fn __kept_part(i: i64) -> i64 {
+    let v = (env("FANG_LISTEN") ?? "").split(':')
+    return if v.len == 3 { v[i].parse_int() ?? -1 } else { -1 }
+}
 // The listening socket that `__restart` left open for this address, or -1.
 fn __kept(want: i64) -> i64 {
-    let v = (env("FANG_LISTEN") ?? "").split(':')
-    if v.len != 2 or v[0] != "{process_id()}" { return -1 }
-    let fd = v[1].parse_int() ?? -1
+    if __kept_part(0) != process_id() { return -1 }
+    let fd = __kept_part(1)
     let sa = [0, 0]
     let n = [16]
     if fd < 3 or __syscall(51, fd, __ptr(sa), __ptr(n), 0, 0, 0) != 0 { return -1 }
@@ -101,11 +110,11 @@ fn __kept(want: i64) -> i64 {
     __syscall(72, fd, 2, 1, 0, 0, 0)
     return fd
 }
-// After a trap while a request was handled: answers it with 500 and runs the program again from the start, in the same process.
+// After a trap while a request was handled: answers it with 500, unless that was done, and runs the program again from the start, in the same process.
 fn __restart(s: i64) {
     let late = __load(s + 72)
-    if late == 0 { return }
-    let c = __load(__load(s + 16) + (late - 1) * 8)
+    if __load(s + 160) == 0 { return }
+    let c = if late == 0 { 0 } else { __load(__load(s + 16) + (late - 1) * 8) }
     let live = c != 0 and __load(c + 280) != 0
     let line = if c == 0 { "a request" } else if live { "a message to {__live_path(c)}" } else { __first_line(c) }
     if live { __live_end(s, c, 1011) } else if c != 0 {
@@ -131,10 +140,10 @@ fn __restart(s: i64) {
         if not __from_cstr(__load(p)).starts_with("FANG_LISTEN=") { envp.push(__load(p)) }
         p += 8
     }
-    envp.push(__cstr("FANG_LISTEN={process_id()}:{__load(s + 8)}"))
+    envp.push(__cstr("FANG_LISTEN={process_id()}:{__load(s + 8)}:{__load(s + 64)}"))
     envp.push(0)
     let exe = __cstr("/proc/self/exe")
-    eprint(if live { "fang: {line} failed" } else { "fang: `{line}` was answered with 500" })
+    eprint(if late == 0 { "fang: this was after the answer; the server starts again" } else if live { "fang: {line} failed" } else { "fang: `{line}` was answered with 500" })
     __syscall(72, __load(s + 8), 2, 0, 0, 0, 0)
     // only fails where programs cannot do this (Windows, --allow): then the program ends
     __syscall(59, exe, __ptr(argv.view()), __ptr(envp.view()), 0, 0, 0)
@@ -172,8 +181,33 @@ fn __watch(s: i64, op: i64, fd: i64, events: i64) {
     __store(e + 8, 0)
     __syscall(233, __load(s), op, fd, e, 0, 0)
 }
+// Asks for the events that matter now: room for the output, new input, or only the end while its work is going on.
+fn __attend(s: i64, c: i64) {
+    __watch(s, 3, __load(c), if __load(c + 72) == 2 { 1 } else if __load(c + 112) == 1 { 4 } else if __busy(c) { 0 } else { 1 })
+}
+fn __busy(c: i64) -> bool { return __load(c + 216) != 0 or __load(c + 256) == 1 }
+// The input may hold another whole request: it is looked at when all others that wait had their turn.
+fn __in_line(s: i64, c: i64) {
+    if __load(c + 360) == 1 { return }
+    let fd = __load(c)
+    let last = __load(s + 152)
+    __store(c + 360, 1)
+    __store(c + 368, 0)
+    __store(c + 376, last)
+    if last == 0 { __store(s + 32, fd + 1) } else { __store(__load(__load(s + 16) + (last - 1) * 8) + 368, fd + 1) }
+    __store(s + 152, fd + 1)
+}
+fn __leave_line(s: i64, c: i64) {
+    if __load(c + 360) == 0 { return }
+    let next = __load(c + 368)
+    let before = __load(c + 376)
+    __store(c + 360, 0)
+    if before == 0 { __store(s + 32, next) } else { __store(__load(__load(s + 16) + (before - 1) * 8) + 368, next) }
+    if next == 0 { __store(s + 152, before) } else { __store(__load(__load(s + 16) + (next - 1) * 8) + 376, before) }
+}
 fn __hang_up(s: i64, c: i64) {
     let fd = __load(c)
+    __leave_line(s, c)
     let j = __load(c + 216)
     if j != 0 {
         // nobody waits for this work any more
@@ -250,7 +284,7 @@ fn __send(s: i64, c: i64) -> bool {
         if r == -11 {
             if __load(c + 112) == 0 {
                 __store(c + 112, 1)
-                __watch(s, 3, __load(c), 4)
+                __attend(s, c)
             }
             return true
         }
@@ -267,6 +301,7 @@ fn __send(s: i64, c: i64) -> bool {
         // closing while the client still sends would destroy the answer before it is read
         __syscall(48, __load(c), 1, 0, 0, 0, 0)
         __store(c + 72, 2)
+        __attend(s, c)
     }
     if __load(c + 72) == 1 {
         __hang_up(s, c)
@@ -275,8 +310,10 @@ fn __send(s: i64, c: i64) -> bool {
     if __load(c + 40) > 1 << 20 { __buf_free(c + 32) }
     if __load(c + 112) == 1 {
         __store(c + 112, 0)
-        __watch(s, 3, __load(c), 1)
+        __store(c + 128, clock_ns())
+        __attend(s, c)
     }
+    if __load(c + 24) > 0 and __load(s + 72) != __load(c) + 1 { __in_line(s, c) }
     return true
 }
 // Reads what has arrived. False if the connection is gone.
@@ -291,7 +328,8 @@ fn __receive(s: i64, c: i64) -> bool {
         }
     }
     // a little more than the current request needs: the rest waits outside until its turn
-    while __load(c + 24) <= min(__load(c + 152), __load(s + 24)) + 70000 {
+    let more = if __load(c + 280) != 0 { 16000 } else { 70000 }
+    while __load(c + 24) <= min(__load(c + 152), __load(s + 24)) + more {
         __buf_room(c + 8, 16384)
         let r = __syscall(0, __load(c), __load(c + 8) + __load(c + 24), __load(c + 16) - __load(c + 24), 0, 0, 0)
         if r == -4 { continue }
@@ -330,22 +368,31 @@ fn Server.wait(self, ms: i64) -> ?Request {
             if c != 0 {
                 __store(c + 80, 0)
                 __done(c)
-                if __load(c + 24) > 0 { __store(s + 32, late) }
+                if __load(c + 24) > 0 { __in_line(s, c) }
             }
         }
     }
+    __store(s + 160, 0)
+    let r = __next(self.__id, s, until)
+    if r != none { __store(s + 160, 1) }
+    return r
+}
+fn __next(id: i64, s: i64, until: i64) -> ?Request {
     flush()
+    let m = __slot(0)
     while true {
+        // what was looked at without a request coming out of it leaves nothing behind
+        __set_slot(2, max(__slot(2), __slot(0)))
+        __set_slot(0, m)
         let gone = __load(s + 128)
         if gone != 0 {
             __store(s + 128, __load(gone + 264))
             if __load(s + 128) == 0 { __store(s + 136, 0) }
-            let r = __live_request(self.__id, gone, "CLOSE", "")
+            let r = __live_request(id, gone, "CLOSE", "")
             __buf_free(gone + 288)
             __heap_put(gone, __CONN * 8)
             return r
         }
-        // requests that arrived together with an earlier one
         if __load(s + 112) != 0 and __load(s + 88) < __load(s + 96) {
             // a job ended: the longest waiting request gets its turn
             let fd = __load(s + 112) - 1
@@ -353,23 +400,27 @@ fn Server.wait(self, ms: i64) -> ?Request {
             __store(s + 112, __load(c + 264))
             if __load(s + 112) == 0 { __store(s + 120, 0) }
             __store(c + 256, 0)
-            if let r = __resume(self.__id, s, fd) { return r }
+            if let r = __resume(id, s, fd) { return r }
         }
+        // those with more input and new arrivals take turns, so that nobody can keep the others waiting
         let again = __load(s + 32)
-        if again != 0 {
-            __store(s + 32, 0)
-            if let r = __request(self.__id, s, again - 1) { return r }
+        if again != 0 and __load(s + 168) == 0 {
+            __store(s + 168, 1)
+            __leave_line(s, __load(__load(s + 16) + (again - 1) * 8))
+            if let r = __request(id, s, again - 1) { return r }
+            continue
         }
+        __store(s + 168, 0)
         let left = (until - clock_ns()) / 1000000
         let ev = __load(s + 80)
         // one event at a time keeps every other connection valid while this one is served
-        let n = __syscall(232, __load(s), ev, 1, min(max(left, 0), 1000), 0, 0)
+        let n = __syscall(232, __load(s), ev, 1, if again != 0 { 0 } else { min(max(left, 0), 1000) }, 0, 0)
         let t = clock_ns()
         if t - __load(s + 40) > 1000000000 {
             __store(s + 40, t)
             for fd in 0..__load(s + 144) {
                 let c = __load(__load(s + 16) + fd * 8)
-                if c <= 0 or __load(c + 216) != 0 or __load(c + 256) == 1 { continue }
+                if c <= 0 or __busy(c) { continue }
                 // 75 s without activity, or 30 s for one request to arrive with little progress
                 let quiet = (t - __load(c + 64)) / 1000000000
                 let slow = __load(c + 24) > 0 and __load(c + 48) == 0 and (t - __load(c + 128)) / 1000000000 > 30 + __load(c + 24) / 10000
@@ -392,15 +443,13 @@ fn Server.wait(self, ms: i64) -> ?Request {
             let what = __load(ev) & 0xFFFFFFFF
             if fd == __load(s + 8) { __welcome(s) } else {
                 let c = __load(__load(s + 16) + fd * 8)
-                if c < 0 { if let r = __hear(self.__id, s, -c) { return r } } else if c != 0 {
+                if c < 0 { if let r = __hear(id, s, -c) { return r } } else if c != 0 {
                     // while its work is going on, only the end of a connection is told
-                    if __load(c + 216) != 0 or __load(c + 256) == 1 { __hang_up(s, c) } else if (what & 4) != 0 {
-                        if __send(s, c) and __load(c + 112) == 0 { if let r = __request(self.__id, s, fd) { return r } }
-                    } else if __load(c + 112) == 1 { __hang_up(s, c) } else if __receive(s, c) { if let r = __request(self.__id, s, fd) { return r } }
+                    if __load(c + 72) != 2 and __busy(c) and (what & 24) != 0 { __hang_up(s, c) } else if (what & 4) != 0 { __send(s, c) } else if __load(c + 112) == 1 { __hang_up(s, c) } else if __receive(s, c) { if let r = __request(id, s, fd) { return r } }
                 }
             }
         }
-        if n <= 0 and clock_ns() >= until { return none }
+        if n <= 0 and again == 0 and clock_ns() >= until { return none }
     }
     return none
 }
@@ -478,7 +527,7 @@ fn Request.__target(mut self, text: str) {
 // Takes one complete request out of the input of connection `fd`, if there is one.
 fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     let c = __load(__load(s + 16) + fd * 8)
-    if c <= 0 or __load(c + 24) == 0 or __load(c + 48) > 0 or __load(c + 216) != 0 or __load(c + 256) == 1 { return none }
+    if c <= 0 or __load(c + 24) == 0 or __load(c + 48) > 0 or __busy(c) { return none }
     if __load(c + 24) < __load(c + 152) { return __later(s, c, __load(c + 152)) }
     if __load(c + 280) != 0 { return if __load(c + 280) == 1 { __message(id, s, c) } else { none } }
     if __load(c + 168) > 0 {
@@ -530,6 +579,7 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
             if chunked or value.lower() != "chunked" or old { return __refuse(s, fd, 501) }
             chunked = true
         }
+        if name == "upgrade" and old { continue }
         if name == "host" and r.headers.has(name) { return __refuse(s, fd, 400) }
         r.__header(name, value)
     }
@@ -574,6 +624,8 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
         r.body = __keep(text[used..used + size])
         used += size
     }
+    // the names that messages over a WebSocket have
+    if first[0] == "MESSAGE" or first[0] == "BYTES" or first[0] == "CLOSE" { return __refuse(s, fd, 501) }
     r.method = __keep(first[0])
     r.__target(first[1])
     let conn = (r.headers.get("connection") ?? "").lower()
@@ -633,7 +685,7 @@ fn __answer(s: i64, fd: i64, code: i64, kind: str, body: str) {
     }
     __buf_add(c + 32, "\r\n")
     if __load(c + 120) == 0 and code != 204 and code != 304 { __buf_add(c + 32, body) }
-    if __send(s, c) and __load(c + 48) == 0 and __load(c + 24) > 0 { __store(s + 32, fd + 1) }
+    __send(s, c)
 }
 // Header text without line breaks, so that data from users cannot add headers.
 fn __plain(s: str) -> str {
@@ -646,7 +698,7 @@ fn Request.__open(self) -> i64 {
     let s = __handle(self.__srv, "server")
     if __load(s + 72) == 0 and __load(s + 64) == self.__turn {
         let c = __load(__load(s + 16) + self.__conn * 8)
-        if c > 0 and (__load(c + 216) != 0 or __load(c + 256) == 1) {
+        if c > 0 and __busy(c) {
             __store(s + 72, self.__conn + 1)           // so that it gets a 500
             panic("`work` gave `none`: return without answering, the request comes back when the work is done")
         }
@@ -665,8 +717,9 @@ fn Request.__open(self) -> i64 {
 // So whatever comes before `work` runs again. A request may do several, one after the other. `f` runs in a copy of the
 // program: it sees everything as it was at the start and gives back only its result, which must have a JSON form.
 // If it traps, this request is answered with 500 and nothing else happens. Where a program cannot be copied (Windows),
-// `f` runs at once and the others wait.
+// and for a "CLOSE", which nobody waits for, `f` runs at once and the others wait.
 fn Request.work<T>(self, f: fn() -> T) -> ?T {
+    if self.__turn == -1 and __slot(23) == 0 { return f() }
     let s = self.__open()
     let fd = self.__conn
     let c = __load(__load(s + 16) + fd * 8)
@@ -694,7 +747,7 @@ fn Request.work<T>(self, f: fn() -> T) -> ?T {
         let last = __load(s + 120)
         if last == 0 { __store(s + 112, fd + 1) } else { __store(__load(__load(s + 16) + (last - 1) * 8) + 264, fd + 1) }
         __store(s + 120, fd + 1)
-        __watch(s, 3, fd, 0)
+        __attend(s, c)
         return none
     }
     let pipe = __load(s + 80) + 3904
@@ -739,7 +792,7 @@ fn Request.work<T>(self, f: fn() -> T) -> ?T {
     __store(c + 104, 0)
     __store(c + 216, j)
     __store(c + 272, 1)
-    __watch(s, 3, fd, 0)
+    __attend(s, c)
     __watch(s, 1, from, 1)
     return none
 }
@@ -779,8 +832,9 @@ fn __hear(id: i64, s: i64, j: i64) -> ?Request {
             out = __resume(id, s, fd)
         } else {
             __store(c + 64, clock_ns())
-            __watch(s, 3, fd, 1)
-            if ended == 14 { eprint("fang: the work for `{__first_line(c)}` took more than {__load(s + 104)} seconds and was stopped") }
+            __attend(s, c)
+            let what = if __load(c + 280) != 0 { "a message to {__live_path(c)}" } else { "`{__first_line(c)}`" }
+            if ended == 14 { eprint("fang: the work for {what} took more than {__load(s + 104)} seconds and was stopped") }
             if __load(c + 280) != 0 { __live_end(s, c, 1011) } else { __answer(s, fd, if ended == 14 { 504 } else { 500 }, "text/plain", if ended == 14 { "this took too long" } else { "the server failed at this request" }) }
         }
     }
@@ -792,7 +846,8 @@ fn __hear(id: i64, s: i64, j: i64) -> ?Request {
 fn __resume(id: i64, s: i64, fd: i64) -> ?Request {
     let c = __load(__load(s + 16) + fd * 8)
     __store(c + 64, clock_ns())
-    __watch(s, 3, fd, 1)
+    __store(c + 128, clock_ns())
+    __attend(s, c)
     return __request(id, s, fd)
 }
 
@@ -826,7 +881,11 @@ fn Request.accept_any(self) -> ?Socket {
     if self.__live != 0 { return none }
     let s = self.__open()
     let key = self.headers.get("sec-websocket-key") ?? ""
-    if self.method != "GET" or (self.headers.get("upgrade") ?? "").lower() != "websocket" or key.len != 24 or self.headers.get("sec-websocket-version") != "13" {
+    var asked = false
+    for w in (self.headers.get("connection") ?? "").split(',') { if w.trim().lower() == "upgrade" { asked = true } }
+    var fine = key.len == 24 and key.ends_with("==")
+    if fine { for ch in key[0..22] { if not (ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch >= '0' and ch <= '9' or ch == '+' or ch == '/') { fine = false } } }
+    if self.method != "GET" or not asked or (self.headers.get("upgrade") ?? "").lower() != "websocket" or not fine or self.headers.get("sec-websocket-version") != "13" {
         self.set_header("Upgrade", "websocket")
         self.set_header("Sec-WebSocket-Version", "13")
         self.reply(426, "text/plain", "this address speaks WebSocket")
@@ -834,6 +893,11 @@ fn Request.accept_any(self) -> ?Socket {
     }
     let fd = self.__conn
     let c = __load(__load(s + 16) + fd * 8)
+    if __load(c + 208) > 16384 {
+        // every message brings them again
+        self.reply(431, "text/plain", "too many headers")
+        return none
+    }
     let id = __load(s + 64) << 16 | fd
     scratch {
         let n = [self.path.len]
@@ -855,7 +919,7 @@ fn Request.accept_any(self) -> ?Socket {
     __store(c + 80, 0)
     __store(c + 280, 1)
     __store(c + 352, id)
-    if __send(s, c) and __load(c + 48) == 0 and __load(c + 24) > 0 { __store(s + 32, fd + 1) }
+    __send(s, c)
     return Socket{id: id, __srv: self.__srv}
 }
 // The WebSocket a message came from.
@@ -958,9 +1022,16 @@ fn __accept_key(key: str) -> str {
 }
 // Puts one message into the output and sends what goes at once.
 fn __live_send(s: i64, c: i64, kind: i64, data: str) -> bool {
-    if __load(c + 48) > 1 << 24 {
+    let sent = __load(c + 56)
+    let left = __load(c + 48) - sent
+    if left > 1 << 24 {
         __hang_up(s, c)
         return false
+    }
+    if sent > 1 << 20 and sent > left {
+        __copy(__load(c + 32), __load(c + 32) + sent, left)
+        __store(c + 48, left)
+        __store(c + 56, 0)
     }
     __buf_room(c + 32, data.len + 10)
     let p = __load(c + 32) + __load(c + 48)
@@ -985,7 +1056,7 @@ fn __live_end(s: i64, c: i64, code: i64) {
     __live_send(s, c, 8, __mem(__ptr(two), 2))
 }
 fn __live_request(id: i64, c: i64, method: str, body: str) -> Request {
-    var r = Request{method: method, body: body, __srv: id, __conn: __load(c), __live: __load(c + 352)}
+    var r = Request{method: method, body: body, __srv: id, __conn: __load(c), __live: __load(c + 352), __turn: -1}
     let all = __buf_text(c + 288)
     let lines = all[8 + __load(__ptr(all.bytes))..all.len].split_on("\r\n")
     r.__target(lines[0].split(' ')[1])
@@ -1020,7 +1091,7 @@ fn __message(id: i64, s: i64, c: i64) -> ?Request {
             n = 0
             for i in 0..more { n = if n > 1 << 40 { n } else { n << 8 | rest[2 + i] as i64 } }
         }
-        if n + __load(c + 328) > __load(s + 24) {
+        if kind < 8 and n + __load(c + 328) > __load(s + 24) {
             __live_end(s, c, 1009)
             return none
         }
@@ -1036,6 +1107,12 @@ fn __message(id: i64, s: i64, c: i64) -> ?Request {
         for i in 0..n / 8 { __store(p + i * 8, __load(p + i * 8) ^ mask) }
         for i in n / 8 * 8..n { body[from + i] = body[from + i] ^ rest[2 + more + i % 4] }
         if kind == 8 {
+            let code = if n < 2 { 1000 } else { (body[0] as i64) << 8 | body[1] as i64 }
+            let known = code >= 1000 and code <= 1014 and code != 1004 and code != 1005 and code != 1006 or code >= 3000 and code < 5000
+            if n == 1 or not known or n > 2 and not __all_utf8(body.str()[2..n]) {
+                __live_end(s, c, if n == 1 or not known { 1002 } else { 1007 })
+                return none
+            }
             // the same back, and the end
             __store(c + 280, 2)
             __store(c + 72, 1)
@@ -1070,6 +1147,7 @@ fn __message(id: i64, s: i64, c: i64) -> ?Request {
         return r
     }
     __used_up(c, at)
+    if at > 0 { __store(c + 128, clock_ns()) }
     if __load(c + 24) == 0 and __load(c + 144) == 0 {
         __store(c + 152, 0)
         return none

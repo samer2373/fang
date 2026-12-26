@@ -100,7 +100,7 @@ struct Comp {
     checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
     // interned ids used by name
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
-    s_self: i64, s_len: i64, s_List: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
+    s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     debug: bool, in_expr: i64,
     has_par: bool, test_mode: bool, entry: str,
     // code generation

@@ -1,0 +1,25 @@
+// Types of the program that are named like those of the library, also in JSON and in containers.
+use "std/json"
+struct Map { a: i64, w: i64 }
+enum Json { A, B(i64) }
+enum Result { Good, Bad(str) }
+struct Mine { v: ?Json, r: Result, xs: List<Json>, o: List<Mine>, two: [2]Json }
+struct Server { n: i64 }
+fn sum(xs: []f64) -> f64 { return 0.5 }
+fn reverse(f: fn(i64) -> i64) -> i64 { return f(1) }
+
+test "a struct called Map" {
+    let m = must(read_json<Map>("\{\"a\":1,\"w\":2\}"))
+    let ms = [m, m]
+    assert "{m}" == "Map\{a: 1, w: 2\}" and to_json(m) == "\{\"a\":1,\"w\":2\}" and ms[1] == m and hash(m) == hash(ms[0])
+}
+test "their JSON" {
+    let t = to_json(Mine{v: .B(3), r: .Bad("x"), xs: [.A, .B(1)], o: [Mine{}], two: [.B(1), .A]})
+    assert to_json(must(read_json<Mine>(t))) == t and t.starts_with("\{\"v\":\{\"B\":3\},\"r\":\{\"Bad\":\"x\"\},")
+    assert to_json(must(read_json<Server>("\{\"n\": 4\}"))) == "\{\"n\":4\}"
+}
+test "a function for other values is not in the way" {
+    var xs: List<i64> = [3, 1, 2]
+    xs.reverse()
+    assert xs == [2, 1, 3] and xs.sum() == 6 and [1.0].sum() == 0.5 and reverse(|x| x + 1) == 2
+}

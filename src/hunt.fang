@@ -66,7 +66,7 @@ fn Comp.simple_variant(self, ty: Ty) -> i64 {
 fn Comp.gen_type(mut self, mut g: Gen, t: i64) {
     let ty = self.types[t]
     let nm = self.type_name(t)
-    g.w("fn __make_{t}(mut h: HuntState_) -> {nm} \{\n")
+    g.w("fn __make_{t}(mut h: HuntStateInternal__) -> {nm} \{\n")
     var lit = List<u8>{}
     match ty.kind {
         .Int => {
@@ -260,7 +260,7 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         self.gen_type(mut g, g.queue[i])
         i += 1
     }
-    g.w("fn __trial(__k: i64, mut __h: HuntState_) \{\n")
+    g.w("fn __trial(__k: i64, mut __h: HuntStateInternal__) \{\n")
     g.w(body.str())
     g.w("\}\nfn __hunt_main() \{\n    let consts: []i64 = [{if nconst > 0 { consts.str() } else { "0" }}]\n    var h = __hunt_new({runs}, {quiet}, {json}, consts)\n")
     g.w(calls.str())

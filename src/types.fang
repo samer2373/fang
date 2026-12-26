@@ -60,6 +60,8 @@ fn Comp.resolve(mut self, n: i64, soft: bool) -> i64 {
             if d == 0 {
                 if soft { return 0 }
                 let nm = self.syms[nd.sym]
+                // in code that the compiler writes: the type with this number
+                if self.trusted and nm.starts_with("__type_") { if let t = nm[7..nm.len].parse_int() { return t } }
                 self.err(nd.pos, "unknown-type", "unknown type `{nm}`", self.suggest_type(nm))
                 return self.t_err
             }
@@ -245,7 +247,7 @@ fn Comp.is_num(self, t: i64) -> bool { return self.types[t].kind == TyK.Int or s
 fn Comp.is_list(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.tdecls[self.types[t].decl].sym == self.s_List }
 
 // mode 0: contains any pointer; 1: contains a pointer that permits writes; 2: permits storing pointers through it; 3: contains a function
-fn Comp.is_map(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.files[0].is_std and self.syms[self.tdecls[self.types[t].decl].sym] == "Map" }
+fn Comp.is_map(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct and self.files[0].is_std and self.tdecls[self.types[t].decl].sym == self.s_Map }
 // Does a value of this type contain a List or Map directly, so that copying it means copying their elements?
 fn Comp.listy(mut self, t: i64) -> bool {
     if t == 0 { return false }

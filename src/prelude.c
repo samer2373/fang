@@ -506,10 +506,14 @@ static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; (void)more; rt_
 static void rt_guard(i64 size) {
   i64 m = rt_syscall(9, 0, 65536, 3, 0x22, -1, 0), small[3] = {m, 0, 65536}; if (m < 0 && m > -4096) return;
   rt_set(27, (i64)small); rt_set(28, size);
+  // without a limit for the stack, a recursion that never ends would eat all memory of the computer first
+  u64 most[2];
 #if RT_CPU == 0
+  if (size == 1ll << 30 && !rt_syscall(302, 0, 3, 0, (i64)most, 0, 0) && most[0] > 1u << 30) { most[0] = 1u << 30; rt_syscall(302, 0, 3, (i64)most, 0, 0, 0); }
   i64 act[4] = {(i64)rt_on_fault, 0xCC000004, (i64)rt_on_fault, 0};
   rt_syscall(131, (i64)small, 0, 0, 0, 0, 0); rt_syscall(13, 11, (i64)act, 0, 8, 0, 0); rt_syscall(13, 7, (i64)act, 0, 8, 0, 0);
 #else
+  if (size == 1ll << 30 && !rt_raw(261, 0, 3, 0, (i64)most, 0, 0) && most[0] > 1u << 30) { most[0] = 1u << 30; rt_raw(261, 0, 3, (i64)most, 0, 0, 0); }
   i64 act[4] = {(i64)rt_on_fault, 0xC8000004, 0, 0};
   rt_raw(132, (i64)small, 0, 0, 0, 0, 0); rt_raw(134, 11, (i64)act, 0, 8, 0, 0); rt_raw(134, 7, (i64)act, 0, 8, 0, 0);
 #endif

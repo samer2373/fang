@@ -64,6 +64,28 @@ fn main() {
                         for i in 0..100 { req.socket().send(much) }
                     }
                 }
+                "/bigwork" => {
+                    if req.method == "GET" { req.accept() }
+                    if req.method == "MESSAGE" {
+                        if not req.again() { req.socket().send("x".repeat(8000000)) }
+                        if let x = req.work(|| {
+                            sleep_ms(100)
+                            return 5
+                        }) { req.socket().send("{x}") }
+                    }
+                }
+                "/push" => { req.text("{srv.broadcast(req.query.get("to")!, "y".repeat(req.query.get("n")!.parse_int()!))}") }
+                "/quiet" => { if req.method == "GET" { req.accept() } }
+                "/id" => { if let k = req.accept() { k.send("{k.id}") } }
+                "/last" => {
+                    if req.method == "GET" { req.accept() }
+                    if req.method == "CLOSE" { closed += req.work(|| 100)! }
+                }
+                "/closetrap" => { if req.method == "GET" { req.accept() } else { panic("at the end") } }
+                "/replytrap" => {
+                    req.text("ok")
+                    panic("after it")
+                }
                 "/closed" => { req.text("{closed}") }
                 else => { req.text("plain") }
             }

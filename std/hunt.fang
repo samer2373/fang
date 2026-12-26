@@ -6,18 +6,18 @@ const __HMAX = 4000          // decisions remembered per trial
 const __HD = 16              // where they start in the shared slots
 // shared slots: 0 stage (0 making inputs, 1 calling, 9 finished), 1 decisions used, 2 trials, 3 trials that met `requires`, 4 seed
 
-struct HuntState_ {
+struct HuntStateInternal__ {
     s: [mut]i64, at: i64, n: i64, replay: bool, small: bool, show: bool, odd: bool, last_len: i64, depth: i64,
     recent: [8]i64, nrecent: i64, consts: []i64, b: List<u8>, quiet: bool, json: bool, runs: i64, bugs: i64, msg: str, fd: i64, name: str, text: str,
 }
 
-fn HuntState_.reset(mut self) {
+fn HuntStateInternal__.reset(mut self) {
     self.at = 0
     self.last_len = -1
     self.depth = 0
     self.nrecent = 0
 }
-fn HuntState_.pick(mut self, n: i64) -> i64 {
+fn HuntStateInternal__.pick(mut self, n: i64) -> i64 {
     if self.at >= __HMAX { return 0 }
     var v = 0
     if self.replay {
@@ -36,7 +36,7 @@ fn HuntState_.pick(mut self, n: i64) -> i64 {
 // 0, 1, -1, 2, -2: small numbers are simple
 fn __zigzag(m: i64, lo: i64) -> i64 { return if lo == 0 { m } else if (m & 1) == 1 { m / 2 + 1 } else { 0 - m / 2 } }
 fn __near(v: i64, d: i64) -> i64 { return if d == 1 { v +% 1 } else if d == 2 { v -% 1 } else { v } }
-fn HuntState_.int(mut self, lo: i64, hi: i64) -> i64 {
+fn HuntStateInternal__.int(mut self, lo: i64, hi: i64) -> i64 {
     let k = self.pick(20)
     var v = 0
     if k < 8 { v = __zigzag(self.pick(12), lo) } else if k < 12 { v = __zigzag(self.pick(200), lo) } else if k < 15 {
@@ -58,7 +58,7 @@ fn HuntState_.int(mut self, lo: i64, hi: i64) -> i64 {
     if self.nrecent < 8 { self.nrecent += 1 }
     return v
 }
-fn HuntState_.float(mut self) -> f64 {
+fn HuntStateInternal__.float(mut self) -> f64 {
     let k = self.pick(12)
     if k == 11 and not self.small {
         let e = [1e300, -1e300, 1e-300, 0.1, 1e16]
@@ -67,7 +67,7 @@ fn HuntState_.float(mut self) -> f64 {
     let v = __zigzag(self.pick(if k < 6 { 20 } else { 4000 }), -1) as f64
     return if k < 5 { v } else { v / (1 + self.pick(9)) as f64 }
 }
-fn HuntState_.len(mut self) -> i64 {
+fn HuntStateInternal__.len(mut self) -> i64 {
     if self.depth > 4 { return 0 }
     let k = self.pick(12)
     let n = if k >= 7 and k < 10 and self.last_len >= 0 { self.last_len } else { self.pick(if k < 10 { 6 } else { 40 }) }
@@ -75,7 +75,7 @@ fn HuntState_.len(mut self) -> i64 {
     return n
 }
 const __CHARS = "ab c,0-1.\n\"9z_Z\\/\t\{\}:"
-fn HuntState_.text(mut self) -> str {
+fn HuntStateInternal__.text(mut self) -> str {
     let n = self.len()
     var b = List<u8>{}
     for i in 0..n {
@@ -206,7 +206,7 @@ fn __timer(ms: i64) {
     __syscall(38, 1, __ptr(t), 0, 0, 0, 0)
 }
 
-fn HuntState_.trials(mut self, k: i64, trials: i64, ms: i64) {
+fn HuntStateInternal__.trials(mut self, k: i64, trials: i64, ms: i64) {
     let t0 = clock_ns()
     for t in 0..trials {
         scratch {
@@ -223,7 +223,7 @@ fn HuntState_.trials(mut self, k: i64, trials: i64, ms: i64) {
     __syscall(231, 0, 0, 0, 0, 0, 0)
 }
 // Runs trials in a child until one stops the program. 0 = all fine, 101 = trap, 128+ = signal.
-fn HuntState_.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
+fn HuntStateInternal__.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
     flush()
     if self.name.len > 0 {
         // a system without fork: this program again, told by the shared slots what to do
@@ -256,7 +256,7 @@ fn HuntState_.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
     if s == 0 and self.s[0] != 9 { return 256 }
     return s >> 8
 }
-fn HuntState_.message(self, code: i64) -> str {
+fn HuntStateInternal__.message(self, code: i64) -> str {
     if code == 154 { return "still running after 0.4 s of CPU time: an endless loop?" }
     if code == 139 { return "crashed: most likely unlimited recursion" }
     if code > 128 and code < 256 { return "killed by signal {code - 128}" }
@@ -272,7 +272,7 @@ fn HuntState_.message(self, code: i64) -> str {
 fn __where(m: str) -> str { return m[0..m.index(' ') ?? m.len] }
 fn __costly(code: i64, m: str) -> bool { return code == 154 or m.contains("out of memory") or m.contains("invalid array length") }
 
-fn HuntState_.fails(mut self, k: i64, c: List<i64>, at: str, ms: i64) -> bool {
+fn HuntStateInternal__.fails(mut self, k: i64, c: List<i64>, at: str, ms: i64) -> bool {
     for i in 0..c.len { self.s[__HD + i] = c[i] }
     self.replay = true
     self.n = c.len
@@ -285,7 +285,7 @@ fn HuntState_.fails(mut self, k: i64, c: List<i64>, at: str, ms: i64) -> bool {
     self.msg = m
     return true
 }
-fn HuntState_.taken(self) -> List<i64> {
+fn HuntStateInternal__.taken(self) -> List<i64> {
     var c = List<i64>{}
     for i in 0..self.s[1] { c.push(self.s[__HD + i]) }
     return c
@@ -295,7 +295,7 @@ fn __without(c: List<i64>, i: i64, n: i64) -> List<i64> {
     for j in 0..c.len { if j < i or j >= i + n { r.push(c[j]) } }
     return r
 }
-fn HuntState_.shrink(mut self, k: i64, first: List<i64>, slow: bool) -> List<i64> {
+fn HuntStateInternal__.shrink(mut self, k: i64, first: List<i64>, slow: bool) -> List<i64> {
     var best = first
     let at = __where(self.msg)
     var left = if slow { 25 } else { 2500 }
@@ -363,7 +363,7 @@ fn __json(mut b: List<u8>, s: str) {
     }
     b.push('"')
 }
-fn HuntState_.say(self, status: str, name: str, at: str, text: str, input: str) {
+fn HuntStateInternal__.say(self, status: str, name: str, at: str, text: str, input: str) {
     if self.quiet { return }
     if self.json {
         var b = List<u8>{}
@@ -388,7 +388,7 @@ fn HuntState_.say(self, status: str, name: str, at: str, text: str, input: str) 
     }
 }
 
-fn HuntState_.hunt(mut self, k: i64, name: str, at: str) {
+fn HuntStateInternal__.hunt(mut self, k: i64, name: str, at: str) {
     for i in 0..4 { self.s[i] = 0 }
     self.s[4] = __checksum(name) as i64
     self.small = false
@@ -437,15 +437,15 @@ fn HuntState_.hunt(mut self, k: i64, name: str, at: str) {
         self.say("ok", name, at, "{self.s[3]} inputs, every contract held", "")
     }
 }
-fn __hunt_new(runs: i64, quiet: bool, json: bool, consts: []i64) -> HuntState_ {
+fn __hunt_new(runs: i64, quiet: bool, json: bool, consts: []i64) -> HuntStateInternal__ {
     let own = args()
     if own.len == 3 and own[1] == "--trial" {
         let s = __shared(__HD + __HMAX + 8, own[2])
-        var h = HuntState_{s: s, runs: runs, quiet: true, consts: consts, replay: s[8] != 0, n: s[9], small: s[10] != 0, odd: s[11] != 0}
+        var h = HuntStateInternal__{s: s, runs: runs, quiet: true, consts: consts, replay: s[8] != 0, n: s[9], small: s[10] != 0, odd: s[11] != 0}
         __syscall(1005, 268435456, 0, 0, 0, 0, 0)
         h.trials(s[5], s[6], s[7])
     }
     let name = if __host() >> 4 == 2 { "fang-hunt-{process_id()}-{(__slot(20) as u64 >> 8) as i64}" } else { "" }
     let s = __shared(__HD + __HMAX + 8, name)
-    return HuntState_{name: name, s: s, runs: runs, quiet: quiet, json: json, consts: consts, fd: __syscall(319, __cstr("hunt"), 0, 0, 0, 0, 0)}
+    return HuntStateInternal__{name: name, s: s, runs: runs, quiet: quiet, json: json, consts: consts, fd: __syscall(319, __cstr("hunt"), 0, 0, 0, 0, 0)}
 }

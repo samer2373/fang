@@ -1623,7 +1623,16 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.b(3)
             self.store(mem(RCX, SLOTS), RAX)
         }
-        .Claim => { self.movi(RAX, 0) } // one thread only
+        .Claim => {
+            // the calls are told from here, unless the place that failed is known already
+            let l = self.label()
+            self.load(RAX, mem(-1, SLOTS + 26 * 8))
+            self.rr(0, 1, 0x85, RAX, RAX)
+            self.jcc(CC_NE, l)
+            self.store(mem(-1, SLOTS + 26 * 8), RBP)
+            self.bind(l)
+            self.movi(RAX, 0) // one thread only
+        }
         .Syscall => {
             var a = nd.a as i64
             let t = self.slot(56)

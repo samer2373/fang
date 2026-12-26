@@ -751,6 +751,12 @@ fn __init() {
             if let m = env("FANG_MEMORY") { if let most = m.parse_int() { if most > 0 and most < n >> 20 { __set_slot(1, p + (most << 20)) } } }
             __set_slot(20, __seed())
             __guard()
+            // without a limit for the stack, a recursion that never ends would eat all memory of the computer first
+            let most = [0, 0]
+            if __syscall(302, 0, 3, 0, __ptr(most), 0, 0) == 0 and (most[0] < 0 or most[0] > 1 << 30) {
+                most[0] = 1 << 30
+                __syscall(302, 0, 3, __ptr(most), 0, 0, 0)
+            }
             // a closed input or output would give its number to the next file, which would then receive what is printed
             let std = [0, 1, 2]
             if __syscall(7, __ptr(std), 3, 0, 0, 0, 0) > 0 { for x in std { if (x >> 48 & 32) != 0 { __syscall(2, __cstr("/dev/null"), 2, 0, 0, 0, 0) } } }

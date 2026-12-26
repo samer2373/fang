@@ -86,22 +86,31 @@ fn main() {
             xs.sort_by(|a, b| c.price(a) < b)
         }
         "deep" => { print(deep(1)) }
+        "full" => {
+            var all = List<Cart>{}
+            while true { all.push(c) }
+        }
         "threads" => { par for i in 0..900 { out[i] = total(Cart{items: [1, 2]}, i + 3) } }
         else => { par for i in 0..900 { out[i] = deep(i + 1) } }
     }
 }
 test "adds up" { assert(total(Cart{items: [1]}, 2) == 1) }
 ''')
-def crashed(what, *wants, no=()):
+def crashed(what, *wants, no=(), **how):
     for m in ("--dev", "--release"):
         global n; n += 1
-        r = subprocess.run([fang, "run", m, crash, what], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        r = subprocess.run([fang, "run", m, crash, what], capture_output=True, text=True, encoding="utf-8", timeout=120, **how)
         t = r.stderr.replace(crash, "crash"); w = wants if m == "--dev" else wants[:1]
         if r.returncode != 101 or t.count("fang: ") != 1 or any(x not in t for x in w) or any(x in t for x in no): bad.append(f"crash {what} {m}: exit {r.returncode}\n{t[:1500]}")
 crashed("index", "crash:3:55: index 2 out of bounds", "\n    called from crash:6 in total\n    called from crash:14 in main\n")
 crashed("must", "fang: panic: ", "\n    called from crash:15 in main\n")
 crashed("sort", "crash:3:55: index 2 out of bounds", "\n    called from crash:18 in lambda\n", "\n    called from crash:18 in main\n")
 crashed("deep", "fang: stack overflow", "\n    called from crash:9 in deep\n", " more ...\n", "\n    called from crash:20 in main\n")
+crashed("full", "out of memory", "\n    called from crash:23 in main\n", env={**os.environ, "FANG_MEMORY": "100"})
+if sys.platform == "linux":
+    import resource
+    def unlimited(): resource.setrlimit(resource.RLIMIT_STACK, (resource.getrlimit(resource.RLIMIT_STACK)[1],) * 2)
+    crashed("deep", "fang: stack overflow", preexec_fn=unlimited)
 crashed("threads", "crash:3:55: index 2 out of bounds")
 crashed("deep threads", "fang: stack overflow")
 tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')

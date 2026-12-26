@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WebSockets, spoken by hand. usage: http_live_test.py FANG --dev|--release [ALLOW]"""
-import atexit, faulthandler, os, random, socket, struct, subprocess, sys, tempfile, time
+import atexit, faulthandler, os, random, socket, struct, subprocess, sys, tempfile, threading, time
 fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; lock = len(sys.argv) > 3; copies = os.name != "nt"
 here = os.path.dirname(os.path.abspath(__file__)); err = tempfile.TemporaryFile(); done = 0
 srv = subprocess.Popen([fang, "run", mode, *(["--allow", sys.argv[3]] if lock else []), f"{here}/http_live.fang"], stdout=subprocess.PIPE, stderr=err, text=True)
@@ -74,6 +74,39 @@ try:
     while d := z.s.recv(1 << 20): got += len(d)
 except ConnectionResetError: pass
 ok("dropped", got < 60000000, got)
+# a request cannot pose as a message
+def plain(data):
+    s = socket.create_connection(("127.0.0.1", port)); s.settimeout(20); s.sendall(data); out = b""
+    while b := s.recv(65536): out += b
+    return out
+for m in (b"MESSAGE", b"BYTES", b"CLOSE"): ok("not a message", plain(m + b" /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").startswith(b"HTTP/1.1 501 "))
+# handshakes that are none
+def shake(head): return plain(("GET /echo HTTP/1.1\r\nHost: x\r\n" + head + "\r\n").encode()).split()[1]
+for h in ("Connection: close\r\n" + KEY, "Connection: close, Upgrade\r\n" + KEY.replace("dGhl", "!!!!")): ok("no handshake", shake(h) == b"426", h)
+ok("nor in HTTP/1.0", plain(("GET /echo HTTP/1.0\r\nConnection: Upgrade\r\n" + KEY + "\r\n").encode()).split()[1] == b"426")
+ok("too many headers", shake("Connection: close, Upgrade\r\n" + KEY + "".join(f"X-{i}: {'a' * 300}\r\n" for i in range(100))) == b"431")
+for body, want in ((b"\3", 1002), (struct.pack(">H", 1005), 1002), (struct.pack(">H", 1000) + b"\xff", 1007), (struct.pack(">H", 3000) + b"ok", 3000)): bad("goodbye", frame(body, 8), want)
+# much on the way while work goes on
+x = WS("/bigwork"); x.send("a"); time.sleep(.3); ok("sent beside work", len(x.frame()[1]) == 8000000 and x.frame() == (0x81, b"5"))
+x = WS("/work"); x.send("300"); time.sleep(.1); ok("pushed", http("/push?to=/work&n=8000000").split()[-1].isdigit()); ok("sent during work", {len(x.frame()[1]), len(x.frame()[1])} == {8000000, 8 if copies else 9})
+# several connections with more than one message each: nobody is forgotten
+q = [WS("/work") for _ in range(6)]
+for x in q: x.s.sendall(frame("30") + frame("31") + frame("32"))
+ok("all in line", all([x.frame()[1][:2] for _ in range(3)] == [b"60", b"62", b"64"] for x in q))
+# one that never stops does not keep the others waiting, and leaves nothing behind
+def flood(w, data):
+    try:
+        while going: w.s.sendall(data)
+    except OSError: pass
+for data in (frame("") * 5000, frame("p" * 125, 10) * 500):
+    going = True; w = WS("/quiet"); th = threading.Thread(target=flood, args=(w, data), daemon=True); th.start(); time.sleep(.2); t = time.time()
+    for _ in range(5): http("/x")
+    quick = time.time() - t; going = False; w.s.close(); th.join(10); ok("a flood", quick < 2.5, quick)
+# a reader that is behind, but never by much
+x = WS("/quiet"); x.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536); behind = 0
+for i in range(40): http("/push?to=/quiet&n=1000000"); behind += 1; ok("keeps up", behind < 8 or (behind := behind - 1) and len(x.frame()[1]) == 1000000, i)
+x.s.close()
+if copies: before = int(http("/closed").split()[-1]); x = WS("/last"); x.s.close(); time.sleep(.2); ok("work at the end", int(http("/closed").split()[-1]) == before + 100)
 # damaged input must never stop the server
 rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 5)
 for i in range(300):
@@ -85,4 +118,7 @@ ok("still there", http("/x").endswith("plain") and srv.poll() is None)
 if copies and not lock:
     e = WS("/echo"); x = WS("/reply"); x.send("a"); f = x.frame(); ok("a message has no answer", code(f) == 1011, f); ok("all ended", e.end())
     ok("started again", http("/closed").endswith("\r\n\r\n0")); ok("says why", "has no answer" in errors() and "a message to /reply failed" in errors())
+    # also when it had answered already; numbers do not come twice
+    first = int(WS("/id").frame()[1]); ok("answered, then failed", http("/replytrap").endswith("ok")); x = WS("/closetrap"); x.s.close(); time.sleep(.3)
+    ok("goes on", http("/x").endswith("plain") and "after it" in errors() and "at the end" in errors()); second = int(WS("/id").frame()[1]); ok("new numbers", second >> 16 > first >> 16, (first, second))
 print(f"{done} checks passed")

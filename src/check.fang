@@ -2360,15 +2360,31 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
 // Could a value of type `t` be the first argument of this function?
 fn Comp.fits_first(self, di: i64, t: i64) -> bool {
     let d = self.fns[di]
-    if d.nparams == 0 { return false }
-    let n = self.nodes[self.params[d.params].tnode]
+    return d.nparams > 0 and self.fits_type(d, self.params[d.params].tnode, t)
+}
+fn Comp.fits_type(self, d: FnDecl, node: i64, t: i64) -> bool {
+    let n = self.nodes[node]
     let ty = self.types[t]
-    if n.kind == NK.TSlice { return ty.kind == TyK.Slice or ty.kind == TyK.Array or self.is_list(t) }
-    if n.kind != NK.TName { return true }
+    match n.kind {
+        .TSlice => { return (ty.kind == TyK.Slice or ty.kind == TyK.Array) and self.fits_type(d, n.a, ty.elem) or self.is_list(t) and self.fits_type(d, n.a, self.tylist[ty.args]) }
+        .TArray => { return ty.kind == TyK.Array and self.fits_type(d, n.a, ty.elem) }
+        .TRef => { return self.fits_type(d, n.a, if ty.kind == TyK.Ref { ty.elem as i64 } else { t }) }
+        .TOpt => { return self.fits_type(d, n.a, if ty.kind == TyK.Opt { ty.elem as i64 } else { t }) }
+        .TFn => { return ty.kind == TyK.Fn }
+        .TName => {}
+        else => { return true }
+    }
     for i in 0..d.ntparams { if self.tpsyms[d.tparams + i] == n.sym { return true } }
     let s = self.seen(n.sym, n.pos)
-    if self.sym_type[s] != 0 { return (ty.kind == TyK.Struct or ty.kind == TyK.Enum) and ty.decl == self.sym_type[s] }
-    return self.type_name(t) == self.syms[s]
+    if self.sym_type[s] == 0 { return self.type_name(t) == self.syms[s] }
+    if ty.kind != TyK.Struct and ty.kind != TyK.Enum or ty.decl != self.sym_type[s] { return false }
+    var a = n.a as i64
+    for i in 0..ty.nargs {
+        if a == 0 { break }
+        if not self.fits_type(d, a, self.tylist[ty.args + i]) { return false }
+        a = self.nodes[a].next
+    }
+    return true
 }
 fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     if (k as i64) < IN.Sqrt as i64 and not self.in_std and not self.trusted {

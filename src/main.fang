@@ -85,6 +85,7 @@ fn new_comp() -> Comp {
     c.s_self = c.intern("self")
     c.s_len = c.intern("len")
     c.s_List = c.intern("List")
+    c.s_Map = c.intern("Map")
     c.s_items = c.intern("items")
     c.s_Result = c.intern("Result")
     c.s_wild = c.intern("_")

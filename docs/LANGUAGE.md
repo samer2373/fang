@@ -202,7 +202,7 @@ fang: trap at shop.fang:2:55: index 2 out of bounds (len 2)
     called from shop.fang:12 in main
 ```
 
-Recursion that never ends stops with `fang: stack overflow`, also with exit code 101. `panic(text)` and `must(result)` stop the
+Recursion that never ends stops with `fang: stack overflow`, also with exit code 101 (a release build may turn a simple one into a loop, which then runs on). `panic(text)` and `must(result)` stop the
 program the same way.
 
 ```
