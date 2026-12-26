@@ -1,0 +1,897 @@
+// Packed data: gzip, zlib, raw deflate, and zip archives.
+//
+//     let small = gzip(text)
+//     match gunzip(small, 10_000_000) { .Ok(t) => use_it(t), .Err(e) => print(e) }     // never more than so many bytes: a small file can unpack to a huge one
+//
+//     write_file("a.zip", must(zip([ZipFile{name: "notes/a.txt", data: "hello"}])))
+//     for f in must(unzip(read_file("a.zip")!, 100_000_000)) { print("{f.name} {f.data.len}") }
+use "std/heap"
+use "std/time"
+
+// ---- checksums ----
+// Slot 32: eight tables of 256 words, for eight bytes at a time.
+fn __crc_tables() -> i64 {
+    if __slot(32) != 0 { return __slot(32) }
+    let t = __heap_get(2048 * 8)
+    for i in 0..256 {
+        var c = i
+        for k in 0..8 { c = if c & 1 != 0 { c >> 1 ^ 0xEDB88320 } else { c >> 1 } }
+        __store(t + i * 8, c)
+    }
+    for i in 256..2048 {
+        let c = __load(t + (i - 256) * 8)
+        __store(t + i * 8, c >> 8 ^ __load(t + (c & 255) * 8))
+    }
+    __set_slot(32, t)
+    return t
+}
+// CRC-32 as gzip, zip and PNG use it. `before` is the sum of what came before this text, 0 at the beginning.
+fn crc32(text: str, before: i64) -> i64 {
+    let t = __crc_tables()
+    var c = before & 0xFFFFFFFF ^ 0xFFFFFFFF
+    let p = __ptr(text.bytes)
+    var i = 0
+    while i + 8 <= text.len {
+        let x = __load(p + i) ^ c
+        c = __load(t + (x & 255) * 8 + 14336) ^ __load(t + (x >> 8 & 255) * 8 + 12288) ^ __load(t + (x >> 16 & 255) * 8 + 10240) ^ __load(t + (x >> 24 & 255) * 8 + 8192) ^
+        __load(t + (x >> 32 & 255) * 8 + 6144) ^ __load(t + (x >> 40 & 255) * 8 + 4096) ^ __load(t + (x >> 48 & 255) * 8 + 2048) ^ __load(t + (x >> 56 & 255) * 8)
+        i += 8
+    }
+    while i < text.len {
+        c = c >> 8 ^ __load(t + ((c ^ text[i] as i64) & 255) * 8)
+        i += 1
+    }
+    return c ^ 0xFFFFFFFF
+}
+// Adler-32 as zlib uses it; 1 at the beginning.
+fn adler32(text: str, before: i64) -> i64 {
+    var a = before & 65535
+    var b = before >> 16 & 65535
+    var i = 0
+    while i < text.len {
+        let to = min(i + 65536, text.len)
+        for k in i..to {
+            a += text[k] as i64
+            b += a
+        }
+        a %= 65521
+        b %= 65521
+        i = to
+    }
+    return b << 16 | a
+}
+
+// ---- packing ----
+const __ZIP_LITERALS = 288
+const __ZIP_TOKENS = 32768
+const __ZIP_ORDER: [19]u8 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+// What is written lies in memory of its own (address, length, room), so that everything else can be given back block by block.
+struct ZipBits { p: i64, len: i64, cap: i64, acc: i64, n: i64 }
+fn ZipBits.room(mut self, n: i64) {
+    if self.len + n <= self.cap { return }
+    let big = 1 << __class(max(self.len + n, 256))
+    let p = __heap_get(big)
+    if self.cap > 0 {
+        __copy(p, self.p, self.len)
+        __heap_put(self.p, self.cap)
+    }
+    self.p = p
+    self.cap = big
+}
+fn ZipBits.put(mut self, v: i64, n: i64) {
+    if self.len + 16 > self.cap { self.room(16) }
+    self.acc = self.acc | v << self.n
+    self.n += n
+    __store(self.p + self.len, self.acc)
+    self.len += self.n >> 3
+    self.acc = self.acc >> (self.n & 56)
+    self.n = self.n & 7
+}
+fn ZipBits.add(mut self, s: str) {
+    self.room(s.len)
+    __copy(self.p + self.len, __ptr(s.bytes), s.len)
+    self.len += s.len
+}
+fn ZipBits.text(self) -> str { return __mem(self.p, self.len) }
+// The text in ordinary memory; this is given back.
+fn ZipBits.done(self) -> str {
+    let t = __keep(self.text())
+    if self.cap > 0 { __heap_put(self.p, self.cap) }
+    return t
+}
+fn ZipBits.end(mut self) { if self.n > 0 { self.put(0, 8 - self.n) } }
+
+// How long the code of every symbol is, at most `most` bits, so that the whole is as short as can be. Symbols that do not occur have none.
+fn __code_lengths(counts: []i64, most: i64) -> [mut]u8 {
+    let out = [0 as u8; counts.len]
+    var used = List<i64>{}
+    for i in 0..counts.len { if counts[i] > 0 { used.push(counts[i] << 16 | i) } }
+    // a reader wants two codes, even where one would do
+    for i in 0..2 { if used.len < 2 and counts[i] == 0 { used.push(i) } }
+    sort(used.view_mut())
+    let n = used.len
+    // two queues: the symbols by count, and the pairs already made, which come in order by themselves
+    let weight = [0; n * 2]
+    let up = [0; n * 2]
+    for i in 0..n { weight[i] = used[i] >> 16 }
+    var a = 0
+    var b = n
+    for made in n..n * 2 - 1 {
+        for k in 0..2 {
+            var pick = a
+            if a < n and (b >= made or weight[a] <= weight[b]) { a += 1 } else {
+                pick = b
+                b += 1
+            }
+            weight[made] += weight[pick]
+            up[pick] = made
+        }
+    }
+    let have = [0; 64]
+    let depth = [0; n * 2]
+    for k in 2..n * 2 {
+        let i = n * 2 - 1 - k
+        depth[i] = depth[up[i]] + 1
+        if i < n { have[min(depth[i], most)] += 1 }
+    }
+    // codes that were too long now take more room than there is: make others longer until it fits
+    var total = 0
+    for i in 1..most + 1 { total += have[i] << (most - i) }
+    while total > 1 << most {
+        have[most] -= 1
+        var i = most - 1
+        while have[i] == 0 { i -= 1 }
+        have[i] -= 1
+        have[i + 1] += 2
+        total -= 1
+    }
+    var at = 0
+    for i in 0..most {
+        for k in 0..have[most - i] {
+            out[used[at] & 65535] = (most - i) as u8
+            at += 1
+        }
+    }
+    return out
+}
+// The codes that belong to these lengths, turned round, as they are written from the lowest bit; code << 8 | length.
+fn __codes(lengths: []u8) -> [mut]i64 {
+    let out = [0; lengths.len]
+    let next = [0; 17]
+    for l in lengths { if l > 0 { next[l as i64 + 1] += 1 } }
+    var code = 0
+    for i in 1..17 {
+        code = (code + next[i]) << 1
+        next[i] = code
+    }
+    for i in 0..lengths.len {
+        let l = lengths[i] as i64
+        if l == 0 { continue }
+        var c = next[l]
+        next[l] += 1
+        var r = 0
+        for k in 0..l {
+            r = r << 1 | c & 1
+            c = c >> 1
+        }
+        out[i] = r << 8 | l
+    }
+    return out
+}
+fn __log2(x: i64) -> i64 { return 63 - clz(x as u64) }
+// Symbol, number of further bits and their value, for a length and for a distance.
+fn __length_code(len: i64) -> i64 {
+    let x = len - 3
+    if x < 8 { return 257 + x }
+    if len == 258 { return 285 }
+    let e = __log2(x) - 2
+    return 257 + 4 * e + (x >> e)
+}
+fn __length_bits(code: i64) -> i64 { return if code < 265 or code == 285 { 0 } else { (code - 261) / 4 } }
+fn __distance_code(dist: i64) -> i64 {
+    let x = dist - 1
+    if x < 4 { return x }
+    let e = __log2(x) - 1
+    return 2 * e + (x >> e)
+}
+fn __distance_bits(code: i64) -> i64 { return if code < 4 { 0 } else { code / 2 - 1 } }
+
+// Writes one block: `tokens` say what `s` is (a byte, or length << 16 | distance), in whichever of the three ways is shortest.
+fn __block(mut b: ZipBits, s: str, tokens: []i64, last: bool) {
+    scratch {
+        let lit = [0; __ZIP_LITERALS]
+        let far = [0; 30]
+        var extra = 0
+        for t in tokens {
+            if t < 256 { lit[t] += 1 } else {
+                let l = __length_code(t >> 16)
+                let d = __distance_code(t & 65535)
+                lit[l] += 1
+                far[d] += 1
+                extra += __length_bits(l) + __distance_bits(d)
+            }
+        }
+        lit[256] = 1
+        var ll = __code_lengths(lit[0..286], 15)
+        var dl = __code_lengths(far, 15)
+        var nl = 286
+        while nl > 257 and ll[nl - 1] == 0 { nl -= 1 }
+        var nd = 30
+        while nd > 1 and dl[nd - 1] == 0 { nd -= 1 }
+        // the lengths themselves, with runs: 16 = the one before 3-6 times, 17 = nothing 3-10 times, 18 = nothing 11-138 times
+        let all = [0; nl + nd]
+        for i in 0..nl { all[i] = ll[i] as i64 }
+        for i in 0..nd { all[nl + i] = dl[i] as i64 }
+        var runs = List<i64>{}
+        let kinds = [0; 19]
+        var i = 0
+        while i < all.len {
+            var n = 1
+            while i + n < all.len and all[i + n] == all[i] { n += 1 }
+            let v = all[i]
+            i += n
+            if v != 0 {
+                runs.push(v)
+                kinds[v] += 1
+                n -= 1
+            }
+            while n >= 3 {
+                let k = if v != 0 { min(n, 6) } else { min(n, 138) }
+                let sign = if v != 0 { 16 } else if k <= 10 { 17 } else { 18 }
+                runs.push(sign | (k - if sign == 18 { 11 } else { 3 }) << 8)
+                kinds[sign] += 1
+                n -= k
+            }
+            for k in 0..n {
+                runs.push(v)
+                kinds[v] += 1
+            }
+        }
+        let kl = __code_lengths(kinds, 7)
+        let order = __ZIP_ORDER
+        var nk = 19
+        while nk > 4 and kl[order[nk - 1] as i64] == 0 { nk -= 1 }
+        var dynamic = 17 + nk * 3 + extra + kinds[16] * 2 + kinds[17] * 3 + kinds[18] * 7
+        for k in 0..19 { dynamic += kinds[k] * kl[k] as i64 }
+        var fixed = 3 + extra
+        for k in 0..286 {
+            dynamic += lit[k] * ll[k] as i64
+            fixed += lit[k] * if k < 144 { 8 } else if k < 256 { 9 } else if k < 280 { 7 } else { 8 }
+        }
+        for k in 0..30 {
+            dynamic += far[k] * dl[k] as i64
+            fixed += far[k] * 5
+        }
+        let plain = s.len * 8 + (s.len / 65535 + 1) * 42
+        if plain <= min(dynamic, fixed) {
+            var at = 0
+            while true {
+                let n = min(s.len - at, 65535)
+                b.put(if last and at + n == s.len { 1 } else { 0 }, 3)
+                b.end()
+                b.put(n, 16)
+                b.put(n ^ 65535, 16)
+                b.add(s[at..at + n])
+                at += n
+                if at == s.len { break }
+            }
+        } else {
+            b.put(if last { 1 } else { 0 }, 1)
+            if fixed <= dynamic {
+                b.put(1, 2)
+                ll = [8 as u8; __ZIP_LITERALS]
+                for k in 144..256 { ll[k] = 9 }
+                for k in 256..280 { ll[k] = 7 }
+                dl = [5 as u8; 30]
+            } else {
+                b.put(2, 2)
+                b.put(nl - 257, 5)
+                b.put(nd - 1, 5)
+                b.put(nk - 4, 4)
+                for k in 0..nk { b.put(kl[order[k] as i64] as i64, 3) }
+                let codes = __codes(kl)
+                for r in runs {
+                    let c = codes[r & 255]
+                    b.put(c >> 8, c & 255)
+                    if r & 255 >= 16 { b.put(r >> 8, if r & 255 == 16 { 2 } else if r & 255 == 17 { 3 } else { 7 }) }
+                }
+            }
+            let lc = __codes(ll)
+            let dc = __codes(dl)
+            for t in tokens {
+                if t < 256 {
+                    b.put(lc[t] >> 8, lc[t] & 255)
+                    continue
+                }
+                let l = __length_code(t >> 16)
+                b.put(lc[l] >> 8, lc[l] & 255)
+                let lb = __length_bits(l)
+                if lb > 0 { b.put(((t >> 16) - 3) & ((1 << lb) - 1), lb) }
+                let d = __distance_code(t & 65535)
+                b.put(dc[d] >> 8, dc[d] & 255)
+                let db = __distance_bits(d)
+                if db > 0 { b.put(((t & 65535) - 1) & ((1 << db) - 1), db) }
+            }
+            b.put(lc[256] >> 8, lc[256] & 255)
+        }
+    }
+}
+
+struct ZipSearch { quick: bool, head: [mut]i32, prev: [mut]i32, bits: i64, mask: i64 }
+fn __hash3(s: str, i: i64, bits: i64) -> i64 { return (s[i] as i64 | s[i + 1] as i64 << 8 | s[i + 2] as i64 << 16) * 0x9E3779B1 >> (32 - bits + 8) & ((1 << bits) - 1) }
+fn ZipSearch.note(self, s: str, i: i64) {
+    let h = __hash3(s, i, self.bits)
+    self.prev[i & self.mask] = self.head[h]
+    self.head[h] = i as i32
+}
+// The longest earlier text that is like the one at `i`, if longer than `best`: length << 16 | distance, or 0.
+fn ZipSearch.find(self, s: str, i: i64, best0: i64) -> i64 {
+    let most = min(s.len - i, 258)
+    var best = best0
+    if best >= most or most < 3 { return 0 }
+    var found = 0
+    var tries = if self.quick { 8 } else if best >= 8 { 32 } else { 128 }
+    var at = self.head[__hash3(s, i, self.bits)] as i64
+    let low = max(i - 32768, 0)
+    let p = __ptr(s.bytes)
+    while at >= low and at < i and tries > 0 {
+        tries -= 1
+        if s[at + best] == s[i + best] {
+            var n = 0
+            while n + 8 <= most and __load(p + at + n) == __load(p + i + n) { n += 8 }
+            if n + 8 <= most { n += ctz((__load(p + at + n) ^ __load(p + i + n)) as u64) >> 3 } else { while n < most and s[at + n] == s[i + n] { n += 1 } }
+            if n > best and (n > 3 or i - at <= 4096) {
+                best = n
+                found = n << 16 | (i - at) & 65535
+                if n >= 128 or n == most { break }
+            }
+        }
+        let next = self.prev[at & self.mask] as i64
+        // its place was taken by a later one
+        if next >= at { break }
+        at = next
+    }
+    return found
+}
+fn __deflate(mut b: ZipBits, s: str, last: bool, quick: bool) {
+    scratch {
+        var bits = 8
+        while bits < 15 and 1 << bits < s.len { bits += 1 }
+        let m = ZipSearch{quick: quick, head: [-1 as i32; 1 << bits], prev: [-1 as i32; 1 << bits], bits: bits, mask: (1 << bits) - 1}
+        var tokens = List<i64>{}
+        var i = 0
+        var from = 0
+        // where the next place to be noted is
+        var noted = 0
+        let end = s.len - 2
+        while i < s.len {
+            var hit = m.find(s, i, 2)
+            if hit == 0 {
+                tokens.push(s[i] as i64)
+                if noted <= i and i < end { m.note(s, i) }
+                noted = i + 1
+                i += 1
+            } else {
+                // perhaps the next place has a longer one
+                while hit >> 16 < (if quick { 8 } else { 32 }) and i + 1 < end {
+                    if noted <= i { m.note(s, i) }
+                    noted = i + 1
+                    let better = m.find(s, i + 1, hit >> 16)
+                    if better == 0 { break }
+                    tokens.push(s[i] as i64)
+                    hit = better
+                    i += 1
+                }
+                tokens.push(hit)
+                let to = i + (hit >> 16)
+                for k in max(noted, i)..min(to, end) { m.note(s, k) }
+                noted = to
+                i = to
+            }
+            if tokens.len >= __ZIP_TOKENS {
+                __block(mut b, s[from..i], tokens.view(), last and i == s.len)
+                tokens.clear()
+                from = i
+                if i == s.len and last { return }
+            }
+        }
+        if last or from < s.len { __block(mut b, s[from..], tokens.view(), last) }
+    }
+}
+// Packs text without anything around it, as inside of zip files and WebSockets.
+fn deflate(text: str) -> str {
+    var b = ZipBits{}
+    __deflate_all(mut b, text, false)
+    return b.done()
+}
+fn __deflate_all(mut b: ZipBits, text: str, quick: bool) {
+    var at = 0
+    while true {
+        let to = min(at + (1 << 30), text.len)
+        __deflate(mut b, text[at..to], to == text.len, quick)
+        at = to
+        if at == text.len { break }
+    }
+    b.end()
+}
+fn __put4(mut b: List<u8>, v: i64) { for i in 0..4 { b.push((v >> (i * 8) & 255) as u8) } }
+fn gzip(text: str) -> str { return __gzip(text, false) }
+// `quick`: in about a third of the time, some percent larger.
+fn __gzip(text: str, quick: bool) -> str {
+    var b = ZipBits{}
+    for x in [31, 139, 8, 0, 0, 0, 0, 0, 0, 255] { b.put(x, 8) }
+    __deflate_all(mut b, text, quick)
+    b.put(crc32(text, 0), 32)
+    b.put(text.len & 0xFFFFFFFF, 32)
+    return b.done()
+}
+fn zlib(text: str) -> str {
+    var b = ZipBits{}
+    b.put(0x9C78, 16)
+    __deflate_all(mut b, text, false)
+    let sum = adler32(text, 1)
+    for i in 0..4 { b.put(sum >> (24 - i * 8) & 255, 8) }
+    return b.done()
+}
+
+// ---- unpacking ----
+const __ZIP_FAST = 10
+const __LENGTHS: [29]i64 = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const __DISTANCES: [30]i64 = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+// `fast`: by the next bits, symbol << 4 | length for codes that are short enough, else 0. `have`: how many codes there are of each length; `order`: symbols by code.
+struct ZipCodes { fast: [mut]i32, have: [mut]i64, order: [mut]i64 }
+struct ZipReader { s: str, at: i64, acc: u64, n: i64, over: i64, out: ZipBits, most: i64, why: str }
+fn ZipReader.fail(mut self, why: str) { if self.why == "" { self.why = why } }
+// At least 56 bits, those behind the end being 0.
+fn ZipReader.fill(mut self) {
+    if self.at + 8 <= self.s.len {
+        self.acc = self.acc | __load(__ptr(self.s.bytes) + self.at) as u64 << self.n as u64
+        self.at += (63 - self.n) >> 3
+        self.n = self.n | 56
+        return
+    }
+    while self.n < 56 {
+        if self.at < self.s.len {
+            self.acc = self.acc | self.s[self.at] as u64 << self.n as u64
+            self.at += 1
+        } else { self.over += 8 }
+        self.n += 8
+    }
+}
+fn ZipReader.take(mut self, n: i64) -> i64 {
+    let v = (self.acc & ((1 as u64) << n as u64) - 1) as i64
+    self.acc = self.acc >> n as u64
+    self.n -= n
+    return v
+}
+fn ZipReader.bits(mut self, n: i64) -> i64 {
+    if self.n < n { self.fill() }
+    return self.take(n)
+}
+fn ZipReader.cut(self) -> bool { return self.over > self.n }
+// Err: these lengths are no code.
+fn ZipCodes.make(self, lengths: []u8) -> bool {
+    for i in 0..16 { self.have[i] = 0 }
+    for l in lengths { self.have[l as i64] += 1 }
+    self.have[0] = 0
+    var left = 1
+    var count = 0
+    let first = [0; 17]
+    let place = [0; 17]
+    var code = 0
+    for i in 1..16 {
+        left = left * 2 - self.have[i]
+        if left < 0 { return false }
+        first[i] = code
+        place[i] = count
+        code = (code + self.have[i]) << 1
+        count += self.have[i]
+    }
+    // some codes may be missing only where there is a single one
+    if left > 0 and not (count == 0 or count == 1 and self.have[1] == 1) { return false }
+    for i in 0..self.fast.len { self.fast[i] = 0 }
+    for i in 0..lengths.len {
+        let l = lengths[i] as i64
+        if l == 0 { continue }
+        self.order[place[l]] = i
+        place[l] += 1
+        var c = first[l]
+        first[l] += 1
+        if l > __ZIP_FAST { continue }
+        var r = 0
+        for k in 0..l {
+            r = r << 1 | c & 1
+            c = c >> 1
+        }
+        while r < self.fast.len {
+            self.fast[r] = (i << 4 | l) as i32
+            r += 1 << l
+        }
+    }
+    return true
+}
+fn ZipReader.symbol(mut self, c: ZipCodes) -> i64 {
+    let e = c.fast[(self.acc & 1023) as i64] as i64
+    if e != 0 {
+        self.acc = self.acc >> (e & 15) as u64
+        self.n -= e & 15
+        return e >> 4
+    }
+    // bit by bit
+    var code = 0
+    var first = 0
+    var index = 0
+    for l in 1..16 {
+        code = code | (self.acc >> (l - 1) as u64 & 1) as i64
+        let n = c.have[l]
+        if code - n < first {
+            self.take(l)
+            return c.order[index + code - first]
+        }
+        index += n
+        first = (first + n) << 1
+        code = code << 1
+    }
+    self.fail("a code that does not exist")
+    return -1
+}
+fn __zip_codes(n: i64) -> ZipCodes { return ZipCodes{fast: [0 as i32; 1 << __ZIP_FAST], have: [0; 16], order: [0; n]} }
+// Reads one stream up to its end and leaves the place behind it in `at`.
+fn ZipReader.stream(mut self) {
+    let lit = __zip_codes(288)
+    let far = __zip_codes(32)
+    let begin = self.out.len
+    let lengths = __LENGTHS
+    let distances = __DISTANCES
+    let ls = [0 as u8; 320]
+    let ks = [0 as u8; 19]
+    var last = false
+    while not last and self.why == "" {
+        last = self.bits(1) == 1
+        let kind = self.bits(2)
+        if kind == 0 {
+            self.take(self.n & 7)
+            let n = self.bits(16)
+            let m = self.bits(16)
+            if self.cut() { break }
+            if n != m ^ 65535 {
+                self.fail("the length of a plain block is wrong")
+                break
+            }
+            // give back what was read too early
+            let from = self.at - (self.n - self.over) / 8
+            self.acc = 0
+            self.n = 0
+            self.over = 0
+            if from + n > self.s.len {
+                self.over = 1
+                break
+            }
+            if self.out.len + n > self.most {
+                self.fail(__ZIP_LONG)
+                break
+            }
+            self.out.add(self.s[from..from + n])
+            self.at = from + n
+            continue
+        }
+        if kind == 3 {
+            self.fail("a block of an unknown kind")
+            break
+        }
+        var nl = 288
+        var nd = 30
+        if kind == 1 {
+            for i in 0..288 { ls[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
+            for i in 288..320 { ls[i] = 5 }
+            nd = 32
+        } else {
+            nl = self.bits(5) + 257
+            nd = self.bits(5) + 1
+            let nk = self.bits(4) + 4
+            if nl > 286 or nd > 30 { self.fail("too many codes") }
+            for i in 0..19 { ks[i] = 0 }
+            let order = __ZIP_ORDER
+            for i in 0..nk { ks[order[i] as i64] = self.bits(3) as u8 }
+            if not lit.make(ks) { self.fail("the lengths of the codes are wrong") }
+            var i = 0
+            while i < nl + nd and self.why == "" and not self.cut() {
+                if self.n < 32 { self.fill() }
+                let v = self.symbol(lit)
+                if v < 0 { break }
+                if v < 16 {
+                    ls[i] = v as u8
+                    i += 1
+                    continue
+                }
+                if v == 16 and i == 0 {
+                    self.fail("the lengths of the codes are wrong")
+                    break
+                }
+                let n = if v == 16 { 3 + self.take(2) } else if v == 17 { 3 + self.take(3) } else { 11 + self.take(7) }
+                if i + n > nl + nd {
+                    self.fail("the lengths of the codes are wrong")
+                    break
+                }
+                let x = if v == 16 { ls[i - 1] } else { 0 }
+                for k in 0..n { ls[i + k] = x }
+                i += n
+            }
+        }
+        if self.why == "" and not self.cut() {
+            if ls[256] == 0 { self.fail("a block without an end") }
+            if not lit.make(ls[0..nl]) or not far.make(ls[nl..nl + nd]) { self.fail("the lengths of the codes are wrong") }
+        }
+        while self.why == "" {
+            // a length and a distance with all their bits take 48 at most
+            if self.n < 48 {
+                self.fill()
+                if self.cut() { break }
+            }
+            var v = self.symbol(lit)
+            if v < 256 {
+                if v < 0 { break }
+                if self.out.len >= self.most {
+                    self.fail(__ZIP_LONG)
+                    break
+                }
+                if self.out.len + 8 > self.out.cap { self.out.room(8) }
+                __store(self.out.p + self.out.len, v)
+                self.out.len += 1
+                continue
+            }
+            if v == 256 { break }
+            v -= 257
+            if v > 28 {
+                self.fail("a length that does not exist")
+                break
+            }
+            let n = lengths[v] + self.take(if v < 8 or v == 28 { 0 } else { (v - 4) / 4 })
+            let d = self.symbol(far)
+            if d < 0 or d > 29 {
+                self.fail("a distance that does not exist")
+                break
+            }
+            let back = distances[d] + self.take(if d < 4 { 0 } else { d / 2 - 1 })
+            let have = self.out.len
+            if back > have - begin {
+                self.fail("a distance that leads to before the beginning")
+                break
+            }
+            if have + n > self.most {
+                self.fail(__ZIP_LONG)
+                break
+            }
+            // up to seven bytes too many are written, there is room for them
+            if have + n + 8 > self.out.cap { self.out.room(n + 8) }
+            let to = self.out.p + have
+            var k = 0
+            if back < 8 {
+                // eight bytes of the pattern, then further back by a multiple of it
+                var x = __load(to - back) as u64 & ((1 as u64) << (back * 8) as u64) - 1
+                var w = back
+                while w < 8 {
+                    x = x | x << (w * 8) as u64
+                    w *= 2
+                }
+                let step = 8 / back * back
+                while k < n {
+                    __store(to + k, x as i64)
+                    k += step
+                }
+            } else {
+                while k < n {
+                    __store(to + k, __load(to + k - back))
+                    k += 8
+                }
+            }
+            self.out.len = have + n
+        }
+        if self.cut() { break }
+    }
+    if self.cut() { self.fail("the end is missing") }
+    // whole bytes that were read too early
+    self.at -= max((self.n - self.over) / 8, 0)
+    self.acc = 0
+    self.n = 0
+    self.over = 0
+}
+const __ZIP_LONG = "it unpacks to more than is allowed"
+fn ZipReader.result(self) -> Result<str, str> {
+    if self.why != "" and self.out.cap > 0 { __heap_put(self.out.p, self.out.cap) }
+    return if self.why != "" { .Err("cannot unpack: {self.why}") } else { .Ok(self.out.done()) }
+}
+// Unpacks what `deflate` made, if it is not more than `most` bytes.
+fn inflate(packed: str, most: i64) -> Result<str, str> {
+    var r = ZipReader{s: packed, most: most}
+    r.stream()
+    if r.why == "" and r.at != packed.len { r.fail("there is something behind the end") }
+    return r.result()
+}
+fn unzlib(packed: str, most: i64) -> Result<str, str> {
+    if packed.len < 6 or packed[0] & 15 != 8 or packed[0] >> 4 > 7 or (packed[0] as i64 << 8 | packed[1] as i64) % 31 != 0 { return .Err("cannot unpack: this is not in the format of zlib") }
+    if packed[1] & 32 != 0 { return .Err("cannot unpack: it needs a dictionary") }
+    var r = ZipReader{s: packed, at: 2, most: most}
+    r.stream()
+    if r.why == "" {
+        if r.at + 4 != packed.len { r.fail(if r.at + 4 > packed.len { "the end is missing" } else { "there is something behind the end" }) } else {
+            var sum = 0
+            for i in 0..4 { sum = sum << 8 | packed[r.at + i] as i64 }
+            if sum != adler32(r.out.text(), 1) { r.fail("the checksum is wrong") }
+        }
+    }
+    return r.result()
+}
+fn __get(s: str, at: i64, n: i64) -> i64 {
+    var v = 0
+    for i in 0..n { v = v | s[at + i] as i64 << (i * 8) }
+    return v
+}
+// Unpacks a gzip file, also one that consists of several.
+fn gunzip(packed: str, most: i64) -> Result<str, str> {
+    var r = ZipReader{s: packed, most: most}
+    while r.why == "" {
+        let h = r.at
+        if h + 18 > packed.len or packed[h] != 31 or packed[h + 1] != 139 or packed[h + 2] != 8 or packed[h + 3] & 0xE0 != 0 {
+            r.fail(if h == 0 { "this is not in the format of gzip" } else { "there is something behind the end" })
+            break
+        }
+        let flags = packed[h + 3]
+        var at = h + 10
+        if flags & 4 != 0 { at += 2 + __get(packed, at, 2) }
+        // a name and a remark, each up to a 0
+        for bit in [8 as u8, 16] { if flags & bit != 0 { at = if at > packed.len { at } else { (packed.index_from(0, at) ?? packed.len) + 1 } } }
+        if flags & 2 != 0 { at += 2 }
+        if at > packed.len {
+            r.fail("the end is missing")
+            break
+        }
+        let from = r.out.len
+        r.at = at
+        r.stream()
+        if r.why != "" { break }
+        if r.at + 8 > packed.len { r.fail("the end is missing") } else if __get(packed, r.at, 4) != crc32(r.out.text()[from..], 0) or __get(packed, r.at + 4, 4) != (r.out.len - from) & 0xFFFFFFFF { r.fail("the checksum is wrong") }
+        r.at += 8
+        // some tools fill up with zeros
+        while r.at < packed.len and packed[r.at] == 0 { r.at += 1 }
+        if r.at >= packed.len { break }
+    }
+    return r.result()
+}
+
+// ---- zip archives ----
+// A folder's name ends with `/`. `modified`: seconds since 1970, UTC; 0 = unknown.
+struct ZipFile { name: str, data: str, modified: i64 }
+
+// A name inside a message: control characters could do things to a terminal.
+fn __zip_shown(name: str) -> str {
+    var b = List<u8>{}
+    for c in name { b.push(if c < 32 or c == 127 { '?' } else { c }) }
+    return b.str()
+}
+fn __zip_name(name: str) -> str {
+    if name == "" or name.len > 65535 { return "a file without a usable name" }
+    if name.starts_with("/") or name.contains("\\") or name.contains("\0") or name.len > 1 and name[1] == ':' { return "`{__zip_shown(name)}`: names are relative, with `/` between folders" }
+    for part in name.split('/') { if part == ".." { return "`{__zip_shown(name)}` leads out of the archive's folder" } }
+    return ""
+}
+// An archive of these files, as text for `write_file`. Err says which name cannot be used.
+fn zip(files: []ZipFile) -> Result<str, str> {
+    var b = List<u8>{}
+    var dir = List<u8>{}
+    if files.len > 65534 { return .Err("too many files for a zip archive") }
+    for f in files {
+        let bad = __zip_name(f.name)
+        if bad != "" { return .Err(bad) }
+        let small = deflate(f.data)
+        let packed = small.len < f.data.len
+        let body = if packed { small } else { f.data }
+        if b.len + body.len + f.name.len + dir.len > 0xFFFF0000 or f.data.len > 0xFFFF0000 { return .Err("a zip archive holds 4 GB at most") }
+        let d = date_of(max(f.modified, 315532800))
+        let at = b.len
+        var head = List<u8>{}
+        __put4(mut head, 20 | (1 << 11) << 16)
+        __put4(mut head, (if packed { 8 } else { 0 }) | (d.hour << 11 | d.minute << 5 | d.second / 2) << 16)
+        __put4(mut head, (min(d.year, 2107) - 1980) << 9 | d.month << 5 | d.day | (crc32(f.data, 0) & 65535) << 16)
+        __put4(mut head, crc32(f.data, 0) >> 16 | (body.len & 65535) << 16)
+        __put4(mut head, body.len >> 16 | (f.data.len & 65535) << 16)
+        __put4(mut head, f.data.len >> 16 | f.name.len << 16)
+        b.add("PK\x03\x04")
+        b.add(head.str())
+        b.add("\0\0")
+        b.add(f.name)
+        b.add(body)
+        dir.add("PK\x01\x02\x14\x03")
+        dir.add(head.str())
+        dir.add("\0\0\0\0\0\0\0\0")
+        __put4(mut dir, (if f.name.ends_with("/") { 0x41ED } else { 0x81A4 }) << 16)
+        __put4(mut dir, at)
+        dir.add(f.name)
+    }
+    let at = b.len
+    b.add(dir.str())
+    b.add("PK\x05\x06\0\0\0\0")
+    __put4(mut b, files.len | files.len << 16)
+    __put4(mut b, dir.len)
+    __put4(mut b, at)
+    b.add("\0\0")
+    return .Ok(b.str())
+}
+// The files of an archive, if all together are not more than `most` bytes. An archive with a name that leads out of its folder (`../x`) is refused.
+fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
+    let s = archive
+    var end = s.len - 22
+    while end >= 0 and end > s.len - 22 - 65536 and not (s[end] == 'P' and s[end + 1] == 'K' and s[end + 2] == 5 and s[end + 3] == 6 and end + 22 + __get(s, end + 20, 2) <= s.len) { end -= 1 }
+    if end < 0 or __get(s, end, 4) != 0x06054b50 { return .Err("this is no zip archive, or its end is missing") }
+    var count = __get(s, end + 10, 2)
+    var at = __get(s, end + 16, 4)
+    var size = __get(s, end + 12, 4)
+    if end >= 20 and __get(s, end - 20, 4) == 0x07064b50 {
+        // the larger format
+        let big = __get(s, end - 12, 8)
+        if big < 0 or big > end - 56 or __get(s, big, 4) != 0x06064b50 { return .Err("the archive is damaged") }
+        count = __get(s, big + 32, 8)
+        size = __get(s, big + 40, 8)
+        at = __get(s, big + 48, 8)
+    }
+    if at < 0 or size < 0 or at > end or size > end - at or count < 0 or count > size / 46 { return .Err("the archive is damaged") }
+    var out = List<ZipFile>{}
+    var left = most
+    for i in 0..count {
+        if at + 46 > end or __get(s, at, 4) != 0x02014b50 { return .Err("the archive is damaged") }
+        let flags = __get(s, at + 8, 2)
+        let how = __get(s, at + 10, 2)
+        let time = __get(s, at + 12, 2)
+        let date = __get(s, at + 14, 2)
+        let sum = __get(s, at + 16, 4)
+        var packed = __get(s, at + 20, 4)
+        var full = __get(s, at + 24, 4)
+        let nn = __get(s, at + 28, 2)
+        let nx = __get(s, at + 30, 2)
+        var from = __get(s, at + 42, 4)
+        let next = at + 46 + nn + nx + __get(s, at + 32, 2)
+        if next > end { return .Err("the archive is damaged") }
+        let name = s[at + 46..at + 46 + nn]
+        // sizes that did not fit
+        var x = at + 46 + nn
+        while x + 4 <= at + 46 + nn + nx {
+            let n = __get(s, x + 2, 2)
+            if __get(s, x, 2) == 1 {
+                var p = x + 4
+                let to = min(p + n, at + 46 + nn + nx)
+                if full == 0xFFFFFFFF and p + 8 <= to {
+                    full = __get(s, p, 8)
+                    p += 8
+                }
+                if packed == 0xFFFFFFFF and p + 8 <= to {
+                    packed = __get(s, p, 8)
+                    p += 8
+                }
+                if from == 0xFFFFFFFF and p + 8 <= to { from = __get(s, p, 8) }
+            }
+            x += 4 + n
+        }
+        at = next
+        let bad = __zip_name(name)
+        if bad != "" { return .Err(bad) }
+        if flags & 1 != 0 { return .Err("`{__zip_shown(name)}` is encrypted") }
+        if how != 0 and how != 8 { return .Err("`{__zip_shown(name)}` is packed in a way that is not known here ({how})") }
+        if from < 0 or from > s.len - 30 or packed < 0 or packed > s.len or full < 0 or __get(s, from, 4) != 0x04034b50 { return .Err("the archive is damaged") }
+        let begin = from + 30 + __get(s, from + 26, 2) + __get(s, from + 28, 2)
+        if begin > s.len - packed { return .Err("the archive is damaged") }
+        if full > left { return .Err("the archive unpacks to more than {most} bytes") }
+        left -= full
+        let body = s[begin..begin + packed]
+        var data = body
+        if how == 8 {
+            match inflate(body, full) {
+                .Ok(t) => data = t,
+                .Err(e) => return .Err("`{__zip_shown(name)}`: {e}")
+            }
+        }
+        if data.len != full or crc32(data, 0) != sum { return .Err("`{__zip_shown(name)}`: the checksum is wrong") }
+        let day = Date{year: (date >> 9) + 1980, month: date >> 5 & 15, day: date & 31, hour: time >> 11, minute: time >> 5 & 63, second: (time & 31) * 2}
+        out.push(ZipFile{name: name, data: data, modified: if day.month < 1 or day.month > 12 or day.day < 1 { 0 } else { day.seconds() }})
+    }
+    return .Ok(out)
+}

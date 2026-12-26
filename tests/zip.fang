@@ -1,0 +1,52 @@
+use "std/zip"
+
+test "there and back" {
+    assert crc32("123456789", 0) == 0xCBF43926 and crc32("6789", crc32("12345", 0)) == 0xCBF43926 and adler32("Wikipedia", 1) == 0x11E60398
+    for t in ["", "a", "hello hello hello hello", "abcabcabcabcabcabcabc"] {
+        assert must(inflate(deflate(t), 100)) == t and must(gunzip(gzip(t), 100)) == t and must(unzlib(zlib(t), 100)) == t
+    }
+}
+
+fn why(r: Result<str, str>) -> str {
+    match r {
+        .Ok(t) => return "ok {t}"
+        .Err(e) => return e
+    }
+}
+test "limits and damage" {
+    let bomb = gzip("a".repeat(1000000))
+    assert bomb.len < 2000 and why(gunzip(bomb, 999999)).contains("more than is allowed") and must(gunzip(bomb, 1000000)).len == 1000000
+    assert why(gunzip(bomb[..bomb.len - 1], 1000000)).contains("the end is missing") and why(gunzip("nothing", 9)).contains("not in the format")
+    assert why(inflate("", 9)).contains("the end is missing") and why(inflate("\x07", 9)).contains("unknown kind")
+    // two files one after the other are one text
+    assert must(gunzip(gzip("one ") + gzip("two"), 100)) == "one two"
+}
+
+test "archives" {
+    let files = [ZipFile{name: "a/b.txt", data: "hello ".repeat(100), modified: 1700000000}, ZipFile{name: "empty/"}, ZipFile{name: "ü", data: "x"}]
+    let z = must(zip(files))
+    let back = must(unzip(z, 1000))
+    assert back.len == 3 and back[0].name == "a/b.txt" and back[0].data == files[0].data and back[0].modified == 1700000000 and back[2].name == "ü" and back[2].data == "x"
+    match unzip(z, 600) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.contains("more than 600 bytes")
+    }
+    for bad in ["../x", "/x", "a/../../x", "c:x", "a\\b", ""] {
+        match zip([ZipFile{name: bad}]) {
+            .Ok(_) => panic("{bad} was taken")
+            .Err(_) => {}
+        }
+    }
+    // the same names from somebody else's tool
+    match unzip(z.replace("a/b.txt", "../b.tx"), 1000) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.contains("leads out of")
+    }
+}
+
+test "in all threads" {
+    let text = "the quick brown fox ".repeat(500)
+    var out = [0; 200]
+    par for i in 0..200 { if must(gunzip(gzip("{i}{text}"), 100000)) == "{i}{text}" { out[i] = 1 } }
+    assert sum(out) == 200
+}

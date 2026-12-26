@@ -20,13 +20,14 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "json fs regex time random crypto csv store http https acme fetch live net tls c window draw"
+const MODULES = "json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
         "json" => embed("../std/json.fang"),
         "fs" => embed("../std/fs.fang"),
         "regex" => embed("../std/regex.fang"),
+        "zip" => embed("../std/zip.fang"),
         "time" => embed("../std/time.fang"),
         "random" => embed("../std/random.fang"),
         "crypto" => embed("../std/crypto.fang"),

@@ -4,6 +4,7 @@ use "std/store"
 struct Item { id: i64, name: str }
 fn main() {
     let srv = must(listen(0))
+    srv.compress()
     srv.limit_body(200000)
     print("port {srv.port()}")
     let db = memory_store()
@@ -26,6 +27,10 @@ fn main() {
                             .Err(e) => { req.error(400, e) }
                         }
                     } else if let i = db.load<Item>("item:{req.query.get("id") ?? ""}") { req.json(i) } else { req.error(404, "no such item") }
+                }
+                "/coded" => {
+                    req.set_header("Content-Encoding", "br")
+                    req.text("x".repeat(5000))
                 }
                 "/who" => { req.text(req.address()) }
                 "/cookie" => {

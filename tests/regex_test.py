@@ -39,6 +39,7 @@ def matches(r, t):
     return out
 while len(rows) < count:
     p = R.choice(["", "", "", "(?i)", "(?s)", "(?m)"]) + alt(3); t = "".join(R.choice(CH) for _ in range(R.choice([0, 1, 3, 6, 12, 40])))
+    if not t and "\\B" in p: continue       # before 3.14 Python found no \B in nothing
     try: r = re.compile(p, re.A)
     except re.error: continue
     if sum(int(x) + 1 for x in re.findall(r"\{\d*,?(\d+)", p)) > 40: continue

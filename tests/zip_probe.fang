@@ -1,0 +1,41 @@
+use "std/zip"
+use "std/crypto"
+
+// For zip_test.py: every line is what to do and a text in hexadecimal.
+fn say(r: Result<str, str>) {
+    match r {
+        .Ok(t) => print("ok {hex(t)}")
+        .Err(e) => print("err {e}")
+    }
+}
+fn main() {
+    while let line = read_line() {
+        scratch {
+            let f = line.split(' ')
+            let t = from_hex(f[1])!.str()
+            match f[0] {
+                "deflate" => print(hex(deflate(t)))
+                "gzip" => print(hex(gzip(t)))
+                "zlib" => print(hex(zlib(t)))
+                "inflate" => say(inflate(t, 1 << 24))
+                "gunzip" => say(gunzip(t, 1 << 24))
+                "unzlib" => say(unzlib(t, 1 << 24))
+                "unzip" => {
+                    match unzip(t, 1 << 24) {
+                        .Err(e) => print("err {e}")
+                        .Ok(files) => {
+                            for f in files { write("{hex(f.name)}:{hex(f.data)}:{f.modified} ") }
+                            print("ok")
+                        }
+                    }
+                }
+                else => {
+                    // zip: name:data name:data
+                    var files = List<ZipFile>{}
+                    for x in t.split('\n') { files.push(ZipFile{name: x.split(':')[0], data: from_hex(x.split(':')[1])!.str(), modified: 1700000000}) }
+                    say(zip(files.view()))
+                }
+            }
+        }
+    }
+}

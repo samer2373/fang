@@ -298,6 +298,19 @@ backreferences and no lookaround. In a string of Fang a `\` is written `\\` and 
 `* + ? {2} {2,} {2,5}` (with `?` behind them: as little as possible) and the letters `(?i)`, `(?s)`, `(?m)` at the beginning or as `(?i: )`.
 Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `regex_escape(text)` makes text stand for itself.
 
+### std/zip
+
+```
+let small = gzip(text)                                // also zlib(text) and, without anything around it, deflate(text)
+match gunzip(small, 50_000_000) { .Ok(t) => use_it(t), .Err(e) => print(e) }      // unzlib, inflate: never more than so many bytes
+write_file("a.zip", must(zip([ZipFile{name: "notes/a.txt", data: "hello", modified: now()}])))
+for f in must(unzip(read_file("a.zip")!, 100_000_000)) { print("{f.name} {f.data.len}") }
+let sum = crc32(text, 0)                              // the second argument: the sum of what came before; adler32(text, 1)
+```
+
+The limits are there because a small file can unpack to an enormous one. `unzip` refuses archives with names that lead out of their folder (`../x`, `/x`),
+encrypted ones and a wrong checksum. `fetch` unpacks gzip by itself.
+
 ### std/http
 
 ```
@@ -319,7 +332,7 @@ fn handle(req: Request) {                     // req.method path query headers b
 Answers: `req.reply(status, type, body)`, `html text json(value) error(status, message) redirect(to)`,
 `serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
 `cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
-changes the largest body (10 MB). Text: `escape url_encode url_decode parse_query content_type`.
+changes the largest body (10 MB). `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
 For https without a proxy in front, see `std/https`.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,

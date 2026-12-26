@@ -3,6 +3,7 @@
 //     let a = must(fetch(Call{url: "https://api.example.com/v1/items"}))
 //     if a.status == 200 { print(a.body) }
 use "std/net"
+use "std/zip"
 use "std/tls"
 use "std/crypto"
 
@@ -66,7 +67,9 @@ fn __login(text: str) -> str {
 // `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
 fn fetch(call: Call) -> Result<Answer, str> {
     let until = clock_ns() + __seconds(call) * 1000000000
-    let s = try __call(call, until)
+    var packed = true
+    for k, v in call.headers { if k.lower() == "accept-encoding" or k.lower() == "range" { packed = false } }
+    let s = try __call_as(call, until, if packed { "Accept-Encoding: gzip\r\nConnection: close\r\n" } else { "Connection: close\r\n" })
     let b = __handle(s.__id, "stream")
     var a = Answer{status: s.status, kind: s.kind, headers: s.headers}
     if a.status >= 300 and a.status < 400 { a.location = __whole_url(a.headers.get("location") ?? "", try __fetch_place(call.url)) }
@@ -76,8 +79,18 @@ fn fetch(call: Call) -> Result<Answer, str> {
         if all.len > __WHOLE { __body_ends(b, "the answer is larger than 256 MB: use `stream`") }
     }
     a.body = all.str()
-    let why = s.failed()
+    var why = s.failed()
     s.close()
+    if packed and why == "" and a.body != "" and (a.headers.get("content-encoding") ?? "").lower().trim() == "gzip" {
+        match gunzip(a.body, __WHOLE) {
+            .Ok(text) => {
+                a.body = text
+                a.headers.remove("content-encoding")
+                a.headers.remove("content-length")
+            }
+            .Err(e) => why = "the answer: {e}"
+        }
+    }
     return if why == "" { .Ok(a) } else { .Err("{(try __fetch_place(call.url)).host}: {why}") }
 }
 

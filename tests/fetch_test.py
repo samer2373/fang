@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """std/fetch against servers that behave well and badly, a proxy, and https. usage: fetch_test.py FANG --dev|--release [ALLOW]"""
-import base64, json, os, select, socket, ssl, subprocess, sys, tempfile, threading, time
+import base64, json, os, select, socket, ssl, subprocess, sys, tempfile, threading, time, zlib
 fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(prefix="fang-fetch-"); done = 0
 exe = f"{tmp}/client" + (".exe" if os.name == "nt" else "")
 subprocess.run([fang, "build", mode, "--quiet", *(["--allow", sys.argv[3]] if len(sys.argv) > 3 else []), f"{here}/fetch_client.fang", "-o", exe], check=True)
@@ -38,6 +38,12 @@ def answer(k, tls):
         say(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
         for i in range(100): say(b"x"); time.sleep(.1)
     elif path.startswith("/to"): say(b"HTTP/1.1 302 Found\r\nLocation: " + path[3:].encode() + b"\r\nContent-Length: 0\r\n\r\n")
+    elif path.startswith("/gzip"):
+        b = zlib.compress(big, 9, 31)
+        if path == "/gzip-bad": b = b[:-9] + bytes([b[-9] ^ 1]) + b[-8:]
+        if path == "/gzip-cut": b = b[:len(b) // 2]
+        if path == "/gzip-bomb": z = zlib.compressobj(9, 8, 31); b = b"".join(z.compress(bytes(1 << 24)) for _ in range(20)) + z.flush()
+        say(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(b) + (b if not lines[0].startswith("HEAD") else b""))
     elif path == "/early": say(b"HTTP/1.1 413 Too Large\r\nContent-Length: 2\r\n\r\nno")
 def serve(what, tls=False):
     s = socket.create_server(("127.0.0.1", 0)); c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(f"{tmp}/ok-rsa-p384")
@@ -62,6 +68,9 @@ for base in (H, X):
     a = fetch(f"{base}/echo", body="ä\0x", headers={"X-One": "1", "user-agent": "me"}); l, h, b = json.loads(a["body"]); ok("post", l.startswith("POST ") and b == "ä\0x" and h["x-one"] == "1" and h["user-agent"] == "me" and h["content-type"] == "application/json", a)
     a = fetch(f"{base}/chunks"); ok("chunks", a["status"] == 200 and a["headers"]["x-a"] == "1, 2" and len(a["body"]) > 400000, a)
     ok("head", fetch(f"{base}/chunks", method="HEAD")["body"] == ""); ok("nothing", fetch(f"{base}/204")["status"] == 204); a = fetch(f"{base}/close"); ok("until the end", a["status"] == 404 and len(a["body"]) > 400000)
+    a = fetch(f"{base}/gzip"); ok("packed", len(a["body"]) > 400000 and a["body"] == fetch(f"{base}/chunks")["body"] and "content-encoding" not in a["headers"], str(a)[:300])
+    a = fetch(f"{base}/gzip", headers={"accept-encoding": "gzip"}); ok("packed as asked", a["headers"]["content-encoding"] == "gzip", str(a)[:300]); ok("head of packed", fetch(f"{base}/gzip", method="HEAD")["body"] == "")
+    for bad in ("gzip-bad", "gzip-cut", "gzip-bomb"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and "cannot unpack" in a, str(a)[:300])
     for bad in ("short", "badchunk", "cutchunk", "nonsense"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and a.startswith("localhost: "), a)
     for to, want in (("/a?b", "/a?b"), ("//x.org/y", None), ("https://q.org/", None), ("z", "/z"), ("?q", "/to?q?q")): a = fetch(f"{base}/to{to}"); ok("redirect", a["location"] == (base + want if want else (base.split("//")[0] if to[0] == "/" else "") + to) or to == "?q", (to, a))
     t = time.time(); a = fetch(f"{base}/slow", seconds=2); ok("time limit", isinstance(a, str) and time.time() - t < 6, (a, time.time() - t)); ok("early answer", fetch(f"{base}/early", body="x" * 1000)["status"] == 413)

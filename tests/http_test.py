@@ -52,6 +52,15 @@ r, d = req("GET", "/cookie?v=a%3B%20%C3%A9%25%0Ab"); ok("any text as a cookie", 
 r, d = req("GET", "/cookie", h={"Cookie": "sid=a%3B%20%C3%A9%25"}); ok("cookie turned back", d == "a; é%".encode(), d)
 out = raw(b"GET / HTTP/1.1\nHost: x\n\n"); ok("lines without \\r", out.startswith(b"HTTP/1.1 400"), out)
 r, d = req("GET", "/who"); ok("who asks", d == b"127.0.0.1", d)
+import zlib
+for said, yes in (("gzip", 1), ("br, GZip;q=0.5", 1), ("*", 1), ("gzip;q=0, br", 0), ("gzip; q=0.0", 0), ("br", 0), (None, 0)):
+    r, d = req("GET", "/big?n=500", h={"Accept-Encoding": said} if said else {"Accept-Encoding": "identity"}); ok("packed", (r.headers["content-encoding"] == "gzip") == bool(yes) and r.headers["vary"] == "Accept-Encoding" and int(r.headers["content-length"]) == len(d) and (zlib.decompress(d, 31) if yes else d) == b"0123456789" * 500, (said, r.headers))
+gz = {"Accept-Encoding": "gzip"}
+r, d = req("GET", "/big?n=5", h=gz); ok("too short to pack", r.headers["content-encoding"] is None and d == b"0123456789" * 5)
+r, d = req("GET", "/big?n=200000", h=gz); ok("too long to pack", r.headers["content-encoding"] is None and len(d) == 2000000)
+r, d = req("GET", "/coded", h=gz); ok("coded before", r.headers["content-encoding"] == "br" and d == b"x" * 5000)
+r, d = req("POST", "/echo", "y" * 5000, gz); ok("not text", r.headers["content-encoding"] is None and d == b"y" * 5000)
+r, d = req("HEAD", "/big?n=500", h=gz); ok("head of packed", d == b"" and r.headers["content-encoding"] == "gzip" and int(r.headers["content-length"]) < 200)
 r, d = req("HEAD", "/big?n=5"); ok("head", d == b"" and r.headers["content-length"] == "50")
 r, d = req("GET", "/silent"); 
 ok("silent", r.status == 500, d)

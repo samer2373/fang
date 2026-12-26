@@ -12,6 +12,7 @@
 //     }
 use "std/heap"
 use "std/json"
+use "std/zip"
 
 struct Server { __id: i64 }
 struct Request { method: str, path: str, query: Map<str, str>, headers: Map<str, str>, body: str, __srv: i64, __conn: i64, __turn: i64, __live: i64 }
@@ -33,16 +34,16 @@ struct Socket { id: i64, __srv: i64 }
 // 35 a WebSocket (1) that is being closed (2), 36-38 its path (length first) and the request it began with,
 // 39-41 the message so far, 42 what kind, 43 asked for a sign of life, 44 its id,
 // 45 it waits among those whose input may hold another request, 46 the next there (+1), 47 the one before (+1),
-// 48 what std/https keeps for it, 49 it holds back output (1), input (2).
-const __CONN = 50
+// 48 what std/https keeps for it, 49 it holds back output (1), input (2), 50 whoever asks can unpack gzip.
+const __CONN = 51
 const __FILES = 65536
 // More words of a server: 11 jobs at work, 12 how many may be, 13 seconds each may take, 14 first in the queue (+1), 15 last (+1),
 // 16 first WebSocket whose end is not told yet, 17 last, 18 the highest file number so far, +1, 19 last of word 4 (+1),
 // 20 the program has a request in its hands, 21 whose turn it is: the ones of word 4 (0) or new arrivals (1),
-// 22 what stands between it and the network (std/https), 23 what that needs.
+// 22 what stands between it and the network (std/https), 23 what that needs, 24 answers are packed.
 // Words of a job, a copy of this process that computes one thing: 0 its pipe, 1 process, 2-4 what it said so far,
 // 5 its connection (+1), 0 if that is gone. The table holds a job as a negative number.
-const __SERVER = 24
+const __SERVER = 25
 const __JOB = 6
 
 fn listen(port: i64) -> Result<Server, str> { return listen_on("127.0.0.1", port) }
@@ -169,6 +170,12 @@ fn Server.port(self) -> i64 {
 }
 // Refuses request bodies larger than this many bytes (10 million at first).
 fn Server.limit_body(self, bytes: i64) { __store(__handle(self.__id, "server") + 24, min(max(bytes, 0), 1 << 32)) }
+
+// From now on answers of 1 KB to 1 MB that consist of text (pages, scripts, styles, JSON) are sent packed to whoever can unpack them, which browsers can.
+// It costs about 10 ms of the server's time for each MB. Leave it off where an answer contains both a secret and something others can choose,
+// such as a search text: over https its length could then give the secret away, bit by bit. What is larger or never changes is better packed once:
+// `req.set_header("Content-Encoding", "gzip")` and `req.reply(200, kind, packed)`.
+fn Server.compress(self) { __store(__handle(self.__id, "server") + 192, 1) }
 
 // At most `jobs` of `Request.work` at a time (64 at first; more wait in a queue), each for `seconds` (60 at first).
 fn Server.limit_work(self, jobs: i64, seconds: i64) {
@@ -651,6 +658,7 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     let conn = (r.headers.get("connection") ?? "").lower()
     __store(c + 72, if ended and __load(c + 24) <= skip + used or conn.contains("close") or old and not conn.contains("keep-alive") { 1 } else { 0 })
     __store(c + 120, if r.method == "HEAD" { 1 } else { 0 })
+    __store(c + 400, if __load(s + 192) == 1 and __takes_gzip(r.headers.get("accept-encoding") ?? "") { 1 } else { 0 })
     __zero(c + 152, 40)
     __store(c + 208, skip + used)
     __store(c + 248, 0)
@@ -686,8 +694,26 @@ fn __used_up(c: i64, used: i64) {
     }
     __store(c + 24, left)
 }
-fn __answer(s: i64, fd: i64, code: i64, kind: str, body: str) {
+fn __takes_gzip(said: str) -> bool {
+    for part in said.lower().split(',') {
+        let w = part.split(';')
+        let name = w[0].trim()
+        if name == "gzip" or name == "*" { return w.len < 2 or (w[1].trim().after("q=") ?? "1").parse_float() ?? 1.0 > 0.0 }
+    }
+    return false
+}
+fn __answer(s: i64, fd: i64, code: i64, kind: str, text: str) {
     let c = __load(__load(s + 16) + fd * 8)
+    var body = text
+    var packed = ""
+    // what has a coding or stands for a part of something stays as it is
+    if __load(s + 192) == 1 and text.len >= 1024 and text.len <= 1 << 20 and code >= 200 and code != 206 and __packs_well(kind) and not __buf_text(c + 88).lower().contains("content-encoding:") {
+        packed = "Vary: Accept-Encoding\r\n"
+        if __load(c + 400) == 1 {
+            body = __gzip(text, true)
+            packed = "Vary: Accept-Encoding\r\nContent-Encoding: gzip\r\n"
+        }
+    }
     __done(c)
     __store(s + 72, 0)
     __store(c + 80, 0)
@@ -696,6 +722,7 @@ fn __answer(s: i64, fd: i64, code: i64, kind: str, body: str) {
         b.add("HTTP/1.1 {code} {status_text(code)}\r\n")
         if code != 204 and code != 304 { b.add("Content-Length: {body.len}\r\n") }
         if kind.len > 0 { b.add("Content-Type: {__plain(kind)}\r\n") }
+        b.add(packed)
         if __load(c + 72) == 1 { b.add("Connection: close\r\n") }
         __buf_add(c + 32, b.str())
     }
@@ -706,6 +733,10 @@ fn __answer(s: i64, fd: i64, code: i64, kind: str, body: str) {
     __buf_add(c + 32, "\r\n")
     if __load(c + 120) == 0 and code != 204 and code != 304 { __buf_add(c + 32, body) }
     __send(s, c)
+}
+fn __packs_well(kind: str) -> bool {
+    let k = kind.lower()
+    return k.starts_with("text/") and not k.starts_with("text/event-stream") or k.contains("json") or k.contains("xml") or k.contains("javascript") or k.contains("wasm")
 }
 // Header text without line breaks, so that data from users cannot add headers.
 fn __plain(s: str) -> str {
