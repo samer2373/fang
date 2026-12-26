@@ -1,0 +1,95 @@
+// Encryption against published examples, and certificates good, bad and damaged.
+use "std/tls"
+use "std/crypto"
+use "std/random"
+
+fn b(s: str) -> str { return from_hex(s)!.str() }
+
+test "SHA-384 and SHA-512 (FIPS 180-4)" {
+    assert hex(sha512("abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert hex(sha384("abc")) == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    assert hex(sha512(""))[0..32] == "cf83e1357eefb8bdf1542850d66d8007" and hex(sha512("a".repeat(1000000)))[0..32] == "e718483d0ce769644e2e42c7bc15b463"
+}
+test "ChaCha20-Poly1305 (RFC 8439)" {
+    let text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let key = b("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let s = seal(key, b("070000004041424344454647"), b("50515253c0c1c2c3c4c5c6c7"), text)
+    assert hex(s)[0..64] == "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6" and hex(s[s.len - 16..s.len]) == "1ae10b594f09e26a7e902ecbd0600691"
+    assert unseal(key, b("070000004041424344454647"), b("50515253c0c1c2c3c4c5c6c7"), s) == text and unseal(key, b("070000004041424344454647"), "", s) == none
+}
+test "AES-128-GCM (test cases 2 and 4 of McGrew and Viega)" {
+    assert hex(aes_seal("\0".repeat(16), "\0".repeat(12), "", "\0".repeat(16))) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
+    let p = b("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    let a = b("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let s = aes_seal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, p)
+    assert hex(s[0..16]) == "42831ec2217774244b7221b784d0d49c" and hex(s[s.len - 16..s.len]) == "5bc94fbc3221a5db94fae95ae7121a47"
+    assert aes_unseal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, s) == p
+}
+test "X25519 (RFC 7748)" {
+    assert hex(x25519(b("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), b("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"))) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
+    var k = "\x09{"\0".repeat(31)}"
+    var u = k
+    for i in 0..100 {
+        let r = x25519(k, u)
+        u = k
+        k = r
+    }
+    // the same after 100 rounds as python's cryptography package gives
+    assert hex(k) == "b1a5a73158904c020866c13939dd7e1aa26852ee1d2609c92e5a8f1debe2150a"
+}
+test "a sealed box" {
+    let key = random_bytes(32).str()
+    for n in [0, 1, 15, 16, 17, 63, 64, 65, 1000] {
+        let text = random_bytes(n).str()
+        let s = encrypt(key, text)
+        assert s.len == n + 40 and decrypt(key, s) == text and s != encrypt(key, text) and decrypt(random_bytes(32).str(), s) == none
+        for i in 0..s.len {
+            if i % 7 != n % 7 { continue }
+            var d = List<u8>{}
+            d.add(s)
+            d[i] = d[i] ^ 16
+            assert decrypt(key, d.str()) == none
+        }
+    }
+    assert decrypt(key, "short") == none
+}
+
+const TIME = 1800000000
+fn part(name: str) -> List<str> {
+    for p in embed("certs.txt").split_on("### ") { if p.starts_with("{name}\n") { return pem_blocks(p, "CERTIFICATE") } }
+    panic(name)
+    return []
+}
+fn why(name: str) -> str { return check_certificates(part(name), "localhost", part("roots"), TIME) }
+test "certificates" {
+    for n in ["ok-p256-p384-inter", "ok-p384-p256", "ok-p384-rsa-inter", "ok-rsa-p256-inter", "ok-rsa-p384", "ok-rsa4-rsa3", "ok-rsa4-rsa4-inter", "ok-server", "ok-path"] { assert why(n) == "" }
+    let unknown = "the certificate was not issued by an authority this computer trusts"
+    for n in ["bad-constraint", "bad-missing", "bad-notca", "bad-oldinter", "bad-path", "bad-sha1ish", "bad-stranger", "bad-usage"] { assert why(n) == unknown }
+    assert why("bad-self") == "{unknown}, but by the server itself" and why("bad-expired").ends_with("has expired") and why("bad-early").contains("not valid yet")
+    assert why("bad-client").ends_with("not for servers") and why("bad-critical").ends_with("not for servers") and why("bad-name").ends_with("but for other.org") and why("bad-none") != ""
+    let ok = part("ok-p384-p256")
+    let roots = part("roots")
+    assert check_certificates(ok, "127.0.0.1", roots, TIME) == "" and check_certificates(ok, "127.0.0.2", roots, TIME) != ""
+    assert check_certificates(ok, "a.test.org", roots, TIME) == "" and check_certificates(ok, "test.org", roots, TIME) != "" and check_certificates(ok, "a.b.test.org", roots, TIME) != "" and check_certificates(ok, ".test.org", roots, TIME) != ""
+    assert check_certificates(ok, "localhost", [], TIME) != "" and check_certificates(ok, "localhost", [ok[0]], TIME) == ""
+}
+test "damaged certificates are refused" {
+    let roots = part("roots")
+    var r = rng(7)
+    for name in ["ok-p384-p256", "ok-rsa-p384"] {
+        let good = part(name)[0]
+        for i in 0..250 {
+            scratch {
+                var d = List<u8>{}
+                d.add(good)
+                match r.range(0, 4) {
+                    0 => { d[r.range(0, d.len)] = r.range(0, 256) as u8 }
+                    1 => { d[r.range(0, d.len)] = d[r.range(0, d.len)] ^ 1 << r.range(0, 8) as u8 }
+                    2 => { d.remove(r.range(0, d.len)) }
+                    else => { d.truncate(r.range(0, d.len)) }
+                }
+                if d.str() != good { assert check_certificates([d.str()], "localhost", roots, TIME) != "" }
+            }
+        }
+    }
+}

@@ -1,0 +1,1608 @@
+// Encrypted connections (TLS 1.3 and 1.2), as https uses them, without any other library.
+//
+//     let c = must(connect_tls("example.org", 443))       // checks that it really is example.org
+//     c.send("GET / HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n")
+//     while let part = c.read() { write(part) }
+//     c.close()
+//
+// `start_tls(c, host)` turns an open connection into an encrypted one, for protocols that begin in the open, like PostgreSQL.
+// The keys come from X25519, or P-256 and P-384 where a server wants those, the encryption is ChaCha20-Poly1305 or AES-128-GCM; older and weaker ways are refused. Certificates: RSA, and P-256 or P-384. The authorities to
+// trust come from the system, or from the file named in SSL_CERT_FILE. Whether a certificate was revoked is not asked.
+use "std/net"
+use "std/crypto"
+use "std/time"
+
+fn connect_tls(host: str, port: i64) -> Result<Connection, str> {
+    let c = try connect(host, port)
+    match start_tls(c, host) {
+        .Ok(x) => { return .Ok(x) }
+        .Err(why) => {
+            c.close()
+            return .Err("{host}: {why}")
+        }
+    }
+}
+// From here on everything on this connection is encrypted. After an `Err` it is of no use any more.
+fn start_tls(c: Connection, host: str) -> Result<Connection, str> {
+    // Windows has no such list to read: it is asked about each certificate
+    if platform().starts_with("windows") and (env("SSL_CERT_FILE") ?? "") == "" { return __begin(c, host, []) }
+    return start_tls_with(c, host, try __authorities())
+}
+// The same, but trusts only these authorities: text with one or more `-----BEGIN CERTIFICATE-----`.
+fn start_tls_with(c: Connection, host: str, authorities: str) -> Result<Connection, str> {
+    let roots = pem_blocks(authorities, "CERTIFICATE")
+    if roots.len == 0 { return .Err("there are no certificates to trust") }
+    return __begin(c, host, roots)
+}
+fn __begin(c: Connection, host: str, roots: List<str>) -> Result<Connection, str> {
+    let name = if host.ends_with(".") { host[0..host.len - 1].lower() } else { host.lower() }
+    var h = Handshake{c: c, host: name}
+    let r = h.run(roots)
+    if r != "" {
+        let far = c.failed()
+        return .Err(if far != "" { far } else { r })
+    }
+    h.__settle()
+    return .Ok(c)
+}
+fn __authorities() -> Result<str, str> {
+    let own = env("SSL_CERT_FILE") ?? ""
+    if own != "" {
+        if let t = __system_text(own) { return .Ok(t) }
+        return .Err("cannot read {own}, which SSL_CERT_FILE names")
+    }
+    for p in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"] { if let t = __system_text(p) { return .Ok(t) } }
+    return .Err("found no list of authorities to trust: name a file with them in SSL_CERT_FILE")
+}
+// The contents of each `-----BEGIN what-----` part of a text.
+fn pem_blocks(text: str, what: str) -> List<str> {
+    var out = List<str>{}
+    let head = "-----BEGIN {what}-----"
+    var at = 0
+    while let i = text[at..text.len].find(head) {
+        let from = at + i + head.len
+        let n = text[from..text.len].find("-----") ?? 0
+        var b = List<u8>{}
+        for ch in text[from..from + n] { if ch > 32 { b.push(ch) } }
+        if let d = from_base64(b.str()) { if d.len > 0 { out.push(d) } }
+        at = from + n
+    }
+    return out
+}
+
+// ---- the first messages ----
+struct Handshake {
+    c: Connection, host: str, log: List<u8>, input: List<u8>, suite: i64, hidden: bool, hides: bool, may_switch: bool,
+    inward: TlsLane, outward: TlsLane, wrong: str, records: i64,
+}
+// One direction: the secret its keys come from, the key, the start of the nonces, and how many records there were.
+struct TlsLane { secret: str, key: str, iv: str, count: i64 }
+
+fn __expand(secret: str, label: str, context: str, n: i64) -> str {
+    let text = "\0{__one_byte(n)}{__one_byte(label.len + 6)}tls13 {label}{__one_byte(context.len)}{context}\x01"
+    return hmac_sha256(secret, text).str()[0..n]
+}
+fn __one_byte(v: i64) -> str {
+    var b = List<u8>{}
+    b.push((v & 255) as u8)
+    return b.str()
+}
+fn __lane(secret: str, suite: i64) -> TlsLane { return TlsLane{secret: secret, key: __expand(secret, "key", "", if suite == 0x1301 { 16 } else { 32 }), iv: __expand(secret, "iv", "", 12)} }
+fn __nonce(iv: str, count: i64) -> str {
+    var b = List<u8>{}
+    for i in 0..12 { b.push(iv[i] ^ (if i < 4 { 0 } else { count >> (88 - i * 8) & 255 }) as u8) }
+    return b.str()
+}
+// One record, with its head. In TLS 1.3 the kind is hidden with the data; in 1.2 it is outside, with a number that is not sent.
+fn __wrap(suite: i64, l: TlsLane, kind: i64, data: str) -> str {
+    if suite < 0x2000 {
+        let head = "\x17\x03\x03{__one_byte(data.len + 17 >> 8)}{__one_byte(data.len + 17)}"
+        return "{head}{__hide(suite, l.key, __nonce(l.iv, l.count), head, "{data}{__one_byte(kind)}")}"
+    }
+    let also = "{__eight(l.count)}{__one_byte(kind)}\x03\x03{__one_byte(data.len >> 8)}{__one_byte(data.len)}"
+    if l.iv.len == 4 { return "{__one_byte(kind)}\x03\x03{__sized(2, "{__eight(l.count)}{aes_seal(l.key, "{l.iv}{__eight(l.count)}", also, data)}")}" }
+    return "{__one_byte(kind)}\x03\x03{__sized(2, seal(l.key, __nonce(l.iv, l.count), also, data))}"
+}
+fn __hide(suite: i64, key: str, nonce: str, also: str, data: str) -> str { return if suite == 0x1301 { aes_seal(key, nonce, also, data) } else { seal(key, nonce, also, data) } }
+// The contents with the kind as last byte; `none` if anything was changed.
+fn __unwrap(suite: i64, l: TlsLane, head: str, body: str) -> ?str {
+    if suite < 0x2000 {
+        if head[0] != 23 { return none }
+        let all = try (if suite == 0x1301 { aes_unseal(l.key, __nonce(l.iv, l.count), head, body) } else { unseal(l.key, __nonce(l.iv, l.count), head, body) })
+        var end = all.len
+        while end > 0 and all[end - 1] == 0 { end -= 1 }
+        return if end == 0 { none } else { all[0..end] }
+    }
+    let more = if l.iv.len == 4 { 24 } else { 16 }
+    if body.len < more { return none }
+    let also = "{__eight(l.count)}{head[0..3]}{__one_byte(body.len - more >> 8)}{__one_byte(body.len - more)}"
+    let plain = try (if l.iv.len == 4 { aes_unseal(l.key, "{l.iv}{body[0..8]}", also, body[8..body.len]) } else { unseal(l.key, __nonce(l.iv, l.count), also, body) })
+    return "{plain}{head[0..1]}"
+}
+fn __eight(v: i64) -> str {
+    var b = List<u8>{}
+    for i in 0..8 { b.push((v >> (56 - i * 8) & 255) as u8) }
+    return b.str()
+}
+// What TLS 1.2 makes keys with: `n` bytes from a secret, a name and some text.
+fn __spread(secret: str, label: str, text: str, n: i64) -> str {
+    var out = List<u8>{}
+    var a = "{label}{text}"
+    while out.len < n {
+        a = hmac_sha256(secret, a).str()
+        out.append(hmac_sha256(secret, "{a}{label}{text}"))
+    }
+    return out.str()[0..n]
+}
+fn __sized(n: i64, body: str) -> str {
+    var b = List<u8>{}
+    for i in 0..n { b.push((body.len >> ((n - 1 - i) * 8) & 255) as u8) }
+    b.add(body)
+    return b.str()
+}
+fn __part(kind: i64, body: str) -> str { return "{__one_byte(kind >> 8)}{__one_byte(kind)}{__sized(2, body)}" }
+fn __number(s: str, at: i64, n: i64) -> i64 {
+    var v = 0
+    for i in at..at + n { v = v << 8 | s[i] as i64 }
+    return v
+}
+// Reads `n` bytes of length and then that many; moves `at` behind them.
+fn __next_part(s: str, mut at: i64, n: i64) -> ?str {
+    if at + n > s.len { return none }
+    let size = __number(s, at, n)
+    if at + n + size > s.len { return none }
+    at += n + size
+    return s[at - size..at]
+}
+
+fn Handshake.run(mut self, roots: List<str>) -> str {
+    let session = random_bytes(32).str()
+    let chance = random_bytes(32).str()
+    var mine = __key_pair(0x1D)
+    self.say(1, self.hello(mine, chance, session, ""))
+    var first = self.log.str()
+    var s = self.hear(2) ?? ""
+    if s == "" { return self.why("no TLS here") }
+    var a = __answer_of(s)
+    if a.again and a.group != 0x1D and __width(a.group) > 0 and a.version == 0x0304 {
+        // the server wants another kind of key: once more with that
+        let begin = "\xfe\0\0\x20{sha256(first).str()}{self.log.str()[first.len..self.log.len]}"
+        self.log = List<u8>{}
+        self.log.add(begin)
+        mine = __key_pair(a.group)
+        let suite = a.suite
+        self.say(1, self.hello(mine, chance, session, a.cookie))
+        s = self.hear(2) ?? ""
+        if s == "" { return self.why("a broken answer") }
+        a = __answer_of(s)
+        if a.suite != suite or a.version != 0x0304 { return "a broken first message" }
+    }
+    self.suite = a.suite
+    if a.version == 0 { return "a broken first message" }
+    if a.version == 0x0303 {
+        // somebody in between may have hidden that both can do better
+        if s[26..33] == "DOWNGRD" { return "somebody on the way wants us to use an older TLS" }
+        if not [0xCCA9, 0xCCA8, 0xC02B, 0xC02F].has(self.suite) { return "a broken first message" }
+        return self.older(roots, chance, s[2..34], a.bound)
+    }
+    if a.version != 0x0304 { return "the server speaks only an older TLS than 1.2" }
+    if a.again or a.group != mine.group or a.echo != session or self.suite != 0x1301 and self.suite != 0x1303 or self.input.len > 0 { return "a broken first message" }
+
+    // the keys
+    let common = __common(mine, a.share) else { return "the server's key is worthless" }
+    let empty = sha256("").str()
+    let early = hmac_sha256("\0".repeat(32), "\0".repeat(32)).str()
+    let hands = hmac_sha256(__expand(early, "derived", empty, 32), common).str()
+    let so_far = sha256(self.log.str()).str()
+    let from_us = __expand(hands, "c hs traffic", so_far, 32)
+    let from_them = __expand(hands, "s hs traffic", so_far, 32)
+    let master = hmac_sha256(__expand(hands, "derived", empty, 32), "\0".repeat(32)).str()
+    self.inward = __lane(from_them, self.suite)
+    self.outward = __lane(from_us, self.suite)
+    self.hidden = true
+    self.hides = true
+
+    // who it is
+    if self.hear(8) == none { return self.why("a broken answer") }
+    var asked = false
+    var m = self.hear(-1) else { return self.why("a broken answer") }
+    if m[0] == 13 {
+        asked = true
+        m = self.hear(-1) ?? "\0"
+    }
+    if m[0] != 11 { return "the server did not say who it is" }
+    let certs = certificate_list(m[1..m.len]) else { return "a certificate that cannot be read" }
+    let wrong = self.look_at(certs, roots)
+    if wrong != "" { return wrong }
+    let upto = sha256(self.log.str()).str()
+    let v = self.hear(15) else { return self.why("a broken answer") }
+    if v.len < 4 or __number(v, 2, 2) != v.len - 4 { return "a broken answer" }
+    let leaf = read_certificate(certs[0])!
+    if v[0] < 8 and v[1] != 3 or not check_signature(leaf.key, __number(v, 0, 2), "{" ".repeat(64)}TLS 1.3, server CertificateVerify\0{upto}", v[4..v.len]) {
+        self.complain(51)
+        return "the server does not have the key of its certificate"
+    }
+    let before = sha256(self.log.str()).str()
+    let f = self.hear(20) else { return self.why("a broken answer") }
+    if not same_secret(f, hmac_sha256(__expand(from_them, "finished", "", 32), before).str()) or self.input.len > 0 {
+        self.complain(51)
+        return "the first messages were changed on the way"
+    }
+    // our end, with the keys for everything after it
+    let all = sha256(self.log.str()).str()
+    let next_read = __expand(master, "s ap traffic", all, 32)
+    let next_write = __expand(master, "c ap traffic", all, 32)
+    self.c.__push_all("\x14\x03\x03\0\x01\x01")
+    if asked { self.say(11, "\0\0\0\0") }
+    self.say(20, hmac_sha256(__expand(from_us, "finished", "", 32), sha256(self.log.str()).str()).str())
+    self.inward = __lane(next_read, self.suite)
+    self.outward = __lane(next_write, self.suite)
+    return if self.c.failed() == "" { "" } else { self.c.failed() }
+}
+fn Handshake.look_at(mut self, certs: List<str>, roots: List<str>) -> str {
+    let wrong = if roots.len > 0 { check_certificates(certs, self.host, roots, now()) } else { __ask_system(certs, self.host) }
+    if wrong != "" { self.complain(if wrong.contains("not for") { 42 } else { 48 }) }
+    return wrong
+}
+fn __ask_system(certs: List<str>, host: str) -> str {
+    let leaf = read_certificate(certs[0]) else { return "a certificate that cannot be read" }
+    if not __is_for(leaf, host) { return __not_for(leaf, host) }
+    var b = List<u8>{}
+    for c in certs {
+        for i in 0..4 { b.push((c.len >> (i * 8) & 255) as u8) }
+        b.add(c)
+    }
+    let r = __syscall(1041, __ptr(b.view()), b.len, __cstr(host), 0, 0, 0)
+    return match r {
+        0 => ""
+        0x800B0101 => "the certificate has expired, or the clock is wrong"
+        0x800B0109, 0x800B010A => "the certificate was not issued by an authority this computer trusts"
+        0x800B010F => "the certificate is not for `{host}`"
+        0x800B010C => "the certificate was revoked"
+        else => "Windows does not accept the certificate (error {__hex_of(r)})"
+    }
+}
+fn __hex_of(v: i64) -> str {
+    var b = List<u8>{}
+    for i in 0..4 { b.push((v >> (24 - i * 8) & 255) as u8) }
+    return "0x{hex(b)}"
+}
+fn __not_for(leaf: Certificate, host: str) -> str {
+    let all = leaf.names.join(", ")
+    return "the certificate is not for `{host}`{if all != "" { " but for {all[0..min(all.len, 200)]}" } else { "" }}"
+}
+fn Handshake.hello(self, mine: KeyPair, chance: str, session: str, cookie: str) -> str {
+    let who = if __ip(self.host) >= 0 { "" } else { __part(0, __sized(2, "\0{__sized(2, self.host)}")) }
+    let versions = "\0\x2b\0\x05\x04\x03\x04\x03\x03"
+    let groups = "\0\x0a\0\x08\0\x06\0\x1d\0\x17\0\x18"
+    let signs = "\0\x0d\0\x12\0\x10\x04\x03\x05\x03\x08\x04\x08\x05\x08\x06\x04\x01\x05\x01\x06\x01"
+    let share = __part(51, __sized(2, "\0{__one_byte(mine.group)}{__sized(2, mine.open)}"))
+    // for TLS 1.2: plain points, keys that hang on the whole conversation, and that this is a first time
+    let older = "\0\x0b\0\x02\x01\0\0\x17\0\0\xff\x01\0\x01\0"
+    let back = if cookie == "" { "" } else { __part(44, cookie) }
+    return "\x03\x03{chance}{__sized(1, session)}\0\x0c\x13\x03\x13\x01\xcc\xa9\xcc\xa8\xc0\x2b\xc0\x2f\x01\0{__sized(2, "{who}{versions}{groups}{signs}{share}{older}{back}")}"
+}
+// What a server says first. `version` is 0 if it makes no sense.
+struct FirstAnswer { version: i64, suite: i64, echo: str, group: i64, share: str, cookie: str, bound: bool, again: bool }
+fn __answer_of(s: str) -> FirstAnswer {
+    let broken = FirstAnswer{}
+    if s.len < 38 { return broken }
+    var a = FirstAnswer{version: __number(s, 0, 2), again: hex(s[2..34]) == "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"}
+    var at = 34
+    let echo = __next_part(s, mut at, 1) else { return broken }
+    a.echo = echo
+    if at + 3 > s.len or s[at + 2] != 0 { return broken }
+    a.suite = __number(s, at, 2)
+    at += 3
+    if at == s.len { return a }
+    let extra = __next_part(s, mut at, 2) else { return broken }
+    var i = 0
+    while i + 4 <= extra.len {
+        let kind = __number(extra, i, 2)
+        i += 2
+        let body = __next_part(extra, mut i, 2) else { return broken }
+        if kind == 23 { a.bound = true }
+        if kind == 43 and body.len == 2 { a.version = __number(body, 0, 2) }
+        if kind == 44 { a.cookie = body }
+        if kind == 51 and body.len >= 2 {
+            a.group = __number(body, 0, 2)
+            if not a.again { if body.len > 4 and __number(body, 2, 2) == body.len - 4 { a.share = body[4..body.len] } else { return broken } }
+        }
+    }
+    return a
+}
+// The rest of the first messages in TLS 1.2.
+fn Handshake.older(mut self, roots: List<str>, ours: str, theirs: str, bound: bool) -> str {
+    let c = self.hear(11) else { return self.why("a broken answer") }
+    var certs = List<str>{}
+    var at = 0
+    let all = __next_part(c, mut at, 3) ?? ""
+    at = 0
+    while at < all.len and certs.len < 16 { certs.push(__next_part(all, mut at, 3) ?? "") }
+    if certs.len == 0 or at < all.len { return "a certificate that cannot be read" }
+    let wrong = self.look_at(certs, roots)
+    if wrong != "" { return wrong }
+    // the server's half of the key, signed
+    let k = self.hear(12) else { return self.why("a broken answer") }
+    if k.len < 8 or k[0] != 3 { return "a broken answer" }
+    let mine = __key_pair(__number(k, 1, 2))
+    let e = 4 + k[3] as i64
+    if mine.group == 0 or k.len < e + 4 or __number(k, e + 2, 2) != k.len - e - 4 { return "a broken answer" }
+    // here the curve and the hash are chosen each for itself
+    let how = __number(k, e, 2)
+    if not __verify(read_certificate(certs[0])!.key, if how == 0x0403 { 256 } else if how == 0x0503 { 384 } else { 0 }, how, "{ours}{theirs}{k[0..e]}", k[e + 4..k.len]) {
+        self.complain(51)
+        return "the server does not have the key of its certificate"
+    }
+    var m = self.hear(-1) else { return self.why("a broken answer") }
+    let asked = m[0] == 13
+    if asked { m = self.hear(-1) ?? "\0" }
+    if m != "\x0e" or self.input.len > 0 { return "a broken answer" }
+    let common = __common(mine, k[4..e]) else { return "the server's key is worthless" }
+    if asked { self.say(11, "\0\0\0") }
+    self.say(16, __sized(1, mine.open))
+    let master = if bound { __spread(common, "extended master secret", sha256(self.log.str()).str(), 48) } else { __spread(common, "master secret", "{ours}{theirs}", 48) }
+    let aes = self.suite >= 0xC000 and self.suite < 0xC100
+    let n = if aes { 16 } else { 32 }
+    let v = if aes { 4 } else { 12 }
+    let keys = __spread(master, "key expansion", "{theirs}{ours}", 2 * n + 2 * v)
+    self.outward = TlsLane{key: keys[0..n], iv: keys[2 * n..2 * n + v]}
+    self.inward = TlsLane{key: keys[n..2 * n], iv: keys[2 * n + v..2 * n + 2 * v]}
+    self.c.__push_all("\x14\x03\x03\0\x01\x01")
+    self.hides = true
+    self.say(20, __spread(master, "client finished", sha256(self.log.str()).str(), 12))
+    self.may_switch = true
+    let before = sha256(self.log.str()).str()
+    let f = self.hear(20) else { return self.why("a broken answer") }
+    if not self.hidden or not same_secret(f, __spread(master, "server finished", before, 12)) or self.input.len > 0 {
+        self.complain(51)
+        return "the first messages were changed on the way"
+    }
+    return self.c.failed()
+}
+fn Handshake.why(self, other: str) -> str { return if self.wrong != "" { self.wrong } else { other } }
+fn Handshake.say(mut self, kind: i64, body: str) {
+    let m = "{__one_byte(kind)}{__sized(3, body)}"
+    self.log.add(m)
+    self.record(22, m)
+}
+fn Handshake.record(mut self, kind: i64, m: str) {
+    if not self.hides {
+        self.c.__push_all("{__one_byte(kind)}\x03{__one_byte(if self.suite == 0 { 1 } else { 3 })}{__sized(2, m)}")
+        return
+    }
+    self.c.__push_all(__wrap(self.suite, self.outward, kind, m))
+    self.outward.count += 1
+}
+fn Handshake.complain(mut self, code: i64) { self.record(21, "\x02{__one_byte(code)}") }
+// The next message, which must be of this kind, or any with -1: then its kind comes first.
+fn Handshake.hear(mut self, kind: i64) -> ?str {
+    while self.input.len < 4 or self.input.len < 4 + __number(self.input.str(), 1, 3) {
+        if self.input.len >= 4 and __number(self.input.str(), 1, 3) > 200000 { return none }
+        let head = self.c.read_exact(5) else { return none }
+        let n = __number(head, 3, 2)
+        self.records += 1
+        if n > 16640 or n == 0 or head[1] != 3 or self.records > 1000 { return none }
+        var body = self.c.read_exact(n) else { return none }
+        var what = head[0] as i64
+        if what == 20 and self.records > 1 and body == "\x01" {
+            if self.may_switch {
+                // in TLS 1.2 everything after this is encrypted
+                if self.hidden or self.input.len > 0 { return none }
+                self.hidden = true
+            } else if self.suite >= 0x2000 { return none }
+            continue
+        }
+        if self.hidden and (what == 23 or self.suite >= 0x2000) {
+            let open = __unwrap(self.suite, self.inward, head, body) else {
+                self.wrong = "a message was changed on the way"
+                return none
+            }
+            self.inward.count += 1
+            what = open[open.len - 1] as i64
+            body = open[0..open.len - 1]
+        } else if self.hidden and what != 21 { return none }
+        if what == 21 {
+            self.wrong = if body.len == 2 { "the server refused: {__alert(body[1] as i64)}" } else { "a broken answer" }
+            return none
+        }
+        if what != 22 or body.len == 0 { return none }
+        self.input.add(body)
+    }
+    let all = self.input.str()
+    let n = 4 + __number(all, 1, 3)
+    let m = all[0..n]
+    self.log.add(m)
+    let rest = all[n..all.len]
+    self.input = List<u8>{}
+    self.input.add(rest)
+    if kind == -1 { return "{__one_byte(m[0] as i64)}{m[4..n]}" }
+    return if m[0] as i64 == kind { m[4..n] } else { none }
+}
+fn __alert(code: i64) -> str {
+    return match code {
+        0 => "it closed the connection"
+        40 => "it knows no way to encrypt that Fang knows too"
+        70 => "it speaks only an older TLS than 1.2"
+        80 => "it had an error"
+        112 => "it knows no such name"
+        116 => "it wants a certificate from us"
+        else => "TLS alert {code}"
+    }
+}
+
+// ---- afterwards ----
+// Words of the state: 0 suite, 1-3 records as they arrive, 4 how much of them was read, 5 and 9 number of records read and written,
+// 6-8 and 10-12 secret, key and iv of the two directions one after the other, 13-15 a message that is not complete yet.
+const __STATE = 16
+fn Handshake.__settle(self) {
+    let c = __handle(self.c.__id, "connection")
+    let t = __heap_get(__STATE * 8)
+    __zero(t, __STATE * 8)
+    __store(t, self.suite)
+    __keep_lane(t + 40, self.inward)
+    __keep_lane(t + 72, self.outward)
+    // what came right behind the first messages
+    __buf_add(t + 8, __mem(__load(c + 8) + __load(c + 72), __here(c)))
+    __take_away(c, __here(c))
+    let f = [__tls_step]
+    let h = __heap_get(16)
+    __store(h, h + 8)
+    __store(h + 8, __load(__load(__ptr(f))))
+    __store(c + 80, t)
+    __store(c + 88, h)
+}
+fn __keep_lane(p: i64, l: TlsLane) {
+    if __load(p + 24) > 0 { __zero(__load(p + 8), __load(p + 24)) }
+    __store(p, l.count)
+    __store(p + 24, 0)
+    __buf_add(p + 8, "{if l.secret == "" { " ".repeat(32) } else { l.secret }}{l.iv}{l.key}")
+}
+fn __lane_at(p: i64) -> TlsLane {
+    let t = __buf_text(p + 8)
+    let iv = if t.len == 52 { 4 } else { 12 }
+    return TlsLane{secret: t[0..32], iv: t[32..32 + iv], key: t[32 + iv..t.len], count: __load(p)}
+}
+// Reads (0), sends (1) or ends (2) for std/net.
+fn __tls_step(c: i64, what: i64, data: str, until: i64) -> bool {
+    let t = __load(c + 80)
+    var good = true
+    scratch {
+        if what == 0 { good = __tls_read(c, t, until) } else if what == 1 {
+            var at = 0
+            while good and at < data.len {
+                let n = min(data.len - at, 16384)
+                good = __tls_write(c, t, 23, data[at..at + n], until)
+                at += n
+            }
+        } else {
+            if __load(c + 64) == 0 { __tls_write(c, t, 21, "\x01\0", until) }
+            for p in [t + 48, t + 80] {
+                if __load(p + 16) > 0 { __zero(__load(p), __load(p + 16)) }
+                __buf_free(p)
+            }
+            __buf_free(t + 8)
+            __buf_free(t + 104)
+            __heap_put(t, __STATE * 8)
+            __heap_put(__load(c + 88), 16)
+        }
+    }
+    return good
+}
+fn __tls_write(c: i64, t: i64, kind: i64, data: str, until: i64) -> bool {
+    var good = false
+    scratch {
+        let l = __lane_at(t + 72)
+        __store(t + 72, l.count + 1)
+        good = __push(c, __wrap(__load(t), l, kind, data), until)
+    }
+    return good
+}
+// Until some data came out, or the end, or a failure.
+fn __tls_read(c: i64, t: i64, until: i64) -> bool {
+    while true {
+        let raw = __mem(__load(t + 8) + __load(t + 32), __load(t + 24) - __load(t + 32))
+        let n = if raw.len < 5 { 0 } else { __number(raw, 3, 2) }
+        if raw.len < 5 or raw.len < 5 + n {
+            if raw.len >= 5 and (raw[0] < 20 or raw[0] > 23 or n > 16640) { return __gave_up(c, 0 - 1000002) }
+            // what is left moves to the front
+            let left = raw.len
+            if __load(t + 32) > 0 and left > 0 {
+                scratch {
+                    let rest = __keep(raw)
+                    __copy(__load(t + 8), __ptr(rest.bytes), left)
+                }
+            }
+            __store(t + 24, left)
+            __store(t + 32, 0)
+            if not __pour(c, t + 8, until) { return if __load(c + 40) != 0 { __gave_up(c, 0 - 1000001) } else { false } }
+            continue
+        }
+        if raw[0] < 20 or raw[0] > 23 or n > 16640 { return __gave_up(c, 0 - 1000002) }
+        __store(t + 32, __load(t + 32) + 5 + n)
+        var did = 0
+        scratch { did = __tls_open(c, t, raw[0..5], raw[5..5 + n], until) }
+        if did == 1 { return true }
+        if did == 2 { return false }
+    }
+    return false
+}
+// One record: 0 = nothing to read in it, 1 = data, 2 = the end.
+fn __tls_open(c: i64, t: i64, head: str, sealed: str, until: i64) -> i64 {
+    let l = __lane_at(t + 40)
+    let all = __unwrap(__load(t), l, head, sealed) else {
+        __gave_up(c, 0 - 1000002)
+        return 2
+    }
+    __store(t + 40, l.count + 1)
+    let kind = all[all.len - 1] as i64
+    let data = all[0..all.len - 1]
+    if kind == 23 {
+        __buf_add(c + 8, data)
+        return if data.len > 0 { 1 } else { 0 }
+    }
+    if kind == 21 and data.len == 2 {
+        if data[1] == 0 { __store(c + 40, 1) } else { __gave_up(c, 0 - 1000100 - data[1] as i64) }
+        return 2
+    }
+    if kind != 22 or data.len == 0 or __load(t + 120) + data.len > 200000 {
+        __gave_up(c, 0 - 1000002)
+        return 2
+    }
+    // tickets for a next time are not used; new keys are
+    __buf_add(t + 104, data)
+    while __load(t + 120) >= 4 {
+        let m = __buf_text(t + 104)
+        let n = __number(m, 1, 3)
+        if m.len < 4 + n { break }
+        if m[0] == 24 and __load(t) < 0x2000 and n == 1 and m[4] < 2 and m.len == 5 {
+            __keep_lane(t + 40, __lane(__expand(l.secret, "traffic upd", "", 32), __load(t)))
+            if m[4] == 1 {
+                if not __tls_write(c, t, 22, "\x18\0\0\x01\0", until) { return 2 }
+                let w = __lane_at(t + 72)
+                __keep_lane(t + 72, __lane(__expand(w.secret, "traffic upd", "", 32), __load(t)))
+            }
+        } else if m[0] != (if __load(t) < 0x2000 { 4 } else { 0 }) as u8 {
+            __gave_up(c, 0 - 1000002)
+            return 2
+        }
+        let rest = __keep(m[4 + n..m.len])
+        __store(t + 120, 0)
+        __buf_add(t + 104, rest)
+    }
+    return 0
+}
+
+// ---- certificates ----
+struct Certificate {
+    all: str, signed: str, issuer: str, subject: str, from: i64, until: i64, key: str, how: str, signature: str,
+    names: List<str>, addresses: List<str>, authority: bool, depth: i64, may_sign: bool, for_servers: bool, odd: bool,
+}
+struct DerPiece { kind: i64, from: i64, at: i64, to: i64 }
+fn certificate_list(m: str) -> ?List<str> {
+    var out = List<str>{}
+    var at = 0
+    if __next_part(m, mut at, 1) == none { return none }
+    let all = try __next_part(m, mut at, 3)
+    at = 0
+    while at < all.len {
+        out.push(try __next_part(all, mut at, 3))
+        if __next_part(all, mut at, 2) == none or out.len > 16 { return none }
+    }
+    return if out.len > 0 { out } else { none }
+}
+// The pieces that follow each other in d[from..to], in the encoding of certificates (DER): kind, length, contents.
+fn __pieces(d: str, from: i64, to: i64) -> ?List<DerPiece> {
+    var out = List<DerPiece>{}
+    var at = from
+    while at < to {
+        if at + 2 > to or (d[at] & 31) == 31 { return none }
+        let begin = at
+        var n = d[at + 1] as i64
+        at += 2
+        if n >= 128 {
+            let k = n - 128
+            if k == 0 or k > 4 or at + k > to { return none }
+            n = __number(d, at, k)
+            at += k
+        }
+        if at + n > to { return none }
+        out.push(DerPiece{kind: d[begin] as i64, from: begin, at: at, to: at + n})
+        at += n
+    }
+    return out
+}
+fn __inside(d: str, p: DerPiece, kind: i64) -> ?List<DerPiece> { return if p.kind == kind { __pieces(d, p.at, p.to) } else { none } }
+// 250101120000Z or 20500101120000Z, in seconds.
+fn __moment(s: str, kind: i64) -> ?i64 {
+    let y = if kind == 0x17 { 2 } else { 4 }
+    if kind != 0x17 and kind != 0x18 or s.len != y + 11 or s[s.len - 1] != 'Z' { return none }
+    for ch in s[0..s.len - 1] { if ch < '0' or ch > '9' { return none } }
+    let two: fn(i64) -> i64 = |i| (s[i] - '0') as i64 * 10 + (s[i + 1] - '0') as i64
+    let year = if y == 4 { two(0) * 100 + two(2) } else if two(0) < 50 { 2000 + two(0) } else { 1900 + two(0) }
+    if two(y) < 1 or two(y) > 12 or two(y + 2) < 1 or two(y + 2) > 31 { return none }
+    return days(year, two(y), two(y + 2)) * 86400 + two(y + 4) * 3600 + two(y + 6) * 60 + two(y + 8)
+}
+fn read_certificate(d: str) -> ?Certificate {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let three = try __inside(d, top[0], 0x30)
+    if three.len != 3 or three[2].kind != 3 or three[2].to - three[2].at < 2 or d[three[2].at] != 0 { return none }
+    let f = try __inside(d, three[0], 0x30)
+    // version 3 begins with its number
+    if f.len < 7 or f[0].kind != 0xA0 or f[1].kind != 2 { return none }
+    let dates = try __inside(d, f[4], 0x30)
+    if dates.len != 2 or d[f[2].from..f[2].to] != d[three[1].from..three[1].to] { return none }
+    var c = Certificate{
+        all: d, signed: d[three[0].from..three[0].to], issuer: d[f[3].from..f[3].to], subject: d[f[5].from..f[5].to], from: try __moment(d[dates[0].at..dates[0].to], dates[0].kind),
+        until: try __moment(d[dates[1].at..dates[1].to], dates[1].kind), key: d[f[6].from..f[6].to], how: d[three[1].at..three[1].to], signature: d[three[2].at + 1..three[2].to], depth: 100, may_sign: true, for_servers: true,
+    }
+    for x in f[7..f.len] {
+        if x.kind != 0xA3 { continue }
+        let list = try __inside(d, x, 0xA3)
+        if list.len != 1 { return none }
+        for e in try __inside(d, list[0], 0x30) {
+            let p = try __inside(d, e, 0x30)
+            if p.len < 2 or p[0].kind != 6 or p[p.len - 1].kind != 4 { return none }
+            let serious = p.len == 3 and d[p[1].at] != 0
+            let value = p[p.len - 1]
+            let inner = __pieces(d, value.at, value.to) ?? []
+            match hex(d[p[0].at..p[0].to]) {
+                "551d11" => {
+                    if inner.len != 1 { return none }
+                    for n in try __inside(d, inner[0], 0x30) {
+                        if n.kind == 0x82 { c.names.push(d[n.at..n.to]) }
+                        if n.kind == 0x87 { c.addresses.push(d[n.at..n.to]) }
+                    }
+                }
+                "551d13" => {
+                    if inner.len != 1 { return none }
+                    let b = try __inside(d, inner[0], 0x30)
+                    if b.len > 0 and b[0].kind == 1 and b[0].to > b[0].at and d[b[0].at] != 0 { c.authority = true }
+                    if b.len > 1 and b[1].kind == 2 and b[1].to - b[1].at == 1 { c.depth = d[b[1].at] as i64 }
+                }
+                "551d0f" => {
+                    if inner.len != 1 or inner[0].kind != 3 or inner[0].to - inner[0].at < 2 { return none }
+                    c.may_sign = (d[inner[0].at + 1] & 4) != 0
+                }
+                "551d25" => {
+                    if inner.len != 1 { return none }
+                    c.for_servers = false
+                    for u in try __inside(d, inner[0], 0x30) {
+                        let use_ = hex(d[u.at..u.to])
+                        if use_ == "2b06010505070301" or use_ == "551d2500" { c.for_servers = true }
+                    }
+                }
+                else => { if serious { c.odd = true } }
+            }
+        }
+    }
+    return c
+}
+fn __is_for(c: Certificate, host: str) -> bool {
+    let ip = __ip(host)
+    if ip >= 0 {
+        for a in c.addresses { if a.len == 4 and __number(a, 0, 4) == (ip & 255) << 24 | (ip >> 8 & 255) << 16 | (ip >> 16 & 255) << 8 | ip >> 24 { return true } }
+        return false
+    }
+    for n in c.names {
+        let name = n.lower()
+        if name == host { return true }
+        // a star stands for one whole part, the first
+        if name.starts_with("*.") and name[2..name.len].contains(".") { if let dot = host.index('.') { if dot > 0 and host[dot..host.len] == name[1..name.len] { return true } } }
+    }
+    return false
+}
+// "" if the first of these certificates is good for `host`: signed, over the others, by one of the `roots`. Otherwise what is wrong.
+fn check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) -> str {
+    let leaf = read_certificate(certs[0]) else { return "a certificate that cannot be read" }
+    if not __is_for(leaf, host) { return __not_for(leaf, host) }
+    if at < leaf.from { return "the certificate is not valid yet, or the clock is wrong" }
+    if at > leaf.until { return "the certificate has expired" }
+    if leaf.odd or not leaf.for_servers { return "the certificate is not for servers" }
+    for r in roots { if r == certs[0] { return "" } }
+    var others = List<Certificate>{}
+    for d in certs[1..certs.len] { if let c = read_certificate(d) { others.push(c) } }
+    var now_at = leaf
+    var tries = 0
+    for level in 0..8 {
+        for d in roots {
+            // a look before the whole work
+            if not d.contains(now_at.issuer) { continue }
+            let r = read_certificate(d) else { continue }
+            tries += 1
+            if tries < 30 and __signed_by(now_at, r, level, at) { return "" }
+        }
+        var found = -1
+        for i, c in others {
+            tries += 1
+            if tries < 30 and __signed_by(now_at, c, level, at) {
+                found = i
+                break
+            }
+        }
+        if found < 0 { break }
+        now_at = others[found]
+        others.remove(found)
+    }
+    return if now_at.issuer == now_at.subject { "the certificate was not issued by an authority this computer trusts, but by the server itself" } else { "the certificate was not issued by an authority this computer trusts" }
+}
+fn __signed_by(c: Certificate, by: Certificate, level: i64, at: i64) -> bool {
+    if c.issuer != by.subject or not by.authority or not by.may_sign or not by.for_servers or by.odd or by.depth < level or at < by.from or at > by.until { return false }
+    let how = __pieces(c.how, 0, c.how.len) ?? []
+    if how.len == 0 or how[0].kind != 6 { return false }
+    let scheme = match hex(c.how[how[0].at..how[0].to]) {
+        "2a864886f70d01010b" => 0x0401
+        "2a864886f70d01010c" => 0x0501
+        "2a864886f70d01010d" => 0x0601
+        "2a8648ce3d040302" => 0x0203
+        "2a8648ce3d040303" => 0x0303
+        "2a8648ce3d040304" => 0x0403 + 0x0200
+        else => 0
+    }
+    return scheme != 0 and __verify(by.key, if scheme == 0x0203 { 256 } else if scheme == 0x0303 { 384 } else if scheme == 0x0603 { 512 } else { 0 }, scheme, c.signed, c.signature)
+}
+
+// ---- signatures ----
+// Did the owner of this public key (as in a certificate) sign `data`? `scheme` is a number of TLS: 0x0403 and 0x0503 are ECDSA with P-256
+// and P-384, 0x0804 to 0x0806 RSA-PSS with SHA-256, -384, -512, 0x0401 to 0x0601 the older RSA.
+fn check_signature(key: str, scheme: i64, data: str, signature: str) -> bool {
+    // in a handshake the curve and the hash go together
+    if scheme == 0x0403 or scheme == 0x0503 {
+        let k = __public_key(key) else { return false }
+        if k.curve != (if scheme == 0x0403 { 256 } else { 384 }) { return false }
+        return __verify(key, k.curve, scheme, data, signature)
+    }
+    return __verify(key, 0, scheme, data, signature)
+}
+struct PublicKey { curve: i64, a: str, b: str }
+// RSA: the modulus and the exponent; a curve: x and y.
+fn __public_key(d: str) -> ?PublicKey {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let two = try __inside(d, top[0], 0x30)
+    if two.len != 2 or two[1].kind != 3 or two[1].to - two[1].at < 3 or d[two[1].at] != 0 { return none }
+    let how = try __inside(d, two[0], 0x30)
+    if how.len == 0 { return none }
+    let bits = d[two[1].at + 1..two[1].to]
+    let kind = hex(d[how[0].at..how[0].to])
+    if kind == "2a864886f70d010101" {
+        let k = try __pieces(bits, 0, bits.len)
+        if k.len != 1 { return none }
+        let p = try __inside(bits, k[0], 0x30)
+        if p.len != 2 or p[0].kind != 2 or p[1].kind != 2 { return none }
+        return PublicKey{a: __bare(bits[p[0].at..p[0].to]), b: __bare(bits[p[1].at..p[1].to])}
+    }
+    if kind != "2a8648ce3d0201" or how.len != 2 { return none }
+    let curve = match hex(d[how[1].at..how[1].to]) {
+        "2a8648ce3d030107" => 256
+        "2b81040022" => 384
+        else => return none
+    }
+    let n = curve / 8
+    if bits.len != 1 + 2 * n or bits[0] != 4 { return none }
+    return PublicKey{curve: curve, a: bits[1..1 + n], b: bits[1 + n..1 + 2 * n]}
+}
+// Without zeros in front.
+fn __bare(s: str) -> str {
+    var i = 0
+    while i < s.len and s[i] == 0 { i += 1 }
+    return s[i..s.len]
+}
+fn __hash(bits: i64, data: str) -> str { return if bits == 256 { sha256(data).str() } else if bits == 384 { sha384(data).str() } else { sha512(data).str() } }
+fn __verify(key: str, bits: i64, scheme: i64, data: str, signature: str) -> bool {
+    var good = false
+    scratch {
+        if let k = __public_key(key) {
+            if bits != 0 { good = k.curve != 0 and __verify_curve(k, __hash(bits, data), signature) } else if k.curve == 0 {
+                good = match scheme {
+                    0x0401 => __verify_rsa(k, 256, false, data, signature)
+                    0x0501 => __verify_rsa(k, 384, false, data, signature)
+                    0x0601 => __verify_rsa(k, 512, false, data, signature)
+                    0x0804 => __verify_rsa(k, 256, true, data, signature)
+                    0x0805 => __verify_rsa(k, 384, true, data, signature)
+                    0x0806 => __verify_rsa(k, 512, true, data, signature)
+                    else => false
+                }
+            }
+        }
+    }
+    return good
+}
+fn __verify_rsa(k: PublicKey, bits: i64, pss: bool, data: str, signature: str) -> bool {
+    let size = k.a.len
+    if size < 256 or size > 1024 or signature.len != size or k.b.len == 0 or k.b.len > 4 or (k.b[k.b.len - 1] & 1) == 0 or (k.a[size - 1] & 1) == 0 or k.b == "\x01" { return false }
+    let m = __modulus(k.a)
+    let s = __limbs(signature, m.n)
+    if not __less(s, m.m) { return false }
+    let e = __number(k.b, 0, k.b.len)
+    let base = m.mul(s, m.r2)
+    var x = base
+    var bit = 62 - clz(e as u64)
+    while bit >= 0 {
+        x = m.mul(x, x)
+        if (e >> bit & 1) == 1 { x = m.mul(x, base) }
+        bit -= 1
+    }
+    let one = [0 as u64; m.n]
+    one[0] = 1
+    let plain = __to_bytes(m.mul(x, one), size)
+    let h = __hash(bits, data)
+    let n = h.len
+    if not pss {
+        let what = from_hex(if bits == 256 { "3031300d060960864801650304020105000420" } else if bits == 384 { "3041300d060960864801650304020205000430" } else { "3051300d060960864801650304020305000440" })!.str()
+        return plain == "\0\x01{"\xff".repeat(size - 3 - what.len - n)}\0{what}{h}"
+    }
+    let top = 8 - (clz(k.a[0] as u64) - 56)
+    // the number has one bit less than the modulus; with a whole byte less, a zero comes first
+    let em = if top == 1 { plain[1..size] } else { plain }
+    if top == 1 and plain[0] != 0 { return false }
+    let spare = (8 - (top + 7) % 8) % 8
+    if em.len < 2 * n + 2 or em[em.len - 1] != 0xBC { return false }
+    let masked = em[0..em.len - n - 1]
+    let hash = em[em.len - n - 1..em.len - 1]
+    if spare > 0 and masked[0] >> (8 - spare) as u8 != 0 { return false }
+    var db = List<u8>{}
+    var turn = 0
+    while db.len < masked.len {
+        let part = __hash(bits, "{hash}\0\0\0{__one_byte(turn)}")
+        for i in 0..min(n, masked.len - db.len) { db.push(masked[db.len] ^ part[i]) }
+        turn += 1
+    }
+    db[0] = db[0] & (255 >> spare) as u8
+    let zeros = masked.len - n - 1
+    for i in 0..zeros { if db[i] != 0 { return false } }
+    return db[zeros] == 1 and __hash(bits, "{"\0".repeat(8)}{h}{db.str()[zeros + 1..db.len]}") == hash
+}
+
+// ---- long numbers: 32 bits in each word, the lowest first ----
+struct Modulus { m: [mut]u64, n: i64, inverse: u64, r2: [mut]u64, t: [mut]u64 }
+fn __limbs(s: str, n: i64) -> [mut]u64 {
+    let out = [0 as u64; n]
+    for i in 0..min(s.len, n * 4) { out[i / 4] = out[i / 4] | (s[s.len - 1 - i] as u64) << (i % 4 * 8) as u64 }
+    return out
+}
+fn __to_bytes(x: []u64, size: i64) -> str {
+    var b = List<u8>{}
+    for k in 0..size {
+        let i = size - 1 - k
+        b.push(if i / 4 < x.len { (x[i / 4] >> (i % 4 * 8) as u64 & 255) as u8 } else { 0 })
+    }
+    return b.str()
+}
+fn __less(a: []u64, b: []u64) -> bool {
+    var i = a.len - 1
+    while i >= 0 {
+        if a[i] != b[i] { return a[i] < b[i] }
+        i -= 1
+    }
+    return false
+}
+fn __nothing_there(a: []u64) -> bool {
+    var d: u64 = 0
+    for x in a { d = d | x }
+    return d == 0
+}
+// a - b into `out`; 1 if it went below zero.
+fn __minus(out: [mut]u64, a: []u64, b: []u64) -> u64 {
+    var low: u64 = 0
+    for i in 0..a.len {
+        let v = a[i] -% b[i] -% low
+        out[i] = v & 0xFFFFFFFF
+        low = v >> 63
+    }
+    return low
+}
+fn __modulus(s: str) -> Modulus {
+    let n = (s.len + 3) / 4
+    let m = __limbs(s, n)
+    var x: u64 = 1
+    for i in 0..5 { x = x *% (2 -% m[0] *% x) & 0xFFFFFFFF }
+    // 2^(64n) by doubling
+    let r = [0 as u64; n]
+    r[0] = 1
+    for i in 0..64 * n { __twice(r, m) }
+    return Modulus{m: m, n: n, inverse: (0 -% x) & 0xFFFFFFFF, r2: r, t: [0 as u64; n + 2]}
+}
+fn __twice(r: [mut]u64, m: []u64) {
+    var c: u64 = 0
+    for i in 0..r.len {
+        let v = r[i] << 1 | c
+        r[i] = v & 0xFFFFFFFF
+        c = v >> 32
+    }
+    if c != 0 or not __less(r, m) { __minus(r, r, m) }
+}
+// a * b / 2^(32n), the multiplication of Montgomery.
+fn Modulus.mul(self, a: []u64, b: []u64) -> [mut]u64 {
+    let M: u64 = 0xFFFFFFFF
+    let n = self.n
+    let t = self.t
+    let m = self.m
+    for i in 0..n + 2 { t[i] = 0 }
+    for i in 0..n {
+        var c: u64 = 0
+        let y = b[i]
+        for j in 0..n {
+            let v = t[j] +% a[j] *% y +% c
+            t[j] = v & M
+            c = v >> 32
+        }
+        let v = t[n] +% c
+        t[n] = v & M
+        t[n + 1] = v >> 32
+        let q = t[0] *% self.inverse & M
+        c = t[0] +% q *% m[0] >> 32
+        for j in 1..n {
+            let w = t[j] +% q *% m[j] +% c
+            t[j - 1] = w & M
+            c = w >> 32
+        }
+        let w = t[n] +% c
+        t[n - 1] = w & M
+        t[n] = t[n + 1] +% (w >> 32)
+    }
+    let out = [0 as u64; n]
+    if t[n] != 0 or not __less(t[0..n], m) { __minus(out, t[0..n], m) } else { for i in 0..n { out[i] = t[i] } }
+    return out
+}
+fn Modulus.add(self, a: []u64, b: []u64) -> [mut]u64 {
+    let out = [0 as u64; self.n]
+    var c: u64 = 0
+    for i in 0..self.n {
+        let v = a[i] +% b[i] +% c
+        out[i] = v & 0xFFFFFFFF
+        c = v >> 32
+    }
+    if c != 0 or not __less(out, self.m) { __minus(out, out, self.m) }
+    return out
+}
+fn Modulus.sub(self, a: []u64, b: []u64) -> [mut]u64 {
+    let out = [0 as u64; self.n]
+    if __minus(out, a, b) == 1 {
+        var c: u64 = 0
+        for i in 0..self.n {
+            let v = out[i] +% self.m[i] +% c
+            out[i] = v & 0xFFFFFFFF
+            c = v >> 32
+        }
+    }
+    return out
+}
+// 1 / a for a prime modulus: a ^ (m - 2).
+fn Modulus.over(self, a: []u64) -> [mut]u64 {
+    let two = [0 as u64; self.n]
+    two[0] = 2
+    let e = [0 as u64; self.n]
+    __minus(e, self.m, two)
+    let one = [0 as u64; self.n]
+    one[0] = 1
+    var x = self.mul(one, self.r2)
+    var i = self.n * 32 - 1
+    while i >= 0 {
+        x = self.mul(x, x)
+        if (e[i / 32] >> (i % 32) as u64 & 1) == 1 { x = self.mul(x, a) }
+        i -= 1
+    }
+    return x
+}
+
+// ---- P-256 and P-384 ----
+struct CurveSpot { x: [mut]u64, y: [mut]u64, z: [mut]u64 }
+fn Modulus.double(self, p: CurveSpot) -> CurveSpot {
+    let d = self.mul(p.z, p.z)
+    let g = self.mul(p.y, p.y)
+    let b = self.mul(p.x, g)
+    let u = self.mul(self.sub(p.x, d), self.add(p.x, d))
+    let a = self.add(u, self.add(u, u))
+    let b2 = self.add(b, b)
+    let b4 = self.add(b2, b2)
+    let x = self.sub(self.mul(a, a), self.add(b4, b4))
+    let yz = self.add(p.y, p.z)
+    let z = self.sub(self.sub(self.mul(yz, yz), g), d)
+    let g2 = self.mul(self.add(g, g), self.add(g, g))
+    return CurveSpot{x: x, y: self.sub(self.mul(a, self.sub(b4, x)), self.add(g2, g2)), z: z}
+}
+fn Modulus.sum(self, p: CurveSpot, q: CurveSpot) -> CurveSpot {
+    if __nothing_there(p.z) { return q }
+    if __nothing_there(q.z) { return p }
+    let pz = self.mul(p.z, p.z)
+    let qz = self.mul(q.z, q.z)
+    let u = self.mul(p.x, qz)
+    let s = self.mul(self.mul(p.y, q.z), qz)
+    let h = self.sub(self.mul(q.x, pz), u)
+    let r = self.sub(self.mul(self.mul(q.y, p.z), pz), s)
+    if __nothing_there(h) { return if __nothing_there(r) { self.double(p) } else { CurveSpot{x: p.x, y: p.y, z: [0 as u64; self.n]} } }
+    let h2 = self.mul(h, h)
+    let h3 = self.mul(h, h2)
+    let v = self.mul(u, h2)
+    let x = self.sub(self.sub(self.mul(r, r), h3), self.add(v, v))
+    return CurveSpot{x: x, y: self.sub(self.mul(r, self.sub(v, x)), self.mul(s, h3)), z: self.mul(self.mul(p.z, q.z), h)}
+}
+struct Curve { p: Modulus, q: Modulus, b: [mut]u64, g: CurveSpot, one: [mut]u64 }
+fn __tls_curve(bits: i64) -> Curve {
+    let small = bits == 256
+    let numbers = if small {
+        [
+            "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+            "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+        ]
+    } else {
+        [
+            "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+            "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+            "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+            "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+        ]
+    }
+    let p = __modulus(from_hex(numbers[0])!.str())
+    let one = [0 as u64; p.n]
+    one[0] = 1
+    let g = CurveSpot{x: p.mul(__limbs(from_hex(numbers[3])!.str(), p.n), p.r2), y: p.mul(__limbs(from_hex(numbers[4])!.str(), p.n), p.r2), z: p.mul(one, p.r2)}
+    return Curve{p: p, q: __modulus(from_hex(numbers[1])!.str()), b: p.mul(__limbs(from_hex(numbers[2])!.str(), p.n), p.r2), g: g, one: one}
+}
+fn Curve.nowhere(self) -> CurveSpot { return CurveSpot{x: self.g.z, y: self.g.z, z: [0 as u64; self.p.n]} }
+// The point with these coordinates, if it is one of the curve: y^2 = x^3 - 3x + b
+fn Curve.spot(self, a: str, b: str) -> ?CurveSpot {
+    let p = self.p
+    let kx = __limbs(a, p.n)
+    let ky = __limbs(b, p.n)
+    if not __less(kx, p.m) or not __less(ky, p.m) { return none }
+    let x = p.mul(kx, p.r2)
+    let y = p.mul(ky, p.r2)
+    let three = p.add(self.g.z, p.add(self.g.z, self.g.z))
+    return if p.mul(y, y) == p.add(p.mul(x, p.sub(p.mul(x, x), three)), self.b) { CurveSpot{x: x, y: y, z: self.g.z} } else { none }
+}
+// `secret` times the point, as two coordinates one after the other. Every bit takes the same steps, and a secret is used for one
+// connection only.
+fn Curve.times(self, secret: str, s: CurveSpot) -> str {
+    let p = self.p
+    let k = __limbs(secret, p.n)
+    var a = self.nowhere()
+    var b = s
+    var i = p.n * 32 - 1
+    while i >= 0 {
+        let both = p.sum(a, b)
+        if (k[i / 32] >> (i % 32) as u64 & 1) == 1 {
+            a = both
+            b = p.double(b)
+        } else {
+            a = p.double(a)
+            b = both
+        }
+        i -= 1
+    }
+    let zi = p.over(a.z)
+    let zz = p.mul(zi, zi)
+    return "{__to_bytes(p.mul(p.mul(a.x, zz), self.one), p.n * 4)}{__to_bytes(p.mul(p.mul(a.y, p.mul(zz, zi)), self.one), p.n * 4)}"
+}
+// ---- keys for one connection ----
+struct KeyPair { group: i64, secret: str, open: str }
+// Bytes of a coordinate for a group of TLS: X25519, P-256, P-384.
+fn __width(group: i64) -> i64 { return if group == 0x1D or group == 0x17 { 32 } else if group == 0x18 { 48 } else { 0 } }
+fn __key_pair(group: i64) -> KeyPair {
+    let n = __width(group)
+    if n == 0 { return KeyPair{} }
+    var secret = random_bytes(n).str()
+    if group == 0x1D { return KeyPair{group: group, secret: secret, open: x25519(secret, "\x09{"\0".repeat(31)}")} }
+    let c = __tls_curve(n * 8)
+    while not __less(__limbs(secret, c.p.n), c.q.m) or __bare(secret) == "" { secret = random_bytes(n).str() }
+    return KeyPair{group: group, secret: secret, open: "\x04{c.times(secret, c.g)}"}
+}
+fn __common(mine: KeyPair, theirs: str) -> ?str {
+    let n = __width(mine.group)
+    if mine.group == 0x1D {
+        if theirs.len != 32 { return none }
+        let s = x25519(mine.secret, theirs)
+        return if __bare(s) == "" { none } else { s }
+    }
+    if theirs.len != 2 * n + 1 or theirs[0] != 4 { return none }
+    let c = __tls_curve(n * 8)
+    let s = try c.spot(theirs[1..n + 1], theirs[n + 1..2 * n + 1])
+    return c.times(mine.secret, s)[0..n]
+}
+fn __verify_curve(k: PublicKey, hash: str, signature: str) -> bool {
+    let v = __tls_curve(k.curve)
+    let p = v.p
+    let q = v.q
+    // two numbers, each from 1 to the order less one
+    let top = __pieces(signature, 0, signature.len) ?? []
+    if top.len != 1 { return false }
+    let rs = __inside(signature, top[0], 0x30) ?? []
+    if rs.len != 2 or rs[0].kind != 2 or rs[1].kind != 2 { return false }
+    for v in rs { if v.to == v.at or signature[v.at] >= 128 or __bare(signature[v.at..v.to]).len > p.n * 4 { return false } }
+    let r = __limbs(__bare(signature[rs[0].at..rs[0].to]), p.n)
+    let s = __limbs(__bare(signature[rs[1].at..rs[1].to]), p.n)
+    if __nothing_there(r) or __nothing_there(s) or not __less(r, q.m) or not __less(s, q.m) { return false }
+    let key = v.spot(k.a, k.b) else { return false }
+    let g = v.g
+    let both = p.sum(key, g)
+    var e = __limbs(hash[0..min(hash.len, p.n * 4)], p.n)
+    if not __less(e, q.m) { __minus(e, e, q.m) }
+    let w = q.over(q.mul(s, q.r2))
+    let u = q.mul(e, w)
+    let u2 = q.mul(r, w)
+    var at = v.nowhere()
+    var i = p.n * 32 - 1
+    while i >= 0 {
+        at = p.double(at)
+        let a = u[i / 32] >> (i % 32) as u64 & 1
+        let b = u2[i / 32] >> (i % 32) as u64 & 1
+        if a == 1 and b == 1 { at = p.sum(at, both) } else if a == 1 { at = p.sum(at, g) } else if b == 1 { at = p.sum(at, key) }
+        i -= 1
+    }
+    if __nothing_there(at.z) { return false }
+    let zi = p.over(at.z)
+    let found = p.mul(p.mul(at.x, p.mul(zi, zi)), v.one)
+    if not __less(found, q.m) { __minus(found, found, q.m) }
+    return found == r
+}
+
+// ---- X25519: a common secret from my secret and your public number ----
+// Every step is the same whatever the secret is. The public number of a secret is `x25519(secret, "\x09" and 31 zero bytes)`.
+fn x25519(secret: str, point: str) -> str {
+    if secret.len != 32 or point.len != 32 { panic("x25519: both must have 32 bytes") }
+    var out = ""
+    let room = [0 as u8; 32]
+    scratch {
+        let z = [0; 32]
+        for i in 0..32 { z[i] = secret[i] as i64 }
+        z[31] = z[31] & 127 | 64
+        z[0] = z[0] & 248
+        let x = [0; 16]
+        for i in 0..16 { x[i] = point[2 * i] as i64 | (point[2 * i + 1] as i64) << 8 }
+        x[15] = x[15] & 0x7FFF
+        let a = [0; 16]
+        let b = [0; 16]
+        let c = [0; 16]
+        let d = [0; 16]
+        let e = [0; 16]
+        let f = [0; 16]
+        let k = [0; 16]
+        let t = [0; 31]
+        k[0] = 0xDB41
+        k[1] = 1
+        for i in 0..16 { b[i] = x[i] }
+        a[0] = 1
+        d[0] = 1
+        var i = 254
+        while i >= 0 {
+            let r = z[i >> 3] >> (i & 7) & 1
+            __swap_if(a, b, r)
+            __swap_if(c, d, r)
+            __fadd(e, a, c)
+            __fsub(a, a, c)
+            __fadd(c, b, d)
+            __fsub(b, b, d)
+            __fmul(d, e, e, t)
+            __fmul(f, a, a, t)
+            __fmul(a, c, a, t)
+            __fmul(c, b, e, t)
+            __fadd(e, a, c)
+            __fsub(a, a, c)
+            __fmul(b, a, a, t)
+            __fsub(c, d, f)
+            __fmul(a, c, k, t)
+            __fadd(a, a, d)
+            __fmul(c, c, a, t)
+            __fmul(a, d, f, t)
+            __fmul(d, b, x, t)
+            __fmul(b, e, e, t)
+            __swap_if(a, b, r)
+            __swap_if(c, d, r)
+            i -= 1
+        }
+        // a / c
+        for i in 0..16 { e[i] = c[i] }
+        i = 253
+        while i >= 0 {
+            __fmul(e, e, e, t)
+            if i != 2 and i != 4 { __fmul(e, e, c, t) }
+            i -= 1
+        }
+        __fmul(a, a, e, t)
+        for i in 0..3 { __carry(a) }
+        for turn in 0..2 {
+            b[0] = a[0] - 0xFFED
+            for i in 1..15 {
+                b[i] = a[i] - 0xFFFF - (b[i - 1] >> 16 & 1)
+                b[i - 1] = b[i - 1] & 0xFFFF
+            }
+            b[15] = a[15] - 0x7FFF - (b[14] >> 16 & 1)
+            let below = b[15] >> 16 & 1
+            b[14] = b[14] & 0xFFFF
+            __swap_if(a, b, 1 - below)
+        }
+        for i in 0..16 {
+            room[2 * i] = (a[i] & 255) as u8
+            room[2 * i + 1] = (a[i] >> 8 & 255) as u8
+        }
+    }
+    out = __str_of(room)
+    return out
+}
+fn __str_of(b: []u8) -> str {
+    var l = List<u8>{}
+    l.append(b)
+    return l.str()
+}
+fn __fadd(o: [mut]i64, a: []i64, b: []i64) { for i in 0..16 { o[i] = a[i] +% b[i] } }
+fn __fsub(o: [mut]i64, a: []i64, b: []i64) { for i in 0..16 { o[i] = a[i] -% b[i] } }
+fn __swap_if(p: [mut]i64, q: [mut]i64, yes: i64) {
+    let mask = 0 - yes
+    for i in 0..16 {
+        let t = mask & (p[i] ^ q[i])
+        p[i] = p[i] ^ t
+        q[i] = q[i] ^ t
+    }
+}
+fn __carry(o: [mut]i64) {
+    for i in 0..15 {
+        let c = o[i] >> 16
+        o[i + 1] = o[i + 1] +% c
+        o[i] = o[i] & 0xFFFF
+    }
+    let c = o[15] >> 16
+    o[0] = o[0] +% 38 *% c
+    o[15] = o[15] & 0xFFFF
+}
+fn __fmul(o: [mut]i64, a: []i64, b: []i64, t: [mut]i64) {
+    for i in 0..31 { t[i] = 0 }
+    for i in 0..16 {
+        let x = a[i]
+        for j in 0..16 { t[i + j] = t[i + j] +% x *% b[j] }
+    }
+    for i in 0..15 { t[i] = t[i] +% 38 *% t[i + 16] }
+    for i in 0..16 { o[i] = t[i] }
+    __carry(o)
+    __carry(o)
+}
+
+// ---- AES-128-GCM ----
+// Without tables, so that how long it takes says nothing about the key. Four blocks at a time: bit i of every byte is in word i.
+fn aes_seal(key: str, nonce: str, also: str, data: str) -> str {
+    var out = List<u8>{}
+    out.add(data)
+    let tag = __gcm(key, nonce, also, __ptr(out.view()), data.len, true)
+    out.add(tag)
+    return out.str()
+}
+fn aes_unseal(key: str, nonce: str, also: str, sealed: str) -> ?str {
+    if sealed.len < 16 { return none }
+    let n = sealed.len - 16
+    let out = __keep(sealed[0..n])
+    let tag = __gcm(key, nonce, also, __ptr(out.bytes), n, false)
+    return if same_secret(tag, sealed[n..sealed.len]) { out } else { none }
+}
+// Turns the `n` bytes at `p` into the other form and gives the 16 bytes that vouch for them.
+fn __gcm(key: str, nonce: str, also: str, p: i64, n: i64, hide: bool) -> str {
+    if key.len != 16 or nonce.len != 12 { panic("AES-128-GCM needs a key of 16 bytes and a nonce of 12") }
+    let tag = [0, 0]
+    scratch {
+        let keys = __aes_keys(key)
+        // block 0 of zeros, and the first counter
+        let first = [0; 8]
+        __copy(__ptr(first) + 16, __ptr(nonce.bytes), 12)
+        first[3] = first[3] | 1 << 56
+        __aes(keys, __ptr(first))
+        let h = [__big64(__ptr(first)), __big64(__ptr(first) + 8)]
+        let y = [0 as u64; 2]
+        __ghash(y, h, __ptr(also.bytes), also.len)
+        if not hide { __ghash(y, h, p, n) }
+        let block = [0; 8]
+        for b in 0..(n + 63) / 64 {
+            for i in 0..4 {
+                let c = 2 + b * 4 + i
+                __copy(__ptr(block) + i * 16, __ptr(nonce.bytes), 12)
+                block[i * 2 + 1] = block[i * 2 + 1] & 0xFFFFFFFF | (c >> 24 & 255) << 32 | (c >> 16 & 255) << 40 | (c >> 8 & 255) << 48 | (c & 255) << 56
+            }
+            __aes(keys, __ptr(block))
+            let at = p + b * 64
+            if n - b * 64 >= 64 { for i in 0..8 { __store(at + i * 8, __load(at + i * 8) ^ block[i]) } } else {
+                let last = [0; 8]
+                __copy(__ptr(last), at, n - b * 64)
+                for i in 0..8 { last[i] = last[i] ^ block[i] }
+                __copy(at, __ptr(last), n - b * 64)
+            }
+        }
+        if hide { __ghash(y, h, p, n) }
+        let sizes = [0, 0]
+        sizes[0] = __big64_of(also.len * 8)
+        sizes[1] = __big64_of(n * 8)
+        __ghash(y, h, __ptr(sizes), 16)
+        tag[0] = __big64_of(y[0] as i64) ^ first[2]
+        tag[1] = __big64_of(y[1] as i64) ^ first[3]
+    }
+    return __keep(__mem(__ptr(tag), 16))
+}
+fn __big64_of(x: i64) -> i64 {
+    let one = [x]
+    return __big64(__ptr(one)) as i64
+}
+fn __bits_mul(x: u64, y: u64) -> u64 {
+    // every fourth bit at a time, so that what carries over falls into the gaps
+    let a: u64 = 0x1111111111111111
+    let b: u64 = 0x2222222222222222
+    let c: u64 = 0x4444444444444444
+    let d: u64 = 0x8888888888888888
+    let x0 = x & a
+    let x1 = x & b
+    let x2 = x & c
+    let x3 = x & d
+    let y0 = y & a
+    let y1 = y & b
+    let y2 = y & c
+    let y3 = y & d
+    let z0 = (x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)
+    let z1 = (x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)
+    let z2 = (x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)
+    let z3 = (x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)
+    return z0 & a | z1 & b | z2 & c | z3 & d
+}
+fn __mirror(v: u64) -> u64 {
+    var x = v
+    x = (x & 0x5555555555555555) << 1 | (x >> 1 & 0x5555555555555555)
+    x = (x & 0x3333333333333333) << 2 | (x >> 2 & 0x3333333333333333)
+    x = (x & 0x0F0F0F0F0F0F0F0F) << 4 | (x >> 4 & 0x0F0F0F0F0F0F0F0F)
+    x = (x & 0x00FF00FF00FF00FF) << 8 | (x >> 8 & 0x00FF00FF00FF00FF)
+    x = (x & 0x0000FFFF0000FFFF) << 16 | (x >> 16 & 0x0000FFFF0000FFFF)
+    return x << 32 | x >> 32
+}
+fn __ghash(y: [mut]u64, h: []u64, p: i64, n: i64) {
+    let h1 = h[0]
+    let h0 = h[1]
+    let h0r = __mirror(h0)
+    let h1r = __mirror(h1)
+    let last = [0, 0]
+    for b in 0..(n + 15) / 16 {
+        var at = p + b * 16
+        if n - b * 16 < 16 {
+            __copy(__ptr(last), at, n - b * 16)
+            at = __ptr(last)
+        }
+        let y1 = y[0] ^ __big64(at)
+        let y0 = y[1] ^ __big64(at + 8)
+        let y0r = __mirror(y0)
+        let y1r = __mirror(y1)
+        let z0 = __bits_mul(y0, h0)
+        let z1 = __bits_mul(y1, h1)
+        let z2 = __bits_mul(y0 ^ y1, h0 ^ h1) ^ z0 ^ z1
+        let a0 = __bits_mul(y0r, h0r)
+        let a1 = __bits_mul(y1r, h1r)
+        let a2 = __bits_mul(y0r ^ y1r, h0r ^ h1r) ^ a0 ^ a1
+        let b0 = __mirror(a0) >> 1
+        let b1 = __mirror(a1) >> 1
+        let b2 = __mirror(a2) >> 1
+        let w1 = b0 ^ z2
+        let w2 = z1 ^ b2
+        let v3 = b1 << 1 | w2 >> 63
+        var v2 = w2 << 1 | w1 >> 63
+        var v1 = w1 << 1 | z0 >> 63
+        let v0 = z0 << 1
+        v2 = v2 ^ v0 ^ v0 >> 1 ^ v0 >> 2 ^ v0 >> 7
+        v1 = v1 ^ v0 << 63 ^ v0 << 62 ^ v0 << 57
+        y[0] = v3 ^ v1 ^ v1 >> 1 ^ v1 >> 2 ^ v1 >> 7
+        y[1] = v2 ^ v1 << 63 ^ v1 << 62 ^ v1 << 57
+    }
+}
+// Eight bytes as a square of bits, turned on its side.
+fn __turn8(v: u64) -> u64 {
+    var x = v
+    var t = (x ^ x >> 7) & 0x00AA00AA00AA00AA
+    x = x ^ t ^ t << 7
+    t = (x ^ x >> 14) & 0x0000CCCC0000CCCC
+    x = x ^ t ^ t << 14
+    t = (x ^ x >> 28) & 0x00000000F0F0F0F0
+    return x ^ t ^ t << 28
+}
+fn __to_planes(mut q: [8]u64, p: i64) {
+    for i in 0..8 { q[i] = 0 }
+    for g in 0..8 {
+        let x = __turn8(__load(p + g * 8) as u64)
+        for i in 0..8 { q[i] = q[i] | (x >> (i * 8) as u64 & 255) << (g * 8) as u64 }
+    }
+}
+fn __from_planes(q: [8]u64, p: i64) {
+    for g in 0..8 {
+        var x: u64 = 0
+        for i in 0..8 { x = x | (q[i] >> (g * 8) as u64 & 255) << (i * 8) as u64 }
+        __store(p + g * 8, __turn8(x) as i64)
+    }
+}
+// The table of AES as a circuit (Boyar and Peralta).
+fn __sub_bytes(mut q: [8]u64) {
+    let x0 = q[7]
+    let x1 = q[6]
+    let x2 = q[5]
+    let x3 = q[4]
+    let x4 = q[3]
+    let x5 = q[2]
+    let x6 = q[1]
+    let x7 = q[0]
+    let all: u64 = 0xFFFFFFFFFFFFFFFF
+    let y14 = x3 ^ x5
+    let y13 = x0 ^ x6
+    let y9 = x0 ^ x3
+    let y8 = x0 ^ x5
+    let t0 = x1 ^ x2
+    let y1 = t0 ^ x7
+    let y4 = y1 ^ x3
+    let y12 = y13 ^ y14
+    let y2 = y1 ^ x0
+    let y5 = y1 ^ x6
+    let y3 = y5 ^ y8
+    let t1 = x4 ^ y12
+    let y15 = t1 ^ x5
+    let y20 = t1 ^ x1
+    let y6 = y15 ^ x7
+    let y10 = y15 ^ t0
+    let y11 = y20 ^ y9
+    let y7 = x7 ^ y11
+    let y17 = y10 ^ y11
+    let y19 = y10 ^ y8
+    let y16 = t0 ^ y11
+    let y21 = y13 ^ y16
+    let y18 = x0 ^ y16
+    let t2 = y12 & y15
+    let t3 = y3 & y6
+    let t4 = t3 ^ t2
+    let t5 = y4 & x7
+    let t6 = t5 ^ t2
+    let t7 = y13 & y16
+    let t8 = y5 & y1
+    let t9 = t8 ^ t7
+    let t10 = y2 & y7
+    let t11 = t10 ^ t7
+    let t12 = y9 & y11
+    let t13 = y14 & y17
+    let t14 = t13 ^ t12
+    let t15 = y8 & y10
+    let t16 = t15 ^ t12
+    let t17 = t4 ^ t14
+    let t18 = t6 ^ t16
+    let t19 = t9 ^ t14
+    let t20 = t11 ^ t16
+    let t21 = t17 ^ y20
+    let t22 = t18 ^ y19
+    let t23 = t19 ^ y21
+    let t24 = t20 ^ y18
+    let t25 = t21 ^ t22
+    let t26 = t21 & t23
+    let t27 = t24 ^ t26
+    let t28 = t25 & t27
+    let t29 = t28 ^ t22
+    let t30 = t23 ^ t24
+    let t31 = t22 ^ t26
+    let t32 = t31 & t30
+    let t33 = t32 ^ t24
+    let t34 = t23 ^ t33
+    let t35 = t27 ^ t33
+    let t36 = t24 & t35
+    let t37 = t36 ^ t34
+    let t38 = t27 ^ t36
+    let t39 = t29 & t38
+    let t40 = t25 ^ t39
+    let t41 = t40 ^ t37
+    let t42 = t29 ^ t33
+    let t43 = t29 ^ t40
+    let t44 = t33 ^ t37
+    let t45 = t42 ^ t41
+    let z0 = t44 & y15
+    let z1 = t37 & y6
+    let z2 = t33 & x7
+    let z3 = t43 & y16
+    let z4 = t40 & y1
+    let z5 = t29 & y7
+    let z6 = t42 & y11
+    let z7 = t45 & y17
+    let z8 = t41 & y10
+    let z9 = t44 & y12
+    let z10 = t37 & y3
+    let z11 = t33 & y4
+    let z12 = t43 & y13
+    let z13 = t40 & y5
+    let z14 = t29 & y2
+    let z15 = t42 & y9
+    let z16 = t45 & y14
+    let z17 = t41 & y8
+    let t46 = z15 ^ z16
+    let t47 = z10 ^ z11
+    let t48 = z5 ^ z13
+    let t49 = z9 ^ z10
+    let t50 = z2 ^ z12
+    let t51 = z2 ^ z5
+    let t52 = z7 ^ z8
+    let t53 = z0 ^ z3
+    let t54 = z6 ^ z7
+    let t55 = z16 ^ z17
+    let t56 = z12 ^ t48
+    let t57 = t50 ^ t53
+    let t58 = z4 ^ t46
+    let t59 = z3 ^ t54
+    let t60 = t46 ^ t57
+    let t61 = z14 ^ t57
+    let t62 = t52 ^ t58
+    let t63 = t49 ^ t58
+    let t64 = z4 ^ t59
+    let t65 = t61 ^ t62
+    let t66 = z1 ^ t63
+    let s0 = t59 ^ t63
+    let s6 = t56 ^ t62 ^ all
+    let s7 = t48 ^ t60 ^ all
+    let t67 = t64 ^ t65
+    let s3 = t53 ^ t66
+    let s4 = t51 ^ t66
+    let s5 = t47 ^ t65
+    let s1 = t64 ^ s3 ^ all
+    let s2 = t55 ^ t67 ^ all
+    q[7] = s0
+    q[6] = s1
+    q[5] = s2
+    q[4] = s3
+    q[3] = s4
+    q[2] = s5
+    q[1] = s6
+    q[0] = s7
+}
+fn __aes_keys(key: str) -> [mut]u64 {
+    // 11 round keys of 16 bytes, then each as bit planes for four blocks
+    let w = [0 as u8; 176]
+    for i in 0..16 { w[i] = key[i] }
+    let four = [0 as u8; 64]
+    var q: [8]u64 = [0; 8]
+    var round: u8 = 1
+    for i in 4..44 {
+        var t = [w[i * 4 - 4], w[i * 4 - 3], w[i * 4 - 2], w[i * 4 - 1]]
+        if i % 4 == 0 {
+            for j in 0..4 { four[j] = t[(j + 1) % 4] }
+            __to_planes(mut q, __ptr(four))
+            __sub_bytes(mut q)
+            __from_planes(q, __ptr(four))
+            for j in 0..4 { t[j] = four[j] }
+            t[0] = t[0] ^ round
+            round = round << 1 ^ (round >> 7) * 27
+        }
+        for j in 0..4 { w[i * 4 + j] = w[i * 4 - 16 + j] ^ t[j] }
+    }
+    let out = [0 as u64; 88]
+    for r in 0..11 {
+        for i in 0..64 { four[i] = w[r * 16 + i % 16] }
+        __to_planes(mut q, __ptr(four))
+        for i in 0..8 { out[r * 8 + i] = q[i] }
+    }
+    return out
+}
+// Encrypts the four blocks at `p`.
+fn __aes(keys: []u64, p: i64) {
+    var q: [8]u64 = [0; 8]
+    __to_planes(mut q, p)
+    for i in 0..8 { q[i] = q[i] ^ keys[i] }
+    for r in 1..11 {
+        __sub_bytes(mut q)
+        // row k of each block moves k places
+        for i in 0..8 {
+            let x = q[i]
+            let b = x & 0x2222222222222222
+            let c = x & 0x4444444444444444
+            let d = x & 0x8888888888888888
+            q[i] = x & 0x1111111111111111 | (b >> 4 & 0x0FFF0FFF0FFF0FFF) | (b << 12 & 0xF000F000F000F000) | (c >> 8 & 0x00FF00FF00FF00FF) | (c << 8 & 0xFF00FF00FF00FF00) | (d >> 12 & 0x000F000F000F000F) | (d << 4 & 0xFFF0FFF0FFF0FFF0)
+        }
+        if r < 10 {
+            // each column is mixed: 2a + 3b + c + d
+            var n: [8]u64 = [0; 8]
+            for i in 0..8 { n[i] = (q[i] >> 1 & 0x7777777777777777) | (q[i] & 0x1111111111111111) << 3 }
+            let t7 = q[7] ^ n[7]
+            var low: u64 = 0
+            for i in 0..8 {
+                let t = q[i] ^ n[i]
+                let twice = low ^ (if i == 0 or i == 1 or i == 3 or i == 4 { t7 } else { 0 })
+                low = t
+                q[i] = twice ^ n[i] ^ (t >> 2 & 0x3333333333333333) ^ (t & 0x3333333333333333) << 2
+            }
+        }
+        for i in 0..8 { q[i] = q[i] ^ keys[r * 8 + i] }
+    }
+    __from_planes(q, p)
+}

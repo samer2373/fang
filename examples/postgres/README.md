@@ -11,7 +11,8 @@ let r = db.together(|| { ... })                                                 
 
 - Values travel beside the SQL (`$1`), so they cannot change it.
 - Logs in with SCRAM-SHA-256, which never sends the password. Older ways (md5, clear text) are refused.
-- The connection is not encrypted: use it on the same machine or in a network you trust.
+- To other computers the connection is encrypted (TLS 1.3, by Fang's own `std/tls`), and the server must prove who it is. If its
+  certificate is your own, name the file in `SSL_CERT_FILE`. `?sslmode=disable` at the end of the address turns this off.
 - In a web server, open the connection inside `req.work(|| ...)`, so that a slow query holds nobody up.
 
 `fang run main.fang postgres://...` tries it out, `test.py fang` does so with a database of its own if PostgreSQL is installed.

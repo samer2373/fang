@@ -1,49 +1,198 @@
-// Calls to other servers over http and https, made with the system's `curl` program.
+// Calls to other servers over http and https.
+//
+//     let a = must(fetch(Call{url: "https://api.example.com/v1/items"}))
+//     if a.status == 200 { print(a.body) }
+use "std/net"
+use "std/tls"
+use "std/crypto"
+
 struct Call { method: str, url: str, headers: Map<str, str>, body: str, seconds: i64 }
 // `location` is where a redirect points; redirects are not followed, so secrets in headers stay with the server they were meant for.
-struct Answer { status: i64, kind: str, location: str, body: str }
+// The names in `headers` are in lower case.
+struct Answer { status: i64, kind: str, location: str, headers: Map<str, str>, body: str }
+struct UrlParts { secure: bool, host: str, port: i64, path: str, login: str }
 
-fn __curl_text(s: str) -> str {
-    var b = List<u8>{}
-    b.push('"')
-    for c in s {
-        match c {
-            '"' => { b.add("\\\"") }
-            '\\' => { b.add("\\\\") }
-            '\n' => { b.add("\\n") }
-            '\r' => { b.add("\\r") }
-            else => { b.push(c) }
+fn __fetch_place(url: str) -> Result<UrlParts, str> {
+    let secure = url.starts_with("https://")
+    if not secure and not url.starts_with("http://") { return .Err("the url must start with http:// or https://") }
+    for ch in url { if ch <= 32 or ch >= 127 { return .Err("the url contains a space or another character that must be written with %: use url_encode for its parts") } }
+    let rest = url[if secure { 8 } else { 7 }..url.index('#') ?? url.len]
+    var end = rest.len
+    for i in 0..rest.len {
+        if rest[i] == '/' or rest[i] == '?' {
+            end = i
+            break
         }
     }
-    b.push('"')
-    return b.str()
+    let at = rest[0..end].rfind("@") ?? -1
+    let name = rest[at + 1..end]
+    let colon = name.rfind(":") ?? name.len
+    let port = if colon + 1 >= name.len { if secure { 443 } else { 80 } } else { name[colon + 1..name.len].parse_int() ?? 0 }
+    if colon == 0 or port < 1 or port > 65535 { return .Err("`{name}` is not a server") }
+    let path = rest[end..rest.len]
+    return .Ok(UrlParts{secure: secure, host: name[0..colon], port: port, path: if path.starts_with("/") { path } else { "/{path}" }, login: rest[0..max(at, 0)]})
 }
-// Any answer from the server is `Ok`, also one like 404: look at `status`. `Err` means there was no answer.
-// `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
-fn fetch(c: Call) -> Result<Answer, str> {
-    if not c.url.starts_with("http://") and not c.url.starts_with("https://") { return .Err("the url must start with http:// or https://") }
-    for ch in c.url { if ch <= 32 or ch == 127 { return .Err("the url contains a space or control character: use url_encode for its parts") } }
-    if c.body.index(0) != none { return .Err("the body contains a zero byte") }
+// The proxy to use for this place, from the usual variables, or "".
+fn __proxy(p: UrlParts) -> str {
+    let all = if p.secure { env("https_proxy") ?? env("HTTPS_PROXY") ?? "" } else { env("http_proxy") ?? "" }
+    let proxy = if all != "" { all } else { env("all_proxy") ?? env("ALL_PROXY") ?? "" }
+    for n in (env("no_proxy") ?? env("NO_PROXY") ?? "").split(',') {
+        let x = n.trim()
+        let bare = if x.starts_with(".") { x[1..x.len] } else { x }
+        if x == "*" or bare != "" and (p.host == bare or p.host.ends_with(".{bare}")) { return "" }
+    }
+    return proxy
+}
+fn __login(text: str) -> str {
     var b = List<u8>{}
-    // everything goes through curl's standard input, so other users cannot see it in the list of programs
-    b.add("silent\nshow-error\ngloboff\nproto = \"=http,https\"\nmax-time = {if c.seconds > 0 { c.seconds } else { 30 }}\nurl = {__curl_text(c.url)}\n")
-    b.add("write-out = \"%\{stderr\}\\n%\{http_code\}\\n%\{content_type\}\\n%\{redirect_url\}\"\n")
-    let method = if c.method.len > 0 { c.method } else if c.body.len > 0 { "POST" } else { "GET" }
+    var i = 0
+    while i < text.len {
+        if text[i] == '%' and i + 2 < text.len {
+            if let v = from_hex(text[i + 1..i + 3]) {
+                b.push(v[0])
+                i += 3
+                continue
+            }
+        }
+        b.push(text[i])
+        i += 1
+    }
+    return "Basic {base64(b.str())}"
+}
+// Any answer from the server is `Ok`, also one like 404: look at `status`. `Err` means there was no whole answer.
+// `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
+fn fetch(call: Call) -> Result<Answer, str> {
+    let p = try __fetch_place(call.url)
+    let until = clock_ns() + (if call.seconds > 0 { min(call.seconds, 1 << 30) } else { 30 }) * 1000000000
+    let method = if call.method.len > 0 { call.method } else if call.body.len > 0 { "POST" } else { "GET" }
     for ch in method { if ch < 'A' or ch > 'Z' { return .Err("`{method}` is not a method") } }
-    if method == "HEAD" { b.add("head\n") } else { b.add("request = {__curl_text(method)}\n") }
-    if c.body.len > 0 { b.add("data-raw = {__curl_text(c.body)}\n") }
-    var typed = c.body.len == 0
-    for k, v in c.headers {
+    let where_ = if p.port == (if p.secure { 443 } else { 80 }) { p.host } else { "{p.host}:{p.port}" }
+    var b = List<u8>{}
+    var given = List<str>{}
+    for k, v in call.headers {
         for ch in k { if ch <= 32 or ch >= 127 or ch == ':' or ch == ';' { return .Err("`{k}` is not a header name") } }
         for ch in v { if ch < 32 and ch != 9 or ch == 127 { return .Err("the header `{k}` contains a control character") } }
-        if k.lower() == "content-type" { typed = true }
-        b.add("header = {__curl_text(if v.len > 0 { "{k}: {v}" } else { "{k};" })}\n")
+        let name = k.lower()
+        if k.len == 0 or name == "connection" or name == "content-length" or name == "transfer-encoding" { return .Err("the header `{k}` is not for the caller to set") }
+        given.push(name)
+        b.add("{k}: {v}\r\n")
     }
-    if not typed { b.add("header = \"Content-Type: application/json\"\n") }
-    let o = run_capture(["curl", "-q", "--config", "-"], b.str())
-    if o.code == 127 { return .Err("the program `curl` is not installed") }
-    let lines = o.err.split('\n')
-    if o.code != 0 or lines.len < 4 { return .Err(if o.err.trim().len > 0 { o.err.lines()[0].trim() } else { "curl failed with code {o.code}" }) }
-    let n = lines.len
-    return .Ok(Answer{status: lines[n - 3].parse_int() ?? 0, kind: lines[n - 2], location: lines[n - 1], body: if method == "HEAD" { "" } else { o.out }})
+    if not given.has("host") { b.add("Host: {where_}\r\n") }
+    if not given.has("user-agent") { b.add("User-Agent: fang\r\n") }
+    if not given.has("accept") { b.add("Accept: */*\r\n") }
+    if p.login != "" and not given.has("authorization") { b.add("Authorization: {__login(p.login)}\r\n") }
+    if call.body.len > 0 and not given.has("content-type") { b.add("Content-Type: application/json\r\n") }
+    if call.body.len > 0 or method != "GET" and method != "HEAD" { b.add("Content-Length: {call.body.len}\r\n") }
+
+    // the way there
+    let proxy = __proxy(p)
+    var c = Connection{}
+    if proxy == "" { c = try connect_in(p.host, p.port, __left(until)) } else {
+        let x = try __fetch_place(if proxy.contains("://") { proxy } else { "http://{proxy}" })
+        if x.secure { return .Err("a proxy that is reached over https is not supported") }
+        c = try connect_in(x.host, if x.port == 80 and not proxy.ends_with(":80") { 1080 } else { x.port }, __left(until))
+        let login = if x.login == "" { "" } else { "Proxy-Authorization: {__login(x.login)}\r\n" }
+        if p.secure {
+            c.limit(__left(until))
+            c.send("CONNECT {p.host}:{p.port} HTTP/1.1\r\nHost: {p.host}:{p.port}\r\n{login}\r\n")
+            let said = c.read_until("\r\n\r\n", 65536) ?? ""
+            let w = said.split(' ')
+            if w.len < 2 or not w[1].starts_with("2") {
+                c.close()
+                return .Err("the proxy did not connect to {p.host}{if said == "" { "" } else { ": {said.lines()[0]}" }}")
+            }
+        } else { b.add(login) }
+    }
+    c.limit(__left(until))
+    if p.secure {
+        match start_tls(c, p.host) {
+            .Ok(x) => {}
+            .Err(why) => {
+                c.close()
+                return .Err("{p.host}: {why}")
+            }
+        }
+    }
+    c.limit(__left(until))
+    // what does not arrive because the server answers early is no failure yet
+    c.send("{method} {if proxy != "" and not p.secure { "http://{where_}" } else { "" }}{p.path} HTTP/1.1\r\n{b.str()}Connection: close\r\n\r\n{call.body}")
+    let r = __answer_from(c, method, call.url, p, until)
+    let failed = c.failed()
+    c.close()
+    if let a = r { return .Ok(a) }
+    return .Err("{p.host}: {if failed != "" { failed } else { "the answer makes no sense or is not whole" }}")
+}
+fn __left(until: i64) -> i64 { return max((until - clock_ns() + 999999999) / 1000000000, 1) }
+fn __answer_from(c: Connection, method: str, url: str, p: UrlParts, until: i64) -> ?Answer {
+    var a = Answer{}
+    while true {
+        let head = try c.read_until("\r\n\r\n", 1000000)
+        let lines = head.split_on("\r\n")
+        let first = lines[0].split(' ')
+        if first.len < 2 or not first[0].starts_with("HTTP/1.") or first[1].len != 3 { return none }
+        a.status = try first[1].parse_int()
+        a.headers = Map<str, str>{}
+        for l in lines[1..lines.len] {
+            let colon = l.index(':') ?? 0
+            if colon == 0 { return none }
+            let name = l[0..colon].lower()
+            let value = l[colon + 1..l.len].trim()
+            a.headers.set(name, if a.headers.has(name) { "{a.headers.get(name)!}, {value}" } else { value })
+        }
+        // 100: go on, 103: something to load early; the real answer follows
+        if a.status >= 200 { break }
+        if a.status == 101 { return none }
+    }
+    a.kind = a.headers.get("content-type") ?? ""
+    if a.status >= 300 and a.status < 400 { a.location = __whole_url(a.headers.get("location") ?? "", p) }
+    if method == "HEAD" or a.status == 204 or a.status == 304 { return a }
+    c.limit(__left(until))
+    var b = List<u8>{}
+    if let how = a.headers.get("transfer-encoding") {
+        if not how.lower().ends_with("chunked") { return none }
+        while true {
+            c.limit(__left(until))
+            let l = try c.read_until("\r\n", 10000)
+            var n = 0
+            var digits = 0
+            for ch in l[0..l.index(';') ?? l.len].trim() {
+                let d = if ch >= '0' and ch <= '9' { ch - '0' } else if ch >= 'a' and ch <= 'f' { ch - 'a' + 10 } else if ch >= 'A' and ch <= 'F' { ch - 'A' + 10 } else { 99 }
+                digits += 1
+                if d == 99 or digits > 12 { return none }
+                n = n * 16 + d as i64
+            }
+            if digits == 0 { return none }
+            if n == 0 { break }
+            b.add(try c.read_exact(n))
+            if (try c.read_exact(2)) != "\r\n" { return none }
+        }
+    } else if let size = a.headers.get("content-length") {
+        let n = size.split(',')[0].trim().parse_int() ?? -1
+        if n < 0 { return none }
+        while b.len < n {
+            c.limit(__left(until))
+            let part = try c.read()
+            b.add(part[0..min(part.len, n - b.len)])
+            if clock_ns() > until and b.len < n { return none }
+        }
+    } else {
+        while let part = c.read() {
+            b.add(part)
+            if clock_ns() > until { return none }
+            c.limit(__left(until))
+        }
+        if c.failed() != "" { return none }
+    }
+    a.body = b.str()
+    return a
+}
+// Where a redirect points, in full.
+fn __whole_url(to: str, p: UrlParts) -> str {
+    if to == "" or to.starts_with("http://") or to.starts_with("https://") { return to }
+    let scheme = if p.secure { "https" } else { "http" }
+    if to.starts_with("//") { return "{scheme}:{to}" }
+    let base = "{scheme}://{p.host}{if p.port == (if p.secure { 443 } else { 80 }) { "" } else { ":{p.port}" }}"
+    if to.starts_with("/") { return "{base}{to}" }
+    let path = p.path[0..p.path.index('?') ?? p.path.len]
+    return if to.starts_with("?") { "{base}{path}{to}" } else { "{base}{path[0..(path.rfind("/") ?? 0) + 1]}{to}" }
 }

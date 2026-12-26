@@ -25,6 +25,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <wincrypt.h>
 #include <mmsystem.h>
 #include <string.h>
 #include <stdlib.h>

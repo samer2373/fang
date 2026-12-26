@@ -43,6 +43,8 @@ sh = r"C:\Program Files\Git\bin\bash.exe" if win else "sh"
 script("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok")
 script("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed")
 script("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine")
+script("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed")
+script("calls", [sys.executable, f"{here}/fetch_test.py", fang, "--release"], "checks passed")
 script("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed")
 script("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine")
 script("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine")

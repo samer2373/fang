@@ -1,4 +1,5 @@
 // Hashes, passwords and text encodings.
+use "std/heap"
 use "std/random"
 
 const __K: [64]u32 = [
@@ -121,6 +122,266 @@ fn same_secret(a: str, b: str) -> bool {
     var d: u8 = 0
     for i in 0..a.len { d = d | (a[i] ^ b[i]) }
     return d == 0
+}
+
+// ---- SHA-512 and SHA-384 ----
+const __K5: [80]u64 = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538,
+    0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242, 0x12835b0145706fbe,
+    0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
+    0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5, 0x983e5152ee66dfab,
+    0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
+    0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
+    0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8, 0x19a4c116b8d2d0c8, 0x1e376c085141ab53,
+    0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b, 0xca273eceea26619c,
+    0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba, 0x0a637dc5a2c898a6,
+    0x113f9804bef90dae, 0x1b710b35131c471b, 0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+]
+const __START512: [8]u64 = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+]
+const __START384: [8]u64 = [
+    0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+    0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+]
+fn __rr64(x: u64, n: u64) -> u64 { return (x >> n) | (x << (64 - n)) }
+fn __big64(p: i64) -> u64 {
+    let x = __load(p) as u64
+    let y = (x & 0x00FF00FF00FF00FF) << 8 | (x >> 8 & 0x00FF00FF00FF00FF)
+    let z = (y & 0x0000FFFF0000FFFF) << 16 | (y >> 16 & 0x0000FFFF0000FFFF)
+    return z << 32 | z >> 32
+}
+fn __sha5(start: [8]u64, data: str, size: i64) -> List<u8> {
+    var out = List<u8>{}
+    var h = start
+    scratch {
+        let k = __K5
+        // the last one or two blocks: the rest, a one bit, zeros and the length
+        let full = data.len / 128
+        let rest = data.len - full * 128
+        let tail = [0 as u8; 256]
+        for i in 0..rest { tail[i] = data[full * 128 + i] }
+        tail[rest] = 0x80
+        let more = if rest < 112 { 1 } else { 2 }
+        for i in 0..8 { tail[more * 128 - 1 - i] = (data.len * 8 >> (i * 8) & 255) as u8 }
+        let w = [0 as u64; 80]
+        for b in 0..full + more {
+            let at = if b < full { __ptr(data.bytes) + b * 128 } else { __ptr(tail) + (b - full) * 128 }
+            for i in 0..16 { w[i] = __big64(at + i * 8) }
+            for i in 16..80 {
+                let x = w[i - 15]
+                let y = w[i - 2]
+                w[i] = w[i - 16] +% (__rr64(x, 1) ^ __rr64(x, 8) ^ (x >> 7)) +% w[i - 7] +% (__rr64(y, 19) ^ __rr64(y, 61) ^ (y >> 6))
+            }
+            var s = h
+            for i in 0..80 {
+                let t1 = s[7] +% (__rr64(s[4], 14) ^ __rr64(s[4], 18) ^ __rr64(s[4], 41)) +% ((s[4] & s[5]) ^ ((s[4] ^ 0xFFFFFFFFFFFFFFFF) & s[6])) +% k[i] +% w[i]
+                let t2 = (__rr64(s[0], 28) ^ __rr64(s[0], 34) ^ __rr64(s[0], 39)) +% ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]))
+                s[7] = s[6]
+                s[6] = s[5]
+                s[5] = s[4]
+                s[4] = s[3] +% t1
+                s[3] = s[2]
+                s[2] = s[1]
+                s[1] = s[0]
+                s[0] = t1 +% t2
+            }
+            for i in 0..8 { h[i] = h[i] +% s[i] }
+        }
+    }
+    for i in 0..size { out.push((h[i / 8] >> (56 - i % 8 * 8) as u64 & 255) as u8) }
+    return out
+}
+// 64 bytes.
+fn sha512(data: str) -> List<u8> { return __sha5(__START512, data, 64) }
+// 48 bytes.
+fn sha384(data: str) -> List<u8> { return __sha5(__START384, data, 48) }
+
+// ---- encryption: XChaCha20-Poly1305 ----
+// Makes `data` unreadable for everyone without the key, 32 secret bytes: `random_bytes(32).str()`, or from a password with
+// `pbkdf2(password, salt, 600000).str()`. The same data gives something else each time. The result is 40 bytes longer.
+fn encrypt(key: str, data: str) -> str {
+    if key.len != 32 { panic("encrypt: the key must have 32 bytes, this one has {key.len}: use random_bytes(32) or pbkdf2") }
+    let nonce = random_bytes(24).str()
+    var out = List<u8>{}
+    out.add(nonce)
+    out.add(seal(__sub_key(key, nonce), "\0\0\0\0{nonce[16..24]}", "", data))
+    return out.str()
+}
+// `none` if the key is another one, or if anything was changed.
+fn decrypt(key: str, sealed: str) -> ?str {
+    if key.len != 32 { panic("decrypt: the key must have 32 bytes, this one has {key.len}") }
+    if sealed.len < 40 { return none }
+    return unseal(__sub_key(key, sealed[0..24]), "\0\0\0\0{sealed[16..24]}", "", sealed[24..sealed.len])
+}
+fn __rl(x: u32, n: u32) -> u32 { return (x << n) | (x >> (32 - n)) }
+fn __quarter(mut s: [16]u32, a: i64, b: i64, c: i64, d: i64) {
+    s[a] = s[a] +% s[b]
+    s[d] = __rl(s[d] ^ s[a], 16)
+    s[c] = s[c] +% s[d]
+    s[b] = __rl(s[b] ^ s[c], 12)
+    s[a] = s[a] +% s[b]
+    s[d] = __rl(s[d] ^ s[a], 8)
+    s[c] = s[c] +% s[d]
+    s[b] = __rl(s[b] ^ s[c], 7)
+}
+fn __twenty(mut s: [16]u32) {
+    for i in 0..10 {
+        __quarter(mut s, 0, 4, 8, 12)
+        __quarter(mut s, 1, 5, 9, 13)
+        __quarter(mut s, 2, 6, 10, 14)
+        __quarter(mut s, 3, 7, 11, 15)
+        __quarter(mut s, 0, 5, 10, 15)
+        __quarter(mut s, 1, 6, 11, 12)
+        __quarter(mut s, 2, 7, 8, 13)
+        __quarter(mut s, 3, 4, 9, 14)
+    }
+}
+// The start: four fixed words, the key, then 16 bytes of counter and nonce.
+fn __chacha_words(key: str, tail: str) -> [16]u32 {
+    var s: [16]u32 = [0; 16]
+    let text = "expand 32-byte k{key}{tail}"
+    for i in 0..64 { s[i / 4] = s[i / 4] | (text[i] as u32) << (i % 4 * 8) as u32 }
+    return s
+}
+fn __sub_key(key: str, nonce: str) -> str {
+    var s = __chacha_words(key, nonce[0..16])
+    __twenty(mut s)
+    var b = List<u8>{}
+    for i in 0..32 { b.push((s[if i < 16 { i / 4 } else { i / 4 + 8 }] >> (i % 4 * 8) as u32 & 255) as u8) }
+    return b.str()
+}
+// Mixes the key stream from block `from` on into the `n` bytes at `p`.
+fn __chacha(key: str, nonce: str, from: i64, p: i64, n: i64) {
+    scratch {
+        var s = __chacha_words(key, "\0\0\0\0{nonce}")
+        let block = [0; 8]
+        for b in 0..(n + 63) / 64 {
+            s[12] = (from + b) as u32
+            var x = s
+            __twenty(mut x)
+            let at = p + b * 64
+            let size = min(n - b * 64, 64)
+            let to = if size == 64 { at } else { __ptr(block) }
+            if size < 64 { __copy(to, at, size) }
+            for w in 0..8 { __store(to + w * 8, __load(to + w * 8) ^ ((x[2 * w + 1] +% s[2 * w + 1]) as i64 << 32 | (x[2 * w] +% s[2 * w]) as i64)) }
+            if size < 64 { __copy(at, to, size) }
+        }
+    }
+}
+fn __poly_blocks(mut h: [5]u64, r: [5]u64, p: i64, n: i64) {
+    let M: u64 = 0x3FFFFFF
+    var a = h[0]
+    var b = h[1]
+    var c = h[2]
+    var d = h[3]
+    var e = h[4]
+    for i in 0..n {
+        let lo = __load(p + i * 16) as u64
+        let hi = __load(p + i * 16 + 8) as u64
+        a = a +% (lo & M)
+        b = b +% (lo >> 26 & M)
+        c = c +% ((lo >> 52 | hi << 12) & M)
+        d = d +% (hi >> 14 & M)
+        e = e +% (hi >> 40 | 1 << 24)
+        let d0 = a *% r[0] +% 5 *% (b *% r[4] +% c *% r[3] +% d *% r[2] +% e *% r[1])
+        let d1 = a *% r[1] +% b *% r[0] +% 5 *% (c *% r[4] +% d *% r[3] +% e *% r[2]) +% (d0 >> 26)
+        let d2 = a *% r[2] +% b *% r[1] +% c *% r[0] +% 5 *% (d *% r[4] +% e *% r[3]) +% (d1 >> 26)
+        let d3 = a *% r[3] +% b *% r[2] +% c *% r[1] +% d *% r[0] +% 5 *% (e *% r[4]) +% (d2 >> 26)
+        let d4 = a *% r[4] +% b *% r[3] +% c *% r[2] +% d *% r[1] +% e *% r[0] +% (d3 >> 26)
+        let low = (d0 & M) +% 5 *% (d4 >> 26)
+        a = low & M
+        b = (d1 & M) +% (low >> 26)
+        c = d2 & M
+        d = d3 & M
+        e = d4 & M
+    }
+    h[0] = a
+    h[1] = b
+    h[2] = c
+    h[3] = d
+    h[4] = e
+}
+// The 16 bytes that vouch for `also` and `text`.
+fn __poly(key: str, nonce: str, also: str, text: str) -> str {
+    let one = [0; 8]
+    __chacha(key, nonce, 0, __ptr(one), 64)
+    let M: u64 = 0x3FFFFFF
+    let a = one[0] as u64
+    let b = one[1] as u64
+    // the number `r` with some bits cleared, in pieces of 26 bits
+    let r: [5]u64 = [a & 0x3FFFFFF, a >> 26 & 0x3FFFF03, (a >> 52 | b << 12) & 0x3FFC0FF, b >> 14 & 0x3F03FFF, b >> 40 & 0x00FFFFF]
+    var h: [5]u64 = [0; 5]
+    let sizes = [also.len, text.len]
+    let last = [0, 0]
+    for part in [also, text, __mem(__ptr(sizes), 16)] {
+        let whole = part.len / 16
+        __poly_blocks(mut h, r, __ptr(part.bytes), whole)
+        if part.len > whole * 16 {
+            last[0] = 0
+            last[1] = 0
+            __copy(__ptr(last), __ptr(part.bytes) + whole * 16, part.len - whole * 16)
+            __poly_blocks(mut h, r, __ptr(last), 1)
+        }
+    }
+    for turn in 0..2 {
+        for i in 0..4 {
+            h[i + 1] = h[i + 1] +% (h[i] >> 26)
+            h[i] = h[i] & M
+        }
+        h[0] = h[0] +% 5 *% (h[4] >> 26)
+        h[4] = h[4] & M
+    }
+    h[1] = h[1] +% (h[0] >> 26)
+    h[0] = h[0] & M
+    // less 2^130 - 5 if it is not below that, without a branch
+    let g = [0 as u64; 5]
+    var c: u64 = 5
+    for i in 0..5 {
+        g[i] = h[i] +% c
+        c = g[i] >> 26
+        g[i] = g[i] & M
+    }
+    let keep = c -% 1
+    for i in 0..5 { h[i] = (h[i] & keep) | (g[i] & (keep ^ 0xFFFFFFFFFFFFFFFF)) }
+    let lo = h[0] | h[1] << 26 | h[2] << 52
+    let hi = h[2] >> 12 | h[3] << 14 | h[4] << 40
+    let s = lo +% one[2] as u64
+    let more: u64 = if s < lo { 1 } else { 0 }
+    let tag = [s as i64, (hi +% one[3] as u64 +% more) as i64]
+    return __keep(__mem(__ptr(tag), 16))
+}
+// ChaCha20-Poly1305 as protocols use it, with a nonce of 12 bytes that must never come twice with the same key: the hidden text and
+// 16 bytes more. `also` is not hidden, but must be the same again. For your own data `encrypt` is simpler and safer.
+fn seal(key: str, nonce: str, also: str, data: str) -> str {
+    var out = List<u8>{}
+    out.add(data)
+    __chacha(key, nonce, 1, __ptr(out.view()), data.len)
+    var tag = [0, 0]
+    scratch {
+        let t = __poly(key, nonce, also, out.str())
+        tag[0] = __load(__ptr(t.bytes))
+        tag[1] = __load(__ptr(t.bytes) + 8)
+    }
+    out.add(__mem(__ptr(tag), 16))
+    return out.str()
+}
+fn unseal(key: str, nonce: str, also: str, sealed: str) -> ?str {
+    if sealed.len < 16 { return none }
+    let n = sealed.len - 16
+    var good = false
+    scratch { good = same_secret(__poly(key, nonce, also, sealed[0..n]), sealed[n..sealed.len]) }
+    if not good { return none }
+    let out = __keep(sealed[0..n])
+    __chacha(key, nonce, 1, __ptr(out.bytes), n)
+    return out
 }
 
 fn hex(data: []u8) -> str {

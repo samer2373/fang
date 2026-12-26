@@ -385,11 +385,15 @@ match fetch(Call{url: "https://api.example.com/v1/items", headers: h, body: to_j
 }
 ```
 
-Calls other servers over http or https with the installed `curl` program. `method` and `seconds` are optional.
+Calls other servers over http or https; nothing needs to be installed. `method` and `seconds` (30) are optional. The answer has `status`,
+`kind`, `headers` (names in lower case), `location` of a redirect (not followed) and `body`. A proxy named in `https_proxy` or `http_proxy`
+is used.
 
 ### std/crypto, std/random, std/time, std/fs, std/csv
 
-- crypto: `sha256 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64 from_base64`
+- crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
+  from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
+  `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
 - fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
@@ -407,7 +411,19 @@ c.close()
 ```
 
 For any protocol: `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
-(10), `lookup(name)`. Nothing is encrypted, IPv4 only. In a web server, talk to others inside `req.work`.
+(10), `lookup(name)`. IPv4 only. In a web server, talk to others inside `req.work`.
+
+### std/tls
+
+```
+let c = must(connect_tls("example.org", 443))       // the same kind of connection, encrypted; Err if it is not really example.org
+let d = try start_tls(open_connection, "db.example.org")          // for protocols that begin in the open, like PostgreSQL
+```
+
+TLS 1.3 and 1.2 written in Fang, without OpenSSL: X25519, P-256 and P-384, ChaCha20-Poly1305 and AES-128-GCM, certificates with RSA or ECDSA.
+Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. It does not
+ask whether a certificate was revoked, offers no certificate of its own, and nobody outside has examined it yet: where lives or
+fortunes hang on it, use a proxy with a proven library. Servers in Fang still need such a proxy for https.
 
 ### std/window and std/draw
 

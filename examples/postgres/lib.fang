@@ -6,6 +6,7 @@
 //
 // Values go beside the SQL as $1, $2, never into it, so they cannot change what it does.
 use "std/net"
+use "std/tls"
 use "std/crypto"
 use "std/random"
 use "std/json"
@@ -15,6 +16,8 @@ struct Postgres { link: Connection }
 struct Rows { columns: List<str>, rows: List<List<?str>>, changed: i64, done: str }
 
 // postgres://USER:PASSWORD@HOST:PORT/DATABASE, with %20 and so on for odd characters. The port is 5432 if left out.
+// The connection is encrypted and the server must prove who it is, except on this computer; `?sslmode=require` at the end encrypts there
+// too, and `?sslmode=disable` never does.
 fn pg_open(url: str) -> Result<Postgres, str> {
     let rest = url.after("postgres://") ?? url.after("postgresql://") ?? ""
     let at = rest.rfind("@") ?? -1
@@ -28,6 +31,16 @@ fn pg_open(url: str) -> Result<Postgres, str> {
     let port = host.index(':') ?? host.len
     if user.len == 0 or port == 0 { return .Err("the address must look like postgres://user:password@host:5432/database") }
     let link = try connect(host[0..port], if port == host.len { 5432 } else { host[port + 1..host.len].parse_int() ?? 0 })
+    var mode = ""
+    for o in rest[rest.index('?') ?? rest.len..rest.len].replace("?", "&").split('&') { mode = o.after("sslmode=") ?? mode }
+    let near = host[0..port] == "localhost" or host.starts_with("127.")
+    if mode != "disable" and (not near or mode != "") {
+        let why = encrypted(link, host[0..port])
+        if why != "" {
+            link.close()
+            return .Err("{host[0..port]}: {why}")
+        }
+    }
     let db = Postgres{link: link}
     match db.log_in(user, secret, if base.len > 0 { base } else { user }) {
         .Ok(x) => { return .Ok(db) }
@@ -35,6 +48,16 @@ fn pg_open(url: str) -> Result<Postgres, str> {
             link.close()
             return .Err(e)
         }
+    }
+}
+// Asks the server to go on encrypted. "" if that went well.
+fn encrypted(link: Connection, host: str) -> str {
+    link.send("\0\0\0\x08\x04\xd2\x16\x2f")
+    let yes = link.read_exact(1) ?? ""
+    if yes != "S" { return if yes == "N" { "the server cannot encrypt; `?sslmode=disable` connects without" } else { "no answer from a PostgreSQL server" } }
+    match start_tls(link, host) {
+        .Ok(x) => { return "" }
+        .Err(why) => { return why }
     }
 }
 fn Postgres.close(self) {

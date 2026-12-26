@@ -345,6 +345,22 @@ static i64 rt_happened(i64 out, i64 most, i64 ms) {
 }
 #undef U
 #undef G
+// Would Windows itself trust these certificates (each with its length before it) for a server of this name? 0, or its error number.
+#define CRYPT(f) LIB("crypt32.dll", f)
+static i64 rt_trusted(u8 *p, i64 n, char *name) {
+  HCERTSTORE all = CRYPT(CertOpenStore)(CERT_STORE_PROV_MEMORY, 0, 0, 0, 0); PCCERT_CONTEXT first = 0; PCCERT_CHAIN_CONTEXT way = 0; i64 r = -1;
+  for (i64 at = 0; at + 4 <= n;) { u32 k; __builtin_memcpy(&k, p + at, 4); at += 4; CRYPT(CertAddEncodedCertificateToStore)(all, X509_ASN_ENCODING, p + at, k, CERT_STORE_ADD_ALWAYS, first ? 0 : &first); at += k; }
+  WCHAR host[300]; MultiByteToWideChar(CP_UTF8, 0, name, -1, host, 300); host[299] = 0;
+  char *use = "1.3.6.1.5.5.7.3.1"; CERT_CHAIN_PARA want = {0}; want.cbSize = sizeof want; want.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND; want.RequestedUsage.Usage.cUsageIdentifier = 1; want.RequestedUsage.Usage.rgpszUsageIdentifier = &use;
+  if (first && CRYPT(CertGetCertificateChain)(0, first, 0, all, &want, 0, 0, &way)) {
+    SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl = {0}; ssl.cbSize = sizeof ssl; ssl.dwAuthType = AUTHTYPE_SERVER; ssl.pwszServerName = host;
+    CERT_CHAIN_POLICY_PARA how = {0}; how.cbSize = sizeof how; how.pvExtraPolicyPara = &ssl; CERT_CHAIN_POLICY_STATUS s = {0}; s.cbSize = sizeof s;
+    if (CRYPT(CertVerifyCertificateChainPolicy)(CERT_CHAIN_POLICY_SSL, way, &how, &s)) r = s.dwError;
+    CRYPT(CertFreeCertificateChain)(way);
+  }
+  if (first) CRYPT(CertFreeCertificateContext)(first);
+  CRYPT(CertCloseStore)(all, 0); return r;
+}
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
   rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
@@ -375,6 +391,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
   case 42: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(connect)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
   case 55: { NEED(); int v = 0, z = sizeof v; if (NET(getsockopt)((SOCKET)x->h, SOL_SOCKET, SO_ERROR, (char *)&v, &z)) return rt_net_err(); *(i32 *)d = v ? (i32)-(rt_err(v) ? rt_err(v) : -5) : 0; return 0; }
+  case 1041: return rt_trusted((u8 *)a, b, (char *)c);
   case 1040: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; NET(freeaddrinfo)(r); return 0; }
   case 44: { NEED(); int r = NET(send)((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
   case 48: NEED(); return NET(shutdown)((SOCKET)x->h, (int)b) ? rt_net_err() : 0;

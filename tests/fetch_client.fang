@@ -1,0 +1,13 @@
+use "std/fetch"
+use "std/json"
+struct Shown { ok: bool, why: str, answer: Answer }
+// Each argument is one call as JSON; prints what came of it.
+fn main() {
+    let a = args()
+    for text in a[1..a.len] {
+        match fetch(must(read_json<Call>(text))) {
+            .Ok(x) => { print(to_json(Shown{ok: true, answer: x})) }
+            .Err(why) => { print(to_json(Shown{why: why})) }
+        }
+    }
+}
