@@ -803,7 +803,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         var arg = args[i]
         let marked = self.nodes[arg].flag == 1
         if p.mutable {
-            if not marked and not (recv and i == 0) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` modifies this argument", "write `mut` before it at the call") }
+            if not marked and not (recv and i == 0) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` modifies this argument", if is_path(self.nodes[arg].kind) { "write `mut` before it at the call" } else { "`{name}` declares it as `mut {self.syms[p.sym]}`, so it needs a variable: `var x = ...` before, then `mut x` here" }) }
             let at = self.nodes[arg].ty as i64
             if self.types[pt].kind != TyK.Ref and self.types[at].kind == TyK.Ref and self.types[at].elem == pt { arg = self.deref(arg) }
             if self.nodes[arg].ty != pt and self.nodes[arg].ty != self.t_err {
@@ -859,11 +859,12 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
     let nd = self.nodes[n]
     match nd.kind {
         .Int, .Float, .Str, .Bool, .None, .Local, .FnRef => { return false }
-        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .Slice, .OrElse, .Wrap => { return self.alters(nd.a, x, depth + 1) or self.alters(nd.b, x, depth + 1) or self.alters(nd.c, x, depth + 1) }
+        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .Slice, .OrElse, .Wrap, .New => { return self.alters(nd.a, x, depth + 1) or self.alters(nd.b, x, depth + 1) or self.alters(nd.c, x, depth + 1) }
         .StructLit, .ArrayLit, .Ctor, .Call => {
-            var a = (if nd.kind == NK.Call { nd.b } else { nd.a }) as i64
+            if nd.kind == NK.Call and nd.flag == 4 { return true }
+            var a = (if nd.kind == NK.ArrayLit { nd.a } else { nd.b }) as i64
             while a != 0 {
-                if nd.kind == NK.Call and self.can_touch(a, x) or self.alters(a, x, depth + 1) { return true }
+                if nd.kind == NK.Call and self.can_touch(a, x) or self.alters(if nd.kind == NK.StructLit { self.nodes[a].a as i64 } else { a }, x, depth + 1) { return true }
                 a = self.nodes[a].next
             }
             return false
@@ -885,6 +886,7 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
 // Could a function that is given the argument `a` change what the value `x` looks at?
 fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
     let t = self.nodes[a].ty as i64
+    if x == 0 { return self.nodes[a].flag == 1 or self.has_ptr(t, 1) }          // anything at all
     let writes = self.can_write(t, self.nodes[x].ty, 0) or self.types[t].kind == TyK.Slice and self.types[t].mutable
     if self.nodes[a].flag != 1 and not writes { return false }
     let o = self.origin(x)
@@ -1082,6 +1084,7 @@ fn Comp.contract_call(mut self, n: i64, d: FnDecl, args: List<i64>) {
             let lv = self.nodes[l].x
             self.locals[lv].shadow = self.sym_local[self.s_result]
             self.locals[lv].sym = self.s_result as i32
+            self.locals[lv].name = self.s_result as i32
             self.sym_local[self.s_result] = lv as i32
             var e = d.enss as i64
             while e != 0 {
@@ -1344,10 +1347,15 @@ fn Comp.may_lend(mut self, d: FnDecl, args: List<i64>, i: i64, bind: [mut]i32) {
     for j in 0..args.len {
         let t = self.nodes[args[j]].ty as i64
         if j == i or t == 0 { continue }
+        // the lambda is made before the arguments after it are worked out
+        if j > i and self.alters(args[j], 0, 0) { return }
         let p = self.params[d.params + j]
         if p.mutable or self.has_ptr(t, 1) {
             let o = self.origin(args[j])
             if o <= 0 and not self.is_new(args[j]) or self.has_ptr(t, 3) { return }
+            // a struct or list with a writable slice inside may look into anything
+            let ty = self.types[t]
+            if self.has_ptr(if ty.kind == TyK.Slice or ty.kind == TyK.Ref { ty.elem as i64 } else { t }, 1) { return }
             if o > 0 { self.busy.push(o as i32) }
         }
     }
@@ -2101,6 +2109,10 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         return t
     }
     var recv = nd.a as i64
+    if self.is_map(t) and self.types[self.tylist[self.types[t].args + 1]].kind == TyK.Opt and self.syms[nd.sym] == "get" {
+        self.err(nd.pos, "map-optional", "`get` could not tell a missing key from a stored `none`", "use `m.has(k)`, then `m[k]`")
+        return self.t_err
+    }
     if self.types[t].kind == TyK.Ref {
         let inner = self.types[t].elem as i64
         if self.find_method(inner, nd.sym) != 0 or self.find_field(inner, nd.sym) >= 0 {
@@ -2958,6 +2970,15 @@ fn Comp.open_region(mut self, kind: i64, n: i64) -> i64 {
 fn Comp.check_stmt(mut self, n: i64) {
     let nd = self.nodes[n]
     if nd.ty != 0 { return }
+    if nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor {
+        // which loop would a `break` in the head of a loop leave?
+        let was = self.head_at
+        self.head_at = self.loop_depth + 1
+        self.check_plain(n, nd)
+        self.head_at = was
+    } else { self.check_plain(n, nd) }
+}
+fn Comp.check_plain(mut self, n: i64, nd: Node) {
     self.nodes[n].ty = self.t_void as i32
     match nd.kind {
         .Block => { self.check_block(n) }
@@ -2999,7 +3020,7 @@ fn Comp.check_stmt(mut self, n: i64) {
         .ParFor => { self.check_par(n, nd) }
         .Return => { self.check_return(n, nd) }
         .Break, .Continue => {
-            if self.loop_depth == 0 { self.err(nd.pos, "not-in-loop", "`break`/`continue` outside a loop", "") }
+            if self.loop_depth == 0 { self.err(nd.pos, "not-in-loop", "`break`/`continue` outside a loop", "") } else if self.head_at == self.loop_depth + 1 { self.err(nd.pos, "not-in-loop", "`break`/`continue` in the head of a loop", "work the value out in a `let` before the loop") }
             var ri = self.cur_region as i64
             while ri != 0 and self.regions[ri].loops == self.loop_depth {
                 if self.regions[ri].kind == 1 {
@@ -3048,18 +3069,16 @@ fn Comp.check_stmt(mut self, n: i64) {
         else => { self.err(nd.pos, "syntax", "not a statement", "") }
     }
 }
+// Is there a `break` for the loop with the body `n`? It may hide in a `match` anywhere in an expression.
+// The head of an inner loop is looked at too, since it is worked out by the outer one.
 fn Comp.has_break(self, n: i64) -> bool {
     var s = n
     while s != 0 {
         let nd = self.nodes[s]
-        if nd.kind == NK.Break { return true }
-        if (nd.kind == NK.Block or nd.kind == NK.Scratch) and self.has_break(nd.a) { return true }
-        if (nd.kind == NK.If or nd.kind == NK.IfLet) and (self.has_break(nd.b) or self.has_break(nd.c)) { return true }
-        if nd.kind == NK.Let and nd.c != 0 and self.has_break(nd.c) { return true }
-        if nd.kind == NK.ExprStmt and self.nodes[nd.a].kind == NK.Seq { if self.has_break(self.nodes[nd.a].b) { return true } }
-        if nd.kind == NK.Match { if self.has_break(nd.b) { return true } }
-        if nd.kind == NK.Arm and self.has_break(nd.b) { return true }
-        if nd.kind == NK.Block and n == s and nd.next == 0 { return false }
+        if nd.kind == NK.Break or self.has_break(nd.a) { return true }
+        if nd.kind == NK.ForRange or nd.kind == NK.ParFor {
+            if self.has_break(nd.b) { return true }
+        } else if nd.kind != NK.While and (self.has_break(nd.b) or self.has_break(nd.c)) { return true }
         s = nd.next
     }
     return false
@@ -3476,6 +3495,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.changed.clear()
     self.cur_region = 0
     self.loop_depth = 0
+    self.head_at = 0
     self.trusted = self.files[d.file].module
     self.in_std = self.files[d.file].is_std and not self.trusted
     let top = self.bind_sym.len

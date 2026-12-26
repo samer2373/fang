@@ -1,0 +1,567 @@
+// A calculator with integers of any size.
+// Big numbers: sign plus magnitude in limbs of 1e9, least significant first, no high zero limbs.
+
+const BASE = 1000000000
+
+struct Big {
+    neg: bool
+    d: List<i64>
+}
+
+struct Mag2 {
+    q: List<i64>
+    r: List<i64>
+}
+
+// kind: 0 number (text), 1 variable (text), 2 call (text, args), 3 negation (a),
+// 4 binary operator (op, a, b). op: 0 +, 1 -, 2 *, 3 /, 4 %, 5 ^
+struct Node {
+    kind: i64
+    op: i64
+    text: str
+    a: i64
+    b: i64
+    args: List<i64>
+}
+
+struct Func {
+    params: List<str>
+    body: i64
+}
+
+struct P {
+    s: str
+    pos: i64
+}
+
+fn is_digit(c: u8) -> bool = c >= '0' and c <= '9'
+
+fn is_lower(c: u8) -> bool = c >= 'a' and c <= 'z'
+
+fn zero() -> Big {
+    return Big{neg: false, d: List<i64>{}}
+}
+
+fn trim(mut d: List<i64>) -> List<i64> {
+    while d.len > 0 and d[d.len - 1] == 0 {
+        d.pop()
+    }
+    return d
+}
+
+fn one_limb(q: i64) -> List<i64> {
+    var r: List<i64> = []
+    if q != 0 {
+        r.push(q)
+    }
+    return r
+}
+
+fn cmp_mag(a: List<i64>, b: List<i64>) -> i64 {
+    if a.len != b.len {
+        if a.len < b.len {
+            return -1
+        }
+        return 1
+    }
+    var i = a.len - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            if a[i] < b[i] {
+                return -1
+            }
+            return 1
+        }
+        i -= 1
+    }
+    return 0
+}
+
+fn add_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var r: List<i64> = []
+    var carry: i64 = 0
+    let n = max(a.len, b.len)
+    for i in 0..n {
+        var s = carry
+        if i < a.len {
+            s += a[i]
+        }
+        if i < b.len {
+            s += b[i]
+        }
+        if s >= BASE {
+            r.push(s - BASE)
+            carry = 1
+        } else {
+            r.push(s)
+            carry = 0
+        }
+    }
+    if carry > 0 {
+        r.push(carry)
+    }
+    return r
+}
+
+// a >= b
+fn sub_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var r: List<i64> = []
+    var borrow: i64 = 0
+    for i in 0..a.len {
+        var s = a[i] - borrow
+        if i < b.len {
+            s -= b[i]
+        }
+        if s < 0 {
+            s += BASE
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        r.push(s)
+    }
+    return trim(r)
+}
+
+fn mul_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var r: List<i64> = []
+    if a.len == 0 or b.len == 0 {
+        return r
+    }
+    for k in 0..a.len + b.len {
+        r.push(0)
+    }
+    for i in 0..a.len {
+        var carry: i64 = 0
+        for j in 0..b.len {
+            let cur = r[i + j] + a[i] * b[j] + carry
+            r[i + j] = cur % BASE
+            carry = cur / BASE
+        }
+        var k = i + b.len
+        while carry > 0 {
+            let cur = r[k] + carry
+            r[k] = cur % BASE
+            carry = cur / BASE
+            k += 1
+        }
+    }
+    return trim(r)
+}
+
+// r * BASE + x
+fn shift_add(r: List<i64>, x: i64) -> List<i64> {
+    var nr: List<i64> = []
+    nr.push(x)
+    for k in 0..r.len {
+        nr.push(r[k])
+    }
+    return trim(nr)
+}
+
+// Magnitudes; b must not be zero.
+fn divmod_mag(a: List<i64>, b: List<i64>) -> Mag2 {
+    var qd: List<i64> = []
+    for i in 0..a.len {
+        qd.push(0)
+    }
+    var r: List<i64> = []
+    var i = a.len - 1
+    while i >= 0 {
+        r = shift_add(r, a[i])
+        var lo: i64 = 0
+        var hi: i64 = BASE - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if cmp_mag(mul_mag(b, one_limb(mid)), r) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if lo > 0 {
+            r = sub_mag(r, mul_mag(b, one_limb(lo)))
+        }
+        qd[i] = lo
+        i -= 1
+    }
+    return Mag2{q: trim(qd), r: r}
+}
+
+fn big_of(s: str) -> List<i64> {
+    var d: List<i64> = []
+    var end = s.len
+    while end > 0 {
+        var start: i64 = 0
+        if end >= 9 {
+            start = end - 9
+        }
+        var v: i64 = 0
+        for k in start..end {
+            v = v * 10 + ((s[k] - '0') as i64)
+        }
+        d.push(v)
+        end = start
+    }
+    return trim(d)
+}
+
+fn to_text(b: Big) -> str {
+    if b.d.len == 0 {
+        return "0"
+    }
+    var out: List<u8> = []
+    if b.neg {
+        out.push('-')
+    }
+    let top = b.d[b.d.len - 1]
+    out.add("{top}")
+    var k = b.d.len - 2
+    while k >= 0 {
+        let piece = "{b.d[k]}"
+        for z in 0..(9 - piece.len) {
+            out.push('0')
+        }
+        out.add(piece)
+        k -= 1
+    }
+    return out.str()
+}
+
+fn big_add(a: Big, b: Big) -> Big {
+    if a.neg == b.neg {
+        return Big{neg: a.neg, d: add_mag(a.d, b.d)}
+    }
+    let c = cmp_mag(a.d, b.d)
+    if c == 0 {
+        return zero()
+    }
+    if c > 0 {
+        return Big{neg: a.neg, d: sub_mag(a.d, b.d)}
+    }
+    return Big{neg: b.neg, d: sub_mag(b.d, a.d)}
+}
+
+fn big_neg(a: Big) -> Big {
+    if a.d.len == 0 {
+        return a
+    }
+    return Big{neg: not a.neg, d: a.d}
+}
+
+fn big_mul(a: Big, b: Big) -> Big {
+    let d = mul_mag(a.d, b.d)
+    return Big{neg: (a.neg != b.neg) and d.len > 0, d: d}
+}
+
+// Truncating division and remainder with the sign of the left side. b is not zero.
+fn big_div(a: Big, b: Big) -> Big {
+    let m = divmod_mag(a.d, b.d)
+    return Big{neg: (a.neg != b.neg) and m.q.len > 0, d: m.q}
+}
+
+fn big_rem(a: Big, b: Big) -> Big {
+    let m = divmod_mag(a.d, b.d)
+    return Big{neg: a.neg and m.r.len > 0, d: m.r}
+}
+
+fn big_pow(base: Big, e: i64) -> Big {
+    var result = Big{neg: false, d: one_limb(1)}
+    var b = base
+    var k = e
+    while k > 0 {
+        if k % 2 == 1 {
+            result = big_mul(result, b)
+        }
+        k = k / 2
+        if k > 0 {
+            b = big_mul(b, b)
+        }
+    }
+    return result
+}
+
+fn to_i64(b: Big) -> i64 {
+    var v: i64 = 0
+    var k = b.d.len - 1
+    while k >= 0 {
+        v = v * BASE + b.d[k]
+        k -= 1
+    }
+    return v
+}
+
+fn on_stack(stack: List<str>, name: str) -> bool {
+    for s in stack {
+        if s == name {
+            return true
+        }
+    }
+    return false
+}
+
+fn mk(mut nodes: List<Node>, kind: i64, op: i64, text: str, a: i64, b: i64, args: List<i64>) -> i64 {
+    nodes.push(Node{kind: kind, op: op, text: text, a: a, b: b, args: args})
+    return nodes.len - 1
+}
+
+fn skip_sp(mut p: P) {
+    while p.pos < p.s.len and p.s[p.pos] == ' ' {
+        p.pos += 1
+    }
+}
+
+fn parse_expr(mut p: P, mut nodes: List<Node>) -> i64 {
+    var left = parse_term(mut p, mut nodes)
+    skip_sp(mut p)
+    while p.pos < p.s.len and (p.s[p.pos] == '+' or p.s[p.pos] == '-') {
+        var op: i64 = 0
+        if p.s[p.pos] == '-' {
+            op = 1
+        }
+        p.pos += 1
+        let right = parse_term(mut p, mut nodes)
+        left = mk(mut nodes, 4, op, "", left, right, List<i64>{})
+        skip_sp(mut p)
+    }
+    return left
+}
+
+fn parse_term(mut p: P, mut nodes: List<Node>) -> i64 {
+    var left = parse_unary(mut p, mut nodes)
+    skip_sp(mut p)
+    while p.pos < p.s.len and (p.s[p.pos] == '*' or p.s[p.pos] == '/' or p.s[p.pos] == '%') {
+        var op: i64 = 2
+        if p.s[p.pos] == '/' {
+            op = 3
+        } else if p.s[p.pos] == '%' {
+            op = 4
+        }
+        p.pos += 1
+        let right = parse_unary(mut p, mut nodes)
+        left = mk(mut nodes, 4, op, "", left, right, List<i64>{})
+        skip_sp(mut p)
+    }
+    return left
+}
+
+fn parse_unary(mut p: P, mut nodes: List<Node>) -> i64 {
+    skip_sp(mut p)
+    if p.pos < p.s.len and p.s[p.pos] == '-' {
+        p.pos += 1
+        let a = parse_unary(mut p, mut nodes)
+        return mk(mut nodes, 3, 0, "", a, 0, List<i64>{})
+    }
+    return parse_power(mut p, mut nodes)
+}
+
+fn parse_power(mut p: P, mut nodes: List<Node>) -> i64 {
+    let base = parse_primary(mut p, mut nodes)
+    skip_sp(mut p)
+    if p.pos < p.s.len and p.s[p.pos] == '^' {
+        p.pos += 1
+        let ex = parse_unary(mut p, mut nodes)
+        return mk(mut nodes, 4, 5, "", base, ex, List<i64>{})
+    }
+    return base
+}
+
+fn parse_primary(mut p: P, mut nodes: List<Node>) -> i64 {
+    skip_sp(mut p)
+    let c = p.s[p.pos]
+    if c == '(' {
+        p.pos += 1
+        let inner = parse_expr(mut p, mut nodes)
+        skip_sp(mut p)
+        if p.pos < p.s.len and p.s[p.pos] == ')' {
+            p.pos += 1
+        }
+        return inner
+    }
+    if is_digit(c) {
+        let start = p.pos
+        while p.pos < p.s.len and is_digit(p.s[p.pos]) {
+            p.pos += 1
+        }
+        return mk(mut nodes, 0, 0, p.s[start..p.pos], 0, 0, List<i64>{})
+    }
+    let start = p.pos
+    while p.pos < p.s.len and is_lower(p.s[p.pos]) {
+        p.pos += 1
+    }
+    let name = p.s[start..p.pos]
+    skip_sp(mut p)
+    if p.pos < p.s.len and p.s[p.pos] == '(' {
+        p.pos += 1
+        var args: List<i64> = []
+        skip_sp(mut p)
+        while p.pos < p.s.len and p.s[p.pos] != ')' {
+            let a = parse_expr(mut p, mut nodes)
+            args.push(a)
+            skip_sp(mut p)
+            if p.pos < p.s.len and p.s[p.pos] == ',' {
+                p.pos += 1
+            }
+            skip_sp(mut p)
+        }
+        p.pos += 1
+        return mk(mut nodes, 2, 0, name, 0, 0, args)
+    }
+    return mk(mut nodes, 1, 0, name, 0, 0, List<i64>{})
+}
+
+// Evaluates node id. The first error is left in err, and then the value does not matter.
+fn eval(nodes: List<Node>, vars: Map<str, Big>, funcs: Map<str, Func>, locals: Map<str, Big>, mut stack: List<str>, id: i64, mut err: str) -> Big {
+    let nd = nodes[id]
+    if nd.kind == 0 {
+        return Big{neg: false, d: big_of(nd.text)}
+    }
+    if nd.kind == 1 {
+        if let v = locals.get(nd.text) {
+            return v
+        }
+        if let v = vars.get(nd.text) {
+            return v
+        }
+        err = "error: no variable {nd.text}"
+        return zero()
+    }
+    if nd.kind == 2 {
+        var vals: List<Big> = []
+        for a in nd.args {
+            let v = eval(nodes, vars, funcs, locals, mut stack, a, mut err)
+            if err != "" {
+                return zero()
+            }
+            vals.push(v)
+        }
+        if not funcs.has(nd.text) {
+            err = "error: no function {nd.text}"
+            return zero()
+        }
+        let f = funcs.get(nd.text) ?? Func{params: List<str>{}, body: 0}
+        if f.params.len != vals.len {
+            err = "error: {nd.text} takes {f.params.len}"
+            return zero()
+        }
+        if on_stack(stack, nd.text) {
+            err = "error: no function {nd.text}"
+            return zero()
+        }
+        var m = Map<str, Big>{}
+        for k in 0..vals.len {
+            m.set(f.params[k], vals[k])
+        }
+        stack.push(nd.text)
+        let r = eval(nodes, vars, funcs, m, mut stack, f.body, mut err)
+        stack.pop()
+        return r
+    }
+    if nd.kind == 3 {
+        let v = eval(nodes, vars, funcs, locals, mut stack, nd.a, mut err)
+        if err != "" {
+            return zero()
+        }
+        return big_neg(v)
+    }
+    let va = eval(nodes, vars, funcs, locals, mut stack, nd.a, mut err)
+    if err != "" {
+        return zero()
+    }
+    let vb = eval(nodes, vars, funcs, locals, mut stack, nd.b, mut err)
+    if err != "" {
+        return zero()
+    }
+    if nd.op == 0 {
+        return big_add(va, vb)
+    }
+    if nd.op == 1 {
+        return big_add(va, big_neg(vb))
+    }
+    if nd.op == 2 {
+        return big_mul(va, vb)
+    }
+    if nd.op == 3 or nd.op == 4 {
+        if vb.d.len == 0 {
+            err = "error: division by zero"
+            return zero()
+        }
+        if nd.op == 3 {
+            return big_div(va, vb)
+        }
+        return big_rem(va, vb)
+    }
+    if vb.neg and vb.d.len > 0 {
+        err = "error: negative power"
+        return zero()
+    }
+    return big_pow(va, to_i64(vb))
+}
+
+fn main() {
+    var nodes: List<Node> = []
+    var vars = Map<str, Big>{}
+    var funcs = Map<str, Func>{}
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t == "" {
+            continue
+        }
+        if t.starts_with("def ") {
+            var lp = 4
+            while lp < t.len and t[lp] != '(' {
+                lp += 1
+            }
+            let fname = t[4..lp].trim()
+            var rp = lp
+            while rp < t.len and t[rp] != ')' {
+                rp += 1
+            }
+            var params: List<str> = []
+            for part in t[lp + 1..rp].split(',') {
+                let pn = part.trim()
+                if pn != "" {
+                    params.push(pn)
+                }
+            }
+            var eq = rp
+            while eq < t.len and t[eq] != '=' {
+                eq += 1
+            }
+            var p = P{s: t, pos: eq + 1}
+            let body = parse_expr(mut p, mut nodes)
+            funcs.set(fname, Func{params: params, body: body})
+            continue
+        }
+        var k = 0
+        while k < t.len and is_lower(t[k]) {
+            k += 1
+        }
+        var after = k
+        while after < t.len and t[after] == ' ' {
+            after += 1
+        }
+        if k > 0 and after < t.len and t[after] == '=' {
+            let name = t[0..k]
+            var p = P{s: t, pos: after + 1}
+            let id = parse_expr(mut p, mut nodes)
+            var err = ""
+            let v = eval(nodes, vars, funcs, Map<str, Big>{}, List<str>{}, id, mut err)
+            if err != "" {
+                print(err)
+            } else {
+                vars.set(name, v)
+            }
+            continue
+        }
+        var p = P{s: t, pos: 0}
+        let id = parse_expr(mut p, mut nodes)
+        var err = ""
+        let v = eval(nodes, vars, funcs, Map<str, Big>{}, List<str>{}, id, mut err)
+        if err != "" {
+            print(err)
+        } else {
+            print(to_text(v))
+        }
+    }
+}

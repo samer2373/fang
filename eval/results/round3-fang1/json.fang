@@ -1,0 +1,369 @@
+// Query a JSON document: get, type, len and sum along paths.
+// Kinds: 0 null, 1 bool, 2 number, 3 string, 4 array, 5 object.
+// Arrays and objects keep their children in kids; objects also have keys (same order).
+
+struct J {
+    kind: i64
+    flag: bool
+    n: i64
+    s: str
+    kids: List<i64>
+    keys: List<str>
+}
+
+struct PS {
+    t: str
+    pos: i64
+    nodes: List<J>
+}
+
+fn is_ws(c: u8) -> bool {
+    let x = c as i64
+    return x == 32 or x == 9 or x == 10 or x == 13
+}
+
+fn is_digit(c: u8) -> bool = c >= '0' and c <= '9'
+
+fn skip_ws(mut ps: PS) {
+    while ps.pos < ps.t.len and is_ws(ps.t[ps.pos]) {
+        ps.pos += 1
+    }
+}
+
+fn hexval(c: i64) -> i64 {
+    if c <= 57 {
+        return c - 48
+    }
+    if c <= 70 {
+        return c - 55
+    }
+    return c - 87
+}
+
+fn parse_string(mut ps: PS) -> str {
+    ps.pos += 1
+    var b: List<u8> = []
+    while ps.pos < ps.t.len and (ps.t[ps.pos] as i64) != 34 {
+        let c = ps.t[ps.pos] as i64
+        if c == 92 {
+            let e = ps.t[ps.pos + 1] as i64
+            ps.pos += 2
+            if e == 110 {
+                b.push(10)
+            } else if e == 116 {
+                b.push(9)
+            } else if e == 114 {
+                b.push(13)
+            } else if e == 98 {
+                b.push(8)
+            } else if e == 102 {
+                b.push(12)
+            } else if e == 117 {
+                var code: i64 = 0
+                for k in 0..4 {
+                    code = code * 16 + hexval(ps.t[ps.pos + k] as i64)
+                }
+                ps.pos += 4
+                b.push(code as u8)
+            } else {
+                b.push(e as u8)
+            }
+        } else {
+            b.push(c as u8)
+            ps.pos += 1
+        }
+    }
+    ps.pos += 1
+    return b.str()
+}
+
+fn parse_value(mut ps: PS) -> i64 {
+    skip_ws(mut ps)
+    let c = ps.t[ps.pos] as i64
+    if c == 123 {
+        ps.pos += 1
+        var kids: List<i64> = []
+        var keys: List<str> = []
+        skip_ws(mut ps)
+        while ps.pos < ps.t.len and ps.t[ps.pos] != '}' {
+            skip_ws(mut ps)
+            let k = parse_string(mut ps)
+            skip_ws(mut ps)
+            ps.pos += 1
+            let v = parse_value(mut ps)
+            keys.push(k)
+            kids.push(v)
+            skip_ws(mut ps)
+            if ps.pos < ps.t.len and ps.t[ps.pos] == ',' {
+                ps.pos += 1
+            }
+            skip_ws(mut ps)
+        }
+        ps.pos += 1
+        ps.nodes.push(J{kind: 5, flag: false, n: 0, s: "", kids: kids, keys: keys})
+        return ps.nodes.len - 1
+    }
+    if c == 91 {
+        ps.pos += 1
+        var kids: List<i64> = []
+        skip_ws(mut ps)
+        while ps.pos < ps.t.len and ps.t[ps.pos] != ']' {
+            let v = parse_value(mut ps)
+            kids.push(v)
+            skip_ws(mut ps)
+            if ps.pos < ps.t.len and ps.t[ps.pos] == ',' {
+                ps.pos += 1
+            }
+            skip_ws(mut ps)
+        }
+        ps.pos += 1
+        ps.nodes.push(J{kind: 4, flag: false, n: 0, s: "", kids: kids, keys: List<str>{}})
+        return ps.nodes.len - 1
+    }
+    if c == 34 {
+        let s = parse_string(mut ps)
+        ps.nodes.push(J{kind: 3, flag: false, n: 0, s: s, kids: List<i64>{}, keys: List<str>{}})
+        return ps.nodes.len - 1
+    }
+    if c == 116 or c == 102 {
+        ps.pos += 4
+        if c == 102 {
+            ps.pos += 1
+        }
+        ps.nodes.push(J{kind: 1, flag: c == 116, n: 0, s: "", kids: List<i64>{}, keys: List<str>{}})
+        return ps.nodes.len - 1
+    }
+    if c == 110 {
+        ps.pos += 4
+        ps.nodes.push(J{kind: 0, flag: false, n: 0, s: "", kids: List<i64>{}, keys: List<str>{}})
+        return ps.nodes.len - 1
+    }
+    var neg = false
+    if c == 45 {
+        neg = true
+        ps.pos += 1
+    }
+    var v: i64 = 0
+    while ps.pos < ps.t.len and is_digit(ps.t[ps.pos]) {
+        v = v * 10 + ((ps.t[ps.pos] - '0') as i64)
+        ps.pos += 1
+    }
+    if neg {
+        v = -v
+    }
+    ps.nodes.push(J{kind: 2, flag: false, n: v, s: "", kids: List<i64>{}, keys: List<str>{}})
+    return ps.nodes.len - 1
+}
+
+fn is_key_char(c: u8) -> bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_' or is_digit(c)
+}
+
+// Follow the path from root. Gives -1 when a step does not apply.
+fn resolve(nodes: List<J>, root: i64, path: str) -> i64 {
+    var cur = root
+    var pos = 0
+    while pos < path.len and cur >= 0 {
+        if path[pos] == '.' {
+            pos += 1
+            let start = pos
+            while pos < path.len and is_key_char(path[pos]) {
+                pos += 1
+            }
+            let key = path[start..pos]
+            if key.len == 0 or nodes[cur].kind != 5 {
+                return -1
+            }
+            var found: i64 = -1
+            for i in 0..nodes[cur].keys.len {
+                if nodes[cur].keys[i] == key and found < 0 {
+                    found = i
+                }
+            }
+            if found < 0 {
+                return -1
+            }
+            cur = nodes[cur].kids[found]
+        } else if path[pos] == '[' {
+            pos += 1
+            var neg = false
+            if pos < path.len and path[pos] == '-' {
+                neg = true
+                pos += 1
+            }
+            var idx: i64 = 0
+            while pos < path.len and is_digit(path[pos]) {
+                idx = idx * 10 + ((path[pos] - '0') as i64)
+                pos += 1
+            }
+            if pos < path.len and path[pos] == ']' {
+                pos += 1
+            }
+            if nodes[cur].kind != 4 {
+                return -1
+            }
+            let count = nodes[cur].kids.len
+            var at = idx
+            if neg {
+                at = count - idx
+            }
+            if at < 0 or at >= count {
+                return -1
+            }
+            cur = nodes[cur].kids[at]
+        } else {
+            return -1
+        }
+    }
+    return cur
+}
+
+fn escape_into(mut out: List<u8>, s: str) {
+    for i in 0..s.len {
+        let c = s[i] as i64
+        if c == 34 {
+            out.add("\\\"")
+        } else if c == 92 {
+            out.add("\\\\")
+        } else if c == 10 {
+            out.add("\\n")
+        } else if c == 9 {
+            out.add("\\t")
+        } else {
+            out.push(s[i])
+        }
+    }
+}
+
+// Compact JSON with object keys sorted by bytes.
+fn emit(mut out: List<u8>, nodes: List<J>, id: i64) {
+    let nd = nodes[id]
+    if nd.kind == 0 {
+        out.add("null")
+    } else if nd.kind == 1 {
+        if nd.flag {
+            out.add("true")
+        } else {
+            out.add("false")
+        }
+    } else if nd.kind == 2 {
+        out.add("{nd.n}")
+    } else if nd.kind == 3 {
+        out.push(34)
+        escape_into(mut out, nd.s)
+        out.push(34)
+    } else if nd.kind == 4 {
+        out.push('[')
+        for i in 0..nd.kids.len {
+            if i > 0 {
+                out.push(',')
+            }
+            emit(mut out, nodes, nd.kids[i])
+        }
+        out.push(']')
+    } else {
+        var order: List<i64> = []
+        for i in 0..nd.kids.len {
+            order.push(i)
+        }
+        let keys = nd.keys
+        sort_by(order, |a, b| keys[a] < keys[b])
+        out.push('{')
+        var first = true
+        for i in order {
+            if not first {
+                out.push(',')
+            }
+            first = false
+            out.push(34)
+            escape_into(mut out, keys[i])
+            out.push(34)
+            out.push(':')
+            emit(mut out, nodes, nd.kids[i])
+        }
+        out.push('}')
+    }
+}
+
+fn sum_of(nodes: List<J>, id: i64) -> i64 {
+    let nd = nodes[id]
+    if nd.kind == 2 {
+        return nd.n
+    }
+    var total: i64 = 0
+    if nd.kind == 4 or nd.kind == 5 {
+        for k in nd.kids {
+            total += sum_of(nodes, k)
+        }
+    }
+    return total
+}
+
+fn main() {
+    let all = read_stdin().lines()
+    var ps = PS{t: all[0], pos: 0, nodes: List<J>{}}
+    let root = parse_value(mut ps)
+    let nodes = ps.nodes
+    for i in 1..all.len {
+        let line = all[i]
+        if line == "" {
+            continue
+        }
+        var sp = 0
+        while sp < line.len and line[sp] != ' ' {
+            sp += 1
+        }
+        let cmd = line[0..sp]
+        var path = ""
+        if sp < line.len {
+            path = line[sp + 1..line.len]
+        }
+        let at = resolve(nodes, root, path)
+        if cmd == "get" {
+            if at < 0 {
+                print("missing")
+            } else {
+                var out: List<u8> = []
+                emit(mut out, nodes, at)
+                print(out.str())
+            }
+        } else if cmd == "type" {
+            if at < 0 {
+                print("missing")
+            } else {
+                let k = nodes[at].kind
+                if k == 0 {
+                    print("null")
+                } else if k == 1 {
+                    print("bool")
+                } else if k == 2 {
+                    print("number")
+                } else if k == 3 {
+                    print("string")
+                } else if k == 4 {
+                    print("array")
+                } else {
+                    print("object")
+                }
+            }
+        } else if cmd == "len" {
+            if at < 0 {
+                print("missing")
+            } else if nodes[at].kind == 3 {
+                print("{nodes[at].s.len}")
+            } else if nodes[at].kind == 4 {
+                print("{nodes[at].kids.len}")
+            } else if nodes[at].kind == 5 {
+                print("{nodes[at].keys.len}")
+            } else {
+                print("none")
+            }
+        } else if cmd == "sum" {
+            if at < 0 {
+                print("missing")
+            } else {
+                print("{sum_of(nodes, at)}")
+            }
+        }
+    }
+}

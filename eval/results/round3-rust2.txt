@@ -1,0 +1,9 @@
+json     final 40/40  first try built  40/40  builds 1  
+book     final 40/40  first try built  40/40  builds 1  
+query    final 19/40  first try built  19/40  builds 1  in='name,city,age,score\nann,oslo,11,150\ndee,oslo,8,-45\nEve,Bern,10,-26\nbob,Bern,12,-2\ncy,rome,12,-34\nEve,Bern,n/a,104\n\nselect score,age,zip where name>=oslo and score!=6 limit 3\nselect name,sum(age) group name order city\nselect city,score,city order name desc limit 0\nselect score,name,nam
+sheet    final 40/40  first try built  40/40  builds 1  
+regex    final 40/40  first try built  40/40  builds 1  
+bigcalc  final 40/40  first try built  40/40  builds 1  
+template final 40/40  first try built  40/40  builds 2  
+vcs      final 40/40  first try built  40/40  builds 1  
+rust {'final': 7, 'first_build': 8, 'first_all': 7, 'builds': 9}

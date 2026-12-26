@@ -1,0 +1,168 @@
+struct Order {
+    id: str
+    buy: bool
+    qty: i64
+    price: i64
+    market: bool
+    seq: i64
+}
+
+fn find(book: List<Order>, id: str) -> i64 {
+    for i in 0..book.len {
+        if book[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn compat(o: Order, incoming_buy: bool, price: i64, market: bool) -> bool {
+    if o.buy == incoming_buy {
+        return false
+    }
+    if market {
+        return true
+    }
+    if incoming_buy {
+        return o.price <= price
+    }
+    return o.price >= price
+}
+
+fn fillable(book: List<Order>, incoming_buy: bool, price: i64, market: bool) -> i64 {
+    var total: i64 = 0
+    for o in book {
+        if compat(o, incoming_buy, price, market) {
+            total += o.qty
+        }
+    }
+    return total
+}
+
+fn best(book: List<Order>, incoming_buy: bool, price: i64, market: bool) -> i64 {
+    var bi: i64 = -1
+    for i in 0..book.len {
+        let o = book[i]
+        if not compat(o, incoming_buy, price, market) {
+            continue
+        }
+        if bi < 0 {
+            bi = i
+        } else {
+            let b = book[bi]
+            if incoming_buy {
+                if o.price < b.price or (o.price == b.price and o.seq < b.seq) {
+                    bi = i
+                }
+            } else {
+                if o.price > b.price or (o.price == b.price and o.seq < b.seq) {
+                    bi = i
+                }
+            }
+        }
+    }
+    return bi
+}
+
+fn place(mut book: List<Order>, mut seq: i64, id: str, buy: bool, qty: i64, price: i64, market: bool, all: bool) {
+    if find(book, id) >= 0 {
+        print("duplicate {id}")
+        return
+    }
+    if all and (fillable(book, buy, price, market) < qty) {
+        print("killed {id}")
+        return
+    }
+    var left = qty
+    while left > 0 {
+        let bi = best(book, buy, price, market)
+        if bi < 0 {
+            break
+        }
+        let r = book[bi]
+        let q = min(left, r.qty)
+        print("trade {id} {r.id} {q} {r.price}")
+        left -= q
+        if r.qty == q {
+            book.remove(bi)
+        } else {
+            book[bi].qty -= q
+        }
+    }
+    if left > 0 {
+        if market {
+            print("unfilled {id} {left}")
+        } else {
+            seq += 1
+            book.push(Order{id: id, buy: buy, qty: left, price: price, market: false, seq: seq})
+        }
+    }
+}
+
+fn levels(book: List<Order>, buy: bool) -> str {
+    var m: Map<i64, i64> = Map<i64, i64>{}
+    for o in book {
+        if o.buy == buy {
+            m.bump(o.price, o.qty)
+        }
+    }
+    var ks: List<i64> = []
+    for k in m {
+        ks.push(k)
+    }
+    sort(ks)
+    if buy {
+        reverse(ks)
+    }
+    var out: List<u8> = []
+    for k in ks {
+        let q = m.get(k) ?? 0
+        out.add(" {k}x{q}")
+    }
+    return out.str()
+}
+
+fn main() {
+    var book: List<Order> = []
+    var seq: i64 = 0
+    for line in read_stdin().lines() {
+        let parts = line.split(' ')
+        let cmd = parts[0]
+        if cmd == "buy" or cmd == "sell" {
+            let id = parts[1]
+            let qty = parts[2].parse_int() ?? 0
+            let market = parts[3] == "market"
+            var price: i64 = 0
+            if not market {
+                price = parts[3].parse_int() ?? 0
+            }
+            let all = parts.len > 4 and parts[4] == "all"
+            place(mut book, mut seq, id, cmd == "buy", qty, price, market, all)
+        } else if cmd == "cancel" {
+            let i = find(book, parts[1])
+            if i < 0 {
+                print("unknown {parts[1]}")
+            } else {
+                print("cancelled {parts[1]} {book[i].qty}")
+                book.remove(i)
+            }
+        } else if cmd == "change" {
+            let i = find(book, parts[1])
+            if i < 0 {
+                print("unknown {parts[1]}")
+            } else {
+                let q = parts[2].parse_int() ?? 0
+                if q > book[i].qty {
+                    seq += 1
+                    book[i].seq = seq
+                }
+                book[i].qty = q
+            }
+        } else if cmd == "show" {
+            let bl = levels(book, true)
+            let al = levels(book, false)
+            print("bids{bl}")
+            print("asks{al}")
+        }
+    }
+}

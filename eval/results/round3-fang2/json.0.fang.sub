@@ -1,0 +1,386 @@
+enum Json {
+    Null
+    Bool(bool)
+    Num(i64)
+    Str(str)
+    Arr(List<Json>)
+    Obj(Map<str, Json>)
+}
+
+fn hex_val(c: u8) -> i64 {
+    if c >= '0' and c <= '9' {
+        return (c as i64) - ('0' as i64)
+    }
+    if c >= 'a' and c <= 'f' {
+        return (c as i64) - ('a' as i64) + 10
+    }
+    return (c as i64) - ('A' as i64) + 10
+}
+
+fn skip_ws(s: str, mut pos: i64) {
+    while pos < s.len and (s[pos] == ' ' or s[pos] == '\t' or s[pos] == '\n' or s[pos] == '\r') {
+        pos += 1
+    }
+}
+
+fn parse_string(s: str, mut pos: i64) -> str {
+    var out: List<u8> = []
+    pos += 1
+    while s[pos] != '"' {
+        if s[pos] == '\\' {
+            pos += 1
+            let e = s[pos]
+            if e == 'n' {
+                out.push('\n')
+            } else if e == 't' {
+                out.push('\t')
+            } else if e == 'r' {
+                out.push('\r')
+            } else if e == 'u' {
+                var code: i64 = 0
+                for k in 1..5 {
+                    code = code * 16 + hex_val(s[pos + k])
+                }
+                out.push(code as u8)
+                pos += 4
+            } else {
+                out.push(e)
+            }
+            pos += 1
+        } else {
+            out.push(s[pos])
+            pos += 1
+        }
+    }
+    pos += 1
+    return out.str()
+}
+
+fn parse_value(s: str, mut pos: i64) -> Json {
+    skip_ws(s, mut pos)
+    let c = s[pos]
+    if c == '"' {
+        let t = parse_string(s, mut pos)
+        return .Str(t)
+    }
+    if c == '{' {
+        pos += 1
+        var m: Map<str, Json> = Map<str, Json>{}
+        skip_ws(s, mut pos)
+        if s[pos] == '}' {
+            pos += 1
+            return .Obj(m)
+        }
+        while true {
+            skip_ws(s, mut pos)
+            let k = parse_string(s, mut pos)
+            skip_ws(s, mut pos)
+            pos += 1
+            let v = parse_value(s, mut pos)
+            m.set(k, v)
+            skip_ws(s, mut pos)
+            let d = s[pos]
+            pos += 1
+            if d == '}' {
+                break
+            }
+        }
+        return .Obj(m)
+    }
+    if c == '[' {
+        pos += 1
+        var xs: List<Json> = []
+        skip_ws(s, mut pos)
+        if s[pos] == ']' {
+            pos += 1
+            return .Arr(xs)
+        }
+        while true {
+            let v = parse_value(s, mut pos)
+            xs.push(v)
+            skip_ws(s, mut pos)
+            let d = s[pos]
+            pos += 1
+            if d == ']' {
+                break
+            }
+        }
+        return .Arr(xs)
+    }
+    if c == 't' {
+        pos += 4
+        return .Bool(true)
+    }
+    if c == 'f' {
+        pos += 5
+        return .Bool(false)
+    }
+    if c == 'n' {
+        pos += 4
+        return .Null
+    }
+    var neg = false
+    if c == '-' {
+        neg = true
+        pos += 1
+    }
+    var n: i64 = 0
+    while pos < s.len and s[pos] >= '0' and s[pos] <= '9' {
+        n = n * 10 + ((s[pos] as i64) - ('0' as i64))
+        pos += 1
+    }
+    if neg {
+        n = -n
+    }
+    return .Num(n)
+}
+
+fn write_str(mut out: List<u8>, s: str) {
+    out.push('"')
+    for i in 0..s.len {
+        let c = s[i]
+        if c == '"' {
+            out.push('\\')
+            out.push('"')
+        } else if c == '\\' {
+            out.push('\\')
+            out.push('\\')
+        } else if c == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if c == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else {
+            out.push(c)
+        }
+    }
+    out.push('"')
+}
+
+fn write_json(mut out: List<u8>, v: Json) {
+    match v {
+        .Null => {
+            out.add("null")
+        }
+        .Bool(b) => {
+            if b {
+                out.add("true")
+            } else {
+                out.add("false")
+            }
+        }
+        .Num(n) => {
+            out.add("{n}")
+        }
+        .Str(s) => {
+            write_str(mut out, s)
+        }
+        .Arr(xs) => {
+            out.push('[')
+            var first = true
+            for x in xs {
+                if not first {
+                    out.push(',')
+                }
+                first = false
+                write_json(mut out, x)
+            }
+            out.push(']')
+        }
+        .Obj(m) => {
+            var ks: List<str> = []
+            for k in m {
+                ks.push(k)
+            }
+            sort(ks)
+            out.push('{')
+            var first = true
+            for k in ks {
+                if not first {
+                    out.push(',')
+                }
+                first = false
+                write_str(mut out, k)
+                out.push(':')
+                let item = m.get(k)!
+                write_json(mut out, item)
+            }
+            out.push('}')
+        }
+    }
+}
+
+fn type_name(v: Json) -> str {
+    match v {
+        .Null => {
+            return "null"
+        }
+        .Bool(b) => {
+            return "bool"
+        }
+        .Num(n) => {
+            return "number"
+        }
+        .Str(s) => {
+            return "string"
+        }
+        .Arr(xs) => {
+            return "array"
+        }
+        .Obj(m) => {
+            return "object"
+        }
+    }
+}
+
+fn len_of(v: Json) -> str {
+    match v {
+        .Arr(xs) => {
+            return "{xs.len}"
+        }
+        .Obj(m) => {
+            return "{m.len()}"
+        }
+        .Str(s) => {
+            return "{s.len}"
+        }
+        else => {
+            return "none"
+        }
+    }
+}
+
+fn sum_of(v: Json) -> i64 {
+    match v {
+        .Num(n) => {
+            return n
+        }
+        .Arr(xs) => {
+            var t: i64 = 0
+            for x in xs {
+                t += sum_of(x)
+            }
+            return t
+        }
+        .Obj(m) => {
+            var t: i64 = 0
+            for k in m {
+                t += sum_of(m.get(k)!)
+            }
+            return t
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn child_key(v: Json, key: str) -> ?Json {
+    match v {
+        .Obj(m) => {
+            return m.get(key)
+        }
+        else => {
+            return none
+        }
+    }
+}
+
+fn child_index(v: Json, idx: i64) -> ?Json {
+    match v {
+        .Arr(xs) => {
+            var k = idx
+            if k < 0 {
+                k = idx + xs.len
+            }
+            if k < 0 or k >= xs.len {
+                return none
+            }
+            return xs[k]
+        }
+        else => {
+            return none
+        }
+    }
+}
+
+fn walk(doc: Json, path: str) -> ?Json {
+    var cur = doc
+    var i: i64 = 0
+    while i < path.len {
+        if path[i] == '.' {
+            i += 1
+            let start = i
+            while i < path.len and path[i] != '.' and path[i] != '[' {
+                i += 1
+            }
+            let key = path[start..i]
+            let nx = child_key(cur, key) else {
+                return none
+            }
+            cur = nx
+        } else {
+            i += 1
+            var neg = false
+            if path[i] == '-' {
+                neg = true
+                i += 1
+            }
+            var n: i64 = 0
+            while path[i] != ']' {
+                n = n * 10 + ((path[i] as i64) - ('0' as i64))
+                i += 1
+            }
+            i += 1
+            if neg {
+                n = -n
+            }
+            let nx = child_index(cur, n) else {
+                return none
+            }
+            cur = nx
+        }
+    }
+    return cur
+}
+
+fn answer_cmd(doc: Json, line: str) {
+    if line.len == 0 {
+        return
+    }
+    let parts = line.split(' ')
+    let cmd = parts[0]
+    var path = ""
+    if parts.len > 1 {
+        path = parts[1]
+    }
+    let v = walk(doc, path) else {
+        print("missing")
+        return
+    }
+    if cmd == "get" {
+        var out: List<u8> = []
+        write_json(mut out, v)
+        print(out.str())
+    } else if cmd == "type" {
+        print(type_name(v))
+    } else if cmd == "len" {
+        print(len_of(v))
+    } else {
+        print(sum_of(v))
+    }
+}
+
+fn main() {
+    var doc: Json = .Null
+    var first = true
+    for line in read_stdin().lines() {
+        if first {
+            doc = parse_value(line, 0)
+            first = false
+        } else {
+            answer_cmd(doc, line)
+        }
+    }
+}

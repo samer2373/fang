@@ -1,0 +1,232 @@
+// Regular expressions: leftmost, then longest match.
+// Node kinds: 0 = one byte from a set, 1 = sequence a b, 2 = alternative a|b,
+// 3 = a*, 4 = a+, 5 = a?, 6 = empty.
+
+struct Node {
+    kind: i64
+    chars: List<bool>
+    a: i64
+    b: i64
+}
+
+struct PState {
+    p: str
+    pos: i64
+    nodes: List<Node>
+}
+
+fn no_chars() -> List<bool> {
+    var s: List<bool> = []
+    return s
+}
+
+fn falses(n: i64) -> List<bool> {
+    var b: List<bool> = []
+    for i in 0..n {
+        b.push(false)
+    }
+    return b
+}
+
+fn add_node(mut ps: PState, nd: Node) -> i64 {
+    ps.nodes.push(nd)
+    return ps.nodes.len - 1
+}
+
+fn parse_set(mut ps: PState) -> i64 {
+    var set = falses(256)
+    var neg = false
+    if ps.pos < ps.p.len and ps.p[ps.pos] == '^' {
+        neg = true
+        ps.pos += 1
+    }
+    while ps.pos < ps.p.len and ps.p[ps.pos] != ']' {
+        let lo = ps.p[ps.pos]
+        ps.pos += 1
+        var hi = lo
+        if ps.pos + 1 < ps.p.len and ps.p[ps.pos] == '-' and ps.p[ps.pos + 1] != ']' {
+            hi = ps.p[ps.pos + 1]
+            ps.pos += 2
+        }
+        for c in (lo as i64)..(hi as i64) + 1 {
+            set[c] = true
+        }
+    }
+    ps.pos += 1
+    if neg {
+        for i in 0..256 {
+            set[i] = not set[i]
+        }
+    }
+    return add_node(mut ps, Node{kind: 0, chars: set, a: 0, b: 0})
+}
+
+fn parse_atom(mut ps: PState) -> i64 {
+    let c = ps.p[ps.pos]
+    if c == '(' {
+        ps.pos += 1
+        let inner = parse_alt(mut ps)
+        if ps.pos < ps.p.len and ps.p[ps.pos] == ')' {
+            ps.pos += 1
+        }
+        return inner
+    }
+    if c == '[' {
+        ps.pos += 1
+        return parse_set(mut ps)
+    }
+    ps.pos += 1
+    var set = falses(256)
+    if c == '.' {
+        for i in 0..256 {
+            set[i] = true
+        }
+    } else {
+        set[c as i64] = true
+    }
+    return add_node(mut ps, Node{kind: 0, chars: set, a: 0, b: 0})
+}
+
+fn parse_rep(mut ps: PState) -> i64 {
+    var n = parse_atom(mut ps)
+    while ps.pos < ps.p.len and (ps.p[ps.pos] == '*' or ps.p[ps.pos] == '+' or ps.p[ps.pos] == '?') {
+        let op = ps.p[ps.pos]
+        ps.pos += 1
+        var kind: i64 = 3
+        if op == '+' {
+            kind = 4
+        } else if op == '?' {
+            kind = 5
+        }
+        n = add_node(mut ps, Node{kind: kind, chars: no_chars(), a: n, b: 0})
+    }
+    return n
+}
+
+fn parse_seq(mut ps: PState) -> i64 {
+    var acc: i64 = -1
+    while ps.pos < ps.p.len and ps.p[ps.pos] != '|' and ps.p[ps.pos] != ')' {
+        let r = parse_rep(mut ps)
+        if acc < 0 {
+            acc = r
+        } else {
+            acc = add_node(mut ps, Node{kind: 1, chars: no_chars(), a: acc, b: r})
+        }
+    }
+    if acc < 0 {
+        acc = add_node(mut ps, Node{kind: 6, chars: no_chars(), a: 0, b: 0})
+    }
+    return acc
+}
+
+fn parse_alt(mut ps: PState) -> i64 {
+    var acc = parse_seq(mut ps)
+    while ps.pos < ps.p.len and ps.p[ps.pos] == '|' {
+        ps.pos += 1
+        let r = parse_seq(mut ps)
+        acc = add_node(mut ps, Node{kind: 2, chars: no_chars(), a: acc, b: r})
+    }
+    return acc
+}
+
+fn union(x: List<bool>, y: List<bool>) -> List<bool> {
+    var out = falses(x.len)
+    for i in 0..x.len {
+        out[i] = x[i] or y[i]
+    }
+    return out
+}
+
+// The set of positions where a match of node `id` can end, when it starts at one of `from`.
+fn ends(nodes: List<Node>, id: i64, text: str, from: List<bool>) -> List<bool> {
+    let nd = nodes[id]
+    let n = text.len
+    if nd.kind == 0 {
+        var out = falses(n + 1)
+        for p in 0..n {
+            if from[p] and nd.chars[text[p] as i64] {
+                out[p + 1] = true
+            }
+        }
+        return out
+    }
+    if nd.kind == 6 {
+        return from
+    }
+    if nd.kind == 1 {
+        let mid = ends(nodes, nd.a, text, from)
+        return ends(nodes, nd.b, text, mid)
+    }
+    if nd.kind == 2 {
+        let x = ends(nodes, nd.a, text, from)
+        let y = ends(nodes, nd.b, text, from)
+        return union(x, y)
+    }
+    if nd.kind == 5 {
+        let x = ends(nodes, nd.a, text, from)
+        return union(x, from)
+    }
+    // kind 3 (a*) or 4 (a+): repeat a until no new end position appears
+    var seed = from
+    if nd.kind == 4 {
+        seed = ends(nodes, nd.a, text, from)
+    }
+    var result = seed
+    var frontier = seed
+    var more = true
+    while more {
+        let next = ends(nodes, nd.a, text, frontier)
+        var fresh = falses(n + 1)
+        more = false
+        for p in 0..n + 1 {
+            if next[p] and not result[p] {
+                result[p] = true
+                fresh[p] = true
+                more = true
+            }
+        }
+        frontier = fresh
+    }
+    return result
+}
+
+fn main() {
+    for line in read_stdin().lines() {
+        if line == "" {
+            continue
+        }
+        var sp = 0
+        while sp < line.len and line[sp] != ' ' {
+            sp += 1
+        }
+        let pat = line[0..sp]
+        var text = ""
+        if sp < line.len {
+            text = line[sp + 1..line.len]
+        }
+        var ps = PState{p: pat, pos: 0, nodes: List<Node>{}}
+        let root = parse_alt(mut ps)
+        let nodes = ps.nodes
+        let n = text.len
+        var found = false
+        for s in 0..n + 1 {
+            var start = falses(n + 1)
+            start[s] = true
+            let out = ends(nodes, root, text, start)
+            var best: i64 = -1
+            for p in 0..n + 1 {
+                if out[p] {
+                    best = p
+                }
+            }
+            if best >= 0 {
+                print("{s} {best}")
+                found = true
+                break
+            }
+        }
+        if not found {
+            print("none")
+        }
+    }
+}

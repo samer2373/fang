@@ -1,0 +1,84 @@
+// What a third search for bugs found: order of evaluation, hidden `break`s, lambdas that share lists.
+struct Holder { v: [mut]i64 }
+struct One { v: i64 }
+struct Node { v: i64, next: ?&Node }
+enum Either { A(i64), B }
+fn grow(mut xs: List<i64>) -> i64 {
+    xs = [1; 100]
+    return 0
+}
+fn become(mut n: i64) -> i64 {
+    n = 50
+    return 4
+}
+fn spoil(mut xs: List<i64>) -> i64 {
+    xs[0] = 100
+    return 0
+}
+fn write_then(h: Holder, f: fn(i64) -> i64) -> i64 {
+    h.v[0] = 55
+    return f(0)
+}
+fn also(f: fn(i64) -> i64, k: i64) -> i64 = f(0) + k
+fn first_and(x: List<i64>, s: One) -> i64 = x[0] + s.v
+fn first_or(x: List<i64>, e: Either) -> i64 {
+    match e {
+        .A(v) => return x[0] + v
+        .B => return -1
+    }
+}
+fn hidden(k: i64, ys: []i64) -> i64 {
+    var i = 0
+    while i < 1000000 {
+        let v = match k { 1 => { break } else => 5 }
+        i += v
+    }
+    if i < 1000000 + ys.len and i >= 1000000 { return ys[i - 1000000] }
+    return i
+}
+fn holds(xs: []i64, f: fn(i64) -> bool) -> bool {
+    for x in xs { if not f(x) { return false } }
+    return true
+}
+fn top(xs: []i64) -> i64 ensures holds(xs, |x| x <= result) { return 9 }
+
+test "a parallel loop sees what its range changed" {
+    var xs: List<i64> = [1, 1]
+    var t = 0
+    par for i in grow(mut xs)..xs.len { if i >= 0 { t += xs[i] } }
+    assert t == 100
+    var n = 1
+    var out = [0; 4]
+    par for i in 0..become(mut n) { out[i] = n }
+    assert out == [50; 4]
+}
+test "break inside a value" {
+    assert hidden(1, [1, 2]) == 0 and hidden(2, [1, 2]) == 1
+    var n = 0
+    for i in 0..10 {
+        let m = match i { 3 => { break } else => 2 }
+        for j in 0..m { n += j + 1 }
+    }
+    assert n == 9
+}
+test "a lambda has its own copy" {
+    var ys: List<i64> = [1, 2]
+    assert write_then(Holder{v: ys.view_mut()}, |i| ys[i]) == 1
+    ys[0] = 1
+    let s = Holder{v: ys.view_mut()}
+    assert write_then(s, |i| ys[i]) == 1
+    var xs: List<i64> = [1, 2]
+    assert also(|i| xs[i], spoil(mut xs)) == 1
+}
+test "an argument is not changed by later ones" {
+    var xs: List<i64> = [1, 2]
+    assert first_and(xs, One{v: spoil(mut xs)}) == 1
+    xs[0] = 1
+    assert first_or(xs, .A(spoil(mut xs))) == 1
+}
+test "lambdas in contracts, and of values that refer to their own kind" {
+    assert top([1, 9, 3]) == 9
+    let n = new Node{v: 1}
+    let f: fn() -> i64 = || n.v
+    assert f() == 1
+}

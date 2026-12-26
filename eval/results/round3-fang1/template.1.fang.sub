@@ -1,0 +1,306 @@
+// Page templates: {{KEY}}, filters, {{if}}, {{each}}, with else and nesting.
+
+struct Entry {
+    key: str
+    is_list: bool
+    text: str
+    items: List<Map<str, str>>
+}
+
+// kind: 0 text, 1 value, 2 if, 3 each
+struct TNode {
+    kind: i64
+    text: str
+    neg: bool
+    kids: List<i64>
+    alts: List<i64>
+}
+
+struct TP {
+    t: str
+    pos: i64
+    stop: str
+    nodes: List<TNode>
+}
+
+struct Env {
+    entries: List<Entry>
+    scopes: List<Map<str, str>>
+}
+
+fn find_pat(t: str, pat: str, from: i64) -> i64 {
+    var i = from
+    while i + pat.len <= t.len {
+        if t[i..i + pat.len] == pat {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Parse until {{else}}, {{end}} or the end of the template.
+fn parse_seq(mut tp: TP) -> List<i64> {
+    var out: List<i64> = []
+    while true {
+        if tp.pos >= tp.t.len {
+            tp.stop = "eof"
+            return out
+        }
+        let open = find_pat(tp.t, "\{\{", tp.pos)
+        if open < 0 {
+            tp.nodes.push(TNode{kind: 0, text: tp.t[tp.pos..tp.t.len], neg: false, kids: List<i64>{}, alts: List<i64>{}})
+            out.push(tp.nodes.len - 1)
+            tp.pos = tp.t.len
+            continue
+        }
+        if open > tp.pos {
+            tp.nodes.push(TNode{kind: 0, text: tp.t[tp.pos..open], neg: false, kids: List<i64>{}, alts: List<i64>{}})
+            out.push(tp.nodes.len - 1)
+        }
+        let close = find_pat(tp.t, "\}\}", open + 2)
+        if close < 0 {
+            tp.nodes.push(TNode{kind: 0, text: tp.t[open..tp.t.len], neg: false, kids: List<i64>{}, alts: List<i64>{}})
+            out.push(tp.nodes.len - 1)
+            tp.pos = tp.t.len
+            continue
+        }
+        let inner = tp.t[open + 2..close].trim()
+        tp.pos = close + 2
+        if inner == "end" or inner == "else" {
+            tp.stop = inner
+            return out
+        }
+        if inner.starts_with("if ") {
+            var key = inner[3..inner.len].trim()
+            var neg = false
+            if key.starts_with("not ") {
+                neg = true
+                key = key[4..key.len].trim()
+            }
+            let then_part = parse_seq(mut tp)
+            var alt_part: List<i64> = []
+            if tp.stop == "else" {
+                alt_part = parse_seq(mut tp)
+            }
+            tp.nodes.push(TNode{kind: 2, text: key, neg: neg, kids: then_part, alts: alt_part})
+            out.push(tp.nodes.len - 1)
+        } else if inner.starts_with("each ") {
+            let key = inner[5..inner.len].trim()
+            let body = parse_seq(mut tp)
+            var alt_part: List<i64> = []
+            if tp.stop == "else" {
+                alt_part = parse_seq(mut tp)
+            }
+            tp.nodes.push(TNode{kind: 3, text: key, neg: false, kids: body, alts: alt_part})
+            out.push(tp.nodes.len - 1)
+        } else {
+            tp.nodes.push(TNode{kind: 1, text: inner, neg: false, kids: List<i64>{}, alts: List<i64>{}})
+            out.push(tp.nodes.len - 1)
+        }
+    }
+    return out
+}
+
+fn global_index(env: Env, name: str) -> i64 {
+    for i in 0..env.entries.len {
+        if env.entries[i].key == name {
+            return i
+        }
+    }
+    return -1
+}
+
+// The innermost item field with this name, if any.
+fn scope_field(env: Env, name: str) -> ?str {
+    var i = env.scopes.len - 1
+    while i >= 0 {
+        let m = env.scopes[i]
+        if m.has(name) {
+            return m.get(name)
+        }
+        i -= 1
+    }
+    return none
+}
+
+fn scalar_of(env: Env, name: str) -> str {
+    if let v = scope_field(env, name) {
+        return v
+    }
+    let gi = global_index(env, name)
+    if gi < 0 {
+        return ""
+    }
+    if env.entries[gi].is_list {
+        return "{env.entries[gi].items.len}"
+    }
+    return env.entries[gi].text
+}
+
+fn truthy(env: Env, name: str) -> bool {
+    if let v = scope_field(env, name) {
+        return v != ""
+    }
+    let gi = global_index(env, name)
+    if gi < 0 {
+        return false
+    }
+    if env.entries[gi].is_list {
+        return env.entries[gi].items.len > 0
+    }
+    return env.entries[gi].text != ""
+}
+
+fn upper(s: str) -> str {
+    var b: List<u8> = []
+    for i in 0..s.len {
+        let c = s[i]
+        if c >= 'a' and c <= 'z' {
+            b.push(c - 32)
+        } else {
+            b.push(c)
+        }
+    }
+    return b.str()
+}
+
+fn render_value(mut out: List<u8>, env: Env, expr: str) {
+    let parts = expr.split('|')
+    var text = scalar_of(env, parts[0].trim())
+    var raw = false
+    for k in 1..parts.len {
+        let f = parts[k].trim()
+        if f == "upper" {
+            text = upper(text)
+        } else if f == "raw" {
+            raw = true
+        } else if f == "or" or f.starts_with("or ") {
+            if text == "" {
+                text = f[2..f.len].trim()
+            }
+        } else if f.starts_with("cut ") {
+            let n = f[4..f.len].trim().parse_int() ?? 0
+            if n < text.len {
+                text = text[0..n]
+            }
+        }
+    }
+    if raw {
+        out.add(text)
+    } else {
+        for i in 0..text.len {
+            let c = text[i]
+            if c == '&' {
+                out.add("&amp;")
+            } else if c == '<' {
+                out.add("&lt;")
+            } else if c == '>' {
+                out.add("&gt;")
+            } else {
+                out.push(c)
+            }
+        }
+    }
+}
+
+fn render(mut out: List<u8>, nodes: List<TNode>, ids: List<i64>, mut env: Env) {
+    for id in ids {
+        let nd = nodes[id]
+        if nd.kind == 0 {
+            out.add(nd.text)
+        } else if nd.kind == 1 {
+            render_value(mut out, env, nd.text)
+        } else if nd.kind == 2 {
+            var ok = truthy(env, nd.text)
+            if nd.neg {
+                ok = not ok
+            }
+            if ok {
+                render(mut out, nodes, nd.kids, mut env)
+            } else {
+                render(mut out, nodes, nd.alts, mut env)
+            }
+        } else {
+            let gi = global_index(env, nd.text)
+            if scope_field(env, nd.text) != none or gi < 0 or not env.entries[gi].is_list or env.entries[gi].items.len == 0 {
+                render(mut out, nodes, nd.alts, mut env)
+            } else {
+                let items = env.entries[gi].items
+                for ii in 0..items.len {
+                    var m = items[ii]
+                    m.set("index", "{ii + 1}")
+                    env.scopes.push(m)
+                    render(mut out, nodes, nd.kids, mut env)
+                    env.scopes.pop()
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let text = read_stdin()
+    let all = text.lines()
+    var entries: List<Entry> = []
+    var i = 0
+    while i < all.len and all[i] != "---" {
+        let line = all[i]
+        i += 1
+        var colon = 0
+        while colon < line.len and line[colon] != ':' {
+            colon += 1
+        }
+        var key = line[0..colon].trim()
+        var rest = ""
+        if colon < line.len {
+            rest = line[colon + 1..line.len].trim()
+        }
+        if key.ends_with("[]") {
+            key = key[0..key.len - 2]
+            var items: List<Map<str, str>> = []
+            for part in rest.split('|') {
+                let item = part.trim()
+                if item == "" {
+                    continue
+                }
+                var m = Map<str, str>{}
+                for fld in item.split(';') {
+                    var eq = 0
+                    while eq < fld.len and fld[eq] != '=' {
+                        eq += 1
+                    }
+                    let fname = fld[0..eq].trim()
+                    var fval = ""
+                    if eq < fld.len {
+                        fval = fld[eq + 1..fld.len].trim()
+                    }
+                    m.set(fname, fval)
+                }
+                items.push(m)
+            }
+            entries.push(Entry{key: key, is_list: true, text: "", items: items})
+        } else {
+            entries.push(Entry{key: key, is_list: false, text: rest, items: List<Map<str, str>>{}})
+        }
+    }
+    if i >= all.len {
+        return
+    }
+    // The template is everything after the "---" line.
+    var off = 0
+    var nl = 0
+    while nl < i + 1 and off < text.len {
+        if text[off] == '\n' {
+            nl += 1
+        }
+        off += 1
+    }
+    var tp = TP{t: text[off..text.len], pos: 0, stop: "", nodes: List<TNode>{}}
+    let top = parse_seq(mut tp)
+    let nodes = tp.nodes
+    var out: List<u8> = []
+    var env = Env{entries: entries, scopes: List<Map<str, str>>{}}
+    render(mut out, nodes, top, mut env)
+    write(out.str())
+}

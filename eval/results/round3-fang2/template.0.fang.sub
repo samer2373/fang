@@ -1,0 +1,309 @@
+struct Tok {
+    kind: i64
+    text: str
+}
+
+enum Node {
+    Text(str)
+    Val(str)
+    If(bool, str, List<Node>, List<Node>)
+    Each(str, List<Node>, List<Node>)
+}
+
+struct Data {
+    scalars: Map<str, str>
+    lists: Map<str, List<Map<str, str>>>
+}
+
+struct Frame {
+    has: bool
+    item: Map<str, str>
+    index: i64
+}
+
+struct Res {
+    kind: i64
+    text: str
+    items: List<Map<str, str>>
+}
+
+fn to_i(s: str) -> i64 {
+    var n: i64 = 0
+    for i in 0..s.len {
+        n = n * 10 + ((s[i] as i64) - ('0' as i64))
+    }
+    return n
+}
+
+fn add_data(mut d: Data, line: str) {
+    var k: i64 = 0
+    while k < line.len and line[k] != ':' {
+        k += 1
+    }
+    if k >= line.len {
+        return
+    }
+    let key = line[0..k]
+    var rest = line[(k + 1)..line.len]
+    if rest.starts_with(" ") {
+        rest = rest[1..rest.len]
+    }
+    if key.ends_with("[]") {
+        let kl = key.len - 2
+        let name = key[0..kl]
+        var items: List<Map<str, str>> = []
+        for part in rest.split('|') {
+            let p = part.trim()
+            if p.len == 0 {
+                continue
+            }
+            var m: Map<str, str> = Map<str, str>{}
+            for f in p.split(';') {
+                var e: i64 = 0
+                while e < f.len and f[e] != '=' {
+                    e += 1
+                }
+                if e < f.len {
+                    m.set(f[0..e], f[(e + 1)..f.len])
+                }
+            }
+            items.push(m)
+        }
+        d.lists.set(name, items)
+    } else {
+        d.scalars.set(key, rest)
+    }
+}
+
+fn find_open(t: str, from: i64) -> i64 {
+    var i = from
+    while i + 1 < t.len {
+        if t[i] == '{' and t[i + 1] == '{' {
+            return i
+        }
+        i += 1
+    }
+    return t.len
+}
+
+fn find_close(t: str, from: i64) -> i64 {
+    var i = from
+    while i + 1 < t.len {
+        if t[i] == '}' and t[i + 1] == '}' {
+            return i
+        }
+        i += 1
+    }
+    return t.len
+}
+
+fn tokenize(t: str) -> List<Tok> {
+    var toks: List<Tok> = []
+    var i: i64 = 0
+    while i < t.len {
+        let j = find_open(t, i)
+        if j > i {
+            toks.push(Tok{kind: 0, text: t[i..j]})
+        }
+        if j >= t.len {
+            break
+        }
+        let k = find_close(t, j + 2)
+        toks.push(Tok{kind: 1, text: t[(j + 2)..k].trim()})
+        i = k + 2
+    }
+    return toks
+}
+
+fn is_tag(tk: Tok, word: str) -> bool {
+    return tk.kind == 1 and tk.text == word
+}
+
+fn parse_nodes(toks: List<Tok>, mut i: i64) -> List<Node> {
+    var out: List<Node> = []
+    while i < toks.len {
+        let tk = toks[i]
+        if tk.kind == 0 {
+            out.push(.Text(tk.text))
+            i += 1
+        } else if is_tag(tk, "else") or is_tag(tk, "end") {
+            return out
+        } else if tk.text.starts_with("if ") {
+            var neg = false
+            var key = tk.text[3..tk.text.len].trim()
+            if key.starts_with("not ") {
+                neg = true
+                key = key[4..key.len].trim()
+            }
+            i += 1
+            let body = parse_nodes(toks, mut i)
+            var els: List<Node> = []
+            if i < toks.len and is_tag(toks[i], "else") {
+                i += 1
+                els = parse_nodes(toks, mut i)
+            }
+            i += 1
+            out.push(.If(neg, key, body, els))
+        } else if tk.text.starts_with("each ") {
+            let key = tk.text[5..tk.text.len].trim()
+            i += 1
+            let body = parse_nodes(toks, mut i)
+            var els: List<Node> = []
+            if i < toks.len and is_tag(toks[i], "else") {
+                i += 1
+                els = parse_nodes(toks, mut i)
+            }
+            i += 1
+            out.push(.Each(key, body, els))
+        } else {
+            out.push(.Val(tk.text))
+            i += 1
+        }
+    }
+    return out
+}
+
+fn resolve(d: Data, scope: List<Frame>, name: str) -> Res {
+    var i = scope.len - 1
+    while i >= 0 {
+        let f = scope[i]
+        if f.has {
+            if f.item.has(name) {
+                return Res{kind: 1, text: f.item.get(name)!, items: []}
+            }
+            if name == "index" {
+                return Res{kind: 1, text: "{f.index}", items: []}
+            }
+        }
+        i -= 1
+    }
+    if d.lists.has(name) {
+        return Res{kind: 2, text: "", items: d.lists.get(name)!}
+    }
+    if d.scalars.has(name) {
+        return Res{kind: 1, text: d.scalars.get(name)!, items: []}
+    }
+    return Res{kind: 0, text: "", items: []}
+}
+
+fn escape_into(mut out: List<u8>, s: str) {
+    for i in 0..s.len {
+        let c = s[i]
+        if c == '&' {
+            out.add("&amp;")
+        } else if c == '<' {
+            out.add("&lt;")
+        } else if c == '>' {
+            out.add("&gt;")
+        } else {
+            out.push(c)
+        }
+    }
+}
+
+fn emit_val(d: Data, scope: List<Frame>, inner: str, mut out: List<u8>) {
+    let parts = inner.split('|')
+    let key = parts[0].trim()
+    let r = resolve(d, scope, key)
+    var val = ""
+    if r.kind == 1 {
+        val = r.text
+    }
+    if r.kind == 2 {
+        val = "{r.items.len}"
+    }
+    var raw = false
+    for k in 1..parts.len {
+        let f = parts[k].trim()
+        if f == "upper" {
+            val = val.upper()
+        } else if f == "raw" {
+            raw = true
+        } else if f.starts_with("or ") {
+            if val.len == 0 {
+                val = f[3..f.len]
+            }
+        } else if f.starts_with("cut ") {
+            let n = to_i(f[4..f.len].trim())
+            if val.len > n {
+                val = val[0..n]
+            }
+        }
+    }
+    if raw {
+        out.add(val)
+    } else {
+        escape_into(mut out, val)
+    }
+}
+
+fn render(d: Data, scope: List<Frame>, nodes: List<Node>, mut out: List<u8>) {
+    for n in nodes {
+        match n {
+            .Text(s) => {
+                out.add(s)
+            }
+            .Val(inner) => {
+                emit_val(d, scope, inner, mut out)
+            }
+            .If(neg, key, body, els) => {
+                let r = resolve(d, scope, key)
+                var truthy = false
+                if r.kind == 1 {
+                    truthy = r.text.len > 0
+                }
+                if r.kind == 2 {
+                    truthy = r.items.len > 0
+                }
+                if neg {
+                    truthy = not truthy
+                }
+                if truthy {
+                    render(d, scope, body, mut out)
+                } else {
+                    render(d, scope, els, mut out)
+                }
+            }
+            .Each(key, body, els) => {
+                let r = resolve(d, scope, key)
+                if r.kind == 2 and r.items.len > 0 {
+                    for k in 0..r.items.len {
+                        var sc = scope
+                        sc.push(Frame{has: true, item: r.items[k], index: k + 1})
+                        render(d, sc, body, mut out)
+                    }
+                } else {
+                    render(d, scope, els, mut out)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let all = read_stdin()
+    var d = Data{scalars: Map<str, str>{}, lists: Map<str, List<Map<str, str>>>{}}
+    var pos: i64 = 0
+    var tstart = all.len
+    while pos < all.len {
+        var e = pos
+        while e < all.len and all[e] != '\n' {
+            e += 1
+        }
+        let line = all[pos..e]
+        if line == "---" {
+            tstart = min(e + 1, all.len)
+            break
+        }
+        add_data(mut d, line)
+        pos = e + 1
+    }
+    let template = all[tstart..all.len]
+    var idx: i64 = 0
+    let toks = tokenize(template)
+    let nodes = parse_nodes(toks, mut idx)
+    var out: List<u8> = []
+    var scope: List<Frame> = []
+    render(d, scope, nodes, mut out)
+    print(out.str())
+}

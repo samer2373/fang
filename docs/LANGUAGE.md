@@ -68,6 +68,8 @@ for x in xs { ... }
 for i, x in xs { ... }
 for k, v in m { ... }             // a map; `for k in m` for the keys only
 
+enum Shape { Circle(f64), Rect(f64, f64), Empty }        // may hold itself through a List, Map or &
+
 match shape {                     // must cover every case
     .Circle(r) => area = PI * r * r,
     .Rect(w, h) => { area = w * h }
@@ -240,7 +242,7 @@ text that reads back exactly.
 
 Always there:
 
-- `print write eprint panic exit args env flush clock_ns`; `must(result)` unwraps or stops with the error.
+- `print write eprint panic exit args env flush clock_ns` (`print` ends the line, `write` does not); `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.

@@ -108,26 +108,26 @@ and nothing else: no other files, programs or network, no foreign code, no syste
   <section class="night" id="build">
     <div class="wrap split">
       <div>
-        <h2>Built in two milliseconds.</h2>
-        <p>Checking a change has to be cheap enough to do every time. Fang writes a debug build of a small program in 1.9 ms, and its compiler compiles its own 13,500 lines in about 30 ms.</p>
+        <h2>Built in three milliseconds.</h2>
+        <p>Checking a change has to be cheap enough to do every time. Fang writes a debug build of a small program in 2.7 ms, and its compiler compiles its own 14,800 lines in 30 to 40 ms.</p>
         <p class="note">Most of the gap is start-up, linking and standard-library work that Fang doesn’t have.</p>
       </div>
       <table class="bars">
-        <caption>Debug build of one small program. Median of 14, on an i7-11800H.</caption>
+        <caption>Debug build of a small program. Median of 14 programs, on an i7-11800H.</caption>
         <tbody>
-          <tr class="own"><th scope="row">Fang</th><td><span class="bar" style="--w:0.33%"></span><span>1.9 ms</span></td></tr>
-          <tr><th scope="row">C</th><td><span class="bar" style="--w:8.32%"></span><span>48 ms</span></td></tr>
-          <tr><th scope="row">Rust</th><td><span class="bar" style="--w:10.23%"></span><span>59 ms</span></td></tr>
-          <tr><th scope="row">Odin</th><td><span class="bar" style="--w:50.78%"></span><span>293 ms</span></td></tr>
-          <tr><th scope="row">Blood</th><td><span class="bar" style="--w:100.00%"></span><span>577 ms</span></td></tr>
+          <tr class="own"><th scope="row">Fang</th><td><span class="bar" style="--w:0.48%"></span><span>2.7 ms</span></td></tr>
+          <tr><th scope="row">C</th><td><span class="bar" style="--w:8.03%"></span><span>45 ms</span></td></tr>
+          <tr><th scope="row">Rust</th><td><span class="bar" style="--w:9.31%"></span><span>52 ms</span></td></tr>
+          <tr><th scope="row">Odin</th><td><span class="bar" style="--w:49.77%"></span><span>278 ms</span></td></tr>
+          <tr><th scope="row">Blood</th><td><span class="bar" style="--w:100.00%"></span><span>558 ms</span></td></tr>
         </tbody>
       </table>
     </div>
     <div class="wrap facts">
       <div>
         <h3>Release speed</h3>
-        <p>Across 14 benchmarks, C takes 4% longer than Fang, Rust 9%, Odin 14% and Blood 30%.</p>
-        <p class="note">Geometric mean, without huge pages, measured with version 0.1. Fang loses <code>sieve</code>, <code>nbody</code>, <code>hashmap</code> and <code>dot</code> to C, <code>sieve</code> and <code>fib</code> to Rust, and <code>dot_par</code> narrowly to most.</p>
+        <p>Across 14 benchmarks, C takes 6% longer than Fang, Rust 12%, Odin 17% and Blood 34%.</p>
+        <p class="note">Geometric mean, without huge pages. Fang loses <code>nbody</code>, <code>hashmap</code>, <code>dot</code>, <code>matmul_par</code> and <code>dot_par</code> to C, <code>fib</code> and <code>dot_par</code> to Rust, and is level with C in <code>sieve</code>.</p>
       </div>
       <div>
         <h3>Apps in one file</h3>

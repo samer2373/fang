@@ -95,7 +95,7 @@ struct Comp {
     bind_sym: List<i32>, bind_ty: List<i32>, bind_base: i64,
     methods: Map<i64, i64>, tymap: Map<i64, i64>, uses: Map<str, i64>,
     // per-function checker state
-    cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, scope_base: i64, in_std: bool, trusted: bool, gen: List<u8>, work: i64, quiet: bool,
+    cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, head_at: i64, scope_base: i64, in_std: bool, trusted: bool, gen: List<u8>, work: i64, quiet: bool,
     // statistics
     checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
     // interned ids used by name

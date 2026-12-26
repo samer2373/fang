@@ -1,0 +1,276 @@
+// Spreadsheet with cycle and division-by-zero detection.
+
+struct Sheet {
+    forms: Map<str, str>
+    vals: Map<str, i64>
+    sts: Map<str, i64>
+}
+
+struct Ev {
+    s: str
+    pos: i64
+    st: i64
+}
+
+struct Cell {
+    col: i64
+    row: i64
+    key: str
+}
+
+struct Acc {
+    v: i64
+    n: i64
+    is_max: bool
+}
+
+fn is_upper(c: u8) -> bool = c >= 'A' and c <= 'Z'
+
+fn is_digit(c: u8) -> bool = c >= '0' and c <= '9'
+
+fn key_of(col: i64, row: i64) -> str {
+    var b: List<u8> = []
+    b.push(col as u8)
+    b.add("{row}")
+    return b.str()
+}
+
+fn skip(mut e: Ev) {
+    while e.pos < e.s.len and e.s[e.pos] == ' ' {
+        e.pos += 1
+    }
+}
+
+fn read_cell(mut e: Ev) -> Cell {
+    let col = e.s[e.pos] as i64
+    e.pos += 1
+    var row: i64 = 0
+    while e.pos < e.s.len and is_digit(e.s[e.pos]) {
+        row = row * 10 + ((e.s[e.pos] - '0') as i64)
+        e.pos += 1
+    }
+    return Cell{col: col, row: row, key: key_of(col, row)}
+}
+
+fn add_val(mut a: Acc, x: i64) {
+    if a.n == 0 and a.is_max {
+        a.v = x
+    } else if a.is_max {
+        a.v = max(a.v, x)
+    } else {
+        a.v += x
+    }
+    a.n += 1
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    var q = a / b
+    if a % b != 0 and ((a < 0) != (b < 0)) {
+        q -= 1
+    }
+    return q
+}
+
+// 0 = ok, 1 = #DIV, 2 = #CYCLE. Stores the value and status of the cell in sh.
+fn cell_status(mut sh: Sheet, key: str) -> i64 {
+    let known = sh.sts.get(key) ?? -1
+    if known == 9 {
+        return 2
+    }
+    if known >= 0 {
+        return known
+    }
+    sh.sts.set(key, 9)
+    let text = sh.forms.get(key) ?? ""
+    if text == "" {
+        sh.vals.set(key, 0)
+        sh.sts.set(key, 0)
+        return 0
+    }
+    var e = Ev{s: text, pos: 0, st: 0}
+    let v = parse_expr(mut sh, mut e)
+    sh.vals.set(key, v)
+    sh.sts.set(key, e.st)
+    return e.st
+}
+
+fn parse_expr(mut sh: Sheet, mut e: Ev) -> i64 {
+    var v = parse_term(mut sh, mut e)
+    skip(mut e)
+    while e.pos < e.s.len and (e.s[e.pos] == '+' or e.s[e.pos] == '-') {
+        let op = e.s[e.pos]
+        e.pos += 1
+        let r = parse_term(mut sh, mut e)
+        if op == '+' {
+            v = v + r
+        } else {
+            v = v - r
+        }
+        skip(mut e)
+    }
+    return v
+}
+
+fn parse_term(mut sh: Sheet, mut e: Ev) -> i64 {
+    var v = parse_unary(mut sh, mut e)
+    skip(mut e)
+    while e.pos < e.s.len and (e.s[e.pos] == '*' or e.s[e.pos] == '/') {
+        let op = e.s[e.pos]
+        e.pos += 1
+        let r = parse_unary(mut sh, mut e)
+        if op == '*' {
+            v = v * r
+        } else {
+            if r == 0 {
+                e.st = max(e.st, 1)
+                v = 0
+            } else {
+                v = floor_div(v, r)
+            }
+        }
+        skip(mut e)
+    }
+    return v
+}
+
+fn parse_unary(mut sh: Sheet, mut e: Ev) -> i64 {
+    skip(mut e)
+    if e.pos < e.s.len and e.s[e.pos] == '-' {
+        e.pos += 1
+        return -parse_unary(mut sh, mut e)
+    }
+    return parse_primary(mut sh, mut e)
+}
+
+fn parse_primary(mut sh: Sheet, mut e: Ev) -> i64 {
+    skip(mut e)
+    if e.pos >= e.s.len {
+        return 0
+    }
+    let c = e.s[e.pos]
+    if c == '(' {
+        e.pos += 1
+        let v = parse_expr(mut sh, mut e)
+        skip(mut e)
+        if e.pos < e.s.len and e.s[e.pos] == ')' {
+            e.pos += 1
+        }
+        return v
+    }
+    if is_digit(c) {
+        var v: i64 = 0
+        while e.pos < e.s.len and is_digit(e.s[e.pos]) {
+            v = v * 10 + ((e.s[e.pos] - '0') as i64)
+            e.pos += 1
+        }
+        return v
+    }
+    if is_upper(c) and e.pos + 1 < e.s.len and is_digit(e.s[e.pos + 1]) {
+        let rc = read_cell(mut e)
+        let st = cell_status(mut sh, rc.key)
+        e.st = max(e.st, st)
+        if st != 0 {
+            return 0
+        }
+        return sh.vals.get(rc.key) ?? 0
+    }
+    if is_upper(c) {
+        var name: List<u8> = []
+        while e.pos < e.s.len and is_upper(e.s[e.pos]) {
+            name.push(e.s[e.pos])
+            e.pos += 1
+        }
+        let fname = name.str()
+        skip(mut e)
+        if e.pos < e.s.len and e.s[e.pos] == '(' {
+            e.pos += 1
+        }
+        return parse_call(mut sh, mut e, fname)
+    }
+    e.pos += 1
+    return 0
+}
+
+fn parse_call(mut sh: Sheet, mut e: Ev, fname: str) -> i64 {
+    var acc = Acc{v: 0, n: 0, is_max: fname == "MAX"}
+    skip(mut e)
+    while e.pos < e.s.len and e.s[e.pos] != ')' {
+        skip(mut e)
+        var is_range = false
+        if e.pos < e.s.len and is_upper(e.s[e.pos]) and e.pos + 1 < e.s.len and is_digit(e.s[e.pos + 1]) {
+            let save = e.pos
+            let a = read_cell(mut e)
+            skip(mut e)
+            if e.pos < e.s.len and e.s[e.pos] == ':' {
+                e.pos += 1
+                skip(mut e)
+                let b = read_cell(mut e)
+                is_range = true
+                let c1 = min(a.col, b.col)
+                let c2 = max(a.col, b.col)
+                let r1 = min(a.row, b.row)
+                let r2 = max(a.row, b.row)
+                for c in c1..c2 + 1 {
+                    for r in r1..r2 + 1 {
+                        let k = key_of(c, r)
+                        let st = cell_status(mut sh, k)
+                        e.st = max(e.st, st)
+                        var x: i64 = 0
+                        if st == 0 {
+                            x = sh.vals.get(k) ?? 0
+                        }
+                        add_val(mut acc, x)
+                    }
+                }
+            } else {
+                e.pos = save
+            }
+        }
+        if not is_range {
+            let x = parse_expr(mut sh, mut e)
+            add_val(mut acc, x)
+        }
+        skip(mut e)
+        if e.pos < e.s.len and e.s[e.pos] == ',' {
+            e.pos += 1
+        }
+    }
+    if e.pos < e.s.len {
+        e.pos += 1
+    }
+    return acc.v
+}
+
+fn main() {
+    var sh = Sheet{forms: Map<str, str>{}, vals: Map<str, i64>{}, sts: Map<str, i64>{}}
+    var cells: List<Cell> = []
+    for line in read_stdin().lines() {
+        let t = line.trim()
+        if t == "" {
+            continue
+        }
+        var e = Ev{s: t, pos: 0, st: 0}
+        let rc = read_cell(mut e)
+        skip(mut e)
+        if e.pos < e.s.len and e.s[e.pos] == '=' {
+            e.pos += 1
+        }
+        let formula = t[e.pos..t.len].trim()
+        if not sh.forms.has(rc.key) {
+            cells.push(rc)
+        }
+        sh.forms.set(rc.key, formula)
+    }
+    sort_by(cells, |a, b| a.col < b.col or (a.col == b.col and a.row < b.row))
+    for c in cells {
+        let st = cell_status(mut sh, c.key)
+        if st == 0 {
+            let v = sh.vals.get(c.key) ?? 0
+            print("{c.key} {v}")
+        } else if st == 1 {
+            print("{c.key} #DIV")
+        } else {
+            print("{c.key} #CYCLE")
+        }
+    }
+}

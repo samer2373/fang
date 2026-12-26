@@ -1,0 +1,188 @@
+// Order book: limit and market orders, with optional all-or-nothing.
+
+struct Order {
+    id: str
+    buy: bool
+    qty: i64
+    price: i64
+    seq: i64
+}
+
+fn find(book: List<Order>, id: str) -> i64 {
+    for i in 0..book.len {
+        if book[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+// Can a resting order trade with an incoming order?
+fn crosses(o: Order, buy_in: bool, price: i64, market: bool) -> bool {
+    if o.buy == buy_in {
+        return false
+    }
+    if market {
+        return true
+    }
+    if buy_in {
+        return o.price <= price
+    }
+    return o.price >= price
+}
+
+// The resting order to trade with next: best price first, then earliest. -1 if none.
+fn best(book: List<Order>, buy_in: bool, price: i64, market: bool) -> i64 {
+    var bi: i64 = -1
+    for i in 0..book.len {
+        let o = book[i]
+        if not crosses(o, buy_in, price, market) {
+            continue
+        }
+        if bi < 0 {
+            bi = i
+            continue
+        }
+        let b = book[bi]
+        if buy_in {
+            if o.price < b.price or (o.price == b.price and o.seq < b.seq) {
+                bi = i
+            }
+        } else {
+            if o.price > b.price or (o.price == b.price and o.seq < b.seq) {
+                bi = i
+            }
+        }
+    }
+    return bi
+}
+
+fn place(mut book: List<Order>, mut seq: i64, buy_in: bool, id: str, qty: i64, price: i64, market: bool, all: bool) {
+    if find(book, id) >= 0 {
+        print("duplicate {id}")
+        return
+    }
+    if all {
+        var avail: i64 = 0
+        for o in book {
+            if crosses(o, buy_in, price, market) {
+                avail += o.qty
+            }
+        }
+        if avail < qty {
+            print("killed {id}")
+            return
+        }
+    }
+    var rem = qty
+    while rem > 0 {
+        let bi = best(book, buy_in, price, market)
+        if bi < 0 {
+            break
+        }
+        let r = book[bi]
+        let q = min(rem, r.qty)
+        print("trade {id} {r.id} {q} {r.price}")
+        rem -= q
+        if q == r.qty {
+            book.remove(bi)
+        } else {
+            var nr = r
+            nr.qty = r.qty - q
+            book[bi] = nr
+        }
+    }
+    if rem > 0 {
+        if market {
+            print("unfilled {id} {rem}")
+        } else {
+            seq += 1
+            book.push(Order{id: id, buy: buy_in, qty: rem, price: price, seq: seq})
+        }
+    }
+}
+
+fn show(book: List<Order>) {
+    var bp: List<i64> = []
+    var bq = Map<i64, i64>{}
+    var ap: List<i64> = []
+    var aq = Map<i64, i64>{}
+    for o in book {
+        if o.buy {
+            if not bq.has(o.price) {
+                bp.push(o.price)
+            }
+            bq.bump(o.price, o.qty)
+        } else {
+            if not aq.has(o.price) {
+                ap.push(o.price)
+            }
+            aq.bump(o.price, o.qty)
+        }
+    }
+    sort(bp)
+    sort(ap)
+    var bids = "bids"
+    var i = bp.len - 1
+    while i >= 0 {
+        let p = bp[i]
+        let q = bq.get(p) ?? 0
+        bids = "{bids} {p}x{q}"
+        i -= 1
+    }
+    var asks = "asks"
+    for j in 0..ap.len {
+        let p = ap[j]
+        let q = aq.get(p) ?? 0
+        asks = "{asks} {p}x{q}"
+    }
+    print(bids)
+    print(asks)
+}
+
+fn main() {
+    var book: List<Order> = []
+    var seq: i64 = 0
+    for line in read_stdin().lines() {
+        let p = line.split(' ')
+        if p.len == 0 {
+            continue
+        }
+        let cmd = p[0]
+        if cmd == "buy" or cmd == "sell" {
+            let id = p[1]
+            let qty = p[2].parse_int() ?? 0
+            let market = p[3] == "market"
+            let price = if market { 0 } else { p[3].parse_int() ?? 0 }
+            let all = p.len > 4 and p[4] == "all"
+            place(mut book, mut seq, cmd == "buy", id, qty, price, market, all)
+        } else if cmd == "cancel" {
+            let id = p[1]
+            let idx = find(book, id)
+            if idx < 0 {
+                print("unknown {id}")
+            } else {
+                let rem = book[idx].qty
+                book.remove(idx)
+                print("cancelled {id} {rem}")
+            }
+        } else if cmd == "change" {
+            let id = p[1]
+            let qty = p[2].parse_int() ?? 0
+            let idx = find(book, id)
+            if idx < 0 {
+                print("unknown {id}")
+            } else {
+                var o = book[idx]
+                if qty > o.qty {
+                    seq += 1
+                    o.seq = seq
+                }
+                o.qty = qty
+                book[idx] = o
+            }
+        } else if cmd == "show" {
+            show(book)
+        }
+    }
+}

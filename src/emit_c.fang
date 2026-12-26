@@ -1270,17 +1270,11 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
     self.loop_marks = loop_marks
     // call site
     self.w("\{ C{id} c{id}; ")
-    for l in caps.keys {
-        if reds.has(l) {
-            self.cty(self.locals[l].ty)
-            self.w(" r{l}[RT_CHUNKS]; c{id}.r{l}=r{l}; ")
-        } else { self.w("c{id}.l{l}=l{l}; ") }
-    }
     if row != 0 {
-        self.w("c{id}.base=")
-        self.ex(nd.d)
-        self.w("; c{id}.w=")
+        self.w("c{id}.w=")
         self.ex(nd.b)
+        self.w("; c{id}.base=")
+        self.ex(nd.d)
         self.w("; if(c{id}.w<=0||c{id}.base.n%c{id}.w)")
         self.trap_c(nd.pos, "slice length is not a multiple of the row width")
         self.w("; i64 a{id}=0,b{id}=c{id}.base.n/c{id}.w; ")
@@ -1290,6 +1284,13 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.w(",b{id}=")
         self.ex(nd.b)
         self.w("; ")
+    }
+    // the body gets the variables as they are now that the range is known
+    for l in caps.keys {
+        if reds.has(l) {
+            self.cty(self.locals[l].ty)
+            self.w(" r{l}[RT_CHUNKS]; c{id}.r{l}=r{l}; ")
+        } else { self.w("c{id}.l{l}=l{l}; ") }
     }
     var q = nd.sym as i64
     while q != 0 {

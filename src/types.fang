@@ -292,11 +292,11 @@ fn Comp.has_ptr_in(mut self, t: i64, mode: i64, depth: i64) -> bool {
         }
         .Array, .Opt => { return self.has_ptr_in(ty.elem, mode, depth) }
         .Struct => {
+            for h in self.holds_now { if h == t { return false } }
+            self.holds_now.push(t as i32)
             // lists and maps are values: nobody can change them through a copy, so only their elements matter
             if self.is_list(t) or self.is_map(t) {
                 if mode == 0 { return true }
-                for h in self.holds_now { if h == t { return false } }
-                self.holds_now.push(t as i32)
                 for i in 0..ty.nargs { if self.has_ptr_in(self.tylist[ty.args + i], mode, depth + 1) { return true } }
                 return false
             }
@@ -304,6 +304,8 @@ fn Comp.has_ptr_in(mut self, t: i64, mode: i64, depth: i64) -> bool {
             return false
         }
         .Enum => {
+            for h in self.holds_now { if h == t { return false } }
+            self.holds_now.push(t as i32)
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
                 for j in 0..f.nptys { if self.has_ptr_in(self.tylist[f.ptys + j * 2], mode, depth + 1) { return true } }

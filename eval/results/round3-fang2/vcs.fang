@@ -1,0 +1,263 @@
+struct Repo {
+    work: Map<str, str>
+    snaps: List<Map<str, str>>
+    parents: List<i64>
+    branches: Map<str, i64>
+    cur: str
+}
+
+fn head(r: Repo) -> i64 {
+    return r.branches.get(r.cur)!
+}
+
+fn dirty(r: Repo) -> bool {
+    let snap = r.snaps[head(r)]
+    return not (r.work == snap)
+}
+
+fn tail(parts: List<str>, from: i64) -> str {
+    var v: List<str> = []
+    for i in from..parts.len {
+        v.push(parts[i])
+    }
+    return v.join(" ")
+}
+
+fn do_commit(mut r: Repo) {
+    if not dirty(r) {
+        print("nothing to commit")
+        return
+    }
+    let id = r.snaps.len
+    let parent = head(r)
+    r.snaps.push(r.work)
+    r.parents.push(parent)
+    r.branches.set(r.cur, id)
+    print("commit {id} on {r.cur}")
+}
+
+fn do_branch(mut r: Repo, name: str) {
+    if r.branches.has(name) {
+        print("branch {name} exists")
+        return
+    }
+    r.branches.set(name, head(r))
+}
+
+fn do_switch(mut r: Repo, name: str) {
+    if not r.branches.has(name) {
+        print("no branch {name}")
+        return
+    }
+    if dirty(r) {
+        print("uncommitted changes")
+        return
+    }
+    r.cur = name
+    r.work = r.snaps[head(r)]
+}
+
+fn do_status(r: Repo) {
+    let base = r.snaps[head(r)]
+    var names: List<str> = []
+    for k in base {
+        names.push(k)
+    }
+    for k in r.work {
+        if not base.has(k) {
+            names.push(k)
+        }
+    }
+    sort(names)
+    var printed = false
+    for f in names {
+        let inb = base.has(f)
+        let inw = r.work.has(f)
+        if inw and not inb {
+            print("A {f}")
+            printed = true
+        } else if inb and not inw {
+            print("D {f}")
+            printed = true
+        } else if base.get(f) != r.work.get(f) {
+            print("M {f}")
+            printed = true
+        }
+    }
+    if not printed {
+        print("clean")
+    }
+}
+
+fn do_log(r: Repo) {
+    var c = head(r)
+    var out: List<str> = []
+    while true {
+        out.push("{c}")
+        if c == 0 {
+            break
+        }
+        c = r.parents[c]
+    }
+    print(out.join(" "))
+}
+
+fn do_cat(r: Repo) {
+    var names: List<str> = []
+    for k in r.work {
+        names.push(k)
+    }
+    if names.len == 0 {
+        print("empty")
+        return
+    }
+    sort(names)
+    var items: List<str> = []
+    for k in names {
+        let v = r.work.get(k)!
+        items.push("{k}={v}")
+    }
+    print(items.join(" "))
+}
+
+// is a an ancestor of b, or equal to it?
+fn is_anc(r: Repo, a: i64, b: i64) -> bool {
+    var c = b
+    while true {
+        if c == a {
+            return true
+        }
+        if c == 0 {
+            return false
+        }
+        c = r.parents[c]
+    }
+    return false
+}
+
+fn lca(r: Repo, ours: i64, theirs: i64) -> i64 {
+    var c = theirs
+    while true {
+        if is_anc(r, c, ours) {
+            return c
+        }
+        if c == 0 {
+            return 0
+        }
+        c = r.parents[c]
+    }
+    return 0
+}
+
+fn take(mut result: Map<str, str>, f: str, v: ?str) {
+    if let x = v {
+        result.set(f, x)
+    }
+}
+
+fn do_merge(mut r: Repo, name: str) {
+    if not r.branches.has(name) {
+        print("no branch {name}")
+        return
+    }
+    if dirty(r) {
+        print("uncommitted changes")
+        return
+    }
+    let ours = head(r)
+    let theirs = r.branches.get(name)!
+    if is_anc(r, theirs, ours) {
+        print("up to date")
+        return
+    }
+    if is_anc(r, ours, theirs) {
+        r.branches.set(r.cur, theirs)
+        r.work = r.snaps[theirs]
+        print("fast-forward to {theirs}")
+        return
+    }
+    let base = lca(r, ours, theirs)
+    let bs = r.snaps[base]
+    let os = r.snaps[ours]
+    let ts = r.snaps[theirs]
+    var names: List<str> = []
+    for k in bs {
+        names.push(k)
+    }
+    for k in os {
+        if not bs.has(k) {
+            names.push(k)
+        }
+    }
+    for k in ts {
+        if not bs.has(k) and not os.has(k) {
+            names.push(k)
+        }
+    }
+    var result: Map<str, str> = Map<str, str>{}
+    var conflicts: List<str> = []
+    for f in names {
+        let bv = bs.get(f)
+        let ov = os.get(f)
+        let tv = ts.get(f)
+        if ov == tv {
+            take(mut result, f, ov)
+        } else if ov == bv {
+            take(mut result, f, tv)
+        } else if tv == bv {
+            take(mut result, f, ov)
+        } else {
+            conflicts.push(f)
+        }
+    }
+    if conflicts.len > 0 {
+        sort(conflicts)
+        let cj = conflicts.join(" ")
+        print("conflict {cj}")
+        return
+    }
+    let id = r.snaps.len
+    r.snaps.push(result)
+    r.parents.push(ours)
+    r.branches.set(r.cur, id)
+    r.work = result
+    print("merged as {id}")
+}
+
+fn main() {
+    var snaps: List<Map<str, str>> = []
+    snaps.push(Map<str, str>{})
+    var parents: List<i64> = []
+    parents.push(-1)
+    var br = Map<str, i64>{}
+    br.set("main", 0)
+    var r = Repo{work: Map<str, str>{}, snaps: snaps, parents: parents, branches: br, cur: "main"}
+    for line in read_stdin().lines() {
+        let parts = line.split(' ')
+        let cmd = parts[0]
+        if cmd == "set" {
+            r.work.set(parts[1], tail(parts, 2))
+        } else if cmd == "rm" {
+            let f = parts[1]
+            if r.work.has(f) {
+                r.work.remove(f)
+            } else {
+                print("no file {f}")
+            }
+        } else if cmd == "commit" {
+            do_commit(mut r)
+        } else if cmd == "branch" {
+            do_branch(mut r, parts[1])
+        } else if cmd == "switch" {
+            do_switch(mut r, parts[1])
+        } else if cmd == "status" {
+            do_status(r)
+        } else if cmd == "log" {
+            do_log(r)
+        } else if cmd == "cat" {
+            do_cat(r)
+        } else if cmd == "merge" {
+            do_merge(mut r, parts[1])
+        }
+    }
+}

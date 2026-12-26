@@ -786,3 +786,36 @@ fn main() {
 ### extern
 extern "gone.c" { fn gone() }
 fn main() { gone() }
+### missing-return
+fn f(k: i64) -> i64 {
+    while true {
+        let v = match k { 1 => { break } else => 5 }
+        if v == 6 { return v }
+    }
+}
+fn main() { print(f(1)) }
+### not-proven
+fn f(k: i64) -> i64 {
+    var i = 0
+    while i < 100 {
+        let v = match k { 1 => { break } else => 5 }
+        i += v
+    }
+    prove i >= 100
+    return i
+}
+fn main() { print(f(1)) }
+### map-optional
+fn main() {
+    let m = Map<str, ?i64>{}
+    print(m.get("a") != none)
+}
+### extern
+extern "" { fn labs(x: i64) -> i64 }
+fn main() { print(labs(-3)) }
+### not-in-loop
+fn main() {
+    for i in 0..5 {
+        for j in 0..(match i { 3 => { break } else => 2 }) { print(j) }
+    }
+}

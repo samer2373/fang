@@ -10,6 +10,8 @@ trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS
 ./fang run examples/wordcount.fang < README.md  # native code in milliseconds, no LLVM, no linker
 ./fang hunt examples/hunt.fang --grade      # let the compiler attack the contracts
 ./fang guide                                # the whole language in one page: give it to your agent
+./fang add github.com/someone/package       # packages from git, pinned to a commit
+./fang build -g app.fang                    # for gdb and lldb
 ./fang new myapp                            # a web app with accounts, JSON API and storage to start from
 ```
 
@@ -20,7 +22,8 @@ tests that start it and talk to it. `fang build` turns an app into one static fi
 
 The compiler carries these modules, so there is nothing to download: `std/http` (server), `std/store` (storage that
 survives crashes), `std/json`, `std/fetch` (calls to other servers, through `curl`), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
+`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly
+([examples/sqlite](examples/sqlite)). `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
 
@@ -55,13 +58,13 @@ An agent writes code faster than anyone can review it. So Fang moves the review 
    thousands of inputs in a locked child process, and returns the *smallest* failing input as a test.
 2. **`fang hunt --grade`** judges the contracts. It plants small bugs in your code and lists the ones your
    contracts did not notice. 25 altered programs are compiled and attacked in about 0.3 s, which is
-   practical because a compile takes about 2 ms.
+   practical because a compile takes 2 to 3 ms.
 3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
    compile time, and lock the process in the kernel as well.
 4. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
 
 Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
-them in one 2 ms compiler with nothing to install, configure or write.
+them in one compiler that takes 3 ms, with nothing to install, configure or write.
 
 No garbage collector, no lifetimes, no `unsafe`: memory lives in arenas, `scratch { }` gives it back, and the
 compiler rejects anything that would escape. `par for` rejects data races at compile time and gives
@@ -79,46 +82,48 @@ Rust. 40 hidden tests per program. (`eval/`)
 | *Fang and its guide changed using round 1's failures* | | | |
 | Round 2 (new, unseen tasks), Fang | 11 of 11 | 11 of 11 | 11 of 11 |
 | Round 2, Rust | 11 of 11 | 11 of 11 | 11 of 11 |
+| *Round 3: eight larger programs, two runs per language* | | | |
+| Round 3, Fang | 13 of 16 | 12 of 16 | 15 of 16 |
+| Round 3, Rust | 16 of 16 | 15 of 16 | 15 of 16 |
 
-One run per cell with one model, and round 2 is at the ceiling for both, so this shows parity on small
-programs, not superiority. Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
+Round 3 has a JSON tool, an order book, a query language, a spreadsheet, regular expressions, a big-number calculator, a template
+engine and a small version control system; the programs have 100 to 500 lines. The tasks were fixed before any model saw them. The model
+ends up equally often with a correct program, in a language it met minutes before. It still writes Rust, which it knows from training,
+better on the first try. So this shows parity in the end, not superiority. All three failed first builds were about `mut` with a literal or
+`{` in a string, and the messages for those now say what to do. Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
 struct or optional result was written through a wrong pointer). It is fixed, tested and now fuzzed.
 
 ## Speed
 
-i7-11800H, all compilers at their optimizing settings, best of 10 interleaved rounds, seconds. Fang asks
+i7-11800H, all compilers at their optimizing settings, best of 11 interleaved rounds, seconds, measured on 26 December 2026. Fang asks
 Linux for huge pages, which the others do not; "4k" is Fang without that.
 
 | | Fang | Fang 4k | Rust 1.99.1 | Odin 2026-12 | Blood 0.0.23 | C (clang 21) |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 0.550 | 0.550 | **0.512** | 0.553 | 0.873 | 0.550 |
-| nbody | 0.603 | 0.601 | 0.709 | 0.608 | 0.649 | **0.555** |
-| spectral | 0.159 | **0.158** | 0.162 | 0.162 | 0.369 | 0.159 |
-| mandel | 0.741 | **0.740** | 0.940 | 0.941 | 0.941 | 0.943 |
-| matmul | **0.147** | 0.155 | 0.172 | 0.174 | 0.176 | 0.170 |
-| sieve | 0.117 | 0.138 | 0.098 | 0.138 | 0.141 | **0.080** |
-| trees | **0.281** | 0.285 | 0.366 | 0.386 | 0.414 | 0.374 |
-| hashmap | **0.053** | 0.068 | 0.079 | 0.070 | 0.069 | 0.065 |
-| sort | **0.142** | 0.171 | 0.181 | 0.255 | 0.204 | 0.208 |
-| dot | **0.325** | 0.357 | 0.370 | 0.369 | 0.347 | 0.335 |
-| spectral_par | 0.023 | **0.023** | 0.028 | 0.031 | 0.059 | 0.029 |
+| fib | 0.524 | 0.524 | **0.510** | 0.547 | 0.867 | 0.547 |
+| nbody | 0.598 | 0.598 | 0.706 | 0.606 | 0.644 | **0.546** |
+| spectral | 0.158 | **0.158** | 0.161 | 0.161 | 0.369 | 0.159 |
+| mandel | **0.736** | 0.737 | 0.935 | 0.935 | 0.939 | 0.940 |
+| matmul | **0.147** | 0.156 | 0.171 | 0.174 | 0.177 | 0.170 |
+| sieve | **0.065** | 0.080 | 0.100 | 0.138 | 0.142 | 0.080 |
+| trees | 0.287 | **0.286** | 0.364 | 0.385 | 0.416 | 0.372 |
+| hashmap | **0.052** | 0.067 | 0.077 | 0.069 | 0.068 | 0.065 |
+| sort | **0.151** | 0.173 | 0.182 | 0.253 | 0.201 | 0.203 |
+| dot | 0.332 | 0.355 | 0.366 | 0.351 | **0.320** | 0.322 |
+| spectral_par | 0.023 | **0.023** | 0.026 | 0.030 | 0.058 | 0.026 |
 | mandel_par | 0.057 | **0.057** | 0.071 | 0.071 | 0.071 | 0.071 |
-| matmul_par | **0.022** | 0.026 | 0.032 | 0.029 | 0.033 | 0.026 |
-| dot_par | 0.197 | 0.182 | **0.178** | 0.179 | 0.184 | 0.179 |
+| matmul_par | **0.022** | 0.026 | 0.030 | 0.028 | 0.031 | 0.024 |
+| dot_par | 0.196 | 0.178 | **0.172** | 0.176 | 0.178 | 0.175 |
 
-Compared by geometric mean, Fang takes the same time as C within a few percent once huge pages are off:
-Rust takes 9% longer, C 4%, Odin 14%, Blood 30%. With huge pages: 16%, 10%, 21%, 39%.
-**Fang loses** `sieve` (clearly, to C and Rust), `nbody` to C, `fib` to Rust, and `dot_par` narrowly to
-most. Without huge pages it also trails C in `hashmap` and `dot`. Its lead in
+Compared by geometric mean with huge pages off, Rust takes 12% longer than Fang, C 6%, Odin 17%, Blood 34%. With huge pages: 19%, 12%, 24%, 42%.
+**Fang loses** `nbody` to C, `fib` to Rust, `dot` narrowly to Blood and C, and `dot_par` to all of them. Without huge pages it also trails C in
+`hashmap` and `matmul_par`, and only ties with it in `sieve`. Its lead in
 `mandel` comes from fusing `a*b+c` by default. Fang, Rust, Odin, Blood and C all use LLVM for this, so large
 differences should not be expected. See `bench/NOTES.md`.
 
-The table was measured with version 0.1. Ten of these programs, timed again next to each other on a busier machine, took
-between 0.93 and 1.06 times as long with version 0.2, with no trend either way.
-
-Debug build of one small program (median of 14): **Fang 1.9 ms**, C 48 ms, Rust 59 ms, Odin 293 ms,
-Blood 577 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
-compiles its own 13,500 lines in about 30 ms.
+Debug build of these 14 small programs (median program, best of 7 builds each): **Fang 2.7 ms**, C 45 ms, Rust 52 ms, Odin 278 ms,
+Blood 558 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
+compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Platforms
 
@@ -139,7 +144,7 @@ compiles its own 13,500 lines in about 30 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 401 checks on both backends in about 30 s, including the web server over real sockets, the
+`python3 tests/run.py ./fang` runs 476 checks on both backends in about 30 s, including the web server over real sockets, the
 example app, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -157,9 +162,13 @@ A second, deeper round found more: seven ways to get a wrong proof or a differen
 could be made to use gigabytes by a slow chunked upload, a store that lost data after a crash in its very first write, and inaccurate
 `pow`. These are fixed too. It also showed a trap in the language itself, below under *Limits* (copies in loops).
 
+A third round, by another Claude after C calls and capturing lambdas were added, found eleven problems, four of them memory errors and some of
+them older. They are fixed, with tests in `tests/third_wave.fang`.
+
 ## Limits
 
-- No package manager, phones, or way to call C libraries. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
+- No phones. Packages are plain git repositories without a central index, and there are hardly any yet. C libraries can be called, but each needs its
+  declarations written by hand. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
 - The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS), handles one request at a time, and stops if a
   handler traps, so it needs something like systemd to restart it. Hashing a password takes about half a second, during which others wait.
 - The store keeps all data in memory and belongs to one program at a time. There are no clients for SQL databases, and no WebSockets.
@@ -167,14 +176,14 @@ could be made to use gigabytes by a slow chunked upload, a store that lost data 
   and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two
   common forms, not about every one. `FANG_MEMORY` limits the damage.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
-- Lambdas do not capture variables. There are no interfaces or traits, and no debugger support.
-- `--release` wraps on integer overflow; `--dev` traps. The dev backend runs `par for` on one thread.
+- There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
+- `--release` wraps on integer overflow, except where a proof depends on it; `--dev` traps. The dev backend runs `par for` on one thread.
 - Unlimited recursion ends in a segmentation fault (a guard page stops it), not a neat message.
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It skips generic functions, maps and function
   parameters, and cannot meet very narrow `requires`.
 - `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything.
-- Not measured: Anthropic's Rattle, whose bootstrap takes hours.
+- Not measured: Anthropic's Rattle, whose bootstrap needs 32 GB of memory and four to six hours. It proves programs down to their machine code, which Fang does not attempt.
 
 ## Licence
 

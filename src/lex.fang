@@ -109,7 +109,7 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
                 i += 1
             }
             if i >= to or s[i] != '"' {
-                self.err(start, "unterminated-string", "string is not closed before the end of the line", "add a closing \"")
+                self.err(start, "unterminated-string", "string is not closed before the end of the line", if braces > 0 { "in a string, `\{` starts a value and needs its `\}`; for the character itself write `\\\{`" } else { "add a closing \"" })
                 break
             }
             i += 1

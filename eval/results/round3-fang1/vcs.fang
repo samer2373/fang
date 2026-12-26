@@ -1,0 +1,248 @@
+// A tiny version control system: commits form a tree (each has one parent), branches name commits.
+
+struct Snap {
+    parent: i64
+    files: Map<str, str>
+}
+
+fn falses(n: i64) -> List<bool> {
+    var b: List<bool> = []
+    for i in 0..n {
+        b.push(false)
+    }
+    return b
+}
+
+// Is commit a the same as, or an ancestor of, commit b?
+fn is_anc(snaps: List<Snap>, a: i64, b: i64) -> bool {
+    var x = b
+    while x >= 0 {
+        if x == a {
+            return true
+        }
+        x = snaps[x].parent
+    }
+    return false
+}
+
+// The nearest common ancestor of commits a and b.
+fn find_base(snaps: List<Snap>, a: i64, b: i64) -> i64 {
+    var mine = falses(snaps.len)
+    var x = a
+    while x >= 0 {
+        mine[x] = true
+        x = snaps[x].parent
+    }
+    x = b
+    while x >= 0 {
+        if mine[x] {
+            return x
+        }
+        x = snaps[x].parent
+    }
+    return 0
+}
+
+fn main() {
+    var snaps: List<Snap> = []
+    snaps.push(Snap{parent: -1, files: Map<str, str>{}})
+    var branches = Map<str, i64>{}
+    branches.set("main", 0)
+    var cur = "main"
+    var wf = Map<str, str>{}
+    for line in read_stdin().lines() {
+        if line == "" {
+            continue
+        }
+        let p = line.split(' ')
+        let cmd = p[0]
+        if cmd == "set" {
+            var v = ""
+            if p.len > 2 {
+                v = p[2]
+                for k in 3..p.len {
+                    v = "{v} {p[k]}"
+                }
+            }
+            wf.set(p[1], v)
+        } else if cmd == "rm" {
+            if wf.has(p[1]) {
+                wf.remove(p[1])
+            } else {
+                print("no file {p[1]}")
+            }
+        } else if cmd == "commit" {
+            let head = branches.get(cur) ?? 0
+            if wf == snaps[head].files {
+                print("nothing to commit")
+            } else {
+                let n = snaps.len
+                snaps.push(Snap{parent: head, files: wf})
+                branches.set(cur, n)
+                print("commit {n} on {cur}")
+            }
+        } else if cmd == "branch" {
+            if branches.has(p[1]) {
+                print("branch {p[1]} exists")
+            } else {
+                branches.set(p[1], branches.get(cur) ?? 0)
+            }
+        } else if cmd == "switch" {
+            let name = p[1]
+            if not branches.has(name) {
+                print("no branch {name}")
+            } else {
+                let head = branches.get(cur) ?? 0
+                if wf != snaps[head].files {
+                    print("uncommitted changes")
+                } else {
+                    cur = name
+                    wf = snaps[branches.get(name) ?? 0].files
+                }
+            }
+        } else if cmd == "status" {
+            let head = branches.get(cur) ?? 0
+            let snap = snaps[head].files
+            var names: List<str> = []
+            for k in snap {
+                names.push(k)
+            }
+            for k in wf {
+                if not snap.has(k) {
+                    names.push(k)
+                }
+            }
+            sort(names)
+            var any = false
+            for nm in names {
+                let ina = snap.has(nm)
+                let inw = wf.has(nm)
+                if ina and not inw {
+                    print("D {nm}")
+                    any = true
+                } else if inw and not ina {
+                    print("A {nm}")
+                    any = true
+                } else if (snap.get(nm) ?? "") != (wf.get(nm) ?? "") {
+                    print("M {nm}")
+                    any = true
+                }
+            }
+            if not any {
+                print("clean")
+            }
+        } else if cmd == "log" {
+            var x = branches.get(cur) ?? 0
+            var line = ""
+            while x >= 0 {
+                if line == "" {
+                    line = "{x}"
+                } else {
+                    line = "{line} {x}"
+                }
+                x = snaps[x].parent
+            }
+            print(line)
+        } else if cmd == "cat" {
+            var names: List<str> = []
+            for k in wf {
+                names.push(k)
+            }
+            sort(names)
+            if names.len == 0 {
+                print("empty")
+            } else {
+                var line = ""
+                for nm in names {
+                    let v = wf.get(nm) ?? ""
+                    if line == "" {
+                        line = "{nm}={v}"
+                    } else {
+                        line = "{line} {nm}={v}"
+                    }
+                }
+                print(line)
+            }
+        } else if cmd == "merge" {
+            let name = p[1]
+            if not branches.has(name) {
+                print("no branch {name}")
+            } else {
+                let head = branches.get(cur) ?? 0
+                if wf != snaps[head].files {
+                    print("uncommitted changes")
+                } else {
+                    let theirs = branches.get(name) ?? 0
+                    if is_anc(snaps, theirs, head) {
+                        print("up to date")
+                    } else if is_anc(snaps, head, theirs) {
+                        branches.set(cur, theirs)
+                        wf = snaps[theirs].files
+                        print("fast-forward to {theirs}")
+                    } else {
+                        let base = find_base(snaps, head, theirs)
+                        let bf = snaps[base].files
+                        let ourf = snaps[head].files
+                        let tf = snaps[theirs].files
+                        var seen = Map<str, i64>{}
+                        var names: List<str> = []
+                        for k in bf {
+                            if not seen.has(k) {
+                                seen.set(k, 1)
+                                names.push(k)
+                            }
+                        }
+                        for k in ourf {
+                            if not seen.has(k) {
+                                seen.set(k, 1)
+                                names.push(k)
+                            }
+                        }
+                        for k in tf {
+                            if not seen.has(k) {
+                                seen.set(k, 1)
+                                names.push(k)
+                            }
+                        }
+                        var result = Map<str, str>{}
+                        var conflicts: List<str> = []
+                        for nm in names {
+                            let b = bf.get(nm)
+                            let o = ourf.get(nm)
+                            let t = tf.get(nm)
+                            if o == t {
+                                if let v = o {
+                                    result.set(nm, v)
+                                }
+                            } else if o == b {
+                                if let v = t {
+                                    result.set(nm, v)
+                                }
+                            } else if t == b {
+                                if let v = o {
+                                    result.set(nm, v)
+                                }
+                            } else {
+                                conflicts.push(nm)
+                            }
+                        }
+                        if conflicts.len > 0 {
+                            sort(conflicts)
+                            var out = "conflict"
+                            for c in conflicts {
+                                out = "{out} {c}"
+                            }
+                            print(out)
+                        } else {
+                            let n = snaps.len
+                            snaps.push(Snap{parent: head, files: result})
+                            branches.set(cur, n)
+                            wf = result
+                            print("merged as {n}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

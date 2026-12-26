@@ -1094,7 +1094,8 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
                 }
             } else {
                 p.facts.truncate(p.facts.len - 1)
-                let a = self.lin(mut p, nd.a)
+                var a = self.lin(mut p, nd.a)
+                if self.mutates(nd.b) { a.t = -1 }
                 let b = self.lin(mut p, nd.b)
                 if a.t >= 0 { p.add(a.t, i, 0 - a.c) }
                 if b.t >= 0 { p.add(i, b.t, b.c - 1) }

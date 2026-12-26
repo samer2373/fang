@@ -1,0 +1,219 @@
+enum Re {
+    Ch(u8)
+    Any
+    Set(List<bool>)
+    Cat(List<Re>)
+    Alt(List<Re>)
+    Rep(List<Re>, i64)
+}
+
+fn parse_alt(p: str, mut pos: i64) -> Re {
+    var alts: List<Re> = []
+    alts.push(parse_cat(p, mut pos))
+    while pos < p.len and p[pos] == '|' {
+        pos += 1
+        alts.push(parse_cat(p, mut pos))
+    }
+    if alts.len == 1 {
+        return alts[0]
+    }
+    return .Alt(alts)
+}
+
+fn parse_cat(p: str, mut pos: i64) -> Re {
+    var items: List<Re> = []
+    while pos < p.len and p[pos] != '|' and p[pos] != ')' {
+        var atom = parse_atom(p, mut pos)
+        if pos < p.len and (p[pos] == '*' or p[pos] == '+' or p[pos] == '?') {
+            var kind: i64 = 2
+            if p[pos] == '*' {
+                kind = 0
+            }
+            if p[pos] == '+' {
+                kind = 1
+            }
+            pos += 1
+            var one: List<Re> = []
+            one.push(atom)
+            atom = .Rep(one, kind)
+        }
+        items.push(atom)
+    }
+    return .Cat(items)
+}
+
+fn parse_atom(p: str, mut pos: i64) -> Re {
+    let c = p[pos]
+    if c == '(' {
+        pos += 1
+        let inner = parse_alt(p, mut pos)
+        pos += 1
+        return inner
+    }
+    if c == '.' {
+        pos += 1
+        return .Any
+    }
+    if c == '[' {
+        pos += 1
+        var neg = false
+        if p[pos] == '^' {
+            neg = true
+            pos += 1
+        }
+        var set: List<bool> = []
+        for k in 0..256 {
+            set.push(false)
+        }
+        while p[pos] != ']' {
+            let lo = p[pos]
+            if p[pos + 1] == '-' and p[pos + 2] != ']' {
+                let hi = p[pos + 2]
+                for k in (lo as i64)..((hi as i64) + 1) {
+                    set[k] = true
+                }
+                pos += 3
+            } else {
+                set[lo as i64] = true
+                pos += 1
+            }
+        }
+        pos += 1
+        if neg {
+            for k in 0..256 {
+                set[k] = not set[k]
+            }
+        }
+        return .Set(set)
+    }
+    pos += 1
+    return .Ch(c)
+}
+
+fn star(inner: Re, t: str, s: List<bool>) -> List<bool> {
+    let n = t.len
+    var reach = s
+    var frontier = s
+    while true {
+        var busy = false
+        for k in 0..(n + 1) {
+            if frontier[k] {
+                busy = true
+            }
+        }
+        if not busy {
+            break
+        }
+        let nxt = step(inner, t, frontier)
+        var nf: List<bool> = []
+        for k in 0..(n + 1) {
+            let fresh = nxt[k] and not reach[k]
+            nf.push(fresh)
+            if fresh {
+                reach[k] = true
+            }
+        }
+        frontier = nf
+    }
+    return reach
+}
+
+fn step(re: Re, t: str, s: List<bool>) -> List<bool> {
+    let n = t.len
+    var out: List<bool> = []
+    for k in 0..(n + 1) {
+        out.push(false)
+    }
+    match re {
+        .Ch(c) => {
+            for p in 0..n {
+                if s[p] and t[p] == c {
+                    out[p + 1] = true
+                }
+            }
+        }
+        .Any => {
+            for p in 0..n {
+                if s[p] {
+                    out[p + 1] = true
+                }
+            }
+        }
+        .Set(set) => {
+            for p in 0..n {
+                if s[p] and set[t[p] as i64] {
+                    out[p + 1] = true
+                }
+            }
+        }
+        .Cat(items) => {
+            var cur = s
+            for item in items {
+                cur = step(item, t, cur)
+            }
+            return cur
+        }
+        .Alt(alts) => {
+            for a in alts {
+                let r = step(a, t, s)
+                for k in 0..(n + 1) {
+                    if r[k] {
+                        out[k] = true
+                    }
+                }
+            }
+        }
+        .Rep(items, kind) => {
+            if kind == 2 {
+                let r = step(items[0], t, s)
+                for k in 0..(n + 1) {
+                    out[k] = s[k] or r[k]
+                }
+            } else if kind == 1 {
+                let r = step(items[0], t, s)
+                return star(items[0], t, r)
+            } else {
+                return star(items[0], t, s)
+            }
+        }
+    }
+    return out
+}
+
+fn main() {
+    for line in read_stdin().lines() {
+        var sp: i64 = 0
+        while line[sp] != ' ' {
+            sp += 1
+        }
+        let pat = line[0..sp]
+        let txt = line[(sp + 1)..line.len]
+        var pos: i64 = 0
+        let re = parse_alt(pat, mut pos)
+        let n = txt.len
+        var found = false
+        for st in 0..(n + 1) {
+            if found {
+                break
+            }
+            var s0: List<bool> = []
+            for k in 0..(n + 1) {
+                s0.push(k == st)
+            }
+            let res = step(re, txt, s0)
+            var best: i64 = -1
+            for k in 0..(n + 1) {
+                if res[k] {
+                    best = k
+                }
+            }
+            if best >= 0 {
+                print("{st} {best}")
+                found = true
+            }
+        }
+        if not found {
+            print("none")
+        }
+    }
+}

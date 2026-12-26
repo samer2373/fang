@@ -1,0 +1,9 @@
+json     final 40/40  first try built  40/40  builds 1  
+book     final 40/40  first try built  40/40  builds 1  
+query    final 40/40  first try built  40/40  builds 1  
+sheet    final 40/40  first try built  40/40  builds 1  
+regex    final 40/40  first try built  40/40  builds 1  
+bigcalc  final 40/40  first try failed  0/40  builds 2  
+template final 40/40  first try failed  0/40  builds 3  
+vcs      final 40/40  first try built  40/40  builds 1  
+fang {'final': 8, 'first_build': 6, 'first_all': 6, 'builds': 11}

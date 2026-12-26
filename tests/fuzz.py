@@ -161,6 +161,7 @@ class Gen:
         if k < .58 and g.small: v = r.choice(g.small); return f"{v} {r.choice(['+=','-='])} 1\n"
         if k < .60 and len(g.sl) > 1:
             a = r.choice([x for x in g.sl if x[0] == 'a']); return f"{a} = [{g.lit()}; {r.randint(0, 12)}]\n"
+        if k < .612 and g.loop: return f"acc = acc +% (match {g.var()} & {r.choice([1, 3])} {{ 1 => {{ {r.choice(['break', 'continue'])} }} else => {g.lit()} }})\n"
         if k < .62 and g.loop: return f"if {g.c(1)} {{ {r.choice(['break','continue'])} }}\n"
         if k < .64: return f"if {g.c(1)} {{ return acc }}\n"
         if k < .66: return f"{r.choice(g.ints)} = helper({g.seq()}, {g.e(1)}, {g.e(1)})\n"

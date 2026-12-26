@@ -1,0 +1,358 @@
+fn to_i(s: str) -> i64 {
+    var i: i64 = 0
+    var neg = false
+    if s.len > 0 and s[0] == '-' {
+        neg = true
+        i = 1
+    }
+    var n: i64 = 0
+    while i < s.len {
+        n = n * 10 + ((s[i] as i64) - ('0' as i64))
+        i += 1
+    }
+    if neg {
+        return -n
+    }
+    return n
+}
+
+fn is_int(s: str) -> bool {
+    var i: i64 = 0
+    if s.len > 0 and s[0] == '-' {
+        i = 1
+    }
+    if i >= s.len {
+        return false
+    }
+    while i < s.len {
+        if s[i] < '0' or s[i] > '9' {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn cmp_val(a: str, b: str) -> i64 {
+    if is_int(a) and is_int(b) {
+        let x = to_i(a)
+        let y = to_i(b)
+        if x < y {
+            return -1
+        }
+        if x > y {
+            return 1
+        }
+        return 0
+    }
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+fn colidx(cols: List<str>, name: str) -> i64 {
+    for i in 0..cols.len {
+        if cols[i] == name {
+            return i
+        }
+    }
+    return -1
+}
+
+fn paren(s: str) -> i64 {
+    for i in 0..s.len {
+        if s[i] == '(' {
+            return i
+        }
+    }
+    return -1
+}
+
+fn op_pos(t: str) -> i64 {
+    for i in 0..t.len {
+        if t[i] == '<' or t[i] == '>' or t[i] == '=' or t[i] == '!' {
+            return i
+        }
+    }
+    return t.len
+}
+
+fn op_len(t: str, p: i64) -> i64 {
+    if p + 1 < t.len and t[p + 1] == '=' {
+        return 2
+    }
+    return 1
+}
+
+fn test_cmp(cols: List<str>, row: List<str>, t: str) -> bool {
+    let p = op_pos(t)
+    let ol = op_len(t, p)
+    let vs = p + ol
+    let col = colidx(cols, t[0..p])
+    let op = t[p..vs]
+    let c = cmp_val(row[col], t[vs..t.len])
+    if op == "=" {
+        return c == 0
+    }
+    if op == "!=" {
+        return c != 0
+    }
+    if op == "<" {
+        return c < 0
+    }
+    if op == ">" {
+        return c > 0
+    }
+    if op == "<=" {
+        return c <= 0
+    }
+    return c >= 0
+}
+
+fn eval_cond(cols: List<str>, row: List<str>, ct: List<str>) -> bool {
+    var result = false
+    var cur = true
+    for t in ct {
+        if t == "or" {
+            result = result or cur
+            cur = true
+        } else if t != "and" {
+            cur = cur and test_cmp(cols, row, t)
+        }
+    }
+    return result or cur
+}
+
+fn goes_after(a: str, b: str, desc: bool) -> bool {
+    let c = cmp_val(a, b)
+    if desc {
+        return c < 0
+    }
+    return c > 0
+}
+
+fn answer(cols: List<str>, rows: List<List<str>>, q: str) -> List<str> {
+    let tk = q.split(' ')
+    var out: List<str> = []
+    let items_str = tk[1]
+    var ct: List<str> = []
+    var group = ""
+    var has_group = false
+    var order = ""
+    var has_order = false
+    var desc = false
+    var has_limit = false
+    var limit: i64 = 0
+    var i: i64 = 2
+    while i < tk.len {
+        let t = tk[i]
+        if t == "where" {
+            i += 1
+            while i < tk.len and tk[i] != "group" and tk[i] != "order" and tk[i] != "limit" {
+                ct.push(tk[i])
+                i += 1
+            }
+        } else if t == "group" {
+            group = tk[i + 1]
+            has_group = true
+            i += 2
+        } else if t == "order" {
+            order = tk[i + 1]
+            has_order = true
+            i += 2
+            if i < tk.len and tk[i] == "desc" {
+                desc = true
+                i += 1
+            }
+        } else {
+            limit = to_i(tk[i + 1])
+            has_limit = true
+            i += 2
+        }
+    }
+
+    let items = items_str.split(',')
+    var check: List<str> = []
+    var fn_item = false
+    for item in items {
+        let p = paren(item)
+        if p < 0 {
+            check.push(item)
+        } else {
+            fn_item = true
+            let f = item[0..p]
+            let a = p + 1
+            let b = item.len - 1
+            if f != "count" {
+                check.push(item[a..b])
+            }
+        }
+    }
+    if has_group {
+        check.push(group)
+    }
+    for t in ct {
+        if t != "and" and t != "or" {
+            check.push(t[0..op_pos(t)])
+        }
+    }
+    if has_order {
+        check.push(order)
+    }
+    for name in check {
+        if colidx(cols, name) < 0 {
+            out.push("error: no column {name}")
+            return out
+        }
+    }
+
+    var kept: List<i64> = []
+    for r in 0..rows.len {
+        if ct.len == 0 or eval_cond(cols, rows[r], ct) {
+            kept.push(r)
+        }
+    }
+
+    var oc: i64 = -1
+    if has_order {
+        oc = colidx(cols, order)
+    }
+    var sorted: List<i64> = []
+    for r in kept {
+        var pos = sorted.len
+        if oc >= 0 {
+            while pos > 0 and goes_after(rows[sorted[pos - 1]][oc], rows[r][oc], desc) {
+                pos -= 1
+            }
+        }
+        sorted.insert(pos, r)
+    }
+
+    var kinds: List<i64> = []
+    var cidx: List<i64> = []
+    for item in items {
+        let p = paren(item)
+        if p < 0 {
+            kinds.push(0)
+            cidx.push(colidx(cols, item))
+        } else {
+            let f = item[0..p]
+            let a = p + 1
+            let b = item.len - 1
+            if f == "count" {
+                kinds.push(1)
+                cidx.push(-1)
+            } else {
+                if f == "sum" {
+                    kinds.push(2)
+                } else if f == "min" {
+                    kinds.push(3)
+                } else {
+                    kinds.push(4)
+                }
+                cidx.push(colidx(cols, item[a..b]))
+            }
+        }
+    }
+    let nitems = items.len
+
+    if not fn_item and not has_group {
+        for r in sorted {
+            var vals: List<str> = []
+            for k in 0..nitems {
+                vals.push(rows[r][cidx[k]])
+            }
+            out.push(vals.join(","))
+        }
+    } else {
+        var gc: i64 = -1
+        if has_group {
+            gc = colidx(cols, group)
+        }
+        var seen: Map<str, i64> = Map<str, i64>{}
+        var groups: List<List<i64>> = []
+        if gc < 0 {
+            groups.push(sorted)
+        } else {
+            for r in sorted {
+                let g = rows[r][gc]
+                if not seen.has(g) {
+                    seen.set(g, groups.len)
+                    var empty: List<i64> = []
+                    groups.push(empty)
+                }
+                let gi = seen.get(g)!
+                groups[gi].push(r)
+            }
+        }
+        for members in groups {
+            var vals: List<str> = []
+            for k in 0..nitems {
+                let kind = kinds[k]
+                let c = cidx[k]
+                if kind == 0 {
+                    if members.len == 0 {
+                        vals.push("-")
+                    } else {
+                        vals.push(rows[members[0]][c])
+                    }
+                } else if kind == 1 {
+                    vals.push("{members.len}")
+                } else if kind == 2 {
+                    var total: i64 = 0
+                    for m in members {
+                        let v = rows[m][c]
+                        if is_int(v) {
+                            total += to_i(v)
+                        }
+                    }
+                    vals.push("{total}")
+                } else {
+                    if members.len == 0 {
+                        vals.push("-")
+                    } else {
+                        var best = rows[members[0]][c]
+                        for m in members {
+                            let v = rows[m][c]
+                            let d = cmp_val(v, best)
+                            if (kind == 3 and d < 0) or (kind == 4 and d > 0) {
+                                best = v
+                            }
+                        }
+                        vals.push(best)
+                    }
+                }
+            }
+            out.push(vals.join(","))
+        }
+    }
+    if has_limit and out.len > limit {
+        out.truncate(limit)
+    }
+    return out
+}
+
+fn main() {
+    let lines = read_stdin().lines()
+    let cols = lines[0].split(',')
+    var rows: List<List<str>> = []
+    var i: i64 = 1
+    while i < lines.len and lines[i].len > 0 {
+        rows.push(lines[i].split(','))
+        i += 1
+    }
+    i += 1
+    while i < lines.len {
+        if lines[i].len > 0 {
+            for line in answer(cols, rows, lines[i]) {
+                print(line)
+            }
+            print("")
+        }
+        i += 1
+    }
+}

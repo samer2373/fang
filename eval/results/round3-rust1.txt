@@ -1,0 +1,9 @@
+json     final 40/40  first try built  40/40  builds 1  
+book     final 40/40  first try built  40/40  builds 1  
+query    final 40/40  first try built  40/40  builds 1  
+sheet    final 40/40  first try built  40/40  builds 1  
+regex    final 40/40  first try built  40/40  builds 1  
+bigcalc  final 40/40  first try built  40/40  builds 1  
+template final 40/40  first try built  40/40  builds 2  
+vcs      final 40/40  first try built  40/40  builds 1  
+rust {'final': 8, 'first_build': 8, 'first_all': 8, 'builds': 9}

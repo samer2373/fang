@@ -1153,6 +1153,7 @@ fn Comp.extern_decl(mut self) {
     self.p += 1
     let t = self.toks[self.p]
     self.p += 1
+    if t.x - t.pos < 3 or self.src[t.pos + 1] == '-' { self.err(t.pos, "extern", "this is not the name of a library", "`extern \"sqlite3\"`, or `extern \"c\"` for the C library itself") }
     let from = self.files[self.cur_file].name
     self.externs.push(Extern{name: self.src[t.pos + 1..t.x - 1], dir: from[0..(from.rfind("/") ?? -1) + 1], pos: t.pos})
     let id = self.externs.len

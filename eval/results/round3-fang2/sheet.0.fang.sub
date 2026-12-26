@@ -1,0 +1,251 @@
+// st: 0 ok, 1 #DIV, 2 #CYCLE (cycle beats DIV)
+struct Val {
+    v: i64
+    st: i64
+}
+
+struct Sheet {
+    forms: Map<i64, str>
+    state: Map<i64, i64>
+    vals: Map<i64, Val>
+}
+
+fn skip_sp(s: str, mut pos: i64) {
+    while pos < s.len and s[pos] == ' ' {
+        pos += 1
+    }
+}
+
+// cell id = row * 26 + column
+fn read_cell(s: str, mut pos: i64) -> i64 {
+    let col = (s[pos] as i64) - 65
+    pos += 1
+    var r: i64 = 0
+    while pos < s.len and s[pos] >= '0' and s[pos] <= '9' {
+        r = r * 10 + ((s[pos] as i64) - ('0' as i64))
+        pos += 1
+    }
+    return r * 26 + col
+}
+
+fn range_at(s: str, p: i64) -> bool {
+    var i = p
+    if i >= s.len or s[i] < 'A' or s[i] > 'Z' {
+        return false
+    }
+    i += 1
+    let d0 = i
+    while i < s.len and s[i] >= '0' and s[i] <= '9' {
+        i += 1
+    }
+    if i == d0 {
+        return false
+    }
+    return i < s.len and s[i] == ':'
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    var q = a / b
+    if (a % b != 0) and ((a < 0) != (b < 0)) {
+        q -= 1
+    }
+    return q
+}
+
+fn arith(a: Val, b: Val, op: u8) -> Val {
+    let st = max(a.st, b.st)
+    if st != 0 {
+        return Val{v: 0, st: st}
+    }
+    if op == '+' {
+        return Val{v: a.v + b.v, st: 0}
+    }
+    if op == '-' {
+        return Val{v: a.v - b.v, st: 0}
+    }
+    if op == '*' {
+        return Val{v: a.v * b.v, st: 0}
+    }
+    if b.v == 0 {
+        return Val{v: 0, st: 1}
+    }
+    return Val{v: floor_div(a.v, b.v), st: 0}
+}
+
+fn fold(acc: Val, x: Val, kind: i64, first: bool) -> Val {
+    let st = max(acc.st, x.st)
+    if kind == 0 {
+        return Val{v: acc.v + x.v, st: st}
+    }
+    if first or x.v > acc.v {
+        return Val{v: x.v, st: st}
+    }
+    return Val{v: acc.v, st: st}
+}
+
+fn cell(mut sh: Sheet, id: i64) -> Val {
+    if not sh.forms.has(id) {
+        return Val{v: 0, st: 0}
+    }
+    let stt = sh.state.get(id) ?? 0
+    if stt == 2 {
+        return sh.vals.get(id)!
+    }
+    if stt == 1 {
+        return Val{v: 0, st: 2}
+    }
+    sh.state.set(id, 1)
+    let f = sh.forms.get(id)!
+    var pos: i64 = 0
+    let r = expr(mut sh, f, mut pos)
+    sh.state.set(id, 2)
+    sh.vals.set(id, r)
+    return r
+}
+
+// pos is just after "SUM(" or "MAX("
+fn func_call(mut sh: Sheet, s: str, mut pos: i64, kind: i64) -> Val {
+    var acc = Val{v: 0, st: 0}
+    var first = true
+    while true {
+        skip_sp(s, mut pos)
+        if range_at(s, pos) {
+            let a = read_cell(s, mut pos)
+            skip_sp(s, mut pos)
+            pos += 1
+            skip_sp(s, mut pos)
+            let b = read_cell(s, mut pos)
+            let c1 = min(a % 26, b % 26)
+            let c2 = max(a % 26, b % 26)
+            let r1 = min(a / 26, b / 26)
+            let r2 = max(a / 26, b / 26)
+            for r in r1..(r2 + 1) {
+                for c in c1..(c2 + 1) {
+                    let x = cell(mut sh, r * 26 + c)
+                    acc = fold(acc, x, kind, first)
+                    first = false
+                }
+            }
+        } else {
+            let x = expr(mut sh, s, mut pos)
+            acc = fold(acc, x, kind, first)
+            first = false
+        }
+        skip_sp(s, mut pos)
+        let ch = s[pos]
+        pos += 1
+        if ch == ')' {
+            break
+        }
+    }
+    return acc
+}
+
+fn primary(mut sh: Sheet, s: str, mut pos: i64) -> Val {
+    skip_sp(s, mut pos)
+    let c = s[pos]
+    if c == '(' {
+        pos += 1
+        let r = expr(mut sh, s, mut pos)
+        skip_sp(s, mut pos)
+        pos += 1
+        return r
+    }
+    if c >= '0' and c <= '9' {
+        var n: i64 = 0
+        while pos < s.len and s[pos] >= '0' and s[pos] <= '9' {
+            n = n * 10 + ((s[pos] as i64) - ('0' as i64))
+            pos += 1
+        }
+        return Val{v: n, st: 0}
+    }
+    if pos + 4 <= s.len and s[pos..(pos + 4)] == "SUM(" {
+        pos += 4
+        return func_call(mut sh, s, mut pos, 0)
+    }
+    if pos + 4 <= s.len and s[pos..(pos + 4)] == "MAX(" {
+        pos += 4
+        return func_call(mut sh, s, mut pos, 1)
+    }
+    let id = read_cell(s, mut pos)
+    return cell(mut sh, id)
+}
+
+fn unary(mut sh: Sheet, s: str, mut pos: i64) -> Val {
+    skip_sp(s, mut pos)
+    if s[pos] == '-' {
+        pos += 1
+        let x = unary(mut sh, s, mut pos)
+        return Val{v: -x.v, st: x.st}
+    }
+    return primary(mut sh, s, mut pos)
+}
+
+fn term(mut sh: Sheet, s: str, mut pos: i64) -> Val {
+    var acc = unary(mut sh, s, mut pos)
+    while true {
+        skip_sp(s, mut pos)
+        if pos >= s.len {
+            break
+        }
+        let op = s[pos]
+        if op != '*' and op != '/' {
+            break
+        }
+        pos += 1
+        let rhs = unary(mut sh, s, mut pos)
+        acc = arith(acc, rhs, op)
+    }
+    return acc
+}
+
+fn expr(mut sh: Sheet, s: str, mut pos: i64) -> Val {
+    var acc = term(mut sh, s, mut pos)
+    while true {
+        skip_sp(s, mut pos)
+        if pos >= s.len {
+            break
+        }
+        let op = s[pos]
+        if op != '+' and op != '-' {
+            break
+        }
+        pos += 1
+        let rhs = term(mut sh, s, mut pos)
+        acc = arith(acc, rhs, op)
+    }
+    return acc
+}
+
+fn main() {
+    var sh = Sheet{forms: Map<i64, str>{}, state: Map<i64, i64>{}, vals: Map<i64, Val>{}}
+    for line in read_stdin().lines() {
+        if line.len == 0 {
+            continue
+        }
+        var start: i64 = 0
+        let id = read_cell(line, mut start)
+        var e: i64 = start
+        while line[e] != '=' {
+            e += 1
+        }
+        let f = line[(e + 1)..line.len]
+        sh.forms.set(id, f)
+    }
+    var ks: List<i64> = []
+    for id in sh.forms {
+        ks.push((id % 26) * 1000000000 + id / 26)
+    }
+    sort(ks)
+    for kk in ks {
+        let c = kk / 1000000000
+        let r = kk % 1000000000
+        let id = r * 26 + c
+        let v = cell(mut sh, id)
+        var name: List<u8> = []
+        name.push((65 + c) as u8)
+        name.add("{r}")
+        let text = if v.st == 2 { "#CYCLE" } else if v.st == 1 { "#DIV" } else { "{v.v}" }
+        print("{name.str()} {text}")
+    }
+}

@@ -1,0 +1,9 @@
+json     final 40/40  first try failed  0/40  builds 2  
+book     final 40/40  first try built  40/40  builds 1  
+query    final 40/40  first try built  40/40  builds 1  
+sheet    final 40/40  first try built  40/40  builds 1  
+regex    final 40/40  first try built  40/40  builds 1  
+bigcalc  final 32/40  first try built  32/40  builds 1  in='def sq(x) = x * x\ndef mix(a, b) = a * b - 1\nx = sq(-8)\ny = ((x - x) * x - 4)\nz = (2)^5\n(92810070191708749459 + (76 + y))\nmix(z, y)\nk = ((y - mix(z, z)) - (y + y))\na\n12345678901234567890 * 98765432109876543210\n-7 / 2 + -7 % 3\n' want='92810070191708749531\n-129\nerror: no variable a\n12
+template final 40/40  first try built  40/40  builds 1  
+vcs      final 40/40  first try built  40/40  builds 1  
+fang {'final': 7, 'first_build': 7, 'first_all': 6, 'builds': 9}
