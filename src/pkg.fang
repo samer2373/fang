@@ -1,0 +1,147 @@
+// Packages: git repositories, copied into `vendor/NAME`. `fang.pkgs` in the project's folder lists them,
+// one a line: NAME ADDRESS COMMIT. The commit is a hash of the contents, so everybody gets the same files.
+use "std/fs"
+
+const PKGS = "fang.pkgs"
+struct Pkg { name: str, url: str, commit: str }
+
+fn read_pkgs(path: str) -> List<Pkg> {
+    var out = List<Pkg>{}
+    let text = read_file(path) else { return out }
+    for line in text.lines() {
+        let w = line.trim().split(' ')
+        if w.len == 3 and not line.starts_with("#") and pkg_name_ok(w[0]) and hash_ok(w[2]) { out.push(Pkg{name: w[0], url: w[1], commit: w[2]}) } else if line.trim().len > 0 and not line.starts_with("#") { eprint("{path}: this line is not `NAME ADDRESS COMMIT`: {line}") }
+    }
+    return out
+}
+fn write_pkgs(list: List<Pkg>) {
+    var b = List<u8>{}
+    for p in list { b.add("{p.name} {p.url} {p.commit}\n") }
+    if not write_file(PKGS, b.str()) { give_up("cannot write {PKGS}") }
+}
+fn give_up(why: str) {
+    eprint("error: {why}")
+    exit(1)
+}
+fn pkg_name_ok(s: str) -> bool {
+    if s.len == 0 or s.len > 60 { return false }
+    for ch in s { if not (ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch >= '0' and ch <= '9' or ch == '_' or ch == '-') { return false } }
+    return s[0] != '-'
+}
+fn hash_ok(s: str) -> bool {
+    if s.len != 40 and s.len != 64 { return false }
+    for ch in s { if not (ch >= 'a' and ch <= 'f' or ch >= '0' and ch <= '9') { return false } }
+    return true
+}
+fn git(argv: []str) -> Output {
+    var a = List<str>{}
+    a.push("git")
+    for x in argv { a.push(x) }
+    return run_capture(a[..], "")
+}
+fn pkg_head(dir: str) -> str {
+    let r = git(["-C", dir, "rev-parse", "HEAD"])
+    return if r.code == 0 { r.out.trim() } else { "" }
+}
+// Bring `vendor/NAME` to the wanted version; gives back its commit.
+fn fetch_pkg(name: str, url: str, want: str) -> str {
+    let dir = "vendor/{name}"
+    if want.starts_with("-") or url.starts_with("-") { give_up("a version or address cannot start with `-`") }
+    if exists("{dir}/.git") {
+        if want.len > 0 and pkg_head(dir) == want { return want }
+        if git(["-C", dir, "status", "--porcelain"]).out.trim().len > 0 { give_up("{dir} has changes of your own; move them away first") }
+        let r = git(["-C", dir, "fetch", "-q", "--tags", "--", url, "+refs/heads/*:refs/remotes/origin/*", "+HEAD:refs/remotes/origin/HEAD"])
+        if r.code != 0 { give_up("cannot fetch {url}\n{r.err.trim()}") }
+    } else {
+        if exists(dir) { give_up("{dir} exists and was not made by `fang add`") }
+        if not exists("vendor") and not make_dir("vendor") { give_up("cannot make the folder `vendor`") }
+        let r = git(["clone", "-q", "--no-checkout", "--", url, dir])
+        if r.code != 0 { give_up("cannot get {url}\n{r.err.trim()}") }
+    }
+    var found = ""
+    for t in ["origin/{want}", "refs/tags/{want}", want] {
+        let r = git(["-C", dir, "rev-parse", "-q", "--verify", "--end-of-options", "{if t == "origin/" { "origin/HEAD" } else { t }}^\{commit\}"])
+        if found == "" and r.code == 0 { found = r.out.trim() }
+    }
+    if found == "" { give_up("{url} has no version `{want}`") }
+    let r = git(["-C", dir, "checkout", "-q", "--detach", found])
+    if r.code != 0 { give_up("cannot check out {found} in {dir}\n{r.err.trim()}") }
+    if not exists("{dir}/lib.fang") { eprint("note: {name} has no lib.fang, so only `use \"pkg/{name}/FILE\"` works") }
+    return found
+}
+
+fn add_packages(argv: []str) {
+    if run_quiet_git() == false { give_up("`git` is needed for packages") }
+    var list = read_pkgs(PKGS)
+    if argv.len > 0 {
+        var url = argv[0]
+        var want = ""
+        // the version follows the last `@`, unless that belongs to `git@host:...`
+        var i = url.len - 1
+        while i > 0 and url[i] != '/' and url[i] != ':' {
+            if url[i] == '@' {
+                want = url[i + 1..url.len]
+                url = url[0..i]
+                break
+            }
+            i -= 1
+        }
+        if url.contains(" ") { give_up("the address cannot contain spaces") }
+        if url.starts_with("github.com/") or url.starts_with("gitlab.com/") or url.starts_with("codeberg.org/") { url = "https://{url}" }
+        var name = if argv.len > 1 { argv[1] } else { last_part(url) }
+        if not pkg_name_ok(name) { give_up("`{name}` cannot be a package name; choose one: fang add ADDRESS NAME") }
+        let commit = fetch_pkg(name, url, want)
+        var at = -1
+        for k in 0..list.len { if list[k].name == name { at = k } }
+        let p = Pkg{name: name, url: url, commit: commit}
+        if at >= 0 {
+            if list[at].url != url { eprint("note: {name} came from {list[at].url} before") }
+            list[at] = p
+        } else { list.push(p) }
+        write_pkgs(list)
+    } else if list.len == 0 { give_up("there is no {PKGS} here; add a package with: fang add ADDRESS[@VERSION] [NAME]") }
+    // packages may need packages: these join the same list, and what is in it already wins
+    var i = 0
+    while i < list.len {
+        let p = list[i]
+        let _got = fetch_pkg(p.name, p.url, p.commit)
+        for d in read_pkgs("vendor/{p.name}/{PKGS}") {
+            var have = false
+            for q in list {
+                if q.name == d.name {
+                    have = true
+                    if q.commit != d.commit { eprint("note: {p.name} was made with {d.name} {d.commit[0..12]}, this project uses {q.commit[0..12]}") }
+                }
+            }
+            if not have { list.push(d) }
+        }
+        i += 1
+    }
+    write_pkgs(list)
+    for p in list { print("{p.name}  {p.commit[0..12]}  {p.url}") }
+    print("\nuse \"pkg/{list[list.len - 1].name}\"      `fang audit FILE` shows what a program can do with its packages")
+    exit(0)
+}
+fn run_quiet_git() -> bool { return git(["--version"]).code == 0 }
+fn last_part(url: str) -> str {
+    var e = url.len
+    while e > 0 and url[e - 1] == '/' { e -= 1 }
+    if url[0..e].ends_with(".git") { e -= 4 }
+    var i = e
+    while i > 0 and url[i - 1] != '/' and url[i - 1] != ':' { i -= 1 }
+    return url[i..e]
+}
+// The nearest folder above `file` with a list of packages, as a prefix for paths.
+fn pkg_root(file: str) -> str {
+    var d = dir_of(file)
+    for _i in 0..24 {
+        if read_file("{d}{PKGS}") != none { return d }
+        d = "{d}../"
+    }
+    return dir_of(file)
+}
+// `pkg/NAME` is vendor/NAME/lib.fang, `pkg/NAME/x` is vendor/NAME/x.fang
+fn pkg_path(root: str, name: str) -> str {
+    let rest = name[4..name.len]
+    return if rest.contains("/") { "{root}vendor/{rest}.fang" } else { "{root}vendor/{rest}/lib.fang" }
+}

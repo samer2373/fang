@@ -65,13 +65,15 @@ tool("allow files release", ["run", "--release", "--allow", "read,write", "power
 tool("server not allowed", ["run", "--allow", "read,write,run", "http_server.fang"], 1, "not-allowed", "use the network")
 tool("audit server", ["audit", "http_server.fang"], 0, "accept network connections", "read files", no=("run other",))
 tool("no lock", ["run", "power.fang"], 0, "locked false")
+tool("debugger names", ["build", "-g", "debug_names.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0); tool("debug the compiler", ["build", "-g", "../src/main.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0)
+os.path.exists(f"{tempfile.gettempdir()}/fang-g{os.getpid()}") and os.unlink(f"{tempfile.gettempdir()}/fang-g{os.getpid()}")
 # a web server over real sockets, on both backends and inside the lock; random programs
 def script(name, *a):
     global n; n += 1
     r = subprocess.run([sys.executable, f"{here}/{name}", fang, *a], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
 with cf.ThreadPoolExecutor(4) as ex:
-    list(ex.map(lambda a: script(*a), [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release")]))
+    list(ex.map(lambda a: script(*a), [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release")]))
 with cf.ThreadPoolExecutor(3) as ex:
     list(ex.map(lambda a: script(*a), [("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_syntax.py", "600")]))
 # the example app, a new app made from it, and the formatter

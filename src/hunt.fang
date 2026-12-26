@@ -198,7 +198,7 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
     for i in 1..count {
         let fi = self.insts[i]
         let d = self.fns[fi.decl]
-        if self.files[d.file].is_std or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
         let title = self.fn_title(d)
         if only.len > 0 and only != title { continue }
         let at = self.locate(d.pos)
@@ -275,7 +275,7 @@ fn Comp.mutants(mut self) -> List<Mutant> {
     var out = List<Mutant>{}
     for i in 1..self.fns.len {
         let d = self.fns[i]
-        if self.files[d.file].is_std or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
         let title = self.fn_title(d)
         let from = self.nodes[d.body].pos as i64
         var to = self.nodes[d.body].x

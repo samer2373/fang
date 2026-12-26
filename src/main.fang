@@ -10,6 +10,7 @@ use "emit_c"
 use "emit_x86"
 use "hunt"
 use "derive"
+use "pkg"
 
 const VERSION = "0.2.0"
 const CORE = embed("../std/core.fang")
@@ -107,7 +108,7 @@ fn dir_of(p: str) -> str {
 }
 
 // Collect a file and everything it `use`s.
-fn load(mut c: Comp, mut buf: List<u8>, path: str) -> bool {
+fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
     for f in c.files { if f.name == path { return true } }
     let module = path.starts_with("std/") and path.ends_with(".fang")
     var text = ""
@@ -121,19 +122,21 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str) -> bool {
     let start = buf.len
     buf.add(text)
     buf.push('\n')
-    c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module})
+    c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module, unit: c.unit_of(path, root)})
     for line in text.lines() {
         if line.starts_with("use \"") {
             let rest = line[5..line.len]
             let q = rest.index('"') ?? 0
             let own = rest[0..q].starts_with("std/")
-            let dep = "{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang"
-            if not load(mut c, mut buf, dep) {
+            let pkg = rest[0..q].starts_with("pkg/")
+            let dep = if pkg { pkg_path(root, rest[0..q]) } else { "{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang" }
+            if pkg { c.deps.set(c.unit_of(path, root) * 4096 + c.unit_of(dep, root), 1) }
+            if not load(mut c, mut buf, dep, root) {
                 if own {
                     eprint("error: {path}: there is no standard module `{rest[0..q]}`; there are: {MODULES}")
                     exit(1)
                 }
-                eprint("error: {path}: cannot read `{dep}`")
+                eprint("error: {path}: cannot read `{dep}`{if pkg { "; `fang add` gets the packages listed in {root}{PKGS}" } else { "" }}")
                 exit(1)
             }
         }
@@ -193,6 +196,8 @@ fn usage() {
     print("  fang prove FILE          show which checks were proven away")
     print("  fang audit FILE          list everything the program can touch, with proof")
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
+    print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
+    print("  fang add                 get every package listed in fang.pkgs")
     print("  fang fmt   FILE...       tidy indentation and blank lines (--check only lists the files)")
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
@@ -210,12 +215,32 @@ fn usage() {
 
 // Load and parse a program, with an optional edit "position:length:text" and extra library source.
 fn front(file: str, patch: str, extra: str) -> Comp {
+    var c = front_with(file, patch, extra, Map<str, i64>{})
+    // names that packages share get longer ones; a new name may in theory meet another
+    for _i in 0..20 {
+        if not c.again { break }
+        c = front_with(file, patch, extra, c.clash)
+    }
+    return c
+}
+fn Comp.unit_of(mut self, path: str, root: str) -> i64 {
+    let v = "{root}vendor/"
+    if self.units.len == 0 { self.units.push("") }
+    if not path.starts_with(v) { return 0 }
+    let rest = path[v.len..path.len]
+    let name = rest[0..rest.index('/') ?? rest.len]
+    for u in 1..self.units.len { if self.units[u] == name { return u } }
+    self.units.push(name)
+    return self.units.len - 1
+}
+fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>) -> Comp {
     var c = new_comp()
+    c.clash = clash
     var buf = List<u8>{}
     buf.add(CORE)
     buf.push('\n')
     c.files.push(SrcFile{name: "core.fang", start: 0, len: CORE.len, is_std: true})
-    if not load(mut c, mut buf, file) {
+    if not load(mut c, mut buf, file, pkg_root(file)) {
         eprint("error: cannot read `{file}`")
         exit(1)
     }
@@ -240,6 +265,12 @@ fn front(file: str, patch: str, extra: str) -> Comp {
             c.files.push(SrcFile{name: "hunt.fang", start: buf.len, len: t.len, is_std: true})
             buf.add(t)
             buf.push('\n')
+        }
+    }
+    for u in 1..c.units.len {
+        for k in clash.keys {
+            let w = k.split(' ')
+            if w[1] == c.units[u] { c.renamed.set(c.intern(w[0]) * 4096 + u, c.intern("{w[0]}__{unit_word(w[1])}")) }
         }
     }
     c.src = buf.str()
@@ -385,6 +416,7 @@ fn main() {
         write_out(GUIDE)
         exit(0)
     }
+    if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
     if argv.len < 3 {
         usage()
         exit(if argv.len < 2 { 0 } else { 2 })

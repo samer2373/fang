@@ -87,7 +87,22 @@ fn largest<T>(xs: []T) -> T { ... }
 sort_by(xs, |a, b| a.score > b.score)
 ```
 
-`x.f(y)` calls a method, or any function `f(x, y)`. Lambdas do not capture variables.
+`x.f(y)` calls a method, or any function `f(x, y)`.
+
+A lambda may use the variables around it. It takes a copy when it is made, so later changes on either side do not show on the other,
+and it cannot change them. It is an expression or a block; with a block, `return` leaves the lambda:
+
+```
+let limit = 10
+let near = xs.filter(|x| x < limit)               // passed on directly, its types are known
+let far: fn(i64) -> bool = |x| {                  // on its own it needs a type
+    if x < 0 { return true }
+    return x > limit
+}
+struct Button { label: str, click: fn(i64) -> i64 }     // functions can be fields, elements and results
+```
+
+A function value cannot be stored in something that outlives the `scratch` block it was made in.
 Arguments and the fields of a literal run left to right, as written. In `xs[f()]` the index runs first, then `xs` is read.
 
 ## Lists, maps and input
@@ -381,6 +396,8 @@ test "addition" { assert 1 + 1 == 2 }
 
 `fang test FILE` runs them.
 
+`fang build -g FILE` makes a program for gdb, lldb or an editor's debugger, with your lines, variables and fields. It is not optimized.
+
 ## Other systems
 
 ```
@@ -403,10 +420,44 @@ The language and `std/` are the same everywhere, except:
   program that has it open.
 - Paths may use `/` on Windows too. `serve_file`, `make_dir` and the rest take both.
 
+## Packages
+
+```
+fang add github.com/someone/colours           # newest; or @v1.2, @BRANCH, @COMMIT; a second word chooses the name
+fang add                                      # get everything listed, for example after cloning a project
+```
+
+A package is any git repository with a `lib.fang`. It lands in `vendor/NAME`, and `fang.pkgs` keeps its name, address and exact commit:
+commit that file and leave `vendor` out of git. `use "pkg/colours"` reads its `lib.fang`, `use "pkg/colours/hsl"` its `hsl.fang`. Packages
+that a package needs come along; if two want different versions of a third, the one listed first is used and you are told.
+
+All names of a package are visible. If two packages define `parse`, each keeps using its own, and elsewhere they are
+`parse__colours` and `parse__shapes` (`-` in a package name becomes `_`); a name of your own wins over a package's in your files.
+`fang audit FILE` lists what a program can do with everything it uses, so check it after adding a package.
+`fang test` runs only your own tests.
+
+## Calling C
+
+```
+extern "sqlite3" {                                         // a library; also "libx.so.0", "framework:Cocoa", or "code.c" next to this file
+    fn sqlite3_libversion() -> str
+    fn open(path: str, mut db: Db) -> i32 = "sqlite3_open"     // `mut` passes an address; `= "..."` gives the name in C
+    fn Db.close(self) -> i32 = "sqlite3_close"
+    fn total(xs: []f64, n: i64) -> f64 requires n <= xs.len    // a slice passes the address of its first element
+}
+struct Db { handle: i64 }                                  // a struct of one i64 holds a pointer
+```
+
+Numbers, `bool`, `str` (copied, with a zero at its end), plain structs, slices of plain data, and functions that take nothing along
+can be passed. A `char *` comes back as `str`, or `?str` if it may be null; the text is copied. The compiler cannot check that
+the declaration matches the C function: a wrong one can do anything. `fang audit` shows every use, and `--allow` refuses them without `c`.
+Such programs always go through clang or zig, and do not work for `web` and `wasm`. Extra options for the C compiler: `FANG_CFLAGS`.
+`examples/sqlite` is a complete binding.
+
 ## Building an app
 
 `fang new myapp` makes a web app with accounts, sessions, a JSON API, a page and storage to start from, with tests and
-notes on putting it on a server. `fang build main.fang -o app` gives one static file that needs nothing installed;
+notes on putting it on a server. `fang build main.fang -o app` gives one static file that needs nothing installed (unless it calls C);
 `embed("page.html")` puts files inside it. `fang fmt FILE` tidies the layout. `editors/` has VS Code support.
 
 ## Mistakes to avoid
@@ -419,6 +470,6 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
 | `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
-| a lambda that uses a local variable | a loop, or pass the value as an argument |
+| a lambda that changes a variable around it | a loop, or return the new value |
 
 `fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`.

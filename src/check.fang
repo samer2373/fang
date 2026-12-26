@@ -345,8 +345,8 @@ fn Comp.is_lit(mut self, n: i64) -> bool {
     if nd.kind == NK.Int or nd.kind == NK.Float { return true }
     if nd.kind == NK.Un and nd.op != Op.Not { return self.is_lit(nd.a) }
     if nd.kind == NK.Bin { return self.is_lit(nd.a) and self.is_lit(nd.b) }
-    if nd.kind == NK.Name and self.sym_local[nd.sym] == 0 and self.sym_const[nd.sym] != 0 {
-        let i = self.sym_const[nd.sym]
+    if nd.kind == NK.Name and self.sym_local[nd.sym] == 0 and self.sym_const[self.seen(nd.sym, nd.pos)] != 0 {
+        let i = self.sym_const[self.seen(nd.sym, nd.pos)]
         let c = self.consts[i]
         if c.lit == 0 {
             self.consts[i].lit = 2                 // also the answer for one that refers to itself
@@ -1178,7 +1178,7 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
 fn Comp.lambda(mut self, n: i64, exp: i64) -> i64 {
     let nd = self.nodes[n]
     if exp == 0 or self.types[exp].kind != TyK.Fn {
-        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`")
+        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the type: `let f: fn(i64) -> bool = |x| ...`")
         return self.t_err
     }
     let ty = self.types[exp]
@@ -1630,7 +1630,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         self.nodes[n].x = l
         return self.locals[l].ty
     }
-    let c = self.sym_const[nd.sym] as i64
+    let c = self.sym_const[self.seen(nd.sym, nd.pos)] as i64
     if c != 0 {
         let cd = self.consts[c]
         if cd.state == 1 {
@@ -1663,7 +1663,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         self.nodes[n].next = nx
         return ct
     }
-    let f = self.sym_fn[nd.sym] as i64
+    let f = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
     if f != 0 {
         let d = self.fns[f]
         if d.ntparams > 0 {
@@ -1882,7 +1882,7 @@ fn Comp.find_field(self, t: i64, sym: i64) -> i64 {
 fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     // `Type.Variant`
     let b = self.nodes[nd.a]
-    if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[b.sym] != 0 or b.kind == NK.TName {
+    if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[self.seen(b.sym, b.pos)] != 0 or b.kind == NK.TName {
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -1943,8 +1943,8 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
 }
 fn Comp.enum_target(mut self, tn: i64, exp: i64) -> i64 {
     let nd = self.nodes[tn]
-    let td = self.tdecls[self.sym_type[nd.sym]]
-    if exp != 0 and self.types[exp].kind == TyK.Enum and self.tdecls[self.types[exp].decl].sym == nd.sym { return exp }
+    let td = self.tdecls[self.sym_type[self.seen(nd.sym, nd.pos)]]
+    if exp != 0 and self.types[exp].kind == TyK.Enum and self.tdecls[self.types[exp].decl].sym as i64 == self.seen(nd.sym, nd.pos) { return exp }
     if td.ntparams > 0 and nd.a == 0 {
         self.err(nd.pos, "cannot-infer", "type arguments of `{self.syms[nd.sym]}` are unknown here", "annotate the variable's type")
         return self.t_err
@@ -2035,7 +2035,7 @@ fn Comp.infer_struct(mut self, nd: Node, di: i64, exp: i64) -> i64 {
 }
 fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let tn = self.nodes[nd.a]
-    let di = if tn.kind == NK.TName and tn.a == 0 and self.lookup_bind(tn.sym) == 0 { self.sym_type[tn.sym] as i64 } else { 0 }
+    let di = if tn.kind == NK.TName and tn.a == 0 and self.lookup_bind(tn.sym) == 0 { self.sym_type[self.seen(tn.sym, tn.pos)] as i64 } else { 0 }
     let infer = di != 0 and self.tdecls[di].ntparams > 0 and not self.tdecls[di].is_enum and tn.sym != self.s_List
     let t = if infer { self.infer_struct(nd, di, exp) } else { self.resolve(nd.a, false) }
     self.nodes[n].a = 0
@@ -2085,7 +2085,7 @@ fn Comp.find_method(self, t: i64, sym: i64) -> i64 {
 }
 fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let b = self.nodes[nd.a]
-    if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[b.sym] != 0 or b.kind == NK.TName {
+    if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[self.seen(b.sym, b.pos)] != 0 or b.kind == NK.TName {
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -2129,12 +2129,12 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.call_value(n, fnode, nd.b)
         }
         // `x.len()` and `m.keys()` read the property
-        if nd.b == 0 and (f >= 0 or nd.sym == self.s_len) and self.sym_fn[nd.sym] == 0 {
+        if nd.b == 0 and (f >= 0 or nd.sym == self.s_len) and self.sym_fn[self.seen(nd.sym, nd.pos)] == 0 {
             self.nodes[n].kind = NK.Field
             self.nodes[n].a = recv as i32
             return self.check_field(n, self.nodes[n], exp)
         }
-        di = self.sym_fn[nd.sym]
+        di = self.sym_fn[self.seen(nd.sym, nd.pos)]
         let k = self.types[t].kind
         if di == 0 and (k == TyK.Slice or k == TyK.Array) {
             let mn = self.syms[nd.sym]
@@ -2226,7 +2226,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let c = self.nodes[nd.a]
     if c.kind == NK.Name and self.sym_local[c.sym] == 0 {
         for i in 0..IN.Count as i64 { if self.intrin[i] == c.sym { return self.check_intrin(n, nd, i as IN, exp) } }
-        let f = self.sym_fn[c.sym] as i64
+        let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
         if f != 0 {
             if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted { self.err(nd.pos, "private", "`{self.syms[c.sym]}` is internal to the standard library", "") }
             return self.call_decl(n, f, nd.b, exp, false)
@@ -2253,7 +2253,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.strs.push(data)
             return self.t_str
         }
-        if self.sym_const[c.sym] == 0 {
+        if self.sym_const[self.seen(c.sym, c.pos)] == 0 {
             let nm = self.syms[c.sym]
             var fix = self.suggest(nm, 1)
             if nm == "println" or nm == "printf" { fix = "use `print(\"...\")`" }
@@ -2491,7 +2491,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                 }
             } else {
                 var value = pd.b as i64
-                if value == 0 and pd.sym != 0 and pd.a == 0 and self.sym_const[pd.sym] != 0 {
+                if value == 0 and pd.sym != 0 and pd.a == 0 and self.sym_const[self.seen(pd.sym, pd.pos)] != 0 {
                     value = self.name_node(pd.pos, pd.sym)          // a constant by its name
                     self.nodes[p].sym = 0
                 }
@@ -3169,7 +3169,7 @@ fn Comp.check_return(mut self, n: i64, nd: Node) {
 
 fn Comp.check_assign(mut self, n: i64, nd: Node) {
     let to = self.nodes[nd.a]
-    if to.kind == NK.Name and self.sym_local[to.sym] == 0 and self.sym_const[to.sym] == 0 {
+    if to.kind == NK.Name and self.sym_local[to.sym] == 0 and self.sym_const[self.seen(to.sym, to.pos)] == 0 {
         let nm = self.syms[to.sym]
         self.err(nd.pos, "unknown-name", "there is no variable `{nm}`", "declare it first: `let {nm} = ...`, or `var {nm} = ...` if it changes later")
         self.check(nd.b, 0)
@@ -3595,7 +3595,7 @@ fn Comp.check_all(mut self, all: bool) {
     for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init"] { self.root_fn(nm) }
     let m = self.sym_fn[self.intern(if self.entry.len > 0 { self.entry } else { "main" })] as i64
     if self.test_mode {
-        for i in 1..self.fns.len { if self.fns[i].is_test and not self.files[self.fns[i].file].is_std { self.tests.push(self.instantiate(i, [0 as i32]) as i32) } }
+        for i in 1..self.fns.len { if self.fns[i].is_test and not self.files[self.fns[i].file].is_std and self.files[self.fns[i].file].unit == 0 { self.tests.push(self.instantiate(i, [0 as i32]) as i32) } }
     } else if m != 0 {
         if self.fns[m].nparams != 0 { self.err(self.fns[m].pos, "main-args", "`main` takes no parameters", "use `args()`") } else {
             self.main_inst = self.instantiate(m, [0 as i32])

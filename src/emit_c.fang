@@ -435,20 +435,31 @@ fn Comp.line_c(mut self, pos: i64) {
     self.w("\n#line {at[mid + 1..end]} \"{at[..mid]}\"\n")
 }
 // For debuggers: the names of the source instead of numbers. Macros do it, so that the rest of the backend need not know.
-fn Comp.names_c(mut self) {
-    let bad = " w base unused ctx auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while str main environ i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 b8 v32 true false bool log exp sin cos tan pow sqrt floor abs exit read write open close "
+fn Comp.names_c(mut self, glue: str) {
+    // words with a meaning of their own in C, on some system, or in our own part of the program
+    var bad = Map<str, i64>{}
+    for k in "w base unused ctx auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef typeof union unsigned void volatile while asm main environ linux unix near far small interface min max errno stdin stdout stderr signal true false bool log exp sin cos tan pow sqrt floor abs exit read write open close".split(' ') { bad.set(k, 1) }
+    for text in [self.out.str(), glue] {
+        var from = 0
+        for at in 0..text.len + 1 {
+            if at < text.len and is_ident(text[at]) { continue }
+            if at > from and not is_digit(text[from]) { bad.set(text[from..at], 1) }
+            from = at + 1
+        }
+    }
     for i in 1..self.insts.len {
         let f = self.insts[i]
         let d = self.fns[f.decl]
         if d.is_test { continue }
-        self.w("#define F{i} {if d.recv != 0 { "{self.syms[d.recv]}_" } else { "" }}{self.syms[d.sym]}{if f.next_inst != 0 or bad.contains(" {self.syms[d.sym]} ") or d.recv == 0 { "_{i}" } else { "" }}\n")
+        self.w("#define F{i} {if d.recv != 0 { "{self.syms[d.recv]}_" } else { "" }}{self.syms[d.sym]}{if f.next_inst != 0 or bad.has(self.syms[d.sym]) or d.recv == 0 { "_{i}" } else { "" }}\n")
         var seen = Map<i64, i64>{}
         for l in f.first_local as i64..f.first_local as i64 + f.nlocals { seen.bump(self.locals[l].name, 1) }
         for l in f.first_local as i64..f.first_local as i64 + f.nlocals {
             let s = self.locals[l].name as i64
             if s == 0 or self.syms[s].starts_with("$") { continue }
             let nm = self.syms[s]
-            self.w("#define l{l} {nm}{if (seen.get(s) ?? 0) > 1 { "_{l}" } else if bad.contains(" {nm} ") or nm.starts_with("rt_") or nm.len > 1 and nm[1] >= '0' and nm[1] <= '9' { "_" } else { "" }}\n")
+            let more = (seen.get(s) ?? 0) > 1 or bad.has(nm) or nm.starts_with("rt_") or nm.len > 1 and nm[1] >= '0' and nm[1] <= '9'
+            self.w("#define l{l} {nm}{if more { "_{l}" } else { "" }}\n")
         }
     }
     for t in 1..self.types.len {
@@ -1409,7 +1420,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.uses_c() { self.w("#define FANG_C 1\n") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
-    if self.debug { self.names_c() }
+    if self.debug { self.names_c(glue) }
     self.tdone = List<i32>{}
     for i in 0..self.types.len { self.tdone.push(0) }
     for t in 1..self.types.len {

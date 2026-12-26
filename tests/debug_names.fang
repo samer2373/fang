@@ -1,0 +1,10 @@
+struct S { linux: i64, errno: i64, unix: str }
+fn memcpy(memset: i64) -> i64 { return memset + 1 }
+fn main() {
+    let rt_x = 1
+    let unix = S{linux: 3, errno: rt_x, unix: "a"}
+    let LIKELY = [1, 2]
+    let linux_ = memcpy(unix.linux)
+    let linux = LIKELY[1] + linux_
+    print("{linux} {unix.errno} {unix}")
+}

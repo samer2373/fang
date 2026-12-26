@@ -66,7 +66,7 @@ struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool }
 struct ParSite { pos: i32, first: i32, last: i32 }
 
 // `module`: a standard module, written in ordinary Fang but allowed to use the private parts of the library
-struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool }
+struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool, unit: i64 }
 struct Diag { code: str, msg: str, pos: i64, fix: str, warn: bool }
 
 // `extern "name" { ... }`: a C library, or a C file next to the source file that names it
@@ -77,6 +77,8 @@ struct ValueUse { pos: i32, ty: i32, elem: i32 }
 
 struct Comp {
     externs: List<Extern>,
+    // packages (0 is the program itself), names that more than one of them defines ("NAME PACKAGE"), and what these are called instead
+    units: List<str>, clash: Map<str, i64>, renamed: Map<i64, i64>, deps: Map<i64, i64>, again: bool,
     // lambdas: may the one being checked share lists with its surroundings, and which variables the same call changes;
     // (function type, type of what it took along) of each; loops that use a function value while they write
     lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
@@ -108,6 +110,49 @@ struct Comp {
     itmp: i64, ftmp: i64, retslot: i64, retlabel: i64, iused: i64, fused: i64, scr: List<i64>, brk: List<i64>, cont: List<i64>,
 }
 
+// A name that two packages define, or a package and the program, is NAME__PACKAGE outside of its package.
+// Which one does `sym` mean where it is written? A package sees its own first, then those of other packages.
+fn Comp.seen(self, sym: i64, pos: i64) -> i64 {
+    if self.clash.len() == 0 { return sym }
+    for f in self.files { if pos >= f.start and pos <= f.start + f.len { return self.seen_by(sym, f.unit) } }
+    return sym
+}
+fn Comp.seen_by(self, sym: i64, unit: i64) -> i64 {
+    if self.clash.len() == 0 or unit == 0 and self.clash.has("{self.syms[sym]} ") { return sym }
+    let own = self.renamed.get(sym * 4096 + unit) ?? 0
+    if own != 0 { return own }
+    // those that this package uses itself come before those that only others use
+    for near in [true, false] {
+        var n = 0
+        var found = sym
+        for u in 1..self.units.len {
+            let r = self.renamed.get(sym * 4096 + u) ?? 0
+            if r != 0 and (not near or self.deps.has(unit * 4096 + u)) {
+                n += 1
+                found = r
+            }
+        }
+        if n == 1 { return found }
+        if n > 1 { return sym }
+    }
+    return sym
+}
+fn Comp.whose(self, name: str) -> str {
+    var b = List<u8>{}
+    for u in 1..self.units.len { if self.clash.has("{name} {self.units[u]}") { b.add("{if b.len > 0 { " or " } else { "" }}`{name}__{unit_word(self.units[u])}`") } }
+    return if b.len == 0 { "" } else { "packages define this name too; write {b.str()}" }
+}
+fn unit_word(s: str) -> str { return s.replace("-", "_") }
+// Is a second definition of `name` in this file fine, because the first is in another package? Then parse again with both renamed.
+fn Comp.shared_name(mut self, name: i64, first: i64) -> bool {
+    let a = self.files[self.cur_file]
+    var b = a
+    for f in self.files { if first >= f.start and first <= f.start + f.len { b = f } }
+    if a.unit == b.unit or a.is_std or b.is_std { return false }
+    for u in [a.unit, b.unit] { self.clash.set("{self.syms[name]} {self.units[u]}", 1) }
+    self.again = true
+    return true
+}
 fn Comp.in_library(self, pos: i64) -> bool {
     for f in self.files { if pos >= f.start and pos <= f.start + f.len { return f.is_std } }
     return true
