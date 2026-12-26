@@ -1,0 +1,1511 @@
+// Pages of buttons, fields and lists in a window, for Linux, FreeBSD, Windows, macOS and web pages. Nothing has to be installed.
+//
+//     var ui = must(open_ui("Tasks", 480, 600))
+//     var tasks: List<str> = []
+//     var text = ""
+//     while ui.next() {                          // waits until something happens; false once the window is closed
+//         ui.title("Tasks")
+//         ui.row([0, 90])                        // the next two side by side: one takes what is left, one 90 units
+//         ui.field("What is to be done?", mut text)
+//         if ui.button("Add") and text != "" {
+//             tasks.push(text)
+//             text = ""
+//         }
+//         for t in tasks { ui.text(t) }
+//     }
+//
+// The program says what is on the page each time it is drawn. What was scrolled, chosen or half typed is remembered here, by the name of each
+// thing. `test_ui` is the same without a window, so that `fang test` can press the buttons.
+use "std/draw"
+
+// Colours and sizes: `var l = dark_look()`, change what you like, `ui.look(l)`.
+struct Look {
+    paper: i64, panel: i64, ink: i64, soft: i64, line: i64,       // behind everything, behind strips at the side, text, lesser text, borders
+    accent: i64, on_accent: i64, control: i64,                    // what matters, text on it, inside of buttons and fields
+    text: f64, radius: f64,                                       // the size of text, how round corners are
+}
+fn light_look() -> Look { return Look{paper: 0xFFFFFF, panel: 0xF5F5F1, ink: 0x1B1C18, soft: 0x66675C, line: 0xD6D6CC, accent: 0xC93A0E, on_accent: 0xFFFFFF, control: 0xFFFFFF, text: 15.0, radius: 7.0} }
+fn dark_look() -> Look { return Look{paper: 0x1A1B18, panel: 0x22231F, ink: 0xF0F0EA, soft: 0xA3A498, line: 0x3E3F38, accent: 0xFF7A4D, on_accent: 0x1A1B18, control: 0x282924, text: 15.0, radius: 7.0} }
+
+struct Ui { window: Window, __s: &mut UiInternal__, __late: List<Event> }
+// Only plain numbers and addresses of memory that outlives `scratch` blocks, so that everything but `next` can be called inside one.
+struct UiInternal__ {
+    look: Look, k: f64, frame: i64, drawn: bool, again: i64, testing: bool, ended: bool,
+    // what the user did since the last picture
+    mx: i64, my: i64, pressed: bool, released: bool, right: bool, down: bool, double: bool, press_at: i64, press_x: i64, press_y: i64, wheel: f64, tab: i64, enter: bool, space: bool, up: i64, side: i64,
+    keys: i64, last_key: i64, last_mods: i64, focused: bool,
+    // who has the mouse, the keyboard, an open list
+    active: i64, focus: i64, prev: i64, last: i64, first: i64, take: bool, take_last: bool, show_focus: bool, caret_at: i64,
+    open: i64, open_n: i64, open_was: i64, open_x: i64, open_y: i64, open_w: i64, chosen: i64, chosen_i: i64, open_seen: bool, open_ate: bool,
+    // the strips: what is left to be cut, the one in use
+    rx: i64, ry: i64, rw: i64, rh: i64, ax: i64, ay: i64, aw: i64, ah: i64, area: i64, areas: i64, y: i64, bottom: i64, inner: i64, scrolled: i64, pad: i64, list_end: i64,
+    cells: [16]i64, ncells: i64, cell: i64, cell_x: i64, row_y: i64,
+    // the last thing: its place, whether the mouse is there, whether it was pressed
+    x: i64, w: i64, h: i64, over: bool, hit: bool, ly: i64,
+    modal: bool, modal_now: bool, layer: i64,
+    bufs: i64,            // eight buffers: typed text and keys, copy, options of the open list, wish, its text, what was said, now, same names
+    table: i64, room: i64, used: i64, wish: i64, wish_at: i64,
+}
+const __EVENTS = 0
+const __COPY = 24
+const __OPTIONS = 48
+const __WISH = 72
+const __WISH_TEXT = 96
+const __SAID = 120
+const __SAYING = 144
+const __SAME = 168
+// What is remembered about one thing, in words: 0 its number, 1 scrolled by, 2 height of what is inside, 3-5 text, 6 caret, 7 the other end of
+// what is selected, 8 text scrolled by, 9-11 what it was before, 12-14 what was taken back, 15 when it was last on the page, 16 kind of the last change
+const __MEMO = 17
+
+fn open_ui(title: str, width: i64, height: i64) -> Result<Ui, str> {
+    var w = try open_window(title, width, height)
+    return .Ok(__ui_on(w, false))
+}
+// Without a window: `press`, `enter` and `feed` do what a user would, `page` tells what is there, `window.canvas().png()` is a picture of it.
+fn test_ui(width: i64, height: i64) -> Ui {
+    if width < 1 or height < 1 or width > 16384 or height > 16384 { panic("{width} x {height} is not a size for a page") }
+    let n = width * height
+    let room = [0 as u32; n]
+    return __ui_on(Window{width: width, height: height, scale: 1.0, pixels: room, __room: room, __raw: [0; 4], mouse_x: -1, mouse_y: -1}, true)
+}
+fn __ui_on(w: Window, testing: bool) -> Ui {
+    let s = new UiInternal__{look: light_look(), testing: testing, mx: -1, my: -1, focused: true}
+    s.bufs = __heap_get(8 * 24)
+    __zero(s.bufs, 8 * 24)
+    s.room = 256
+    s.table = __heap_get(s.room * 8)
+    __zero(s.table, s.room * 8)
+    return Ui{window: w, __s: s}
+}
+fn Ui.look(self, l: Look) { self.__s.look = l }
+
+// ---- one picture after the other ----
+fn Ui.next(mut self) -> bool {
+    let s = self.__s
+    let first = s.frame == 0
+    self.__finish()
+    if not s.testing {
+        if not first { self.window.show() }
+        let copy = __buf_text(s.bufs + __COPY)
+        if copy != "" {
+            self.window.copy(__keep(copy))
+            __store(s.bufs + __COPY + 16, 0)
+        }
+        if s.ended { return false }
+        // until something happens, or it is time for the next picture of something that moves
+        let wait = if first or s.again == 1 or self.__late.len > 0 { 0 } else if s.again > 0 { max(0, (s.again - clock_ns()) / 1000000 + 1) } else { 1 << 30 }
+        s.again = 0
+        if not self.window.wait(wait) {
+            s.ended = true
+            return false
+        }
+        self.__late.append(self.window.events.view())
+    }
+    // A picture for each click and each key that may change the page: what was typed after a Tab belongs into the next field.
+    var n = 0
+    while n < self.__late.len {
+        let e = self.__late[n]
+        let typed = __load(s.bufs + __EVENTS + 16) > 0
+        var stop = false
+        match e {
+            .MouseDown(_, _, _) => { if typed { break } }
+            .MouseUp(_, _, _) => { stop = true }
+            .KeyDown(k, m) => {
+                if k == KEY_TAB and typed { break }
+                stop = k == KEY_TAB or k == KEY_ENTER or k == KEY_ESCAPE or k >= KEY_F1 or m.ctrl and k < 1000
+            }
+            else => {}
+        }
+        self.__take(e)
+        n += 1
+        if stop { break }
+    }
+    if n == self.__late.len { self.__late.clear() } else {
+        for i in n..self.__late.len { self.__late[i - n] = self.__late[i] }
+        self.__late.truncate(self.__late.len - n)
+        s.again = 1
+    }
+    return self.__begin()
+}
+// Ends the program's loop: the next `next` gives false.
+fn Ui.close(self) { self.__s.ended = true }
+// Draw again after so many milliseconds, even if nothing happens: for clocks, and for work that goes on.
+fn Ui.again(self, ms: i64) {
+    let at = clock_ns() + max(ms, 0) * 1000000
+    let s = self.__s
+    if s.again == 0 or s.again != 1 and at < s.again { s.again = at }
+}
+// What a user does, as `std/window` reports it. Only tests need to call this.
+fn Ui.feed(mut self, e: Event) { self.__late.push(e) }
+fn Ui.__take(mut self, e: Event) {
+    let s = self.__s
+    let q = s.bufs + __EVENTS
+    match e {
+        .MouseMove(x, y) => {
+            s.mx = x
+            s.my = y
+        }
+        .MouseDown(x, y, b) => {
+            s.double = b == 1 and clock_ns() - s.press_at < 400000000 and abs(x - s.press_x) + abs(y - s.press_y) < 5
+            s.mx = x
+            s.my = y
+            if b == 1 {
+                s.pressed = true
+                s.down = true
+                s.press_at = clock_ns()
+                s.press_x = x
+                s.press_y = y
+                s.show_focus = false
+            }
+            if b == 3 { s.right = true }
+        }
+        .MouseUp(x, y, b) => {
+            s.mx = x
+            s.my = y
+            if b == 1 {
+                s.released = true
+                s.down = false
+            }
+        }
+        .Wheel(lines) => s.wheel += lines
+        .Text(t) => {
+            if t == " " { s.space = true }
+            __buf_add(q, "t{(t.len + 100)}{t}")
+        }
+        .KeyDown(k, m) => {
+            let bits = (if m.shift { 1 } else { 0 }) | (if m.ctrl { 2 } else { 0 }) | (if m.alt { 4 } else { 0 })
+            s.last_key = k
+            s.last_mods = bits
+            if k == KEY_TAB {
+                s.tab = if m.shift { -1 } else { 1 }
+                s.show_focus = true
+            } else if m.ctrl and k == 'v' {
+                let t = if s.testing { __buf_text(s.bufs + __COPY) } else { self.window.paste() }
+                // two lines in a field for one are told apart later
+                if t.len < 1 << 20 { __buf_add(q, "p{(t.len + 10000000)}{t}") }
+            } else {
+                if k == KEY_ENTER { s.enter = true }
+                if k == KEY_UP { s.up -= 1 }
+                if k == KEY_DOWN { s.up += 1 }
+                if k == KEY_LEFT { s.side -= 1 }
+                if k == KEY_RIGHT { s.side += 1 }
+                __buf_add(q, "k{bits}{(k + 1000000)}")
+            }
+        }
+        .Focus(on) => {
+            s.focused = on
+            if not on {
+                s.down = false
+                s.active = 0
+            }
+        }
+        else => {}
+    }
+}
+// Was this key pressed, and not meant for a field? `ui.key('s', true)` is Ctrl+S, on a Mac also Command+S.
+fn Ui.key(self, key: i64, ctrl: bool) -> bool {
+    let s = self.__s
+    return s.last_key == key and (s.last_mods & 2 != 0) == ctrl and s.last_mods & 4 == 0 and (s.keys == 0 or ctrl and key != 'a' and key != 'c' and key != 'x' and key != 'v' and key != 'z' and key != 'y')
+}
+
+fn Ui.__begin(self) -> bool {
+    let s = self.__s
+    if s.testing and s.ended { return false }
+    s.k = self.window.scale
+    s.frame += 1
+    s.drawn = true
+    s.rx = 0
+    s.ry = 0
+    s.rw = self.window.width
+    s.rh = self.window.height
+    s.areas = 0
+    s.layer = 0
+    s.modal = s.modal_now
+    s.modal_now = false
+    s.prev = 0
+    s.first = 0
+    s.last = 0
+    s.open_seen = false
+    s.open_ate = false
+    // an open list gets the mouse before all others
+    if s.open != 0 and (s.pressed or s.released) {
+        let i = self.__option_at(s.mx, s.my)
+        if i >= 0 and s.released {
+            s.chosen = s.open
+            s.chosen_i = i
+            s.open = 0
+        } else if i < 0 and s.pressed {
+            s.open_was = s.open
+            s.open = 0
+        }
+        s.open_ate = true
+    }
+    __store(s.bufs + __SAYING + 16, 0)
+    __store(s.bufs + __SAME + 16, 0)
+    let c = self.window.canvas()
+    c.fill(s.look.paper)
+    self.rest()
+    return true
+}
+fn Ui.__finish(self) {
+    let s = self.__s
+    if not s.drawn { return }
+    s.drawn = false
+    self.__end_area()
+    if s.open != 0 and not s.open_seen { s.open = 0 }
+    if s.open != 0 { self.__draw_options() }
+    if s.take_last and s.last != 0 {
+        s.focus = s.last
+        s.take_last = false
+        s.again = 1
+    }
+    if s.take or s.tab != 0 { s.again = 1 }
+    if s.tab > 0 { s.take = true }
+    if s.tab < 0 and s.focus == 0 { s.take_last = true }
+    if s.released and not s.down { s.active = 0 }
+    // the page has reacted to it: draw what it looks like now
+    if s.pressed or s.released or s.keys != 0 or s.enter or s.space { s.again = 1 }
+    if s.modal != s.modal_now { s.again = 1 }
+    s.pressed = false
+    s.released = false
+    s.right = false
+    s.double = false
+    s.wheel = 0.0
+    s.tab = 0
+    s.enter = false
+    s.space = false
+    s.up = 0
+    s.side = 0
+    s.keys = 0
+    s.last_key = 0
+    s.chosen = 0
+    s.open_was = 0
+    let b = s.bufs
+    __store(b + __EVENTS + 16, 0)
+    __store(b + __SAID + 16, 0)
+    __buf_add(b + __SAID, __buf_text(b + __SAYING))
+    if s.wish != 0 and s.wish_at < s.frame {
+        // `focus` waits until the field is there
+        if s.wish != 3 { panic("there is nothing called `{__buf_text(b + __WISH)}` to {if s.wish == 1 { "press" } else { "enter into" }}. On the page:\n{__buf_text(b + __SAID)}") }
+    }
+    if s.used > 2000 and s.frame % 1000 == 0 { self.__forget() }
+}
+
+// ---- what is remembered ----
+fn Ui.__memo(self, id: i64) -> i64 {
+    let s = self.__s
+    var i = id & (s.room - 1)
+    while true {
+        let e = __load(s.table + i * 8)
+        if e == 0 { break }
+        if __load(e) == id {
+            __store(e + 120, s.frame)
+            return e
+        }
+        i = (i + 1) & (s.room - 1)
+    }
+    if s.used * 2 > s.room {
+        let old = s.table
+        let n = s.room
+        s.room = n * 2
+        s.table = __heap_get(s.room * 8)
+        __zero(s.table, s.room * 8)
+        for k in 0..n { if __load(old + k * 8) != 0 { self.__file(__load(old + k * 8)) } }
+        __heap_put(old, n * 8)
+    }
+    let e = __heap_get(__MEMO * 8)
+    __zero(e, __MEMO * 8)
+    __store(e, id)
+    __store(e + 120, s.frame)
+    self.__file(e)
+    s.used += 1
+    return e
+}
+fn Ui.__file(self, e: i64) {
+    let s = self.__s
+    var i = __load(e) & (s.room - 1)
+    while __load(s.table + i * 8) != 0 { i = (i + 1) & (s.room - 1) }
+    __store(s.table + i * 8, e)
+}
+// Things that have not been on a page for long and hold no text.
+fn Ui.__forget(self) {
+    let s = self.__s
+    let old = s.table
+    s.table = __heap_get(s.room * 8)
+    __zero(s.table, s.room * 8)
+    s.used = 0
+    for k in 0..s.room {
+        let e = __load(old + k * 8)
+        if e == 0 { continue }
+        if __load(e + 120) < s.frame - 1000 and __load(e + 40) == 0 {
+            __buf_free(e + 24)
+            __buf_free(e + 72)
+            __buf_free(e + 96)
+            __heap_put(e, __MEMO * 8)
+        } else {
+            self.__file(e)
+            s.used += 1
+        }
+    }
+    __heap_put(old, s.room * 8)
+}
+// The number of a thing: its kind, its name, where it is, and how many of the same name were there before it.
+fn Ui.__id(self, kind: str, name: str) -> i64 {
+    let s = self.__s
+    var h = (s.areas * 31 + s.layer + 7) as u64
+    for t in [kind, name] {
+        for c in t { h = (h ^ c as u64) *% 0x100000001B3 }
+        h = (h ^ 255) *% 0x9E3779B97F4A7C15
+        h = h ^ h >> 29
+    }
+    let b = s.bufs + __SAME
+    let id0 = (h >> 2) as i64 | 1
+    // most pages have few things: a plain list of the numbers used so far would be slow for long ones, so it is a table that is emptied each time
+    if __load(b + 16) == 0 {
+        __buf_room(b, 4096 * 16)
+        __zero(__load(b), 4096 * 16)
+        __store(b + 16, 4096 * 16)
+    }
+    var i = id0 >> 3 & 4095
+    for _n in 0..64 {
+        let at = __load(b) + i * 16
+        if __load(at) == 0 or __load(at) == id0 {
+            __store(at, id0)
+            let n = __load(at + 8)
+            __store(at + 8, n + 1)
+            return if n == 0 { id0 } else { (id0 + n * 0x1E3779B97F4A7C1) & 0x3FFFFFFFFFFFFFFF | 1 }
+        }
+        i = (i + 1) & 4095
+    }
+    return id0
+}
+fn Ui.__note(self, kind: str, name: str, more: str) {
+    let b = self.__s.bufs + __SAYING
+    if __load(b + 16) > 1 << 18 { return }
+    __buf_add(b, kind)
+    __buf_add(b, " ")
+    __buf_add(b, name)
+    __buf_add(b, more)
+    __buf_add(b, "\n")
+}
+
+// ---- where things go ----
+fn Ui.__px(self, units: i64) -> i64 { return (units as f64 * self.__s.k + 0.5) as i64 }
+// A strip at one side of what is left of the window. What follows goes there, and can be scrolled if it is too much.
+fn Ui.left(self, width: i64) {
+    let s = self.__s
+    self.__end_area()
+    let w = min(self.__px(max(width, 0)), s.rw)
+    self.__strip(s.rx, s.ry, w, s.rh, true)
+    self.window.canvas().rect(s.rx + w - self.__px(1), s.ry, self.__px(1), s.rh, s.look.line)
+    s.rx += w
+    s.rw -= w
+}
+fn Ui.right(self, width: i64) {
+    let s = self.__s
+    self.__end_area()
+    let w = min(self.__px(max(width, 0)), s.rw)
+    self.__strip(s.rx + s.rw - w, s.ry, w, s.rh, true)
+    self.window.canvas().rect(s.rx + s.rw - w, s.ry, self.__px(1), s.rh, s.look.line)
+    s.rw -= w
+}
+fn Ui.top(self, height: i64) {
+    let s = self.__s
+    self.__end_area()
+    let h = min(self.__px(max(height, 0)), s.rh)
+    self.__strip(s.rx, s.ry, s.rw, h, true)
+    self.window.canvas().rect(s.rx, s.ry + h - self.__px(1), s.rw, self.__px(1), s.look.line)
+    s.ry += h
+    s.rh -= h
+}
+fn Ui.bottom(self, height: i64) {
+    let s = self.__s
+    self.__end_area()
+    let h = min(self.__px(max(height, 0)), s.rh)
+    self.__strip(s.rx, s.ry + s.rh - h, s.rw, h, true)
+    self.window.canvas().rect(s.rx, s.ry + s.rh - h, s.rw, self.__px(1), s.look.line)
+    s.rh -= h
+}
+// Everything that no strip has taken.
+fn Ui.rest(self) {
+    let s = self.__s
+    self.__end_area()
+    self.__strip(s.rx, s.ry, s.rw, s.rh, false)
+}
+fn Ui.__strip(self, x: i64, y: i64, w: i64, h: i64, panel: bool) {
+    let s = self.__s
+    s.layer = 0
+    s.areas += 1
+    if panel { self.window.canvas().rect(x, y, w, h, s.look.panel) }
+    // a low strip is a bar: its one row stands in the middle
+    self.__open_area(x, y, w, h, if h < self.__px(64) { max(0, (h - self.__px(32)) / 2) } else { self.__px(20) })
+}
+fn Ui.__open_area(self, x: i64, y: i64, w: i64, h: i64, pad: i64) {
+    let s = self.__s
+    s.area = self.__memo(s.areas * 2 + s.layer + 1 << 40 | 1)
+    s.scrolled = __load(s.area + 8)
+    s.ax = x
+    s.ay = y
+    s.aw = w
+    s.ah = h
+    s.pad = self.__px(20)
+    s.y = y + pad - s.scrolled
+    s.inner = pad
+    s.bottom = s.y
+    s.ncells = 0
+    s.list_end = 0
+}
+fn Ui.__end_area(self) {
+    let s = self.__s
+    if s.area == 0 { return }
+    let e = s.area
+    s.area = 0
+    // without the space that follows the last thing
+    let bottom = max(max(s.bottom, s.y) - self.__px(10), s.list_end)
+    let height = bottom + s.inner - s.ay + s.scrolled
+    let most = max(0, height - s.ah)
+    __store(e + 16, height)
+    var to = __load(e + 8)
+    let inside = s.mx >= s.ax and s.mx < s.ax + s.aw and s.my >= s.ay and s.my < s.ay + s.ah and self.__awake() and s.open == 0
+    if inside and s.wheel != 0.0 and most > 0 {
+        to -= (s.wheel * 48.0 * s.k) as i64
+        s.wheel = 0.0
+    }
+    // the bar at the right shows where one is, and can be pulled
+    if most > 0 {
+        let w = self.__px(10)
+        let x = s.ax + s.aw - w
+        let size = max(self.__px(28), s.ah * s.ah / height)
+        let run = max(1, s.ah - size)
+        let id = __load(e) + 2
+        let on = inside and s.mx >= x
+        if on and s.pressed and s.active == 0 { s.active = id }
+        if s.active == id { to = (s.my - s.ay - size / 2) * most / run }
+        to = max(0, min(to, most))
+        let c = self.window.canvas()
+        c.round(x + self.__px(2), s.ay + to * run / most, w - self.__px(4), size, self.__px(3) as f64, if s.active == id or on { s.look.soft } else { s.look.line })
+    }
+    to = max(0, min(to, most))
+    if to != __load(e + 8) {
+        __store(e + 8, to)
+        s.again = 1
+    }
+    if s.layer == 1 {
+        s.layer = 0
+    }
+}
+// The next things stand side by side: `ui.row([120, 0, 80])` gives them 120 units, what is left, and 80. Several zeros share. Then again one below the other.
+fn Ui.row(self, widths: []i64) {
+    let s = self.__s
+    let n = min(widths.len, 16)
+    let gap = self.__px(8)
+    var fixed = gap * max(n - 1, 0)
+    var free = 0
+    for w in widths[..n] { if w > 0 { fixed += self.__px(w) } else { free += 1 } }
+    let left = max(0, s.aw - 2 * s.pad - fixed)
+    var given = 0
+    var k = 0
+    for i in 0..n {
+        if widths[i] > 0 { s.cells[i] = self.__px(widths[i]) } else {
+            k += 1
+            s.cells[i] = left * k / free - given
+            given += s.cells[i]
+        }
+    }
+    s.y = max(s.y, s.bottom)
+    s.ncells = n
+    s.cell = 0
+    s.cell_x = s.ax + s.pad
+    s.row_y = s.y
+}
+// The place for something: in a row its cell, else `w` wide, or everything for 0.
+fn Ui.__place(self, w: i64, h: i64) {
+    let s = self.__s
+    let all = max(0, s.aw - 2 * s.pad)
+    s.h = h
+    if s.cell < s.ncells {
+        s.x = s.cell_x
+        s.ly = s.row_y
+        s.w = s.cells[s.cell]
+        s.cell_x += s.w + self.__px(8)
+        s.cell += 1
+        s.bottom = max(s.bottom, s.row_y + h + self.__px(10))
+        if s.cell == s.ncells { s.y = s.bottom }
+        return
+    }
+    s.y = max(s.y, s.bottom)
+    s.x = s.ax + s.pad
+    s.ly = s.y
+    s.w = if w == 0 { all } else { min(w, all) }
+    s.y += h + self.__px(10)
+    s.bottom = s.y
+}
+fn Ui.__canvas(self) -> Canvas {
+    let s = self.__s
+    return self.window.canvas().clip(s.ax, s.ay, s.aw, s.ah)
+}
+fn Ui.__seen(self) -> bool {
+    let s = self.__s
+    return s.ly + s.h > s.ay and s.ly < s.ay + s.ah
+}
+fn Ui.space(self, height: i64) {
+    let s = self.__s
+    self.__place(0, max(0, self.__px(height) - self.__px(10)))
+}
+// A thin line across.
+fn Ui.line(self) {
+    let s = self.__s
+    self.__place(0, self.__px(1))
+    self.__canvas().rect(s.x, s.ly, s.w, self.__px(1), s.look.line)
+}
+
+// ---- mouse and keyboard ----
+// Is what is being described now in front?
+fn Ui.__awake(self) -> bool { return not self.__s.modal or self.__s.layer == 1 }
+// What happens to the thing at its place: 1 the mouse is over it, 2 it is held, 4 it was used, 8 it was just touched, 16 it has the keyboard
+fn Ui.__touch(self, id: i64, name: str, focusable: bool) -> i64 {
+    let s = self.__s
+    s.over = false
+    s.hit = false
+    if not self.__awake() { return 0 }
+    let inside = s.mx >= s.x and s.mx < s.x + s.w and s.my >= max(s.ly, s.ay) and s.my < min(s.ly + s.h, s.ay + s.ah) and s.open == 0 and not s.open_ate and s.mx < s.ax + s.aw
+    var r = 0
+    if inside and (s.active == 0 or s.active == id) { r = 1 }
+    if r == 1 and s.pressed {
+        s.active = id
+        r |= 8
+        if focusable { s.focus = id }
+    }
+    if s.active == id {
+        if s.down { r |= 2 }
+        if s.released and inside { r |= 4 }
+    }
+    if focusable {
+        if s.first == 0 { s.first = id }
+        if s.take {
+            s.take = false
+            s.focus = id
+            s.again = 1
+            self.__reveal()
+        } else if s.focus == id and s.tab != 0 {
+            if s.tab > 0 { s.take = true } else {
+                if s.prev != 0 { s.focus = s.prev } else { s.take_last = true }
+                s.again = 1
+            }
+            s.tab = 0
+        }
+        if s.focus == id { r |= 16 }
+        s.prev = id
+        s.last = id
+    }
+    if s.wish == 1 and __buf_text(s.bufs + __WISH) == name {
+        s.wish = 0
+        r |= 12
+        if focusable { s.focus = id }
+    }
+    s.over = r & 1 != 0
+    s.hit = r & 4 != 0
+    return r
+}
+// Scrolls so far that the thing can be seen.
+fn Ui.__reveal(self) {
+    let s = self.__s
+    let at = __load(s.area + 8)
+    let space = self.__px(12)
+    if s.ly - space < s.ay { __store(s.area + 8, max(0, at - (s.ay - s.ly) - space)) } else if s.ly + s.h + space > s.ay + s.ah { __store(s.area + 8, at + s.ly + s.h + space - s.ay - s.ah) }
+}
+fn Ui.__ring(self, c: Canvas, x: i64, y: i64, w: i64, h: i64) {
+    let s = self.__s
+    let t = self.__px(2)
+    self.__outline(c, x - t - self.__px(1), y - t - self.__px(1), w + 2 * t + self.__px(2), h + 2 * t + self.__px(2), s.look.radius + 3.0, t, s.look.accent)
+}
+// The border of a round rectangle: its four sides and corners.
+fn Ui.__outline(self, c: Canvas, x: i64, y: i64, w: i64, h: i64, radius: f64, t: i64, color: i64) {
+    let r = max(0, min((radius * self.__s.k) as i64, min(w, h) / 2))
+    c.rect(x + r, y, w - 2 * r, t, color)
+    c.rect(x + r, y + h - t, w - 2 * r, t, color)
+    c.rect(x, y + r, t, h - 2 * r, color)
+    c.rect(x + w - t, y + r, t, h - 2 * r, color)
+    // how much of each pixel in a corner lies between the two circles
+    let inner = (r - t) as f64
+    for j in 0..r {
+        for i in 0..r {
+            let dx = r as f64 - i as f64 - 0.5
+            let dy = r as f64 - j as f64 - 0.5
+            let d = sqrt(dx * dx + dy * dy)
+            let part = min(max(r as f64 - d + 0.5, 0.0), 1.0) - min(max(inner - d + 0.5, 0.0), 1.0)
+            if part <= 0.0 { continue }
+            c.__cover(x + i, y + j, color, part)
+            c.__cover(x + w - 1 - i, y + j, color, part)
+            c.__cover(x + i, y + h - 1 - j, color, part)
+            c.__cover(x + w - 1 - i, y + h - 1 - j, color, part)
+        }
+    }
+}
+// The last thing on the page: is the mouse over it, was it clicked, with the right button?
+fn Ui.over(self) -> bool { return self.__s.over }
+fn Ui.clicked(self) -> bool { return self.__s.hit }
+fn Ui.clicked_right(self) -> bool { return self.__s.over and self.__s.right }
+
+// ---- text ----
+fn Ui.__middle(self, size: f64) -> i64 {
+    let f = ui_font()
+    return (self.__s.h + f.above(size) - f.below(size)) / 2
+}
+// As much of the text as fits, with dots if that is not all.
+fn __shorter(f: Font, size: f64, text: str, width: i64) -> str {
+    if f.width(size, text) <= width { return text }
+    let room = width - f.width(size, "…")
+    let h = __font(f)
+    let k = size / __load(h + 48) as f64
+    var x = 0.0
+    var i = 0
+    while i < text.len {
+        var c = 0
+        let to = __next_char(text, i, mut c)
+        x += __advance(h, __glyph_of(h, c)) as f64 * k
+        if x > room as f64 { break }
+        i = to
+    }
+    return "{text[0..i]}…"
+}
+// Where each line of a text begins and ends when it is `width` wide: two numbers for each.
+fn __lines_of(f: Font, size: f64, text: str, width: i64) -> List<i64> {
+    var out: List<i64> = []
+    let h = __font(f)
+    let k = size / __load(h + 48) as f64
+    var from = 0
+    var x = 0.0
+    var gap = -1          // after the last space of this line
+    var gap_x = 0.0
+    var i = 0
+    while i < text.len {
+        var c = 0
+        let to = __next_char(text, i, mut c)
+        if c == '\n' {
+            out.push(from)
+            out.push(i)
+            from = to
+            x = 0.0
+            gap = -1
+            i = to
+            continue
+        }
+        let w = __advance(h, __glyph_of(h, c)) as f64 * k
+        if x + w > width as f64 and i > from and c != ' ' {
+            let cut = if gap > from { gap } else { i }
+            out.push(from)
+            out.push(cut)
+            x = if gap > from { x - gap_x } else { 0.0 }
+            from = cut
+            gap = -1
+        }
+        x += w
+        i = to
+        if c == ' ' {
+            gap = i
+            gap_x = x
+        }
+    }
+    out.push(from)
+    out.push(text.len)
+    return out
+}
+fn Ui.__say(self, kind: str, text: str, size0: f64, color: i64) {
+    let s = self.__s
+    self.__note(kind, text, "")
+    scratch {
+        let f = ui_font()
+        let size = size0 * s.k
+        let step = (size * 1.45 + 0.5) as i64
+        if s.cell < s.ncells {
+            // one line in the middle of its row
+            self.__place(0, self.__px(32))
+            self.__canvas().text(f, size, s.x, s.ly + self.__middle(size), __shorter(f, size, text, s.w), color)
+        } else {
+            let all = max(1, s.aw - 2 * s.pad)
+            let lines = __lines_of(f, size, text, all)
+            self.__place(0, lines.len / 2 * step)
+            let c = self.__canvas()
+            var y = s.ly + (step + f.above(size) - f.below(size)) / 2
+            for i in 0..lines.len / 2 {
+                if y > s.ay and y - step < s.ay + s.ah { c.text(f, size, s.x, y, text[lines[i * 2]..lines[i * 2 + 1]], color) }
+                y += step
+            }
+        }
+    }
+    s.over = s.mx >= s.x and s.mx < s.x + s.w and s.my >= max(s.ly, s.ay) and s.my < min(s.ly + s.h, s.ay + s.ah) and self.__awake() and s.open == 0
+    s.hit = s.over and s.released and s.active == 0
+}
+// A heading, a text as wide as there is room, and a lesser one.
+fn Ui.title(self, text: str) { self.__say("title", text, self.__s.look.text * 1.6, self.__s.look.ink) }
+fn Ui.text(self, text: str) { self.__say("text", text, self.__s.look.text, self.__s.look.ink) }
+fn Ui.note(self, text: str) { self.__say("note", text, self.__s.look.text * 0.87, self.__s.look.soft) }
+fn Ui.colored(self, text: str, color: i64) { self.__say("text", text, self.__s.look.text, color) }
+
+// ---- things to use ----
+fn Ui.__button(self, name: str, main: bool) -> bool {
+    let s = self.__s
+    let size = s.look.text * s.k
+    let f = ui_font()
+    self.__place(max(f.width(size, name) + self.__px(32), self.__px(72)), self.__px(32))
+    let id = self.__id("button", name)
+    self.__note("button", name, "")
+    let r = self.__touch(id, name, true)
+    let used = r & 4 != 0 or r & 16 != 0 and (s.enter or s.space) and s.focus == id
+    if r & 16 != 0 and (s.enter or s.space) { s.keys = 1 }
+    if self.__seen() {
+        scratch {
+            let c = self.__canvas()
+            let l = s.look
+            let held = r & 3 == 3
+            let base = if main { l.accent } else { l.control }
+            let fill = if held { blend(base, l.ink, 0.18) } else if r & 1 != 0 { blend(base, l.ink, 0.07) } else { base }
+            c.round(s.x, s.ly, s.w, s.h, l.radius * s.k, fill)
+            if not main { self.__outline(c, s.x, s.ly, s.w, s.h, l.radius, self.__px(1), l.line) }
+            let t = __shorter(f, size, name, s.w - self.__px(12))
+            c.text(f, size, s.x + (s.w - f.width(size, t)) / 2, s.ly + self.__middle(size), t, if main { l.on_accent } else { l.ink })
+            if r & 16 != 0 and s.show_focus { self.__ring(c, s.x, s.ly, s.w, s.h) }
+        }
+    }
+    s.hit = used
+    return used
+}
+// True when it was pressed. `main_button` is the one that is meant to be pressed.
+fn Ui.button(self, name: str) -> bool { return self.__button(name, false) }
+fn Ui.main_button(self, name: str) -> bool { return self.__button(name, true) }
+
+// Something that is on or off. True when that has just changed.
+fn Ui.check(self, name: str, mut on: bool) -> bool {
+    let s = self.__s
+    let size = s.look.text * s.k
+    let f = ui_font()
+    self.__place(f.width(size, name) + self.__px(30), self.__px(32))
+    let r = self.__touch(self.__id("check", name), name, true)
+    let used = r & 4 != 0 or r & 16 != 0 and (s.space or s.enter)
+    if r & 16 != 0 and (s.enter or s.space) { s.keys = 1 }
+    if used { on = not on }
+    self.__note("check", name, if on { ": on" } else { ": off" })
+    if self.__seen() {
+        scratch {
+            let c = self.__canvas()
+            let l = s.look
+            let b = self.__px(18)
+            let y = s.ly + (s.h - b) / 2
+            c.round(s.x, y, b, b, 4.0 * s.k, if on { l.accent } else if r & 1 != 0 { blend(l.control, l.ink, 0.07) } else { l.control })
+            if on {
+                let u = b as f64 / 18.0
+                let x0 = s.x as f64
+                let y0 = y as f64
+                c.line(x0 + 4.6 * u, y0 + 9.4 * u, x0 + 7.8 * u, y0 + 12.6 * u, 2.0 * u, l.on_accent)
+                c.line(x0 + 7.8 * u, y0 + 12.6 * u, x0 + 13.4 * u, y0 + 5.8 * u, 2.0 * u, l.on_accent)
+            } else { self.__outline(c, s.x, y, b, b, 4.0, self.__px(1), l.soft) }
+            if r & 16 != 0 and s.show_focus { self.__ring(c, s.x, y, b, b) }
+            c.text(f, size, s.x + self.__px(28), s.ly + self.__middle(size), __shorter(f, size, name, s.w - self.__px(28)), l.ink)
+        }
+    }
+    s.hit = used
+    return used
+}
+
+// One of a few, all of them in view: also for tabs. `picked` counts from 0. True when it has just changed.
+fn Ui.choice(self, options: []str, mut picked: i64) -> bool {
+    let s = self.__s
+    let size = s.look.text * s.k
+    let f = ui_font()
+    let n = options.len
+    if n == 0 { return false }
+    var wide = 0
+    for o in options { wide = max(wide, f.width(size, o)) }
+    self.__place((wide + self.__px(28)) * n, self.__px(32))
+    let id = self.__id("choice", options[0])
+    let was = picked
+    let x = s.x
+    let w = s.w
+    let r = self.__touch(id, "", true)
+    if r & 16 != 0 and s.side != 0 {
+        picked = max(0, min(picked + s.side, n - 1))
+        s.keys = 1
+    }
+    let c = self.__canvas()
+    let l = s.look
+    let see = self.__seen()
+    if see { c.round(x, s.ly, w, s.h, l.radius * s.k, blend(l.paper, l.ink, 0.08)) }
+    // which one the mouse is at
+    let at = if r & 1 != 0 { min((s.mx - x) * n / max(w, 1), n - 1) } else { -1 }
+    if r & 4 != 0 and at >= 0 { picked = at }
+    if s.wish == 1 {
+        for i, o in options {
+            if self.__awake() and o == __buf_text(s.bufs + __WISH) {
+                picked = i
+                s.wish = 0
+            }
+        }
+    }
+    for i, o in options {
+        self.__note("choice", o, if i == picked { ": picked" } else { "" })
+        if not see { continue }
+        scratch {
+            let a = x + w * i / n
+            let b = x + w * (i + 1) / n
+            let m = self.__px(3)
+            if i == picked { c.round(a + m, s.ly + m, b - a - 2 * m, s.h - 2 * m, (l.radius - 2.0) * s.k, blend(l.control, l.paper, 0.0)) }
+            let t = __shorter(f, size, o, b - a - self.__px(12))
+            c.text(f, size, a + (b - a - f.width(size, t)) / 2, s.ly + self.__middle(size), t, if i == picked or i == at { l.ink } else { l.soft })
+        }
+    }
+    if see and r & 16 != 0 and s.show_focus { self.__ring(c, x, s.ly, w, s.h) }
+    s.hit = picked != was
+    return picked != was
+}
+
+// One of many, from a list that opens. True when it has just changed. `name` tells it from others and is shown while nothing is picked (-1).
+fn Ui.pick(self, name: str, options: []str, mut picked: i64) -> bool {
+    let s = self.__s
+    let size = s.look.text * s.k
+    let f = ui_font()
+    self.__place(self.__px(220), self.__px(32))
+    let id = self.__id("pick", name)
+    let was = picked
+    let r = self.__touch(id, name, true)
+    if s.chosen == id and s.chosen_i < options.len { picked = s.chosen_i }
+    if r & 16 != 0 and s.up != 0 {
+        picked = max(0, min(picked + s.up, options.len - 1))
+        s.keys = 1
+        s.up = 0
+    }
+    if s.wish == 2 and self.__awake() and __buf_text(s.bufs + __WISH) == name {
+        for i, o in options {
+            if o == __buf_text(s.bufs + __WISH_TEXT) {
+                picked = i
+                s.wish = 0
+            }
+        }
+    }
+    let shown = if picked >= 0 and picked < options.len { options[picked] } else { name }
+    self.__note("pick", name, if picked >= 0 and picked < options.len { ": {shown}" } else { "" })
+    if (r & 8 != 0 and s.open_was != id or r & 16 != 0 and (s.enter or s.space)) and s.open != id and options.len > 0 {
+        s.open = id
+        s.open_n = options.len
+        let b = s.bufs + __OPTIONS
+        __store(b + 16, 0)
+        for o in options {
+            __buf_add(b, o.replace("\n", " "))
+            __buf_add(b, "\n")
+        }
+        s.keys = 1
+        s.again = 1
+        if s.active == id { s.active = 0 }
+    }
+    if s.open == id {
+        s.open_seen = true
+        s.open_x = s.x
+        s.open_y = s.ly + s.h + self.__px(4)
+        s.open_w = s.w
+        // above, if there is more room
+        let tall = min(s.open_n, 10) * self.__px(30) + self.__px(8)
+        if s.open_y + tall > self.window.height and s.ly - self.__px(4) - tall >= 0 { s.open_y = s.ly - self.__px(4) - tall }
+        if s.last_key == KEY_ESCAPE {
+            s.open = 0
+            s.keys = 1
+        }
+    }
+    if self.__seen() {
+        scratch {
+            let c = self.__canvas()
+            let l = s.look
+            c.round(s.x, s.ly, s.w, s.h, l.radius * s.k, if r & 1 != 0 { blend(l.control, l.ink, 0.05) } else { l.control })
+            self.__outline(c, s.x, s.ly, s.w, s.h, l.radius, self.__px(1), if s.open == id { l.accent } else { l.line })
+            c.text(f, size, s.x + self.__px(12), s.ly + self.__middle(size), __shorter(f, size, shown, s.w - self.__px(40)), if picked >= 0 { l.ink } else { l.soft })
+            let ax = (s.x + s.w - self.__px(18)) as f64
+            let ay = (s.ly + s.h / 2) as f64
+            c.line(ax - 4.0 * s.k, ay - 2.0 * s.k, ax, ay + 2.0 * s.k, 1.6 * s.k, l.soft)
+            c.line(ax, ay + 2.0 * s.k, ax + 4.0 * s.k, ay - 2.0 * s.k, 1.6 * s.k, l.soft)
+            if r & 16 != 0 and s.show_focus { self.__ring(c, s.x, s.ly, s.w, s.h) }
+        }
+    }
+    s.hit = picked != was
+    return picked != was
+}
+// The open list lies over everything, so it is drawn last. At most ten are in view; the wheel moves them.
+fn Ui.__option_first(self) -> i64 {
+    let s = self.__s
+    return max(0, min(__load(self.__memo(s.open) + 8), s.open_n - 10))
+}
+fn Ui.__option_at(self, x: i64, y: i64) -> i64 {
+    let s = self.__s
+    let row = self.__px(30)
+    let n = min(s.open_n, 10)
+    let at = y - s.open_y - self.__px(4)
+    return if x >= s.open_x and x < s.open_x + s.open_w and at >= 0 and at < n * row { self.__option_first() + at / row } else { -1 }
+}
+fn Ui.__draw_options(self) {
+    let s = self.__s
+    if s.wheel != 0.0 {
+        let e = self.__memo(s.open)
+        __store(e + 8, max(0, min(self.__option_first() - (s.wheel * 3.0) as i64, s.open_n - 10)))
+        s.again = 1
+    }
+    scratch {
+        let c = self.window.canvas()
+        let l = s.look
+        let row = self.__px(30)
+        let n = min(s.open_n, 10)
+        let h = n * row + self.__px(8)
+        for i in 1..5 { c.round(s.open_x - self.__px(i), s.open_y - self.__px(i) + self.__px(3), s.open_w + self.__px(2 * i), h + self.__px(2 * i), (l.radius + i as f64) * s.k, fade(0x000000, 0.05)) }
+        c.round(s.open_x, s.open_y, s.open_w, h, l.radius * s.k, l.control)
+        self.__outline(c, s.open_x, s.open_y, s.open_w, h, l.radius, self.__px(1), l.line)
+        let f = ui_font()
+        let size = l.text * s.k
+        let first = self.__option_first()
+        let on = self.__option_at(s.mx, s.my)
+        for i, o in __buf_text(s.bufs + __OPTIONS).split('\n') {
+            if i < first or i >= first + n { continue }
+            let y = s.open_y + self.__px(4) + (i - first) * row
+            if i == on { c.round(s.open_x + self.__px(4), y, s.open_w - self.__px(8), row, (l.radius - 3.0) * s.k, blend(l.control, l.ink, 0.08)) }
+            c.text(f, size, s.open_x + self.__px(12), y + (row + f.above(size) - f.below(size)) / 2, __shorter(f, size, o, s.open_w - self.__px(24)), l.ink)
+        }
+    }
+}
+
+// A number between two others, chosen with the mouse or the arrow keys. True when it has just changed.
+fn Ui.slider(self, name: str, mut value: f64, low: f64, high: f64) -> bool {
+    let s = self.__s
+    self.__place(0, self.__px(32))
+    let was = value
+    let r = self.__touch(self.__id("slider", name), name, true)
+    let grip = self.__px(16)
+    let run = max(1, s.w - grip)
+    let span = high - low
+    if s.active != 0 and r & 2 != 0 or r & 8 != 0 and s.wish == 0 and r & 1 != 0 { value = low + span * min(max((s.mx - s.x - grip / 2) as f64 / run as f64, 0.0), 1.0) }
+    if r & 16 != 0 and s.side != 0 {
+        value += span * s.side as f64 / 100.0
+        s.keys = 1
+    }
+    if s.wish == 2 and self.__awake() and __buf_text(s.bufs + __WISH) == name {
+        value = __buf_text(s.bufs + __WISH_TEXT).parse_float() ?? value
+        s.wish = 0
+    }
+    // written so that something that is no number becomes the lower end
+    if not (value >= low) { value = low }
+    if value > high { value = high }
+    self.__note("slider", name, ": {value}")
+    if self.__seen() {
+        let c = self.__canvas()
+        let l = s.look
+        let part = if span > 0.0 { (value - low) / span } else { 0.0 }
+        let at = s.x + grip / 2 + (run as f64 * part) as i64
+        let y = s.ly + s.h / 2
+        let t = self.__px(4)
+        c.round(s.x, y - t / 2, s.w, t, t as f64 / 2.0, l.line)
+        c.round(s.x, y - t / 2, at - s.x, t, t as f64 / 2.0, l.accent)
+        c.circle(at as f64, y as f64, grip as f64 / 2.0, l.accent)
+        c.circle(at as f64, y as f64, grip as f64 / 2.0 - 3.0 * s.k, l.control)
+        if r & 16 != 0 and s.show_focus { self.__ring(c, at - grip / 2, y - grip / 2, grip, grip) }
+    }
+    if value != was { s.again = 1 }
+    return value != was
+}
+// How far something has come, from 0.0 to 1.0.
+fn Ui.progress(self, part: f64) {
+    let s = self.__s
+    self.__place(0, self.__px(32))
+    let t = self.__px(6)
+    let p = if part >= 0.0 { min(part, 1.0) } else { 0.0 }
+    self.__note("progress", "{(p * 100.0) as i64}%", "")
+    let c = self.__canvas()
+    c.round(s.x, s.ly + (s.h - t) / 2, s.w, t, t as f64 / 2.0, s.look.line)
+    c.round(s.x, s.ly + (s.h - t) / 2, (s.w as f64 * p) as i64, t, t as f64 / 2.0, s.look.accent)
+}
+
+// A line of a list. `on` marks it; true when it was clicked.
+fn Ui.item(self, name: str, on: bool) -> bool {
+    let s = self.__s
+    let size = s.look.text * s.k
+    let f = ui_font()
+    let row = self.__px(30)
+    let single = s.cell >= s.ncells
+    self.__place(0, if single { row } else { self.__px(32) })
+    // the lines of a list stand close together
+    if single {
+        s.y -= self.__px(9)
+        s.bottom = s.y
+    }
+    let r = self.__touch(self.__id("item", name), name, true)
+    let used = r & 4 != 0 or r & 16 != 0 and (s.enter or s.space)
+    if r & 16 != 0 and (s.enter or s.space) { s.keys = 1 }
+    self.__note("item", name, if on { ": on" } else { "" })
+    if self.__seen() {
+        scratch {
+            let c = self.__canvas()
+            let l = s.look
+            if on or r & 1 != 0 { c.round(s.x, s.ly, s.w, s.h, (l.radius - 2.0) * s.k, if on { blend(l.paper, l.accent, 0.16) } else { fade(l.ink, 0.06) }) }
+            c.text(f, size, s.x + self.__px(10), s.ly + self.__middle(size), __shorter(f, size, name, s.w - self.__px(20)), l.ink)
+            if r & 16 != 0 and s.show_focus { self.__ring(c, s.x + self.__px(3), s.ly + self.__px(3), s.w - self.__px(6), s.h - self.__px(6)) }
+        }
+    }
+    s.hit = used
+    return used
+}
+struct Visible { from: i64, to: i64 }
+// For long lists: which of `count` lines are in view. Only these have to be described, each with `item`, as the last thing in their strip:
+//     let v = ui.visible(names.len)
+//     for i in v.from..v.to { if ui.item(names[i], i == picked) { picked = i } }
+fn Ui.visible(self, count: i64) -> Visible {
+    let s = self.__s
+    let row = self.__px(30) + self.__px(1)
+    s.y = max(s.y, s.bottom)
+    let n = max(count, 0)
+    let from = max(0, min((s.ay - s.y) / row, n))
+    let to = max(from, min((s.ay + s.ah - s.y) / row + 1, n))
+    s.list_end = s.y + n * row
+    s.y += from * row
+    s.bottom = s.y
+    self.__note("list", "{from} to {to} of {n}", "")
+    return Visible{from: from, to: to}
+}
+
+// A part of the page to draw into yourself, `height` units high and as wide as there is room, or as its cell in a row.
+struct Painting { canvas: Canvas, x: i64, y: i64, w: i64, h: i64, scale: f64 }
+fn Ui.paint(self, height: i64) -> Painting {
+    let s = self.__s
+    self.__place(0, self.__px(height))
+    self.__touch(self.__id("painting", ""), "", false)
+    self.__note("painting", "", "")
+    return Painting{canvas: self.__canvas().clip(s.x, s.ly, s.w, s.h), x: s.x, y: s.ly, w: s.w, h: s.h, scale: s.k}
+}
+
+// A box in front of everything else, which rests until the box is no longer described:
+//     if asking {
+//         ui.dialog("Delete it?", 360)
+//         ui.text("This cannot be taken back.")
+//         ui.row([0, 0])
+//         if ui.button("Keep") { asking = false }
+//         if ui.main_button("Delete") { ... }
+//     }
+// It ends where a strip or `rest` begins, or with the page.
+fn Ui.dialog(self, title: str, width: i64) {
+    let s = self.__s
+    self.__end_area()
+    if not s.modal {
+        s.open = 0
+        s.focus = 0
+    }
+    s.modal_now = true
+    s.areas += 1
+    s.layer = 1
+    let e = self.__memo(s.areas * 2 + s.layer + 1 << 40 | 1)
+    let w = min(self.__px(width), self.window.width)
+    let known = __load(e + 16)
+    let h = min(if known > 0 { known } else { self.__px(180) }, self.window.height)
+    if known == 0 or __load(e + 64) != known {
+        // the height is only known once it was drawn
+        __store(e + 64, known)
+        s.again = 1
+    }
+    let x = (self.window.width - w) / 2
+    let y = (self.window.height - h) / 3
+    let c = self.window.canvas()
+    let l = s.look
+    c.fill(fade(0x000000, 0.35))
+    c.round(x, y, w, h, (l.radius + 5.0) * s.k, l.paper)
+    self.__open_area(x, y, w, h, self.__px(20))
+    self.title(title)
+}
+
+// ---- fields ----
+// A line of text to be typed. True when it has just changed. `name` tells it from others and stands in it while it is empty.
+fn Ui.field(self, name: str, mut text: str) -> bool { return self.__edit_into(name, mut text, 1, false) }
+// The same with dots instead of letters.
+fn Ui.secret(self, name: str, mut text: str) -> bool { return self.__edit_into(name, mut text, 1, true) }
+// A text of several lines, `lines` of them in view; 0 takes the height that is left.
+fn Ui.area(self, name: str, mut text: str, lines: i64) -> bool {
+    let s = self.__s
+    let room = s.ay + s.ah - max(s.y, s.bottom) - s.inner - self.__px(14)
+    return self.__edit_into(name, mut text, max(if lines <= 0 { room / ((s.look.text * s.k * 1.45 + 0.5) as i64) } else { lines }, 2), false)
+}
+fn Ui.__edit_into(self, name: str, mut text: str, lines: i64, secret: bool) -> bool {
+    let e = self.__memo(self.__id("field", name))
+    if __buf_text(e + 24) != text {
+        // the program has another text now
+        __store(e + 40, 0)
+        __buf_add(e + 24, text)
+        __store(e + 48, text.len)
+        __store(e + 56, text.len)
+        __store(e + 88, 0)
+        __store(e + 112, 0)
+    }
+    if not self.__edit(e, name, lines, secret) { return false }
+    text = __keep(__buf_text(e + 24))
+    return true
+}
+// A field whose text is kept here, for pages that are described inside a `scratch` block: `ui.value(name)` is what is in it, `ui.set(name, text)`
+// changes it from the next picture on. True when it has just changed.
+fn Ui.entry(self, name: str) -> bool { return self.__edit(self.__memo(self.__entry_id(name)), name, 1, false) }
+fn Ui.value(self, name: str) -> str { return __keep(__buf_text(self.__memo(self.__entry_id(name)) + 24)) }
+fn Ui.set(self, name: str, text: str) {
+    let e = self.__memo(self.__entry_id(name))
+    __store(e + 40, 0)
+    __buf_add(e + 24, text)
+    __store(e + 48, text.len)
+    __store(e + 56, text.len)
+}
+fn Ui.__entry_id(self, name: str) -> i64 {
+    var h = 0xCBF29CE484222325 as u64
+    for c in name { h = (h ^ c as u64) *% 0x100000001B3 }
+    return (h >> 2) as i64 | 1
+}
+// Puts the keyboard into the field with this name as soon as it is on the page.
+fn Ui.focus(self, name: str) {
+    let s = self.__s
+    s.focus = 0
+    __store(s.bufs + __WISH + 16, 0)
+    __buf_add(s.bufs + __WISH, name)
+    s.wish = 3
+    s.wish_at = s.frame
+}
+
+fn __char_from(t: str, at: i64, by: i64) -> i64 {
+    var i = at + by
+    while i > 0 and i < t.len and t[i] & 0xC0 == 0x80 { i += by }
+    return max(0, min(i, t.len))
+}
+fn __word_from(t: str, at: i64, by: i64) -> i64 {
+    var i = at
+    // over what is between words, then over the word
+    if by < 0 {
+        while i > 0 and not __in_word(t[i - 1]) { i -= 1 }
+        while i > 0 and __in_word(t[i - 1]) { i -= 1 }
+    } else {
+        while i < t.len and not __in_word(t[i]) { i += 1 }
+        while i < t.len and __in_word(t[i]) { i += 1 }
+    }
+    return i
+}
+fn __in_word(c: u8) -> bool { return c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c >= 128 }
+// Remembers a text and its caret in a buffer: the text, then its length and the caret as eight bytes each.
+fn __put_state(b: i64, text: str, caret: i64) {
+    if __load(b + 16) + text.len > 1 << 22 { __store(b + 16, 0) }
+    let n = [text.len, caret]
+    __buf_add(b, text)
+    __buf_add(b, __mem(__ptr(n), 16))
+}
+fn __get_state(b: i64, e: i64) -> bool {
+    let n = __load(b + 16)
+    if n < 16 { return false }
+    let w = [0, 0]
+    __copy(__ptr(w), __load(b) + n - 16, 16)
+    let from = n - 16 - w[0]
+    __store(e + 40, 0)
+    __buf_add(e + 24, __mem(__load(b) + from, w[0]))
+    __store(e + 48, w[1])
+    __store(e + 56, w[1])
+    __store(b + 16, from)
+    return true
+}
+// Puts `with` in the place of what is selected. `kind`: changes of the same kind right after each other are taken back together.
+fn __retype(e: i64, with: str, kind: i64) {
+    scratch {
+        let t = __keep(__buf_text(e + 24))
+        let a = min(__load(e + 48), __load(e + 56))
+        let b = max(__load(e + 48), __load(e + 56))
+        if kind == 0 or __load(e + 128) != kind { __put_state(e + 72, t, __load(e + 48)) }
+        __store(e + 112, 0)
+        __store(e + 128, kind)
+        __store(e + 40, 0)
+        __buf_add(e + 24, t[0..a])
+        __buf_add(e + 24, with)
+        __buf_add(e + 24, t[b..])
+        __store(e + 48, a + with.len)
+        __store(e + 56, a + with.len)
+    }
+}
+// The line that holds place `at`.
+fn __line_with(lines: List<i64>, at: i64) -> i64 {
+    var i = 0
+    while i + 1 < lines.len / 2 and lines[i * 2 + 2] <= at { i += 1 }
+    return i
+}
+fn __place_in(f: Font, size: f64, t: str, x: i64) -> i64 {
+    let h = __font(f)
+    let k = size / __load(h + 48) as f64
+    var at = 0.0
+    var i = 0
+    while i < t.len {
+        var c = 0
+        let to = __next_char(t, i, mut c)
+        let w = __advance(h, __glyph_of(h, c)) as f64 * k
+        if at + w / 2.0 > x as f64 { return i }
+        at += w
+        i = to
+    }
+    return t.len
+}
+// The field whose memory is `e`: text at 24, caret at 48, the other end of what is selected at 56, scrolled by at 64.
+fn Ui.__edit(self, e: i64, name: str, lines: i64, secret: bool) -> bool {
+    let s = self.__s
+    let f = ui_font()
+    let l = s.look
+    let size = l.text * s.k
+    let step = (size * 1.45 + 0.5) as i64
+    let edge = self.__px(12)
+    self.__place(0, if lines == 1 { self.__px(32) } else { lines * step + self.__px(14) })
+    let id = __load(e)
+    let r = self.__touch(id, "", true)
+    var changed = false
+    if self.__awake() and s.wish > 1 and __buf_text(s.bufs + __WISH) == name {
+        if s.wish == 2 {
+            __store(e + 48, 0)
+            __store(e + 56, __load(e + 40))
+            __retype(e, __buf_text(s.bufs + __WISH_TEXT), 0)
+            changed = true
+        }
+        s.focus = id
+        s.wish = 0
+        s.caret_at = clock_ns()
+        self.__reveal()
+    }
+    let has = self.__awake() and s.focus == id
+    let wide = max(1, s.w - 2 * edge)
+    let top = s.ly + if lines == 1 { (s.h - step) / 2 } else { self.__px(7) }
+    // the text as it is shown: a secret has a dot for each letter
+    if has { if self.__type(e, lines, wide, size, secret) { changed = true } }
+    self.__note("field", name, if secret { ": {"*".repeat(min(__load(e + 40), 40))}" } else { ": {__buf_text(e + 24)}" })
+    if self.__seen() or has {
+        scratch {
+            let shown = if secret { __dots(__buf_text(e + 24)) } else { __buf_text(e + 24) }
+            let at = if secret { __dots(__buf_text(e + 24)[0..__load(e + 48)]).len } else { __load(e + 48) }
+            let mark = if secret { __dots(__buf_text(e + 24)[0..__load(e + 56)]).len } else { __load(e + 56) }
+            let rows = if lines == 1 { __one_line(shown) } else { __lines_of(f, size, shown, wide) }
+            // the mouse chooses a place, and holds the other end while it is pulled
+            if r & 8 != 0 or r & 2 != 0 and s.active == id {
+                let i = max(0, min((s.my - top + if lines == 1 { 0 } else { __load(e + 64) }) / step, rows.len / 2 - 1))
+                let line = if lines == 1 { 0 } else { i }
+                var p = rows[line * 2] + __place_in(f, size, shown[rows[line * 2]..rows[line * 2 + 1]], s.mx - s.x - edge + if lines == 1 { __load(e + 64) } else { 0 })
+                if secret { p = __undot(__buf_text(e + 24), p) }
+                if p != __load(e + 48) or r & 8 != 0 {
+                    __store(e + 48, p)
+                    if r & 8 != 0 and s.last_mods & 1 == 0 { __store(e + 56, p) }
+                    s.caret_at = clock_ns()
+                    s.again = 1
+                }
+                if r & 8 != 0 and s.double and not secret {
+                    let t = __buf_text(e + 24)
+                    var a = p
+                    var b = p
+                    while a > 0 and __in_word(t[a - 1]) { a -= 1 }
+                    while b < t.len and __in_word(t[b]) { b += 1 }
+                    __store(e + 56, a)
+                    __store(e + 48, b)
+                    s.active = 0
+                }
+                __store(e + 128, 0)
+            }
+            let row = __line_with(rows, at)
+            let cx = f.width(size, shown[rows[row * 2]..at])
+            // so that the caret can be seen
+            var by = __load(e + 64)
+            if lines == 1 {
+                if has { by = max(min(by, cx), cx - wide + self.__px(2)) } else { by = 0 }
+                by = max(0, min(by, max(0, f.width(size, shown) - wide + self.__px(2))))
+            } else {
+                let room = lines * step
+                let all = rows.len / 2 * step
+                if has and (changed or s.keys != 0) { by = max(min(by, row * step), (row + 1) * step - room) }
+                if r & 1 != 0 and s.wheel != 0.0 and all > room {
+                    by -= (s.wheel * 3.0 * step as f64) as i64
+                    s.wheel = 0.0
+                    s.again = 1
+                }
+                by = max(0, min(by, all - room))
+            }
+            __store(e + 64, by)
+            let c = self.__canvas()
+            c.round(s.x, s.ly, s.w, s.h, l.radius * s.k, l.control)
+            self.__outline(c, s.x, s.ly, s.w, s.h, l.radius, if has { self.__px(2) } else { self.__px(1) }, if has { l.accent } else { l.line })
+            let inside = c.clip(s.x + edge - self.__px(2), s.ly + self.__px(3), wide + self.__px(4), s.h - self.__px(6))
+            let base = (step + f.above(size) - f.below(size)) / 2
+            let x0 = s.x + edge - if lines == 1 { by } else { 0 }
+            let y0 = top - if lines == 1 { 0 } else { by }
+            let a = min(at, mark)
+            let b = max(at, mark)
+            if shown == "" { inside.text(f, size, x0, y0 + base, __shorter(f, size, name, wide), l.soft) }
+            for i in 0..rows.len / 2 {
+                let y = y0 + i * step
+                if y + step < s.ly or y > s.ly + s.h { continue }
+                let from = rows[i * 2]
+                let to = rows[i * 2 + 1]
+                if has and a < b and a <= to and b >= from {
+                    let p = f.width(size, shown[from..max(from, a)])
+                    let q = f.width(size, shown[from..min(to, b)]) + if b > to { self.__px(5) } else { 0 }
+                    inside.rect(x0 + p, y, q - p, step, blend(l.control, l.accent, 0.28))
+                }
+                inside.text(f, size, x0, y + base, shown[from..to], l.ink)
+            }
+            if has and s.focused {
+                // it blinks, and stands still while somebody types
+                let t = (clock_ns() - s.caret_at) / 1000000
+                if t / 530 % 2 == 0 or s.testing { inside.rect(x0 + cx, y0 + row * step + self.__px(2), max(1, self.__px(1)), step - self.__px(4), l.ink) }
+                if not s.testing { self.again(530 - t % 530) }
+            }
+        }
+    }
+    s.hit = r & 4 != 0
+    return changed
+}
+fn __one_line(t: str) -> List<i64> { return [0, t.len] }
+fn __dots(t: str) -> str {
+    var n = 0
+    for c in t { if c & 0xC0 != 0x80 { n += 1 } }
+    return "•".repeat(n)
+}
+// The place in the text for a place among its dots of three bytes each.
+fn __undot(t: str, p: i64) -> i64 {
+    var i = 0
+    for _k in 0..p / 3 { i = __char_from(t, i, 1) }
+    return i
+}
+// Does what was typed since the last picture. True if the text is another one now.
+fn Ui.__type(self, e: i64, lines: i64, wide: i64, size: f64, secret: bool) -> bool {
+    let s = self.__s
+    let q = s.bufs + __EVENTS
+    if __load(q + 16) == 0 { return false }
+    s.caret_at = clock_ns()
+    var changed = false
+    scratch {
+        let all = __keep(__buf_text(q))
+        var i = 0
+        while i < all.len {
+            let kind = all[i]
+            if kind == 't' or kind == 'p' {
+                let digits = if kind == 't' { 3 } else { 8 }
+                let n = (all[i + 1..i + 1 + digits].parse_int() ?? 0) - if kind == 't' { 100 } else { 10000000 }
+                let from = i + 1 + digits
+                var t = all[from..from + n]
+                i = from + n
+                if kind == 'p' {
+                    t = t.replace("\r\n", "\n").replace("\r", "\n")
+                    if lines == 1 { t = t.trim().replace("\n", " ") }
+                }
+                if t != "" {
+                    __retype(e, t, if kind == 'p' or t == " " { 0 } else { 1 })
+                    changed = true
+                }
+                s.keys = 1
+                s.space = false
+                continue
+            }
+            let bits = (all[i + 1] - '0') as i64
+            let k = (all[i + 2..i + 9].parse_int() ?? 0) - 1000000
+            i += 9
+            let shift = bits & 1 != 0
+            let ctrl = bits & 2 != 0
+            let t = __keep(__buf_text(e + 24))
+            let at = __load(e + 48)
+            let mark = __load(e + 56)
+            var to = -1
+            match k {
+                KEY_LEFT => to = if at != mark and not shift { min(at, mark) } else if ctrl { __word_from(t, at, -1) } else { __char_from(t, at, -1) }
+                KEY_RIGHT => to = if at != mark and not shift { max(at, mark) } else if ctrl { __word_from(t, at, 1) } else { __char_from(t, at, 1) }
+                KEY_HOME, KEY_END, KEY_UP, KEY_DOWN => {
+                    if lines == 1 {
+                        if k == KEY_HOME { to = 0 }
+                        if k == KEY_END { to = t.len }
+                    } else {
+                        let f = ui_font()
+                        let rows = __lines_of(f, size, t, wide)
+                        let row = __line_with(rows, at)
+                        if ctrl and k == KEY_HOME { to = 0 } else if ctrl and k == KEY_END { to = t.len } else if k == KEY_HOME { to = rows[row * 2] } else if k == KEY_END { to = __end_of(rows, row, t) } else {
+                            let other = row + if k == KEY_UP { -1 } else { 1 }
+                            if other < 0 { to = 0 } else if other >= rows.len / 2 { to = t.len } else { to = min(__end_of(rows, other, t), rows[other * 2] + __place_in(f, size, t[rows[other * 2]..rows[other * 2 + 1]], f.width(size, t[rows[row * 2]..at]))) }
+                        }
+                    }
+                }
+                KEY_BACKSPACE, KEY_DELETE => {
+                    if at == mark { __store(e + 48, if k == KEY_DELETE { if ctrl { __word_from(t, at, 1) } else { __char_from(t, at, 1) } } else if ctrl { __word_from(t, at, -1) } else { __char_from(t, at, -1) }) }
+                    if __load(e + 48) != __load(e + 56) {
+                        __retype(e, "", 2)
+                        changed = true
+                    }
+                    s.keys = 1
+                }
+                KEY_ENTER => {
+                    if lines > 1 {
+                        __retype(e, "\n", 0)
+                        changed = true
+                        s.enter = false
+                        s.keys = 1
+                    }
+                }
+                else => {
+                    if ctrl {
+                        let a = min(at, mark)
+                        let b = max(at, mark)
+                        match k {
+                            'a' => {
+                                __store(e + 56, 0)
+                                __store(e + 48, t.len)
+                                s.keys = 1
+                            }
+                            'c', 'x' => {
+                                if a < b and not secret {
+                                    __store(s.bufs + __COPY + 16, 0)
+                                    __buf_add(s.bufs + __COPY, t[a..b])
+                                    if k == 'x' {
+                                        __retype(e, "", 0)
+                                        changed = true
+                                    }
+                                }
+                                s.keys = 1
+                            }
+                            'z', 'y' => {
+                                // back, or forth again
+                                let back = k == 'z' and not shift
+                                let here = e + if back { 72 } else { 96 }
+                                if __load(here + 16) > 0 {
+                                    __put_state(e + if back { 96 } else { 72 }, t, at)
+                                    if __get_state(here, e) { changed = true }
+                                    __store(e + 128, 0)
+                                }
+                                s.keys = 1
+                            }
+                            else => {}
+                        }
+                    } else if k < 1000 { s.keys = 1 }
+                }
+            }
+            if to >= 0 {
+                __store(e + 48, to)
+                if not shift { __store(e + 56, to) }
+                __store(e + 128, 0)
+                s.keys = 1
+            }
+        }
+        __store(q + 16, 0)
+    }
+    return changed
+}
+// Where the caret goes at the end of a line: before the space at which it was broken.
+fn __end_of(rows: List<i64>, row: i64, t: str) -> i64 {
+    let to = rows[row * 2 + 1]
+    return if row + 1 < rows.len / 2 and to > rows[row * 2] and rows[row * 2 + 2] == to { __char_from(t, to, -1) } else { to }
+}
+
+// ---- for tests ----
+// Presses what has this name, on the next page that is drawn. If there is no such thing the program stops and shows what there is.
+fn Ui.press(self, name: str) { self.__wish(1, name, "") }
+// Puts a text into a field, a number into a slider, or picks something from a list.
+fn Ui.enter(self, name: str, text: str) { self.__wish(2, name, text) }
+fn Ui.__wish(self, kind: i64, name: str, text: str) {
+    let s = self.__s
+    if s.wish != 0 and s.wish != 3 { panic("call `next` and describe the page before the next `press` or `enter`") }
+    __store(s.bufs + __WISH + 16, 0)
+    __buf_add(s.bufs + __WISH, name)
+    __store(s.bufs + __WISH_TEXT + 16, 0)
+    __buf_add(s.bufs + __WISH_TEXT, text)
+    s.wish = kind
+    s.wish_at = s.frame
+}
+// What the page says, one thing on each line: `title Tasks`, `field Name: Ann`, `check Done: on`, `button Add`.
+fn Ui.page(self) -> str { return __keep(__buf_text(self.__s.bufs + __SAYING)) }

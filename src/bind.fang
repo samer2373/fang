@@ -591,6 +591,13 @@ fn Bind.single(mut self) -> CValue {
     }
     var unsigned = false
     var size = 4
+    // as the headers of Windows have them: 0xFFui64
+    for end in ["i64", "i32", "i16", "i8"] {
+        if n.ends_with(end) {
+            n = n[0..n.len - end.len]
+            if end == "i64" { size = 8 }
+        }
+    }
     while n.ends_with("u") or n.ends_with("l") or n.ends_with("z") {
         if n.ends_with("u") { unsigned = true } else { size = if self.long == 4 and not n.ends_with("ll") and size == 4 { 4 } else { 8 } }
         n = n[0..n.len - 1]

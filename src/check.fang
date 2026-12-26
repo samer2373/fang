@@ -984,7 +984,12 @@ fn Comp.can_write(mut self, t: i64, x: i64, depth: i64) -> bool {
                 for i in 0..ty.nargs { if self.can_write(self.tylist[ty.args + i], x, depth + 1) { return true } }
                 return false
             }
-            for i in 0..ty.nfields { if self.can_write(self.fields[ty.fields + i].ty, x, depth + 1) { return true } }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                // what the library keeps for itself never lies in the variables of a program
+                if self.syms[f.sym].starts_with("__") { continue }
+                if self.can_write(f.ty, x, depth + 1) { return true }
+            }
             return false
         }
         .Enum => {

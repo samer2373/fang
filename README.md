@@ -23,7 +23,7 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly, and `fang bind cairo.h cairo`
+`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them). C libraries can be called directly, and `fang bind cairo.h cairo`
 writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
@@ -42,6 +42,7 @@ How it held up on this machine:
 | | |
 |---|---|
 | [sheet](examples/sheet) | a desktop spreadsheet with 44 functions, charts and undo. Computes 200,000 formulas in 40 ms |
+| [notes](examples/notes) | a notes app for the desktop in 160 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 250 KB, 3 MB of memory |
 | [voxel](examples/voxel) | a 3D engine that follows light with the processor, and a world to dig and build in |
 | [sql](examples/sql) | an SQL database: B+ trees, joins, subqueries, transactions. 15,000 random queries give the answers of SQLite |
 | [search](examples/search) | a code search tool with its own regular expressions. Faster than GNU grep (which uses one thread) in all five cases measured, slower than ripgrep in four of them |
@@ -182,12 +183,12 @@ The latest round took regular expressions, archives, the editor server, C bindin
 slow could keep a program busy for seconds or minutes, `fang bind` mixed up two C types that differ only in capitals and got large
 unsigned constants wrong, a loop over a list that it also changed could depend on how much memory the list had to spare, and renaming in
 the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
-would point elsewhere. Constants and structs from 981 headers of a Linux system were compared with the C compiler.
+would point elsewhere. Constants and structs from 935 headers of a Linux system were compared with the C compiler.
 
 ## Limits
 
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or
-  inline functions, `fang bind` cannot use. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
+  inline functions, `fang bind` cannot use. Windows have no native menus or file dialogs, and screen readers see nothing of them.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
   outside experts yet. It does not ask whether a certificate was revoked.
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into

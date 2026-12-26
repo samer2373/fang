@@ -1,0 +1,156 @@
+// Notes on the desktop: a list, a search, an editor, everything kept in one file. The same source is a program for Windows, macOS and Linux.
+//   notes [FILE]          `fang test examples/notes/main.fang` uses it without a window
+use "std/ui"
+use "std/store"
+use "std/json"
+use "std/fs"
+use "std/time"
+
+struct Note { title: str, text: str, changed: i64, pinned: bool }
+struct App { db: Store, keys: List<str>, notes: List<Note>, open: i64, search: str, order: i64, dark: bool, asking: bool }
+
+fn App.load(mut self) {
+    for k in self.db.keys("note/") {
+        if let n = from_json<Note>(self.db.get(k) ?? "") {
+            self.keys.push(k)
+            self.notes.push(n)
+        }
+    }
+    self.dark = self.db.get("dark") == "yes"
+    self.open = if self.notes.len > 0 { 0 } else { -1 }
+}
+fn App.save(self, i: i64) { if not self.db.put(self.keys[i], to_json(self.notes[i])) { eprint("the note could not be saved") } }
+fn App.add(mut self, now: i64) {
+    // keys in the order in which the notes were made
+    var last = 0
+    for k in self.keys { last = max(last, k[5..].parse_int() ?? 0) }
+    self.keys.push("note/{last + 1}")
+    self.notes.push(Note{changed: now})
+    self.open = self.notes.len - 1
+    self.search = ""
+    self.save(self.open)
+}
+fn App.remove(mut self, i: i64) {
+    self.db.remove(self.keys[i])
+    self.keys.remove(i)
+    self.notes.remove(i)
+    self.open = min(i, self.notes.len - 1)
+}
+fn name(n: Note) -> str { return if n.title != "" { n.title } else { "Without a title" } }
+fn words(text: str) -> str {
+    var n = 0
+    var inside = false
+    for c in text {
+        let now = c > ' '
+        if now and not inside { n += 1 }
+        inside = now
+    }
+    return if n == 1 { "1 word" } else { "{n} words" }
+}
+// Which notes are shown, and in which order.
+fn App.shown(self) -> List<i64> {
+    let want = self.search.lower()
+    var out = List<i64>{}
+    for i, n in self.notes { if want == "" or n.title.lower().contains(want) or n.text.lower().contains(want) { out.push(i) } }
+    let ns = self.notes
+    let by_name = self.order == 1
+    sort_by(out.view_mut(), |a, b| if ns[a].pinned != ns[b].pinned { ns[a].pinned } else if by_name { name(ns[a]).lower() < name(ns[b]).lower() } else { ns[a].changed > ns[b].changed })
+    return out
+}
+
+fn page(ui: Ui, mut a: App, now: i64) {
+    ui.look(if a.dark { dark_look() } else { light_look() })
+    ui.left(250)
+    ui.row([0, 70])
+    ui.title("Notes")
+    if ui.main_button("New") or ui.key('n', true) {
+        a.add(now)
+        ui.focus("Title")
+    }
+    ui.field("Search", mut a.search)
+    ui.choice(["Newest", "By name"], mut a.order)
+    let list = a.shown()
+    if list.len == 0 { ui.note(if a.notes.len == 0 { "Nothing here yet. New begins a note." } else { "No note contains this." }) }
+    let v = ui.visible(list.len)
+    for k in v.from..v.to { if ui.item("{if a.notes[list[k]].pinned { "• " } else { "" }}{name(a.notes[list[k]])}", list[k] == a.open) { a.open = list[k] } }
+
+    ui.bottom(48)
+    ui.row([0, 80])
+    ui.note(if a.open < 0 { "" } else { "{words(a.notes[a.open].text)}, changed {date_of(a.notes[a.open].changed).show()[0..10]}" })
+    if ui.check("Dark", mut a.dark) { a.db.put("dark", if a.dark { "yes" } else { "no" }) }
+    ui.rest()
+    if a.open < 0 { return }
+    let i = a.open
+    var changed = false
+    ui.row([0, 80, 80])
+    if ui.field("Title", mut a.notes[i].title) { changed = true }
+    if ui.check("Pinned", mut a.notes[i].pinned) { changed = true }
+    if ui.button("Delete") { a.asking = true }
+    if ui.area("Write something", mut a.notes[i].text, 0) { changed = true }
+    if changed {
+        a.notes[i].changed = now
+        a.save(i)
+    }
+    if a.asking {
+        ui.dialog("Delete this note?", 360)
+        ui.text("“{name(a.notes[i])}” is gone then, and cannot be brought back.")
+        ui.row([0, 0])
+        if ui.button("Keep it") or ui.key(KEY_ESCAPE, false) { a.asking = false }
+        if ui.main_button("Delete it") {
+            a.remove(i)
+            a.asking = false
+        }
+    }
+}
+fn main() {
+    let file = if args().len > 1 { args()[1] } else { "notes.db" }
+    var a = App{db: must(open_store(file))}
+    a.load()
+    var ui = must(open_ui("Notes", 900, 600))
+    while ui.next() { page(ui, mut a, now()) }
+}
+
+fn draw(mut ui: Ui, mut a: App, now: i64) {
+    for _i in 0..3 {
+        assert ui.next()
+        page(ui, mut a, now)
+    }
+}
+test "writing, finding and deleting notes" {
+    var a = App{db: memory_store()}
+    a.load()
+    var ui = test_ui(900, 600)
+    draw(mut ui, mut a, 0)
+    assert ui.page().contains("Nothing here yet")
+    for i, t in ["Shopping", "Ideas", "Holidays"] {
+        ui.press("New")
+        draw(mut ui, mut a, 1000 + i)
+        // the title has the keyboard already
+        ui.feed(.Text(t))
+        draw(mut ui, mut a, 1000 + i)
+        ui.enter("Write something", "about {t.lower()}")
+        draw(mut ui, mut a, 1000 + i)
+    }
+    assert ui.page().contains("item Holidays: on\nitem Ideas\nitem Shopping\n")
+    ui.press("By name")
+    draw(mut ui, mut a, 2000)
+    ui.press("Shopping")
+    draw(mut ui, mut a, 2000)
+    ui.press("Pinned")
+    draw(mut ui, mut a, 2000)
+    assert ui.page().contains("item • Shopping: on\nitem Holidays\nitem Ideas\n")
+    ui.enter("Search", "IDEAS")
+    draw(mut ui, mut a, 2000)
+    assert ui.page().contains("item Ideas\n") and not ui.page().contains("item Holidays")
+    ui.press("Ideas")
+    draw(mut ui, mut a, 2000)
+    ui.press("Delete")
+    draw(mut ui, mut a, 2000)
+    ui.press("Delete it")
+    draw(mut ui, mut a, 2000)
+    assert ui.page().contains("No note contains this.")
+    // what is in the file is what is on the page
+    var b = App{db: a.db}
+    b.load()
+    assert b.notes.len == 2 and b.notes == a.notes and b.notes[0].text == "about shopping" and b.notes[0].pinned
+}

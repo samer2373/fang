@@ -1,0 +1,424 @@
+use "std/ui"
+use "std/random"
+
+// Pages without a window: what is there and what happens when it is used.
+fn click(mut ui: Ui, x: i64, y: i64) {
+    ui.feed(.MouseMove(x, y))
+    ui.feed(.MouseDown(x, y, 1))
+    ui.feed(.MouseUp(x, y, 1))
+}
+fn key(mut ui: Ui, k: i64) { ui.feed(.KeyDown(k, Mods{})) }
+fn ctrl(mut ui: Ui, k: i64) { ui.feed(.KeyDown(k, Mods{ctrl: true})) }
+fn shift(mut ui: Ui, k: i64) { ui.feed(.KeyDown(k, Mods{shift: true})) }
+fn text(mut ui: Ui, t: str) { ui.feed(.Text(t)) }
+
+struct Three { a: i64, b: i64, on: bool }
+fn three(mut ui: Ui, mut p: Three) {
+    // twice, since the keyboard moves on with the picture after a key
+    for _i in 0..2 {
+        assert ui.next()
+        if ui.button("One") { p.a += 1 }
+        if ui.button("Two") { p.b += 1 }
+        ui.check("Three", mut p.on)
+    }
+}
+test "buttons" {
+    var ui = test_ui(400, 300)
+    var p = Three{}
+    three(mut ui, mut p)
+    assert ui.page() == "button One\nbutton Two\ncheck Three: off\n"
+    // the first begins at 20, 20 and is 32 high, then 10 are free
+    click(mut ui, 40, 30)
+    three(mut ui, mut p)
+    assert p.a == 1 and p.b == 0
+    click(mut ui, 40, 57)
+    three(mut ui, mut p)
+    assert p.a == 1 and p.b == 0
+    // held, and let go somewhere else
+    ui.feed(.MouseDown(40, 70, 1))
+    three(mut ui, mut p)
+    ui.feed(.MouseUp(40, 30, 1))
+    three(mut ui, mut p)
+    assert p.a == 1 and p.b == 0 and not p.on
+    ui.feed(.MouseDown(40, 70, 1))
+    three(mut ui, mut p)
+    ui.feed(.MouseUp(42, 72, 1))
+    three(mut ui, mut p)
+    assert p.b == 1
+    click(mut ui, 30, 115)
+    three(mut ui, mut p)
+    assert p.on
+    // "Three" has the keyboard now; after the last comes the first
+    text(mut ui, " ")
+    three(mut ui, mut p)
+    assert not p.on
+    key(mut ui, KEY_TAB)
+    three(mut ui, mut p)
+    key(mut ui, KEY_ENTER)
+    three(mut ui, mut p)
+    assert p.a == 2
+    shift(mut ui, KEY_TAB)
+    three(mut ui, mut p)
+    text(mut ui, " ")
+    three(mut ui, mut p)
+    assert p.on
+    shift(mut ui, KEY_TAB)
+    three(mut ui, mut p)
+    key(mut ui, KEY_ENTER)
+    three(mut ui, mut p)
+    assert p.b == 2 and p.a == 2
+    ui.press("Three")
+    three(mut ui, mut p)
+    assert not p.on
+}
+test "keys faster than pictures" {
+    var ui = test_ui(400, 300)
+    var a = ""
+    var b = ""
+    var pressed = 0
+    ui.focus("A")
+    // all of it at once; the field that Tab leaves and the one it finds get what belongs to them
+    text(mut ui, "on")
+    text(mut ui, "e")
+    key(mut ui, KEY_TAB)
+    key(mut ui, KEY_TAB)
+    text(mut ui, "two")
+    ui.feed(.KeyDown(KEY_TAB, Mods{shift: true}))
+    key(mut ui, KEY_ENTER)
+    key(mut ui, KEY_ENTER)
+    for _i in 0..12 {
+        assert ui.next()
+        ui.field("A", mut a)
+        if ui.button("Go") { pressed += 1 }
+        ui.field("B", mut b)
+    }
+    assert a == "one" and b == "two" and pressed == 2
+    // two clicks on two things
+    click(mut ui, 40, 70)
+    click(mut ui, 40, 30)
+    text(mut ui, "!")
+    for _i in 0..5 {
+        assert ui.next()
+        ui.field("A", mut a)
+        if ui.button("Go") { pressed += 1 }
+        ui.field("B", mut b)
+    }
+    assert pressed == 3 and a.len == 4 and b == "two"
+}
+test "the same name twice" {
+    var ui = test_ui(400, 300)
+    var hits: List<i64> = []
+    for round in 0..3 {
+        if round == 1 { click(mut ui, 40, 115) }
+        assert ui.next()
+        for i in 0..4 { if ui.button("Delete") { hits.push(i) } }
+    }
+    assert hits == [2]
+}
+
+struct Typed { ui: Ui, text: str, changes: i64, lines: i64 }
+fn Typed.go(mut self) {
+    for _i in 0..2 {
+        assert self.ui.next()
+        if self.lines == 1 { if self.ui.field("name", mut self.text) { self.changes += 1 } } else if self.ui.area("name", mut self.text, self.lines) { self.changes += 1 }
+    }
+}
+fn Typed.type_(mut self, t: str) -> str {
+    text(mut self.ui, t)
+    self.go()
+    return self.text
+}
+fn Typed.key(mut self, k: i64) -> str {
+    key(mut self.ui, k)
+    self.go()
+    return self.text
+}
+fn Typed.ctrl(mut self, k: i64) -> str {
+    ctrl(mut self.ui, k)
+    self.go()
+    return self.text
+}
+fn typed(lines: i64) -> Typed {
+    var t = Typed{ui: test_ui(400, 300), lines: lines}
+    t.ui.focus("name")
+    t.go()
+    return t
+}
+test "a field" {
+    var t = typed(1)
+    assert t.type_("hello ") == "hello " and t.type_("wörl") == "hello wörl" and t.type_("d") == "hello wörld" and t.changes == 3
+    t.key(KEY_LEFT)
+    t.key(KEY_LEFT)
+    t.key(KEY_LEFT)
+    assert t.key(KEY_BACKSPACE) == "hello wrld" and t.type_("o") == "hello world" and t.key(KEY_DELETE) == "hello wold" and t.type_("r") == "hello world"
+    t.ctrl(KEY_LEFT)
+    assert t.type_("big ") == "hello big world"
+    t.key(KEY_HOME)
+    assert t.type_(">") == ">hello big world" and t.ctrl(KEY_DELETE) == "> big world"
+    t.key(KEY_END)
+    assert t.ctrl(KEY_BACKSPACE) == "> big "
+    // several keys within one picture, in their order
+    text(mut t.ui, "a")
+    key(mut t.ui, KEY_LEFT)
+    text(mut t.ui, "b")
+    assert t.type_("c") == "> big bca"
+    // selected with the keyboard, and replaced
+    t.key(KEY_END)
+    shift(mut t.ui, KEY_LEFT)
+    shift(mut t.ui, KEY_LEFT)
+    t.go()
+    assert t.type_("Z") == "> big bZ"
+    // a line break has no place here
+    assert t.key(KEY_ENTER) == "> big bZ"
+}
+test "back and forth, copy and paste" {
+    var t = typed(1)
+    t.type_("one")
+    t.type_("two")
+    t.type_(" ")
+    t.type_("three")
+    assert t.text == "onetwo three"
+    // letters in a row go together
+    assert t.ctrl('z') == "onetwo " and t.ctrl('z') == "onetwo" and t.ctrl('z') == "" and t.ctrl('z') == ""
+    assert t.ctrl('y') == "onetwo" and t.ctrl('y') == "onetwo " and t.ctrl('y') == "onetwo three" and t.ctrl('y') == "onetwo three"
+    t.ctrl('a')
+    t.ctrl('c')
+    t.key(KEY_END)
+    assert t.ctrl('v') == "onetwo threeonetwo three"
+    t.ctrl('a')
+    assert t.ctrl('x') == "" and t.ctrl('v') == "onetwo threeonetwo three" and t.ctrl('z') == "" and t.ctrl('z') == "onetwo threeonetwo three"
+    // the program changes it
+    t.text = "new"
+    t.go()
+    assert t.type_("er") == "newer" and t.ctrl('z') == "new" and t.ctrl('z') == "new"
+}
+test "the mouse in a field" {
+    var t = typed(1)
+    t.type_("first second third")
+    let size = light_look().text
+    // field at 20, 20, the text begins 12 further
+    let x = 32 + ui_font().width(size, "first se")
+    click(mut t.ui, x, 35)
+    t.go()
+    assert t.type_("-") == "first se-cond third"
+    // pulled over a part
+    t.ui.feed(.MouseDown(32, 35, 1))
+    t.go()
+    t.ui.feed(.MouseMove(32 + ui_font().width(size, "first"), 35))
+    t.go()
+    t.ui.feed(.MouseUp(32 + ui_font().width(size, "first"), 35, 1))
+    t.go()
+    assert t.type_("1st") == "1st se-cond third"
+    // twice takes the word
+    click(mut t.ui, 32 + ui_font().width(size, "1st se-cond th"), 35)
+    click(mut t.ui, 32 + ui_font().width(size, "1st se-cond th"), 35)
+    t.go()
+    assert t.type_("3rd") == "1st se-cond 3rd"
+}
+test "several lines" {
+    var t = typed(4)
+    t.type_("one two")
+    t.key(KEY_ENTER)
+    t.type_("three")
+    t.key(KEY_ENTER)
+    t.type_("4")
+    assert t.text == "one two\nthree\n4"
+    t.key(KEY_UP)
+    t.key(KEY_HOME)
+    assert t.type_("> ") == "one two\n> three\n4"
+    t.key(KEY_UP)
+    t.key(KEY_END)
+    assert t.type_("!") == "one two!\n> three\n4"
+    t.ctrl(KEY_END)
+    assert t.type_("5") == "one two!\n> three\n45"
+    t.ctrl(KEY_HOME)
+    assert t.type_("0 ") == "0 one two!\n> three\n45"
+    // broken at spaces: nothing of the text is lost, and the caret can be everywhere
+    var long = typed(3)
+    let words = "a word and another ".repeat(30)
+    long.type_(words)
+    assert long.text == words
+    long.ctrl(KEY_HOME)
+    for _i in 0..40 { long.key(KEY_DOWN) }
+    assert long.type_("X") == words + "X"
+    for _i in 0..40 { long.key(KEY_UP) }
+    assert long.type_("Y") == "Y{words}X"
+    long.key(KEY_END)
+    let end = long.type_("|").index('|')!
+    assert end > 20 and end < 60 and long.text[end + 1..].starts_with(" ") and not long.text[..end].contains("\n")
+}
+test "lists, choices, numbers" {
+    var ui = test_ui(400, 300)
+    var kind = -1
+    var tab = 0
+    var n = 5.0
+    var changed = 0
+    for round in 0..40 {
+        match round {
+            1 => { click(mut ui, 60, 35) }                                 // opens the list
+            4 => { click(mut ui, 60, 20 + 32 + 4 + 4 + 30 + 15) }          // its second line, over the choice below
+            7 => { key(mut ui, KEY_DOWN) }                                 // it has the keyboard
+            10 => { ui.enter("Kind", "cherry") }
+            13 => { ui.press("Week") }
+            16 => { key(mut ui, KEY_RIGHT) }
+            19 => { click(mut ui, 379, 35 + 84) }                          // the far end of the slider
+            22 => { key(mut ui, KEY_LEFT) }
+            25 => { ui.enter("Size", "2.5") }
+            28 => { click(mut ui, 60, 35) }
+            30 => { key(mut ui, KEY_ESCAPE) }
+            32 => { click(mut ui, 60, 20 + 32 + 8 + 15) }                  // where the first line would have been
+            else => {}
+        }
+        assert ui.next()
+        if ui.pick("Kind", ["apple", "banana", "cherry"], mut kind) { changed += 1 }
+        ui.choice(["Day", "Week", "Month"], mut tab)
+        ui.slider("Size", mut n, 0.0, 10.0)
+        match round {
+            6 => { assert kind == 1 and tab == 0 and changed == 1 }
+            9 => { assert kind == 2 and changed == 2 }
+            12 => { assert kind == 2 and changed == 2 }
+            15 => { assert tab == 1 }
+            21 => { assert n == 10.0 }
+            24 => { assert abs(n - 9.9) < 1e-9 }
+            27 => { assert n == 2.5 }
+            else => {}
+        }
+    }
+    assert kind == 2 and tab == 0
+}
+test "strips, rows, and too much of it" {
+    var ui = test_ui(600, 300)
+    var hit = -1
+    for round in 0..8 {
+        if round == 1 {
+            ui.feed(.MouseMove(300, 200))
+            ui.feed(.Wheel(-3.0))
+        }
+        if round == 5 { click(mut ui, 250, 150) }
+        assert ui.next()
+        ui.left(200)
+        ui.title("Left")
+        ui.top(48)
+        ui.row([0, 100])
+        ui.text("Above")
+        ui.button("Right")
+        ui.bottom(30)
+        ui.note("Below")
+        ui.rest()
+        let v = ui.visible(100000)
+        // only what can be seen is described
+        assert v.to - v.from < 12 and (round < 3 or v.from > 0)
+        for i in v.from..v.to { if ui.item("line {i}", false) { hit = i } }
+    }
+    // 48 above, 20 free, scrolled by 3 * 48, 31 for each line
+    assert hit == (150 - 48 - 20 + 144) / 31
+    assert ui.page().contains("title Left\ntext Above\nbutton Right\nnote Below\nlist ")
+}
+test "a dialog keeps the rest quiet" {
+    var ui = test_ui(500, 400)
+    var asking = false
+    var behind = 0
+    var yes = 0
+    for round in 0..14 {
+        if round == 1 { ui.press("Ask") }
+        // on the button behind
+        if round == 5 { click(mut ui, 40, 35) }
+        if round == 8 { ui.press("Yes") }
+        if round == 11 { click(mut ui, 40, 35) }
+        assert ui.next()
+        if ui.button("Ask") {
+            behind += 1
+            asking = true
+        }
+        if asking {
+            ui.dialog("Sure?", 300)
+            ui.row([0, 0])
+            ui.button("No")
+            if ui.main_button("Yes") {
+                yes += 1
+                asking = false
+            }
+        }
+        if round == 7 { assert behind == 1 and asking }
+        if round == 10 { assert yes == 1 and not asking }
+    }
+    assert behind == 2
+}
+test "inside of scratch, for ever" {
+    var ui = test_ui(500, 400)
+    var on = false
+    var size = 1.0
+    var got = ""
+    ui.enter("Name", "Ann")
+    for round in 0..3000 {
+        text(mut ui, "x")
+        key(mut ui, KEY_BACKSPACE)
+        ui.feed(.MouseMove(round % 500, round % 400))
+        assert ui.next()
+        scratch {
+            ui.title("Round {round}")
+            ui.check("on {round % 7}", mut on)
+            ui.slider("size", mut size, 0.0, 2.0)
+            ui.entry("Name")
+            ui.text("what is said takes memory")
+            for i in 0..20 { ui.item("item {i} of {round}", false) }
+        }
+    }
+    got = ui.value("Name")
+    assert got == "Ann"
+    ui.set("Name", "Bob")
+    assert ui.value("Name") == "Bob"
+}
+test "anything at all" {
+    var r = rng(7)
+    for size in [[300, 200], [40, 30], [1, 1], [900, 700]] {
+        var ui = test_ui(size[0], size[1])
+        var words: List<str> = ["a", "b"]
+        var t = "text"
+        var many = "several\nlines"
+        var n = 0.5
+        var on = false
+        var pick = 0
+        var tab = 0
+        var ask = false
+        for round in 0..1500 {
+            for _i in 0..r.range(0, 4) {
+                let x = r.range(0, size[0] + 20) - 10
+                let y = r.range(0, size[1] + 20) - 10
+                let k = [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_BACKSPACE, KEY_DELETE, KEY_ENTER, KEY_TAB, KEY_ESCAPE, 'a', 'c', 'v', 'x', 'y', 'z'][r.range(0, 17)]
+                match r.range(0, 9) {
+                    0 => { ui.feed(.MouseMove(x, y)) }
+                    1 => { ui.feed(.MouseDown(x, y, 1 + r.range(0, 3))) }
+                    2 => { ui.feed(.MouseUp(x, y, 1 + r.range(0, 3))) }
+                    3 => { ui.feed(.Wheel(r.float() * 10.0 - 5.0)) }
+                    4 => { ui.feed(.Text(["a", " ", "ö", "😀", "word word", "\xff"][r.range(0, 6)])) }
+                    5, 6, 7 => { ui.feed(.KeyDown(k, Mods{shift: r.range(0, 3) == 0, ctrl: r.range(0, 3) == 0 or k == 'a' or k >= 'v' and k <= 'z' or k == 'c'})) }
+                    else => { ui.feed(.Focus(r.range(0, 4) > 0)) }
+                }
+            }
+            if t.len > 300 { t = "" }
+            if many.len > 3000 { many = "" }
+            assert ui.next()
+            ui.left(100)
+            if ui.button("more") and words.len < 50 { words.push(t) }
+            for i, w in words { if ui.item(w, i == pick) { pick = i } }
+            ui.top(40)
+            ui.row([0, 0, 50])
+            ui.field("t", mut t)
+            ui.secret("t", mut t)
+            ui.check("on", mut on)
+            ui.rest()
+            ui.area("many", mut many, 3)
+            ui.pick("pick", words, mut pick)
+            ui.choice(["one", "two"], mut tab)
+            ui.slider("n", mut n, -1.0, 1.0)
+            if ui.button("ask") { ask = true }
+            if ask and r.range(0, 20) > 0 {
+                ui.dialog("Ask", 200)
+                ui.field("in it", mut t)
+                if ui.button("done") { ask = false }
+            }
+            assert n >= -1.0 and n <= 1.0 and tab >= 0 and tab < 2 and pick >= 0 and pick < words.len
+        }
+    }
+}

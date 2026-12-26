@@ -552,6 +552,49 @@ later). Nothing has to be installed. The window is a rectangle of pixels in memo
   after the other: no right-to-left scripts and no joined letters.
 - There is no menu, no file dialog, no sound and one window for each program.
 
+### std/ui
+
+Buttons, fields, lists and dialogs in such a window. The page is described anew for each picture, and what the user does is the answer:
+
+```
+use "std/ui"
+fn main() {
+    var ui = must(open_ui("Tasks", 500, 400))
+    var name = ""
+    var tasks = List<str>{}
+    while ui.next() {                         // waits until something happens
+        ui.title("Tasks")
+        ui.row([0, 90])                       // side by side: what is left, and 90 units
+        ui.field("What is to do?", mut name)
+        if ui.main_button("Add") or ui.key(KEY_ENTER, false) {
+            if name != "" { tasks.push(name) }
+            name = ""
+        }
+        for i, t in tasks { if ui.item(t, false) { tasks.remove(i) } }
+    }
+}
+```
+
+- Things: `title text note colored`, `button main_button`, `check(name, mut on)`, `choice(options, mut picked)` for a few and `pick(name, options,
+  mut picked)` for many, `slider(name, mut value, low, high)`, `progress(part)`, `item(name, on)`, `line`, `space(height)`. What can be used
+  returns true when it was just used.
+- Fields: `field(name, mut text)`, `secret`, `area(name, mut text, lines)` (0 lines: the height that is left). With selection, undo, copy and paste,
+  and the keys one is used to. `focus(name)` puts the keyboard there. In a `scratch` block use `entry(name, lines)` with `value(name)` and
+  `set(name, text)` instead: texts from outside cannot be changed there.
+- Places: `left(w) right(w) top(h) bottom(h)` take a strip of the window, `rest()` is what remains. Each scrolls if it holds too much. `row([0, 80])`
+  puts the next things side by side. Sizes are units of 1/96 inch or so, whatever the screen.
+- `dialog(title, width)`: what follows stands in front, and the rest is quiet until the page is described without it.
+- Long lists: `let v = ui.visible(count)`, then only `item`s `v.from..v.to`. A million lines cost no more than thirty.
+- `paint(height)` gives a canvas and a place in it to draw into yourself; `over clicked clicked_right` ask about the thing before.
+- `key('s', true)` is Ctrl+S, on a Mac also Command+S. `again(ms)` asks for a new picture even if nothing happens, `close()` ends the loop.
+- `look(dark_look())`, or a `Look` of your own: colours, size of the text, corners.
+- The same name twice on a page is fine. Tab and Shift+Tab go from one thing to the next, space and Enter press it.
+
+Tests need no window: `test_ui(w, h)`, then `press("Add")`, `enter("What is to do?", "Sleep")` and `page()`, which is the page as text
+(`field What is to do?: Sleep`, `button Add`). [examples/notes](../examples/notes) is an application with such a test.
+
+Screen readers see nothing of it, there are no right-to-left scripts, and no native menus or file dialogs.
+
 ## Tests
 
 ```
