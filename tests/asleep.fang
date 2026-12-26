@@ -1,0 +1,11 @@
+// Workers that slept must come back whole: on ARM the kernel empties the SVE registers in every system call.
+use "std/time"
+
+test "a parallel loop after its workers slept" {
+    for k in 0..40 {
+        var t = 0
+        par for i in 0..1000000 { t += i % 7 }
+        assert(t == 2999997)
+        sleep_ms(1)
+    }
+}
