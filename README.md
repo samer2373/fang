@@ -87,7 +87,7 @@ Rust. 40 hidden tests per program. (`eval/`)
 | Round 3, Rust | 16 of 16 | 15 of 16 | 15 of 16 |
 
 Round 3 has a JSON tool, an order book, a query language, a spreadsheet, regular expressions, a big-number calculator, a template
-engine and a small version control system; the programs have 100 to 500 lines. The tasks were fixed before any model saw them. The model
+engine and a small version control system; the programs have 170 to 570 lines. The tasks were fixed before any model saw them. The model
 ends up equally often with a correct program, in a language it met minutes before. It still writes Rust, which it knows from training,
 better on the first try. So this shows parity in the end, not superiority. All three failed first builds were about `mut` with a literal or
 `{` in a string, and the messages for those now say what to do. Round 1 also exposed a memory-corruption bug in the dev backend (an ignored

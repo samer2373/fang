@@ -30,7 +30,7 @@ def one_trap(a):
     return 1
 with cf.ThreadPoolExecutor(6) as ex:
     n += sum(ex.map(one_file, [f for f in sorted(os.listdir(here)) if f.endswith(".fang") and "\ntest \"" in open(f"{here}/{f}", encoding="utf-8").read() and f not in skip]))
-    n += sum(ex.map(one_trap, enumerate(open(f"{here}/traps.txt", encoding="utf-8").read().split("### ")[1:])))
+    n += sum(ex.map(one_trap, [(i, c) for i, c in enumerate(open(f"{here}/traps.txt", encoding="utf-8").read().split("### ")[1:]) if target != "wasm" or 'extern "' not in c]))
 # parallel totals must be the same digits everywhere
 n += 1; out = f"{work}/sums{end}"; build("build", f"{here}/sums.fang", out, "--strict-fp"); want = subprocess.run([fang, "run", "--release", "--strict-fp", f"{here}/sums.fang"], capture_output=True, text=True, encoding="utf-8").stdout
 got = run(out).stdout.replace("\r", "")

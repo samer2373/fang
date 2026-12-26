@@ -41,6 +41,8 @@ fn run(db: Store, seed: i64) {
     var r = rng(seed)
     var n = (db.get("n") ?? "0").parse_int()!
     var full = 0
+    // the run before may have been killed after taking "count" away and before writing it again
+    if not db.has("count") { assert db.put("count", "{db.keys("a").len}") }
     while true {
         scratch {
             let k = r.range(0, 900)
