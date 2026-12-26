@@ -10,7 +10,7 @@ struct Fact { x: i64, y: i64, c: i64 }
 // term + constant; term -1 = not linear, 0 = zero
 struct Lin { t: i64, c: i64 }
 
-struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: [mut]i64, stamp: [mut]i64, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool }
+struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: [mut]i64, stamp: [mut]i64, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, loose: Map<i64, i64> }
 
 const INF = 4611686018427387904
 const LEN_MAX = 140737488355328
@@ -547,7 +547,7 @@ fn Comp.loop_head(mut self, mut p: Prover, a: i64, b: i64) {
         let dir = w.vals[i]
         // `i += c` keeps lower bounds, `i -= c` keeps upper bounds
         var keep = List<Fact>{}
-        if dir == 1 or dir == 2 {
+        if (dir == 1 or dir == 2) and not p.loose.has(l) {
             let t = p.term(l * 65536)
             let b0 = if dir == 1 { p.bound(0, t) } else { p.bound(t, 0) }
             if b0 < INF / 4 { keep.push(if dir == 1 { Fact{x: 0, y: t, c: b0} } else { Fact{x: t, y: 0, c: b0} }) }
@@ -665,24 +665,29 @@ fn Comp.invariants(mut self, mut p: Prover, guesses: List<Fact>, cond: i64, body
     p.cand = cand0
     p.tracking = track0
 }
+// The check at `n` cannot fail. A trial only takes note of it.
+fn Comp.win(mut self, mut p: Prover, n: i64) {
+    p.won.push(n)
+    if p.trial { return }
+    self.nodes[n].x = 1
+    self.checks_proven += 1
+}
 fn Comp.prove_index(mut self, mut p: Prover, n: i64) {
     let nd = self.nodes[n]
     let bt = self.nodes[nd.a].ty as i64
     if p.spec > 0 { return }
-    self.checks_total += 1
+    if not p.trial { self.checks_total += 1 }
     let i = self.lin(mut p, nd.b)
     if i.t < 0 or not p.le(0, i.t, i.c) { return }
     if self.types[bt].kind == TyK.Array {
         if p.le(i.t, 0, self.types[bt].n - 1 - i.c) {
-            self.nodes[n].x = 1
-            self.checks_proven += 1
+            self.win(mut p, n)
         }
         return
     }
     let l = self.len_term(mut p, nd.a)
     if l >= 0 and p.le(i.t, l, -1 - i.c) {
-        self.nodes[n].x = 1
-        self.checks_proven += 1
+        self.win(mut p, n)
     }
 }
 
@@ -705,7 +710,10 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
             self.pv(mut p, nd.b)
             if (nd.op == Op.Div or nd.op == Op.Rem) and self.nodes[nd.b].kind != NK.Int and self.types[nd.ty].kind == TyK.Int {
                 let d = self.lin(mut p, nd.b)
-                if p.spec == 0 and d.t >= 0 and p.le(0, d.t, d.c - 1) { self.nodes[n].flag = 1 }
+                if p.spec == 0 and d.t >= 0 and p.le(0, d.t, d.c - 1) {
+                    p.won.push(n)
+                    if not p.trial { self.nodes[n].flag = 1 }
+                }
             }
         }
         .IfExpr => {
@@ -738,10 +746,9 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
             self.pv(mut p, nd.b)
             self.pv(mut p, nd.c)
             if p.spec > 0 { return }
-            self.checks_total += 1
+            if not p.trial { self.checks_total += 1 }
             if nd.b == 0 and nd.c == 0 {
-                self.nodes[n].x = 1
-                self.checks_proven += 1
+                self.win(mut p, n)
                 return
             }
             let l = self.len_term(mut p, nd.a)
@@ -749,8 +756,7 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
             let b = if nd.c == 0 { Lin{t: l, c: 0} } else { self.lin(mut p, nd.c) }
             if l >= 0 and a.t >= 0 and b.t >= 0 {
                 if p.le(0, a.t, a.c) and p.le(a.t, b.t, b.c - a.c) and p.le(b.t, l, 0 - b.c) {
-                    self.nodes[n].x = 1
-                    self.checks_proven += 1
+                    self.win(mut p, n)
                 }
             }
         }
@@ -959,8 +965,9 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
                     }
                     p.facts.truncate(j)
                     // if it might wrap, the generated code checks for overflow, so the old bound survives
-                    if not ok and p.spec == 0 { self.nodes[n].flag = 2 }
-                    if not ok and c > 0 and lo < INF / 4 { p.add(0, t, lo) }
+                    let loose = p.loose.has(lhs.x)
+                    if not ok and p.spec == 0 and not loose { p.steps.push(n) }
+                    if not ok and not loose and c > 0 and lo < INF / 4 { p.add(0, t, lo) }
                     return
                 }
             }
@@ -1107,11 +1114,16 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
             if nd.flag != 2 { self.pv(mut p, nd.a) }
             if nd.flag != 2 and p.spec == 0 {
                 let contract = nd.flag >= 3
-                if contract { self.contracts_total += 1 }
+                if contract and not p.trial { self.contracts_total += 1 }
                 if self.holds(mut p, nd.a, true) {
+                    p.won.push(n)
+                    if p.trial {
+                        self.assume(mut p, nd.a, true)
+                        return
+                    }
                     self.nodes[n].d = 1
                     if contract { self.contracts_proven += 1 }
-                } else if nd.flag == 1 {
+                } else if nd.flag == 1 and not p.trial {
                     self.err(nd.pos, "not-proven", "cannot prove this", "strengthen `requires`, add an `if`, or use `assert` to check it at run time")
                 }
             }
@@ -1144,13 +1156,54 @@ fn Comp.without(self, g: List<Fact>, t: i64) -> List<Fact> {
     for f in g { if f.x != t and f.y != t { out.push(f) } }
     return out
 }
+fn Comp.walk_proof(mut self, mut p: Prover, i: i64) {
+    p.facts.clear()
+    p.terms = Map<i64, i64>{}
+    p.tkey.clear()
+    p.term(0)
+    p.won.clear()
+    p.steps.clear()
+    self.pv_stmt(mut p, self.insts[i].body)
+}
+// A step `x += c` that might wrap gets an overflow check, so that what was known about x stays true.
+// That is wasted when no proof needs it: prove the function again without those facts, and keep
+// the checks only for variables where a proof is lost.
+fn Comp.loosen(mut self, mut p: Prover, i: i64) {
+    var need = Map<i64, i64>{}
+    for n in p.won { need.set(n, 1) }
+    var vars = Map<i64, i64>{}
+    for n in p.steps { vars.set(self.nodes[self.nodes[n].a].x, 1) }
+    var steps = p.steps
+    p.trial = true
+    // all of them at once, then one after the other
+    let tries = if vars.keys.len == 1 { 1 } else { min(vars.keys.len, 6) + 1 }
+    var kept = Map<i64, i64>{}
+    for t in 0..tries {
+        p.loose = Map<i64, i64>{}
+        for l in kept.keys { p.loose.set(l, 1) }
+        if t == 0 { for l in vars.keys { p.loose.set(l, 1) } } else { p.loose.set(vars.keys[t - 1], 1) }
+        self.walk_proof(mut p, i)
+        var got = 0
+        var seen = Map<i64, i64>{}
+        for n in p.won {
+            if need.has(n) and not seen.has(n) { got += 1 }
+            seen.set(n, 1)
+        }
+        if got == need.len() {
+            steps = p.steps
+            if t == 0 { break }
+            kept.set(vars.keys[t - 1], 1)
+        }
+    }
+    p.trial = false
+    p.loose = Map<i64, i64>{}
+    p.steps = steps
+}
 fn Comp.prove_all(mut self) {
     var p = Prover{}
     for i in 1..self.insts.len {
-        p.facts.clear()
-        p.terms = Map<i64, i64>{}
-        p.tkey.clear()
-        p.term(0)
-        self.pv_stmt(mut p, self.insts[i].body)
+        self.walk_proof(mut p, i)
+        if p.steps.len > 0 { self.loosen(mut p, i) }
+        for n in p.steps { self.nodes[n].flag = 2 }
     }
 }

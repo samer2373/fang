@@ -42,18 +42,6 @@ fn main() {
 }
 ### boom
 fn main() { panic("boom") }
-### integer overflow
-fn main() {
-    var i = 9223372036854775800
-    if args().len > 5 { i = 0 }
-    let xs = [1, 2, 3]
-    var s = 0
-    for k in 0..100 {
-        i += 1
-        if i < xs.len { s += xs[i] }
-    }
-    print(s)
-}
 ### out of memory
 fn huge(n: i64) -> [mut]u8 { return [0; n] }
 fn main() { print(huge(1 << 39).len) }
@@ -141,3 +129,20 @@ fn main() {
 ### text for C has a zero byte in it
 extern "c" { fn strlen(s: str) -> i64 }
 fn main() { print(strlen("a\0b")) }
+### integer overflow
+fn pick(xs: []i64, start: i64) -> i64 {
+    var at = start
+    var seen = 0
+    if at < 0 { return 0 }
+    for k in 0..4 {
+        if at < xs.len { seen += xs[at] }
+        at += 1000
+        seen += 1
+    }
+    return seen
+}
+fn main() {
+    let xs = [1, 2, 3]
+    print(pick(xs, 1))
+    print(pick(xs, 9223372036854775807 - 1500))
+}
