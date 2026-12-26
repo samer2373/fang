@@ -281,6 +281,23 @@ let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_boo
 
 A missing optional field is `none`; any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
 
+### std/regex
+
+```
+let mail = must(regex("(\\w+)@(\\w+[.]com)"))         // Err says what is wrong with the expression and where
+if mail.has(text) { ... }
+if let m = mail.find(text) { print("{m.text} {m.group(1)!} {m.from}..{m.to}") }     // a group that took no part is none
+for m in mail.find_all(text) { ... }
+mail.replace(text, "$2: $1")                          // $0 all of it, ${name} for (?<name>...), $$ a dollar
+mail.replace_with(text, |m| m.text.upper())
+must(regex("\\s*,\\s*")).split("a , b,c")
+```
+
+One search takes time in proportion to the text, whatever the expression, so expressions and texts of strangers are safe. The price: no
+backreferences and no lookaround. In a string of Fang a `\` is written `\\` and a `{` is written `\{`: `"\\d\{4}"`. Known are `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) (?<name> )`,
+`* + ? {2} {2,} {2,5}` (with `?` behind them: as little as possible) and the letters `(?i)`, `(?s)`, `(?m)` at the beginning or as `(?i: )`.
+Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `regex_escape(text)` makes text stand for itself.
+
 ### std/http
 
 ```

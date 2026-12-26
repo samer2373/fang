@@ -441,7 +441,7 @@ fn Desk.names(self, path: str, text: str, at: i64) -> str {
     let line = text[l..at]
     if line.starts_with("use \"") {
         var out = List<str>{}
-        for m in "{MODULES} https live acme c heap".split(' ') { out.push("\{\"label\":\"std/{m}\",\"kind\":9\}") }
+        for m in MODULES.split(' ') { out.push("\{\"label\":\"std/{m}\",\"kind\":9\}") }
         return "[{out.join(",")}]"
     }
     let from = word_at(text, at)

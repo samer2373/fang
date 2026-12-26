@@ -1,0 +1,38 @@
+use "std/regex"
+
+// For tests/regex_test.py: a pattern and a text a line, hex; prints every match with its groups.
+fn main() {
+    for row in read_stdin().lines() {
+        scratch {
+            let f = row.split(' ')
+            match regex(plain(f[0])) {
+                .Err(e) => { print("bad") }
+                .Ok(r) => {
+                    let text = plain(f[1])
+                    let all = r.find_all(text)
+                    var b = List<u8>{}
+                    for m in all {
+                        b.add(" {m.from},{m.to}")
+                        for g in m.groups { if let x = g { b.add(":{x.len}") } else { b.add(":-") } }
+                        // the slow way for long texts gives the same
+                        let n = m.groups.len + 1
+                        if n > 1 {
+                            for how in 1..3 {
+                                let same = regex_groups_for_test(r, text, m, how)
+                                for i, g in m.groups { assert g == same[i] }
+                            }
+                        }
+                    }
+                    assert r.has(text) == (all.len > 0)
+                    print("ok{b.str()}")
+                }
+            }
+        }
+    }
+}
+fn plain(h: str) -> str {
+    var b = List<u8>{}
+    for i in 0..h.len / 2 { b.push((digit(h[i * 2]) * 16 + digit(h[i * 2 + 1])) as u8) }
+    return b.str()
+}
+fn digit(c: u8) -> i64 { return if c <= '9' { (c - '0') as i64 } else { (c - 'a') as i64 + 10 } }

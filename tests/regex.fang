@@ -1,0 +1,84 @@
+use "std/regex"
+
+test "the first use" {
+    let mail = must(regex("(\\w+)@(\\w+[.]com)"))
+    let m = mail.find("write to ann@site.com now")!
+    assert m.text == "ann@site.com" and m.from == 9 and m.to == 21 and m.group(1)! == "ann" and m.group(2)! == "site.com"
+    assert m.group(0)! == "ann@site.com" and m.group(3) == none and mail.has("a@b.com") and not mail.has("a@b.org")
+    assert mail.replace("ann@site.com, bob@x.com", "$2: $1") == "site.com: ann, x.com: bob"
+}
+
+fn why(p: str) -> str {
+    match regex(p) {
+        .Ok(_) => return "fine"
+        .Err(e) => return e
+    }
+}
+fn all(p: str, text: str) -> str {
+    var b = List<str>{}
+    for m in must(regex(p)).find_all(text) { b.push(m.text) }
+    return b.join("|")
+}
+
+test "sets, repeats and flags" {
+    assert all("[a-c]+", "abxca") == "ab|ca" and all("[^a-c]+", "abxéca") == "xé" and all("\\d\{2,3}", "1 22 333 4444") == "22|333|444"
+    assert all("a+?", "aaa") == "a|a|a" and all("<.*?>", "<a><b>") == "<a>|<b>" and all("<.*>", "<a><b>") == "<a><b>"
+    assert all("(?i)straSSe", "STRASSE strasse") == "STRASSE|strasse" and all("(?m)^\\w+$", "one\ntwo\nx y") == "one|two"
+    assert all("a.b", "a\nb") == "" and all("(?s)a.b", "a\nb") == "a\nb" and all("x(?i:y)z", "xYz XYz") == "xYz"
+    assert all("\\bat\\b", "at bat at") == "at|at" and all("\\x41|\\u\{20ac}", "A€") == "A|€"
+    assert all("a|ab", "ab") == "a" and all("(?:ab|a)(?:c|bcd)", "abcd") == "abc"
+    assert all(".", "é€😀") == "é|€|😀"
+}
+
+test "nothing is a match too" {
+    let r = must(regex("a*"))
+    let ms = r.find_all("baac")
+    var at = List<i64>{}
+    for m in ms {
+        at.push(m.from)
+        at.push(m.to)
+    }
+    assert "{at}" == "[0, 0, 1, 3, 4, 4]"
+    assert must(regex("")).find_all("é€").len == 3
+    assert must(regex("x*")).replace("abc", "-") == "-a-b-c-"
+}
+
+test "replace, split, names" {
+    let date = must(regex("(?<year>\\d\{4})-(?<month>\\d\\d)"))
+    let m = date.find("in 2026-12")!
+    assert m.named("year")! == "2026" and m.named("month")! == "12" and m.named("day") == none and m.group(-1) == none
+    assert date.replace("2026-12 2027-01", "$month/$year $$1 $\{year}x $9") == "12/2026 $1 2026x  01/2027 $1 2027x "
+    assert date.replace_with("2026-12", |m| m.text.upper() + "!") == "2026-12!"
+    assert must(regex("\\s*,\\s*")).split("a , b,c").join("|") == "a|b|c"
+    assert must(regex("(a)|(b)")).find("b")!.group(1) == none
+    assert must(regex("^a")).find_from("aa", 1) == none
+}
+
+test "what is wrong is said" {
+    for p in ["(", ")", "[", "[b-a]", "a**", "*", "a\{3,2}", "\\", "\\q", "(?<n", "(?z)", "(?=a)", "(a)\\1", "a\{99999}\{99999}", "\\x4"] { if why(p) == "fine" { panic("{p} was taken") } }
+}
+
+test "text for itself" {
+    let odd = "a.b*c[d]\{e}(f)|^$\\-/#&~ é"
+    assert must(regex("^" + regex_escape(odd) + "$")).has(odd)
+}
+
+test "hostile patterns take no longer" {
+    var b = List<u8>{}
+    for i in 0..200000 { b.push('a') }
+    b.push('c')
+    let text = b.str()
+    for p in ["(a*)*b", "(a+)+$", "(a|aa)+$", "(a|a)*b", "a*a*a*a*a*b"] { assert not must(regex(p)).has(text) }
+    assert must(regex("(a|b)*c")).find(text)!.group(1)! == "a"
+    // more states than are kept
+    assert not must(regex("(a|b)*a(a|b)\{16}x")).has(text)
+}
+
+test "more expressions than are remembered, and in all threads" {
+    let first = must(regex("n(\\d+)"))
+    for i in 0..1000 { assert must(regex("k{i}(x*)")).find("k{i}xx")!.group(1)! == "xx" }
+    assert first.find("n12")!.group(1)! == "12"
+    var out = [0; 1000]
+    par for i in 0..1000 { out[i] = first.find("abc n{i}")!.group(1)!.parse_int()! }
+    for i in 0..1000 { assert out[i] == i }
+}

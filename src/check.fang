@@ -3861,7 +3861,9 @@ fn Comp.io_check(mut self) {
     for i in 1..self.insts.len {
         let d = self.fns[self.insts[i].decl]
         if d.ext != 0 { self.insts[i].io = true }       // nobody knows whether it can run twice at once
-        if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
+        if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link __map_pages __heap_get __heap_put __buf_room __buf_free ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
+        // every thread has expressions of its own
+        if self.files[d.file].is_std and self.files[d.file].name.contains("regex") { self.insts[i].io = false }
     }
     var changed = true
     while changed {
@@ -3871,7 +3873,7 @@ fn Comp.io_check(mut self) {
             let nm = self.syms[self.fns[f.decl].sym]
             if not f.io {
                 var io = nm == "__write_fd" or nm == "__read_fd" or nm == "read_line" or nm == "write_out" or nm == "flush" or nm == "exit"
-                if nm.starts_with("__trap") or nm.starts_with("__alloc") or nm == "__regrow" { continue }
+                if nm.starts_with("__trap") or nm.starts_with("__alloc") or nm == "__regrow" or nm == "panic" and self.files[self.fns[f.decl].file].is_std { continue }
                 for j in 0..f.ncalls { if self.call_io(self.calls[f.first_call + j]) { io = true } }
                 if io {
                     self.insts[i].io = true
@@ -3885,7 +3887,18 @@ fn Comp.io_check(mut self) {
         for j in s.first..s.last {
             if self.call_io(self.calls[j]) {
                 let nm = if self.calls[j] < 0 { "a function called through a value" } else { "`{self.syms[self.fns[self.insts[self.calls[j]].decl].sym]}`" }
-                self.err(s.pos, "par-io", "{nm} performs I/O and cannot run inside `par for`", "collect results into a slice and print after the loop")
+                // where it happens, if that is deeper inside
+                var at = self.calls[j] as i64
+                var by = ""
+                for deep in 0..40 {
+                    if at < 0 { break }
+                    var next = 0
+                    for k in 0..self.insts[at].ncalls { if next == 0 and self.calls[self.insts[at].first_call + k] >= 0 and self.insts[self.calls[self.insts[at].first_call + k]].io { next = self.calls[self.insts[at].first_call + k] as i64 } }
+                    if next == 0 { break }
+                    at = next
+                    by = " (through `{self.syms[self.fns[self.insts[at].decl].sym]}`)"
+                }
+                self.err(s.pos, "par-io", "{nm} performs I/O{by} and cannot run inside `par for`", "collect results into a slice and print after the loop")
                 break
             }
         }

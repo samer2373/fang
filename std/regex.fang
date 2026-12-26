@@ -1,0 +1,1213 @@
+// Regular expressions.
+//
+//     let mail = must(regex("(\\w+)@(\\w+[.]com)"))
+//     if let m = mail.find("write to ann@site.com") { print("{m.text} {m.group(1)!} {m.from}") }      // ann@site.com ann 9
+//     mail.replace(text, "$2: $1")
+//
+// One search takes time in proportion to the text, whatever the expression: nobody can stop a server with a clever pattern or text.
+// The price: no backreferences and no lookaround. What is known: `.` (not a line's end), `[a-z] [^a-z]`, `\d \w \s \D \W \S`, `\b \B`, `^ $`, `|`,
+// `( ) (?: ) (?<name> )`, `* + ? {2} {2,} {2,5}`, with `?` behind them for as little as possible, `\n \t \r \xHH \u{HHHH}`, and at the
+// beginning or in `(?i: )` the letters i (upper and lower case alike), s (`.` is really anything), m (`^ $` at every line).
+// Of several possible matches the first one wins, as in Perl, Python and JavaScript. Characters are those of UTF-8; `\w`, `\d`, `\s`, `\b` and
+// `i` know only the letters, digits and spaces of ASCII. Bytes that are no UTF-8 match nothing.
+use "std/heap"
+
+struct Regex { pattern: str, __key: i64 }
+// `from` and `to` are positions in the text, `text` is what lies between.
+struct Match { text: str, from: i64, to: i64, groups: List<?str>, __pattern: str, __key: i64 }
+
+// Err says what is wrong and where. Making the same one again costs nothing: they are remembered.
+fn regex(pattern: str) -> Result<Regex, str> {
+    let key = hash(pattern) as i64 | 1
+    var m = 0
+    scratch {
+        m = __re_known(pattern, key)
+        if m == 0 { __re_make(pattern, key) }
+    }
+    let said = __re_said()
+    return if m == 0 and said != "" { .Err(said) } else { .Ok(Regex{pattern: pattern, __key: key}) }
+}
+// For text that shall mean just itself inside an expression.
+fn regex_escape(text: str) -> str {
+    var b = List<u8>{}
+    for c in text {
+        if "\\.+*?()|[]\{\}^$-/#&~".index(c) != none { b.push('\\') }
+        b.push(c)
+    }
+    return b.str()
+}
+fn Regex.has(self, text: str) -> bool { return __re_end(self, text, 0, true) >= 0 }
+fn Regex.find(self, text: str) -> ?Match { return self.find_from(text, 0) }
+// The first match that begins at `from` or later. What lies before still counts for `^` and `\b`.
+fn Regex.find_from(self, text: str, from: i64) -> ?Match {
+    var at = max(from, 0)
+    while at <= text.len {
+        let to = __re_end(self, text, at, false)
+        if to < 0 { return none }
+        let start = __re_start(self, text, at, to)
+        if start == to and to < text.len and text[to] >= 128 and text[to] < 192 {
+            // nothing, but in the middle of a character
+            at = to + 1
+            continue
+        }
+        var m = Match{text: text[start..to], from: start, to: to, __pattern: self.pattern, __key: self.__key}
+        let n = __load(__re(self) + __RE_GROUPS)
+        if n > 1 { m.groups = __re_groups(__re(self), text, start, to, n, 0) }
+        return m
+    }
+    return none
+}
+// All that do not overlap. After an empty one the search goes on one character further.
+fn Regex.find_all(self, text: str) -> List<Match> {
+    var out = List<Match>{}
+    var at = 0
+    var last = -1
+    while let m = self.find_from(text, at) {
+        // nothing right behind a match is no match of its own
+        if m.to > m.from or m.from != last { out.push(m) }
+        last = m.to
+        at = if m.to > m.from { m.to } else { m.to + __re_width(text, m.to) }
+    }
+    return out
+}
+// What stands between the matches.
+fn Regex.split(self, text: str) -> List<str> {
+    var out = List<str>{}
+    var at = 0
+    for m in self.find_all(text) {
+        if m.to == m.from and (m.from == 0 or m.from == text.len) { continue }
+        out.push(text[at..m.from])
+        at = m.to
+    }
+    out.push(text[at..])
+    return out
+}
+// Every match becomes `by`, in which `$1` is the first group, `$0` all of it, `$name` or `${name}` a group with a name, and `$$` a dollar.
+fn Regex.replace(self, text: str, by: str) -> str {
+    let plain = by.index('$') == none
+    var b = List<u8>{}
+    var at = 0
+    for m in self.find_all(text) {
+        b.add(text[at..m.from])
+        if plain { b.add(by) } else { m.__fill(mut b, by) }
+        at = m.to
+    }
+    b.add(text[at..])
+    return b.str()
+}
+// Every match becomes what `f` makes of it.
+fn Regex.replace_with(self, text: str, f: fn(Match) -> str) -> str {
+    var b = List<u8>{}
+    var at = 0
+    for m in self.find_all(text) {
+        b.add(text[at..m.from])
+        b.add(f(m))
+        at = m.to
+    }
+    b.add(text[at..])
+    return b.str()
+}
+// What the `n`th pair of round brackets matched; `none` if it took no part, or does not exist. 0 is the whole match.
+fn Match.group(self, n: i64) -> ?str {
+    if n == 0 { return self.text }
+    if n < 0 or n > self.groups.len { return none }
+    return self.groups[n - 1]
+}
+// The same for `(?<name>...)`.
+fn Match.named(self, name: str) -> ?str {
+    let m = __re(Regex{pattern: self.__pattern, __key: self.__key})
+    var i = 0
+    for n in __mem(__load(m + __RE_NAMES), __load(m + __RE_NAMES + 8)).split('\n') {
+        i += 1
+        if n == name and n != "" { return self.group(i) }
+    }
+    return none
+}
+fn Match.__fill(self, mut b: List<u8>, by: str) {
+    var i = 0
+    while i < by.len {
+        if by[i] != '$' or i + 1 == by.len {
+            b.push(by[i])
+            i += 1
+            continue
+        }
+        i += 1
+        if by[i] == '$' {
+            b.push('$')
+            i += 1
+            continue
+        }
+        let braces = by[i] == '{'
+        let from = if braces { i + 1 } else { i }
+        var to = from
+        let digit = to < by.len and by[to] >= '0' and by[to] <= '9'
+        while to < by.len and __re_word(by[to]) and (braces or not digit or by[to] <= '9') { to += 1 }
+        if to == from or braces and (to == by.len or by[to] != '}') {
+            b.push('$')
+            continue
+        }
+        let name = by[from..to]
+        b.add((if digit { self.group(name.parse_int() ?? -1) } else { self.named(name) }) ?? "")
+        i = if braces { to + 1 } else { to }
+    }
+}
+
+// ---- what is remembered ----
+// Slot 31: a table of machines by key. A machine, as positions in bytes: its expression (address, length), key, instructions forwards and backwards
+// (address, count, first), class of every byte (address), number of classes, whether it looks at neighbours, groups, their names,
+// what every match begins with, whether that is all, two automata, bytes in all of the block.
+const __RE_TEXT = 0
+const __RE_KEY = 16
+const __RE_CODE = 24
+const __RE_BACK = 48
+const __RE_CLASS = 72
+const __RE_CLASSES = 80
+const __RE_LOOKS = 88
+const __RE_GROUPS = 96
+const __RE_NAMES = 104
+const __RE_FIRST = 120
+const __RE_WHOLE = 136
+const __RE_ONCE = 144
+const __RE_AUTO = 152
+const __RE_ROOM = 280
+const __RE_TABLE = 256
+const __RE_MOST = 20000
+fn __re(r: Regex) -> i64 {
+    let m = __re_known(r.pattern, r.__key)
+    if m != 0 { return m }
+    // others took its place, or this is another thread
+    scratch { __re_make(r.pattern, r.__key) }
+    let again = __re_known(r.pattern, r.__key)
+    if again == 0 { panic("this is no regular expression: make one with `regex(...)`") }
+    return again
+}
+fn __re_known(pattern: str, key: i64) -> i64 {
+    if __slot(31) == 0 { return 0 }
+    let m = __load(__slot(31) + (key >> 8 & (__RE_TABLE - 1)) * 8)
+    if m == 0 or __load(m + __RE_KEY) != key or __load(m + 8) != pattern.len or __mem(__load(m), pattern.len) != pattern { return 0 }
+    return m
+}
+fn __re_said() -> str { return if __slot(31) == 0 { "" } else { __keep(__mem(__load(__slot(31) + __RE_TABLE * 8), __load(__slot(31) + __RE_TABLE * 8 + 16))) } }
+// Copies `n` words from a list into the block at `at`.
+fn __re_put(at: i64, xs: []i64) -> i64 {
+    __copy(at, __ptr(xs), xs.len * 8)
+    return at + xs.len * 8
+}
+fn __re_make(pattern: str, key: i64) {
+    if __slot(31) == 0 {
+        __set_slot(31, __heap_get(__RE_TABLE * 8 + 24))
+        __zero(__slot(31), __RE_TABLE * 8 + 24)
+    }
+    let said = __slot(31) + __RE_TABLE * 8
+    __store(said + 16, 0)
+    var p = RegexParser{s: pattern}
+    let root = p.either(0)
+    if p.why == "" and p.at < pattern.len { p.fail("a `)` without its `(`") }
+    var code = RegexCode{}
+    var back = RegexCode{back: true}
+    if p.why == "" {
+        code.from(p, root)
+        back.from(p, root)
+        if code.ops.len > __RE_MOST * 3 or back.ops.len > __RE_MOST * 3 { p.why = "the expression is too large: its repetitions are written out" }
+    }
+    if p.why != "" {
+        if __load(said + 8) < p.why.len {
+            if __load(said + 8) > 0 { __heap_put(__load(said), __load(said + 8)) }
+            __store(said, __heap_get(p.why.len))
+            __store(said + 8, p.why.len)
+        }
+        __copy(__load(said), __ptr(p.why.bytes), p.why.len)
+        __store(said + 16, p.why.len)
+        return
+    }
+    // bytes that no instruction tells apart are one class
+    let edge = [false; 257]
+    edge[0] = true
+    var looks = false
+    for c in [code, back] {
+        for i in 0..c.ops.len / 3 {
+            if c.ops[i * 3] == __BYTE {
+                edge[c.ops[i * 3 + 2] & 255] = true
+                edge[(c.ops[i * 3 + 2] >> 8) + 1] = true
+            }
+            if c.ops[i * 3] == __LOOK { looks = true }
+        }
+    }
+    if looks { for x in ['\n', '\n' + 1, '0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a', 'z' + 1, 128, 192] { edge[x] = true } }
+    let class_ = [0; 512]
+    var n = 0
+    for i in 0..256 {
+        if edge[i] {
+            n += 1
+            class_[256 + n - 1] = i
+        }
+        class_[i] = n - 1
+    }
+    let first = p.first(root)
+    let names = p.names.join("\n")
+    let size = __RE_ROOM + pattern.len + first.len + names.len + 32 + (code.ops.len + back.ops.len + 512) * 8
+    let m = __heap_get(size)
+    __zero(m, __RE_ROOM)
+    var at = m + __RE_ROOM
+    __store(m + __RE_CLASS, at)
+    at = __re_put(at, class_)
+    __store(m + __RE_CODE, at)
+    __store(m + __RE_CODE + 8, code.ops.len / 3)
+    __store(m + __RE_CODE + 16, code.start)
+    at = __re_put(at, code.ops.view())
+    __store(m + __RE_BACK, at)
+    __store(m + __RE_BACK + 8, back.ops.len / 3)
+    __store(m + __RE_BACK + 16, back.start)
+    at = __re_put(at, back.ops.view())
+    for i, t in [pattern, names, first] {
+        let to = m + [__RE_TEXT, __RE_NAMES, __RE_FIRST][i]
+        __copy(at, __ptr(t.bytes), t.len)
+        __store(to, at)
+        __store(to + 8, t.len)
+        at += t.len
+    }
+    __store(m + __RE_KEY, key)
+    __store(m + __RE_CLASSES, n)
+    __store(m + __RE_LOOKS, if looks { 1 } else { 0 })
+    __store(m + __RE_GROUPS, p.names.len + 1)
+    __store(m + __RE_WHOLE, if first != "" and p.is_text(root) { 1 } else { 0 })
+    __store(m + __RE_ONCE, if p.at_start(root) { 1 } else { 0 })
+    __store(m + __RE_ROOM - 8, size)
+    let place = __slot(31) + (key >> 8 & (__RE_TABLE - 1)) * 8
+    let old = __load(place)
+    if old != 0 {
+        __auto_free(old + __RE_AUTO)
+        __auto_free(old + __RE_AUTO + 56)
+        __heap_put(old, __load(old + __RE_ROOM - 8))
+    }
+    __store(place, m)
+}
+fn __re_word(c: i64) -> bool { return c >= 'a' and c <= 'z' or c >= '0' and c <= '9' or c >= 'A' and c <= 'Z' or c == '_' }
+fn __re_hex(c: i64) -> i64 { return if c >= '0' and c <= '9' { c - '0' } else if c | 32 >= 'a' and c | 32 <= 'f' { (c | 32) - 'a' + 10 } else { -1 } }
+fn __re_width(s: str, at: i64) -> i64 {
+    var n = 1
+    while at + n < s.len and n < 4 and s[at + n] >= 128 and s[at + n] < 192 { n += 1 }
+    return n
+}
+
+// ---- reading an expression ----
+enum RegexPart { Nothing, Chars, Row, Either, Repeat, Group, Look }
+// Chars: `a..b` in `ranges`. Row, Either: children `a..b` in `kids`. Repeat: child a, from b to c times (-1: any number). Group: child a, number b.
+struct RegexNode { part: RegexPart, a: i64, b: i64, c: i64, lazy: bool }
+struct RegexParser { s: str, at: i64, nodes: List<RegexNode>, kids: List<i64>, ranges: List<i64>, names: List<str>, why: str, fold: bool, lines: bool, all: bool }
+
+fn RegexParser.fail(mut self, why: str) { if self.why == "" { self.why = "{why}, at character {self.at + 1} of `{self.s}`" } }
+fn RegexParser.node(mut self, n: RegexNode) -> i64 {
+    self.nodes.push(n)
+    return self.nodes.len - 1
+}
+fn RegexParser.eat(mut self, c: u8) -> bool {
+    if self.at >= self.s.len or self.s[self.at] != c { return false }
+    self.at += 1
+    return true
+}
+fn RegexParser.many(mut self, part: RegexPart, xs: List<i64>) -> i64 {
+    if xs.len == 1 { return xs[0] }
+    let from = self.kids.len
+    self.kids.append(xs)
+    return self.node(RegexNode{part: part, a: from, b: self.kids.len})
+}
+fn RegexParser.either(mut self, depth: i64) -> i64 {
+    var ways = List<i64>{}
+    if depth > 200 {
+        self.fail("brackets in brackets in brackets: too deep")
+        return 0
+    }
+    while true {
+        var row = List<i64>{}
+        while self.why == "" and self.at < self.s.len and self.s[self.at] != '|' and self.s[self.at] != ')' { row.push(self.repeated(depth)) }
+        ways.push(if row.len == 0 { self.node(RegexNode{}) } else { self.many(.Row, row) })
+        if self.why != "" or not self.eat('|') { break }
+    }
+    return self.many(.Either, ways)
+}
+fn RegexParser.repeated(mut self, depth: i64) -> i64 {
+    var n = self.one(depth)
+    var times = 0
+    while self.why == "" and self.at < self.s.len {
+        let from = self.at
+        var low = 0
+        var high = -1
+        if self.eat('+') { low = 1 } else if self.eat('?') { high = 1 } else if self.eat('{') {
+            low = self.number()
+            high = low
+            if low >= 0 and self.eat(',') { high = if self.at < self.s.len and self.s[self.at] == '}' { -1 } else { self.number() } }
+            if low < 0 or not self.eat('}') {
+                // just a brace
+                self.at = from
+                return n
+            }
+            if high >= 0 and high < low { self.fail("more at least than at most") }
+            if max(low, high) > 1000 { self.fail("more than 1000 repetitions") }
+        } else if not self.eat('*') { return n }
+        times += 1
+        if times > 1 { self.fail("two repetitions after one another: put brackets around the first") }
+        let lazy = self.eat('?')
+        let inner = self.nodes[n]
+        // `(a*)*` is `a*`
+        if inner.part == RegexPart.Repeat and inner.c < 0 and high < 0 and max(low, inner.b) <= 1 and not lazy and not inner.lazy { self.nodes[n].b = low * inner.b } else { n = self.node(RegexNode{part: .Repeat, a: n, b: low, c: high, lazy: lazy}) }
+    }
+    return n
+}
+fn RegexParser.number(mut self) -> i64 {
+    let from = self.at
+    while self.at < self.s.len and self.s[self.at] >= '0' and self.s[self.at] <= '9' and self.at - from < 6 { self.at += 1 }
+    return self.s[from..self.at].parse_int() ?? -1
+}
+fn RegexParser.look(mut self, what: i64) -> i64 { return self.node(RegexNode{part: .Look, a: what}) }
+fn RegexParser.one(mut self, depth: i64) -> i64 {
+    let c = self.s[self.at]
+    match c {
+        '(' => return self.group(depth)
+        '[' => return self.set()
+        '.' => {
+            self.at += 1
+            let from = self.ranges.len
+            if self.all { self.range(0, 0x10FFFF) } else {
+                self.range(0, 9)
+                self.range(11, 0x10FFFF)
+            }
+            return self.chars(from)
+        }
+        '^' => {
+            self.at += 1
+            return self.look(if self.lines { 1 } else { 0 })
+        }
+        '$' => {
+            self.at += 1
+            return self.look(if self.lines { 3 } else { 2 })
+        }
+        '*', '+', '?' => {
+            self.fail("nothing that `{self.s[self.at..self.at + 1]}` could repeat")
+            return 0
+        }
+        '\\' => {
+            if self.at + 1 < self.s.len {
+                let place = "AzbB".index(self.s[self.at + 1])
+                if let k = place {
+                    self.at += 2
+                    return self.look([0, 2, 4, 5][k])
+                }
+            }
+        }
+        else => {}
+    }
+    let from = self.ranges.len
+    let v = self.character()
+    if v >= 0 { self.range(v, v) }
+    self.fold_from(from)
+    return self.chars(from)
+}
+fn RegexParser.range(mut self, lo: i64, hi: i64) {
+    self.ranges.push(lo)
+    self.ranges.push(hi)
+}
+// With `i`, letters bring their other form along.
+fn RegexParser.fold_from(mut self, from: i64) {
+    if not self.fold { return }
+    let end = self.ranges.len
+    var i = from
+    while i < end {
+        let lo = self.ranges[i]
+        let hi = self.ranges[i + 1]
+        if max(lo, 65) <= min(hi, 90) { self.range(max(lo, 65) + 32, min(hi, 90) + 32) }
+        if max(lo, 97) <= min(hi, 122) { self.range(max(lo, 97) - 32, min(hi, 122) - 32) }
+        i += 2
+    }
+}
+// Sorts the ranges from here on and joins those that touch.
+fn RegexParser.tidy(mut self, from: i64) {
+    var xs = List<i64>{}
+    for i in 0..(self.ranges.len - from) / 2 { xs.push(self.ranges[from + i * 2] << 24 | self.ranges[from + i * 2 + 1]) }
+    sort(xs.view_mut())
+    self.ranges.truncate(from)
+    for x in xs {
+        let lo = x >> 24
+        let hi = x & 0xFFFFFF
+        let n = self.ranges.len
+        if n > from and lo <= self.ranges[n - 1] + 1 { self.ranges[n - 1] = max(self.ranges[n - 1], hi) } else { self.range(lo, hi) }
+    }
+}
+fn RegexParser.turn(mut self, from: i64) {
+    self.tidy(from)
+    var xs = List<i64>{}
+    for i in from..self.ranges.len { xs.push(self.ranges[i]) }
+    self.ranges.truncate(from)
+    var next = 0
+    for i in 0..xs.len / 2 {
+        if xs[i * 2] > next { self.range(next, xs[i * 2] - 1) }
+        next = xs[i * 2 + 1] + 1
+    }
+    if next <= 0x10FFFF { self.range(next, 0x10FFFF) }
+}
+fn RegexParser.chars(mut self, from: i64) -> i64 {
+    self.tidy(from)
+    return self.node(RegexNode{part: .Chars, a: from, b: self.ranges.len})
+}
+// One character, written out or behind `\`. -1: a class like `\d`, whose ranges were added.
+fn RegexParser.character(mut self) -> i64 {
+    if not self.eat('\\') {
+        let n = __re_width(self.s, self.at)
+        var v = self.s[self.at] as i64
+        if v >= 128 {
+            v = if v >= 240 { v & 7 } else if v >= 224 { v & 15 } else { v & 31 }
+            for i in 1..n { v = v << 6 | self.s[self.at + i] as i64 & 63 }
+            if v > 0x10FFFF { v = 0xFFFD }
+        }
+        self.at += n
+        return v
+    }
+    if self.at == self.s.len {
+        self.fail("nothing behind the `\\` at the end")
+        return 0
+    }
+    let c = self.s[self.at]
+    self.at += 1
+    match c {
+        'n' => return 10
+        't' => return 9
+        'r' => return 13
+        'f' => return 12
+        'v' => return 11
+        '0' => return 0
+        'd', 'D', 'w', 'W', 's', 'S' => {
+            let from = self.ranges.len
+            match c {
+                'd', 'D' => { self.range('0', '9') }
+                's', 'S' => {
+                    self.range(9, 13)
+                    self.range(32, 32)
+                }
+                else => {
+                    self.range('0', '9')
+                    self.range('A', 'Z')
+                    self.range('_', '_')
+                    self.range('a', 'z')
+                }
+            }
+            if c < 'a' { self.turn(from) }
+            return -1
+        }
+        'x', 'u' => {
+            let braces = self.eat('{')
+            let most = if braces { 6 } else if c == 'x' { 2 } else { 4 }
+            var v = 0
+            var n = 0
+            while self.at < self.s.len and n < most {
+                let d = __re_hex(self.s[self.at])
+                if d < 0 { break }
+                v = v * 16 + d
+                n += 1
+                self.at += 1
+            }
+            if n == 0 or not braces and n < most or braces and not self.eat('}') or v > 0x10FFFF { self.fail("`\\{self.s[self.at - 1..self.at]}` needs the number of a character, like \\x41 or \\u\{1F600\}") }
+            return min(v, 0x10FFFF)
+        }
+        else => {
+            if c >= '1' and c <= '9' { self.fail("there are no references to earlier groups: a search could take for ever") } else if __re_word(c) { self.fail("`\\{self.s[self.at - 1..self.at]}` means nothing here") }
+            if c >= 128 {
+                self.at -= 1
+                return self.character()
+            }
+            return c as i64
+        }
+    }
+}
+fn RegexParser.set(mut self) -> i64 {
+    let open = self.at
+    self.at += 1
+    let not_ = self.eat('^')
+    let from = self.ranges.len
+    var first = true
+    while self.why == "" {
+        if self.at >= self.s.len {
+            self.at = open
+            self.fail("a `[` without its `]`")
+            break
+        }
+        if not first and self.eat(']') { break }
+        first = false
+        if self.s[self.at..].starts_with("[:") {
+            let names = ["alpha", "digit", "alnum", "upper", "lower", "space", "punct", "xdigit", "word"]
+            let end = self.s[self.at..].find(":]") ?? 0
+            var k = -1
+            for i, name in names { if end > 0 and name == self.s[self.at + 2..self.at + end] { k = i } }
+            if k >= 0 {
+                let ends = ["AZaz", "09", "AZaz09", "AZ", "az", "\t\r  ", "!/:@[`\{~", "09AFaf", "AZaz09__"][k]
+                for i in 0..ends.len / 2 { self.range(ends[i * 2], ends[i * 2 + 1]) }
+                self.at += end + 2
+                continue
+            }
+        }
+        let lo = self.character()
+        if self.at + 1 < self.s.len and self.s[self.at] == '-' and self.s[self.at + 1] != ']' and lo >= 0 {
+            self.at += 1
+            let hi = self.character()
+            if hi < lo { self.fail("this range goes backwards or ends with a class") } else { self.range(lo, hi) }
+        } else if lo >= 0 { self.range(lo, lo) }
+    }
+    self.fold_from(from)
+    if not_ { self.turn(from) }
+    return self.chars(from)
+}
+fn RegexParser.group(mut self, depth: i64) -> i64 {
+    let open = self.at
+    self.at += 1
+    let fold = self.fold
+    let lines = self.lines
+    let all = self.all
+    var number = -1
+    if self.eat('?') {
+        let named = self.s[self.at..].starts_with("P<") or self.s[self.at..].starts_with("<") and not self.s[self.at..].starts_with("<=") and not self.s[self.at..].starts_with("<!")
+        if named {
+            self.at += if self.s[self.at] == 'P' { 2 } else { 1 }
+            let from = self.at
+            while self.at < self.s.len and __re_word(self.s[self.at]) { self.at += 1 }
+            let name = self.s[from..self.at]
+            if name == "" or name[0] <= '9' or not self.eat('>') { self.fail("a group's name consists of letters, digits and `_`, and ends with `>`") }
+            if self.names.has(name) { self.fail("two groups are called `{name}`") }
+            self.names.push(name)
+            number = self.names.len
+        } else {
+            var on = true
+            while self.why == "" and not self.eat(':') {
+                if self.at >= self.s.len {
+                    self.fail("a `(` without its `)`")
+                    break
+                }
+                match self.s[self.at] {
+                    '-' => { on = false }
+                    'i' => { self.fold = on }
+                    'm' => { self.lines = on }
+                    's' => { self.all = on }
+                    ')' => {
+                        // for the rest of what is around it
+                        self.at += 1
+                        return self.node(RegexNode{})
+                    }
+                    '=', '!', '<' => { self.fail("there is no looking ahead or back: match more, and take a group") }
+                    else => { self.fail("`(?` goes on with `:`, `<name>` or the letters i, m, s") }
+                }
+                self.at += 1
+            }
+        }
+    } else {
+        self.names.push("")
+        number = self.names.len
+    }
+    let inside = self.either(depth + 1)
+    self.fold = fold
+    self.lines = lines
+    self.all = all
+    if not self.eat(')') and self.why == "" {
+        self.at = open
+        self.fail("a `(` without its `)`")
+    }
+    return if number < 0 { inside } else { self.node(RegexNode{part: .Group, a: inside, b: number}) }
+}
+// The text that every match begins with.
+fn RegexParser.first(self, root: i64) -> str {
+    var b = List<u8>{}
+    self.first_of(root, mut b)
+    return b.str()
+}
+// False: what follows need not come right behind.
+fn RegexParser.first_of(self, n: i64, mut b: List<u8>) -> bool {
+    let d = self.nodes[n]
+    match d.part {
+        .Nothing => return true
+        .Chars => {
+            if d.b - d.a != 2 or self.ranges[d.a] != self.ranges[d.a + 1] or self.ranges[d.a] >= 0xD800 and self.ranges[d.a] < 0xE000 or b.len > 100 { return false }
+            b.add_char(self.ranges[d.a])
+            return true
+        }
+        .Row => {
+            for i in d.a..d.b { if not self.first_of(self.kids[i], mut b) { return false } }
+            return true
+        }
+        .Group => return self.first_of(d.a, mut b)
+        .Repeat => {
+            if d.b == 0 { return false }
+            for i in 0..min(d.b, 100) { if not self.first_of(d.a, mut b) { return false } }
+            return d.b == d.c and d.b <= 100
+        }
+        else => return false
+    }
+}
+// Is it nothing but that text, without groups?
+fn RegexParser.is_text(self, root: i64) -> bool {
+    var b = List<u8>{}
+    return self.names.len == 0 and self.first_of(root, mut b)
+}
+// Does every match begin where the text does?
+fn RegexParser.at_start(self, n: i64) -> bool {
+    let d = self.nodes[n]
+    return match d.part {
+        .Look => d.a == 0
+        .Row => self.at_start(self.kids[d.a])
+        .Group => self.at_start(d.a)
+        else => false
+    }
+}
+
+// ---- instructions ----
+// Three words each: what, where to go on, and more. BYTE: lowest and highest byte. FORK: the other way, worse. SAVE: which end of a group.
+const __BYTE = 0
+const __FORK = 1
+const __SAVE = 2
+const __LOOK = 3
+const __DONE = 4
+struct RegexCode { ops: List<i64>, start: i64, back: bool }
+fn RegexCode.op(mut self, what: i64, next: i64, more: i64) -> i64 {
+    // too large: go on without growing, `__re_make` says so
+    if self.ops.len > __RE_MOST * 3 { return 0 }
+    self.ops.push(what)
+    self.ops.push(next)
+    self.ops.push(more)
+    return self.ops.len / 3 - 1
+}
+// Written from the end: every part knows what comes behind it. Instruction 0 is the end, 1 and 2 begin anywhere, for the automaton.
+fn RegexCode.from(mut self, p: RegexParser, root: i64) {
+    self.op(__DONE, 0, 0)
+    self.op(__FORK, 0, 2)
+    self.op(__BYTE, 1, 255 << 8)
+    self.start = self.part(p, root, 0)
+    self.ops[4] = self.start
+}
+fn RegexCode.part(mut self, p: RegexParser, n: i64, next: i64) -> i64 {
+    let d = p.nodes[n]
+    if self.ops.len > __RE_MOST * 3 { return 0 }
+    match d.part {
+        .Nothing => return next
+        .Chars => return self.chars(p, d, next)
+        .Row => {
+            var to = next
+            for i in d.a..d.b { to = self.part(p, p.kids[if self.back { i } else { d.b - 1 - (i - d.a) }], to) }
+            return to
+        }
+        .Either => {
+            var to = self.part(p, p.kids[d.b - 1], next)
+            for i in d.a + 1..d.b {
+                let way = self.part(p, p.kids[d.b - 1 - (i - d.a)], next)
+                to = self.op(__FORK, way, to)
+            }
+            return to
+        }
+        .Group => {
+            if self.back { return self.part(p, d.a, next) }
+            let end = self.op(__SAVE, next, d.b * 2 + 1)
+            return self.op(__SAVE, self.part(p, d.a, end), d.b * 2)
+        }
+        .Look => return self.op(__LOOK, next, d.a)
+        .Repeat => {
+            var to = next
+            if d.c < 0 {
+                // the last one goes round; going round without a byte is no use and ends it (backwards that makes no difference)
+                let again = self.op(__FORK, next, next)
+                let empty = self.may_be_nothing(p, d.a)
+                let body = if empty and not self.back { self.two(p, d.a, next, again) } else { self.part(p, d.a, again) }
+                self.ops[again * 3 + if d.lazy { 2 } else { 1 }] = body
+                // `a+` begins inside of the loop
+                to = if d.b > 0 and not empty { body } else { again }
+                for i in (if empty { 0 } else { 1 })..d.b { to = self.part(p, d.a, to) }
+                return to
+            }
+            let empty = self.may_be_nothing(p, d.a) and not self.back
+            for i in d.b..d.c {
+                let body = if empty { self.two(p, d.a, next, to) } else { self.part(p, d.a, to) }
+                to = if d.lazy { self.op(__FORK, next, body) } else { self.op(__FORK, body, next) }
+            }
+            for i in 0..d.b { to = self.part(p, d.a, to) }
+            return to
+        }
+    }
+}
+// The same for a part of a loop that may match nothing: goes to `none_` if it did, to `some` if it took a byte.
+fn RegexCode.two(mut self, p: RegexParser, n: i64, none_: i64, some: i64) -> i64 {
+    let d = p.nodes[n]
+    if self.ops.len > __RE_MOST * 3 { return 0 }
+    match d.part {
+        .Nothing => return none_
+        .Chars => return self.chars(p, d, some)
+        .Look => return self.op(__LOOK, none_, d.a)
+        .Row => {
+            var a = none_
+            var b = some
+            for i in d.a..d.b {
+                let kid = p.kids[d.b - 1 - (i - d.a)]
+                a = self.two(p, kid, a, b)
+                if i < d.b - 1 { b = self.part(p, kid, b) }
+            }
+            return a
+        }
+        .Either => {
+            var to = self.two(p, p.kids[d.b - 1], none_, some)
+            for i in d.a + 1..d.b { to = self.op(__FORK, self.two(p, p.kids[d.b - 1 - (i - d.a)], none_, some), to) }
+            return to
+        }
+        .Group => {
+            let a = self.op(__SAVE, none_, d.b * 2 + 1)
+            let b = self.op(__SAVE, some, d.b * 2 + 1)
+            return self.op(__SAVE, self.two(p, d.a, a, b), d.b * 2)
+        }
+        .Repeat => {
+            var a = none_
+            var b = some
+            if d.c < 0 {
+                b = self.op(__FORK, some, some)
+                let body = if self.may_be_nothing(p, d.a) { self.two(p, d.a, some, b) } else { self.part(p, d.a, b) }
+                self.ops[b * 3 + if d.lazy { 2 } else { 1 }] = body
+                let first = self.two(p, d.a, none_, b)
+                a = if d.lazy { self.op(__FORK, none_, first) } else { self.op(__FORK, first, none_) }
+            }
+            for i in d.b..d.c {
+                let x = self.two(p, d.a, none_, b)
+                let y = self.two(p, d.a, some, b)
+                a = if d.lazy { self.op(__FORK, none_, x) } else { self.op(__FORK, x, none_) }
+                b = if d.lazy { self.op(__FORK, some, y) } else { self.op(__FORK, y, some) }
+            }
+            for i in 0..d.b {
+                a = self.two(p, d.a, a, b)
+                b = self.part(p, d.a, b)
+            }
+            return a
+        }
+    }
+}
+fn RegexCode.may_be_nothing(self, p: RegexParser, n: i64) -> bool {
+    let d = p.nodes[n]
+    match d.part {
+        .Chars => return false
+        .Row => {
+            for i in d.a..d.b { if not self.may_be_nothing(p, p.kids[i]) { return false } }
+            return true
+        }
+        .Either => {
+            for i in d.a..d.b { if self.may_be_nothing(p, p.kids[i]) { return true } }
+            return false
+        }
+        .Group => return self.may_be_nothing(p, d.a)
+        .Repeat => return d.b == 0 or self.may_be_nothing(p, d.a)
+        else => return true
+    }
+}
+// Characters as the bytes of UTF-8. Ranges are cut so that every byte of a piece has a range of its own.
+fn RegexCode.chars(mut self, p: RegexParser, d: RegexNode, next: i64) -> i64 {
+    var ways = List<i64>{}
+    let bytes = [0; 8]
+    // endings that many pieces share
+    var known = Map<i64, i64>{}
+    var i = d.a
+    while i < d.b {
+        var todo: List<i64> = [p.ranges[i], p.ranges[i + 1]]
+        i += 2
+        while todo.len > 0 {
+            var hi = todo.pop()!
+            let lo = todo.pop()!
+            if lo > hi { continue }
+            var cut = -1
+            for edge in [0x7F, 0x7FF, 0xD7FF, 0xDFFF, 0xFFFF] { if cut < 0 and lo <= edge and hi > edge { cut = edge } }
+            // the surrogates are no characters
+            if cut < 0 and lo >= 0xD800 and hi <= 0xDFFF { continue }
+            if cut < 0 and hi > 0x7F {
+                for k in 1..4 {
+                    let mask = (1 << (6 * k)) - 1
+                    if cut < 0 and lo >> (6 * k) != hi >> (6 * k) {
+                        if lo & mask != 0 { cut = lo | mask } else if hi & mask != mask { cut = (hi & (mask ^ -1)) - 1 }
+                    }
+                }
+            }
+            if cut >= 0 {
+                todo.push(cut + 1)
+                todo.push(hi)
+                todo.push(lo)
+                todo.push(cut)
+                continue
+            }
+            let n = __re_utf8(lo, bytes, 0)
+            __re_utf8(hi, bytes, 4)
+            var to = next
+            for k in 0..n {
+                let j = if self.back { k } else { n - 1 - k }
+                let more = bytes[j] | bytes[4 + j] << 8
+                let key = to << 16 | more
+                let had = if k < n - 1 { known.get(key) ?? -1 } else { -1 }
+                to = if had >= 0 { had } else { self.op(__BYTE, to, more) }
+                if k < n - 1 { known.set(key, to) }
+            }
+            ways.push(to)
+        }
+    }
+    // nothing at all: a way that no byte can go
+    if ways.len == 0 { return self.op(__BYTE, next, 1) }
+    var to = ways[ways.len - 1]
+    for k in 1..ways.len { to = self.op(__FORK, ways[ways.len - 1 - k], to) }
+    return to
+}
+fn __re_utf8(v: i64, out: [mut]i64, at: i64) -> i64 {
+    if v < 0x80 {
+        out[at] = v
+        return 1
+    }
+    let n = if v < 0x800 { 2 } else if v < 0x10000 { 3 } else { 4 }
+    for k in 0..n { out[at + k] = 128 | v >> (6 * (n - 1 - k)) & 63 }
+    out[at] = [0, 0, 192, 224, 240][n] | v >> (6 * (n - 1))
+    return n
+}
+
+// ---- the automaton ----
+// A state is the ordered list of instructions that wait for the next byte, and what kind of byte came before if the expression looks at that.
+// States are made when they are first needed. Which byte comes next decides `$` and `\b`, so that a match is known one byte after its end.
+// Seven words: 0 table, 1 its size, 2 rows in use, 3-5 buffer with the lists, 6 places of states by their hash. A row has for each class of bytes
+// what comes then, doubled, +1 if a match ended before that byte (0: not known yet), then what comes at the end, then where its list is.
+const __RE_ROWS = 4096
+// Two rows are always there: nothing can come any more, and nothing has begun yet.
+const __RE_OVER = 1
+const __RE_IDLE = 2
+fn __auto_free(a: i64) {
+    if __load(a) != 0 { __heap_put(__load(a), __load(a + 8)) }
+    if __load(a + 48) != 0 { __heap_put(__load(a + 48), __RE_ROWS * 16) }
+    __buf_free(a + 24)
+}
+fn __auto_empty(m: i64, a: i64) {
+    __store(a + 16, 1)
+    __store(a + 40, 0)
+    if __load(a + 48) == 0 { __store(a + 48, __heap_get(__RE_ROWS * 16)) }
+    __zero(__load(a + 48), __RE_ROWS * 16)
+    __auto_state(m, a, [0])
+    __auto_state(m, a, [0, 1])
+}
+// The row of the state with this list.
+fn __auto_state(m: i64, a: i64, list: []i64) -> i64 {
+    let wide = __load(m + __RE_CLASSES) + 2
+    var h = 0
+    for x in list { h = __re_mix(h ^ x) }
+    var at = h & (__RE_ROWS * 2 - 1)
+    while true {
+        let row = __load(__load(a + 48) + at * 8)
+        if row == 0 { break }
+        let have = __load(a + 24) + __load(__load(a) + (row * wide + wide - 1) * 8)
+        if __load(have) == list.len {
+            var same = true
+            for i, x in list { if __load(have + 8 + i * 8) != x { same = false } }
+            if same { return row }
+        }
+        at = (at + 1) & (__RE_ROWS * 2 - 1)
+    }
+    let row = __load(a + 16)
+    let need = (row + 1) * wide * 8
+    if need > __load(a + 8) {
+        let size = 1 << __class(max(need * 2, 2048))
+        let p = __heap_get(size)
+        if __load(a) != 0 {
+            __copy(p, __load(a), row * wide * 8)
+            __heap_put(__load(a), __load(a + 8))
+        }
+        __store(a, p)
+        __store(a + 8, size)
+    }
+    __zero(__load(a) + row * wide * 8, wide * 8)
+    __store(__load(a) + (row * wide + wide - 1) * 8, __load(a + 40))
+    __buf_room(a + 24, list.len * 8 + 8)
+    let to = __load(a + 24) + __load(a + 40)
+    __store(to, list.len)
+    __copy(to + 8, __ptr(list), list.len * 8)
+    __store(a + 40, __load(a + 40) + list.len * 8 + 8)
+    __store(__load(a + 48) + at * 8, row)
+    __store(a + 16, row + 1)
+    return row
+}
+fn __re_mix(x: i64) -> i64 {
+    let h = x *% 0x517cc1b727220a95
+    return h ^ h >> 32 & 0xFFFFFFFF
+}
+// The state before the first byte at `at`: 1 the beginning, 2 behind a line's end, 3 behind a letter, 4 behind something else, 5 inside of a character.
+fn __auto_begin(m: i64, a: i64, first: i64, before: i64) -> i64 {
+    var row = 0
+    scratch {
+        if __load(a + 48) == 0 or __load(a + 16) >= __RE_ROWS { __auto_empty(m, a) }
+        row = __auto_state(m, a, [if __load(m + __RE_LOOKS) != 0 { before } else { 0 }, first])
+    }
+    return row
+}
+fn __kind_of(c: i64) -> i64 { return if c < 0 { 1 } else if c == '\n' { 2 } else if __re_word(c) { 3 } else if c >= 128 and c < 192 { 5 } else { 4 } }
+// Is this place, between these two kinds of bytes, what the instruction looks for?
+fn __re_looks(what: i64, before: i64, after: i64) -> bool {
+    // inside of a character there is no place
+    if after == 5 { return false }
+    return match what {
+        0 => before == 1
+        1 => before <= 2
+        2 => after == 1
+        3 => after <= 2
+        4 => (before == 3) != (after == 3)
+        else => (before == 3) == (after == 3)
+    }
+}
+// What comes from this row with a byte of this class; `class` = the number of classes stands for the end of the text.
+fn __auto_step(m: i64, a: i64, row0: i64, class: i64, back: bool) -> i64 {
+    var row = row0
+    var out = 0
+    let wide = __load(m + __RE_CLASSES) + 2
+    let code = __load(m + if back { __RE_BACK } else { __RE_CODE })
+    let count = __load(m + (if back { __RE_BACK } else { __RE_CODE }) + 8)
+    let b = if class == wide - 2 { -1 } else { __load(__load(m + __RE_CLASS) + (256 + class) * 8) }
+    scratch {
+        let list = [0; __load(__load(a + 24) + __load(__load(a) + (row * wide + wide - 1) * 8))]
+        __copy(__ptr(list), __load(a + 24) + __load(__load(a) + (row * wide + wide - 1) * 8) + 8, list.len * 8)
+        if __load(a + 16) >= __RE_ROWS or __load(a + 40) > 1 << 23 {
+            // enough: forget them all but this one
+            __auto_empty(m, a)
+            row = __auto_state(m, a, list)
+        }
+        let after = __kind_of(b)
+        let seen = [false; count]
+        let then = [false; count]
+        var next: List<i64> = [if __load(m + __RE_LOOKS) != 0 { after } else { 0 }]
+        var matched = 0
+        var todo = List<i64>{}
+        for i in 1..list.len {
+            todo.push(list[list.len - i])
+        }
+        while let pc = todo.pop() {
+            if seen[pc] { continue }
+            seen[pc] = true
+            let q = code + pc * 24
+            let more = __load(q + 16)
+            match __load(q) {
+                __BYTE => {
+                    let to = __load(q + 8)
+                    if b >= (more & 255) and b <= more >> 8 and not then[to] {
+                        then[to] = true
+                        next.push(to)
+                    }
+                }
+                __FORK => {
+                    todo.push(more)
+                    todo.push(__load(q + 8))
+                }
+                __SAVE => { todo.push(__load(q + 8)) }
+                __LOOK => { if __re_looks(more, if back { after } else { list[0] }, if back { list[0] } else { after }) { todo.push(__load(q + 8)) } }
+                else => {
+                    matched = 1
+                    // whatever is left is worse than this; backwards the longest is wanted
+                    if not back { break }
+                }
+            }
+        }
+        out = (if b < 0 or next.len == 1 { 1 } else { __auto_state(m, a, next.view()) }) << 1 | matched
+        __store(__load(a) + (row * wide + class) * 8, out)
+    }
+    return out
+}
+// Where the first match at or behind `at` ends, or -1. `any`: some end will do.
+fn __re_end(r: Regex, s: str, at0: i64, any: bool) -> i64 {
+    let m = __re(r)
+    var at = at0
+    let first = __mem(__load(m + __RE_FIRST), __load(m + __RE_FIRST + 8))
+    let once = __load(m + __RE_ONCE) != 0
+    if once and at > 0 { return -1 }
+    if first.len > 0 {
+        let k = __re_seek(s, at, first)
+        if k < 0 { return -1 }
+        at = k
+        if __load(m + __RE_WHOLE) != 0 { return at + first.len }
+    }
+    let a = m + __RE_AUTO
+    let wide = __load(m + __RE_CLASSES) + 2
+    let class = __load(m + __RE_CLASS)
+    var row = __auto_begin(m, a, if once { __load(m + __RE_CODE + 16) } else { 1 }, __kind_of(if at == 0 { -1 } else { s[at - 1] as i64 }))
+    // in this row nothing has begun yet: go to the next place where something can
+    let idle = if first.len > 0 and not once and __load(m + __RE_LOOKS) == 0 { __RE_IDLE } else { -1 }
+    var last = -1
+    var i = at
+    let p = __ptr(s.bytes)
+    while i <= s.len {
+        let c = if i < s.len { __load(class + s[i] as i64 * 8) } else { wide - 2 }
+        var v = __load(__load(a) + (row * wide + c) * 8)
+        if v == 0 { v = __auto_step(m, a, row, c, false) }
+        if v & 1 != 0 {
+            last = i
+            if any { break }
+        }
+        row = v >> 1
+        if row == __RE_OVER { break }
+        i += 1
+        if row == idle {
+            i = __re_seek(s, i, first)
+            if i < 0 { break }
+        }
+    }
+    return last
+}
+fn __re_seek(s: str, at: i64, first: str) -> i64 {
+    if at > s.len { return -1 }
+    let k = s[at..].find(first) ?? -1
+    return if k < 0 { -1 } else { at + k }
+}
+// Where the match that ends at `to` begins, not before `at`.
+fn __re_start(r: Regex, s: str, at: i64, to: i64) -> i64 {
+    let m = __re(r)
+    let a = m + __RE_AUTO + 56
+    let wide = __load(m + __RE_CLASSES) + 2
+    let class = __load(m + __RE_CLASS)
+    if __load(m + __RE_WHOLE) != 0 { return to - __load(m + __RE_FIRST + 8) }
+    if __load(m + __RE_ONCE) != 0 { return 0 }
+    var row = __auto_begin(m, a, __load(m + __RE_BACK + 16), __kind_of(if to == s.len { -1 } else { s[to] as i64 }))
+    var best = to
+    var i = to
+    while i >= at {
+        let c = if i > 0 { __load(class + s[i - 1] as i64 * 8) } else { wide - 2 }
+        var v = __load(__load(a) + (row * wide + c) * 8)
+        if v == 0 { v = __auto_step(m, a, row, c, true) }
+        if v & 1 != 0 { best = i }
+        row = v >> 1
+        if row == __RE_OVER { break }
+        i -= 1
+    }
+    return best
+}
+
+// ---- groups ----
+// Follows the ways through `s[from..to]`, which is known to match, best ones first, and none twice. `how`: 0 as is best, 1 and 2 for tests.
+fn __re_groups(m: i64, s: str, from: i64, to: i64, n: i64, how: i64) -> List<?str> {
+    let ends = [-1; n * 2]
+    let count = __load(m + __RE_CODE + 8)
+    scratch { if how == 1 or how == 0 and (to - from + 1) <= (1 << 27) / count { __re_follow(m, s, from, to, ends) } else { __re_abreast(m, s, from, to, ends) } }
+    var out = List<?str>{}
+    for i in 1..n { out.push(if ends[i * 2] >= 0 and ends[i * 2 + 1] >= 0 { s[ends[i * 2]..ends[i * 2 + 1]] } else { none }) }
+    return out
+}
+fn __re_place(s: str, at: i64, what: i64) -> bool { return __re_looks(what, __kind_of(if at == 0 { -1 } else { s[at - 1] as i64 }), __kind_of(if at == s.len { -1 } else { s[at] as i64 })) }
+// One way after the other, back to the last fork where one ends; remembers in a bit for every instruction and place that it was there.
+fn __re_follow(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
+    let code = __load(m + __RE_CODE)
+    let count = __load(m + __RE_CODE + 8)
+    let been = [0; (count * (to - from + 1) + 63) / 64]
+    // pairs: instruction and place, or -1 - end of a group and what it was before
+    var todo = List<i64>{}
+    todo.push(__load(m + __RE_CODE + 16))
+    todo.push(from)
+    while todo.len > 0 {
+        var at = todo.pop()!
+        var pc = todo.pop()!
+        if pc < 0 {
+            ends[-1 - pc] = at
+            continue
+        }
+        while true {
+            let bit = (at - from) * count + pc
+            if been[bit >> 6] >> (bit & 63) & 1 != 0 { break }
+            been[bit >> 6] = been[bit >> 6] | 1 << (bit & 63)
+            let q = code + pc * 24
+            let more = __load(q + 16)
+            match __load(q) {
+                __BYTE => {
+                    if at >= to or s[at] < more & 255 or s[at] > more >> 8 { break }
+                    at += 1
+                }
+                __FORK => {
+                    todo.push(more)
+                    todo.push(at)
+                }
+                __SAVE => {
+                    todo.push(-1 - more)
+                    todo.push(ends[more])
+                    ends[more] = at
+                }
+                __LOOK => { if not __re_place(s, at, more) { break } }
+                else => {
+                    if at == to { return }
+                    break
+                }
+            }
+            pc = __load(q + 8)
+        }
+    }
+}
+// All ways at once, byte by byte: slower, but its memory does not depend on the text.
+fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
+    let code = __load(m + __RE_CODE)
+    let count = __load(m + __RE_CODE + 8)
+    let n = ends.len
+    let pcs = [[0; count], [0; count]]
+    let all = [[0; count * n], [0; count * n]]
+    let been = [-1; count]
+    var now = 0
+    var have = 0
+    let mine = [-1; n]
+    for at in from..to + 1 {
+        // `have` ways wait for the byte before `at`; those that take it go on
+        let next = 1 - now
+        var got = 0
+        for t in 0..(if at == from { 1 } else { have }) {
+            var pc = __load(m + __RE_CODE + 16)
+            if at > from {
+                let q = code + pcs[now][t] * 24
+                let more = __load(q + 16)
+                if s[at - 1] < more & 255 or s[at - 1] > more >> 8 { continue }
+                pc = __load(q + 8)
+                for i in 0..n { mine[i] = all[now][t * n + i] }
+            }
+            scratch {
+                var todo = List<i64>{}
+                todo.push(pc)
+                todo.push(0)
+                while todo.len > 0 {
+                    let was = todo.pop()!
+                    let pc = todo.pop()!
+                    if pc < 0 {
+                        mine[-1 - pc] = was
+                        continue
+                    }
+                    if been[pc] == at { continue }
+                    been[pc] = at
+                    let q = code + pc * 24
+                    let more = __load(q + 16)
+                    match __load(q) {
+                        __BYTE => {
+                            pcs[next][got] = pc
+                            for i in 0..n { all[next][got * n + i] = mine[i] }
+                            got += 1
+                        }
+                        __FORK => {
+                            todo.push(more)
+                            todo.push(0)
+                            todo.push(__load(q + 8))
+                            todo.push(0)
+                        }
+                        __SAVE => {
+                            todo.push(-1 - more)
+                            todo.push(mine[more])
+                            mine[more] = at
+                            todo.push(__load(q + 8))
+                            todo.push(0)
+                        }
+                        __LOOK => {
+                            if __re_place(s, at, more) {
+                                todo.push(__load(q + 8))
+                                todo.push(0)
+                            }
+                        }
+                        else => {
+                            if at == to and ends[0] != -2 {
+                                for i in 0..n { ends[i] = mine[i] }
+                                // the best one is known
+                                ends[0] = -2
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        now = next
+        have = got
+    }
+}
+// Both ways to find groups must agree; tests/regex_probe.fang compares them.
+fn regex_groups_for_test(r: Regex, text: str, m: Match, how: i64) -> List<?str> { return __re_groups(__re(r), text, m.from, m.to, m.groups.len + 1, how) }

@@ -124,7 +124,7 @@ def script(name, *a):
 with cf.ThreadPoolExecutor(4) as ex:
     list(ex.map(lambda a: script(*a), [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect")]))
 with cf.ThreadPoolExecutor(3) as ex:
-    list(ex.map(lambda a: script(*a), [("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_syntax.py", "600")]))
+    list(ex.map(lambda a: script(*a), [("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("regex_test.py", "10000"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]))
 # the example app, a new app made from it, and the formatter
 for d in (f"{here}/../examples/tasks", f"{tmp}/newapp"):
     n += 1
@@ -144,6 +144,10 @@ if len({v for (m, _), v in got.items() if m != "--release"}) != 1 or got["--dev"
 if got["--release", "1"] != got["--release", "7"]: bad.append("sums: the number of threads changes the result")
 open(f"{tmp}/w.fang", "w", encoding="utf-8").write("fn row(b: List<i64>, i: i64) -> List<i64> {\n    var out = b\n    out.push(i)\n    return out\n}\nfn main() {\n    var b = List<i64>{}\n    for i in 0..20000 { b = row(b, i) }\n    print(b.len)\n}\n")
 open(f"{tmp}/nomain.fang", "w", encoding="utf-8").write("fn f() {}\n"); tool("no main", ["run", f"{tmp}/nomain.fang"], 1, "nomain.fang:1:1")
+# all modules together: their private names must not clash
+everything = "".join(f'use "std/{f[:-5]}"\n' for f in sorted(os.listdir(f"{here}/../std")) if f.endswith(".fang") and f not in ("core.fang", "heap.fang", "hunt.fang"))
+open(f"{tmp}/all_std.fang", "w", encoding="utf-8").write(everything + "fn main() { print(1) }\n")
+tool("all modules together", ["check", f"{tmp}/all_std.fang"], 0)
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
 for m in ("--dev", "--release"):          # stops at the limit instead of taking all memory
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])
