@@ -368,7 +368,7 @@ fn refuse(mut c: Comp, allow: i64) {
     if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
         let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else { 0 }
-        if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 4 { "run other programs" } else if need == 16 { "show a window draw" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
+        if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 4 { "run other programs" } else if need == 16 { "show a window" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
     }
 }
 

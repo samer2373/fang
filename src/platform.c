@@ -594,7 +594,10 @@ static i64 rt_mac_key(int k, id_ e) {
   case 116: return 1007; case 121: return 1008; case 117: return 1009; case 56: case 60: return 1010; case 59: case 62: case 55: case 54: return 1011; case 58: case 61: return 1012;
   case 122: return 1021; case 120: return 1022; case 99: return 1023; case 118: return 1024; case 96: return 1025; case 97: return 1026; case 98: return 1027; case 100: return 1028; case 101: return 1029; case 109: return 1030; case 103: return 1031; case 111: return 1032;
   }
-  if (!e) return 0; id_ s = SEND(id_, e, "charactersIgnoringModifiers"); if (!s || !SEND(unsigned long, s, "length")) return 0;
+  if (!e) return 0; // the key without Shift, as elsewhere: '1' and not '!'
+  id_ s = SEND1(b8, e, "respondsToSelector:", id_, rt_sel("charactersByApplyingModifiers:")) ? SEND1(id_, e, "charactersByApplyingModifiers:", unsigned long, 0) : 0;
+  if (!s || !SEND(unsigned long, s, "length")) s = SEND(id_, e, "charactersIgnoringModifiers");
+  if (!s || !SEND(unsigned long, s, "length")) return 0;
   u16 c = SEND1(u16, s, "characterAtIndex:", unsigned long, 0); return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 static void rt_mac_event(id_ e) {
@@ -607,7 +610,7 @@ static void rt_mac_event(id_ e) {
       for (unsigned long i = 0; i < n; i++) { u32 c = SEND1(u16, t, "characterAtIndex:", unsigned long, i); if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) c = 0x10000 + ((c & 0x3FF) << 10) + (SEND1(u16, t, "characterAtIndex:", unsigned long, ++i) & 0x3FF); if (c < 0xF700 || c > 0xF8FF) rt_event(3, c, 0, 0); } }
     break; }
   case 1: case 2: case 3: case 4: case 25: case 26: case 5: case 6: case 7: case 27: { if (SEND(id_, e, "window") != rt_win) break;
-    rt_pt p = SEND(rt_pt, e, "locationInWindow"); double s = rt_wk / 1000.0; i64 x = (i64)(p.x * s), y = rt_wh - 1 - (i64)(p.y * s); b8 in = x >= 0 && y >= 0 && x < rt_ww && y < rt_wh;
+    rt_pt p = SEND(rt_pt, e, "locationInWindow"); double s = rt_wk / 1000.0; i64 x = (i64)__builtin_floor(p.x * s), y = (i64)__builtin_floor(rt_wh - p.y * s); b8 in = x >= 0 && y >= 0 && x < rt_ww && y < rt_wh;
     b8 moved = kind == 5 || kind == 6 || kind == 7 || kind == 27;
     if (moved && rt_held) { i64 dx = (i64)(SEND(double, e, "deltaX") * 1000), dy = (i64)(SEND(double, e, "deltaY") * 1000); if (dx || dy) rt_event(11, dx, dy, 0); } else if (moved) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
   case 22: { double y = SEND(double, e, "scrollingDeltaY"); if (SEND(b8, e, "hasPreciseScrollingDeltas")) y /= 12; else y *= 3; if (y) rt_event(7, (i64)(y * 1000), 0, 0); break; }

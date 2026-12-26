@@ -212,7 +212,7 @@ or avoid the overflow. `--only NAME`, `--runs N` and `--json` are available.
 
 `fang audit FILE` lists what a program can touch (files, network, other programs, arguments, environment) with
 the call chain that proves it. `fang run --allow none FILE` refuses to compile a program that could do more, and
-also locks the process in the kernel. `--allow read,write,run,net` loosens it. Works with `build` too. The check
+also locks the process in the kernel. `--allow read,write,run,net,window` loosens it. Works with `build` too. The check
 is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
 
 ## Text
@@ -330,6 +330,48 @@ Calls other servers over http or https with the installed `curl` program. `metho
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
 - fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
 - csv: `parse_csv(text)`, `csv_row(fields)`
+
+### std/window and std/draw
+
+```
+use "std/draw"                                // brings std/window along
+fn main() {
+    var w = must(open_window("Hello", 800, 500))
+    var x = 100
+    while w.next() {                          // 60 times a second; false once the window is closed
+        for e in w.events {
+            match e {
+                .KeyDown(k, m) => { if k == KEY_ESCAPE { w.close() } }
+                .MouseDown(mx, my, button) => x = mx,
+                else => {}
+            }
+        }
+        scratch {                             // the memory of each picture is given back
+            let c = w.canvas()
+            c.fill(0xF6F6EE)                  // colours are 0xRRGGBB
+            c.round(x, 100, 200, 80, 12.0, 0xFA5024)
+            c.text(ui_font(), 20.0, x + 16, 146, "Hello", 0xFFFFFF)
+            w.show()
+        }
+    }
+}
+```
+
+One source for Linux and FreeBSD (X11, also under Wayland through Xwayland), Windows, macOS and a web page (`--target web`; Chrome or Edge 137 and
+later). Nothing has to be installed. The window is a rectangle of pixels in memory, drawn by the processor.
+
+- `w.next()` waits for the next picture, `w.wait(ms)` until something happens: use it for programs that stand still most of the time.
+- `w.width height scale pixels mouse_x mouse_y seconds`. Sizes count real pixels; multiply your own by `w.scale` (2.0 on most Macs).
+- Events: `KeyDown(key, mods) KeyUp(key) Text(str) MouseMove(x, y) MouseDown(x, y, button) MouseUp(x, y, button) Wheel(lines) Resize(w, h) Focus(on)`.
+  Keys are `'a'`, `'1'`, `' '` or `KEY_ENTER KEY_LEFT KEY_F1` and so on; `mods.ctrl` is also the command key of a Mac. Take typed text from `Text`.
+- `w.key('w')` and `w.held(1)`: is it down now? `w.capture(true)` hides the mouse and gives `MouseTurn(dx, dy)`, for games.
+- `w.copy(text)` and `w.paste()` use the clipboard of the system.
+- Canvas: `fill rect frame dot round circle line polygon picture text`, `clip(x, y, w, h)` for a part that nothing leaves, `png()` for a
+  file. `canvas(w, h)` makes one without a window. `fade(color, 0.5)` is see-through, `blend(a, b, t)` mixes, `rgb(r, g, b)`.
+- Text: `c.text(font, size, x, y, text, color)` stands on `y` and gives the x where it ends. `font.width(size, text)`, `font.above(size)`,
+  `font.below(size)`. `ui_font()` and `mono_font()` come along; `open_font(embed("my.ttf"))` reads any TrueType font. Letters are placed one
+  after the other: no right-to-left scripts and no joined letters.
+- There is no menu, no file dialog, no sound and one window for each program.
 
 ## Tests
 

@@ -210,7 +210,7 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
             let tests = self.tests
             self.main_inst = i
             self.tests = List<i32>{}
-            for p in self.powers() { if "read write run net".contains(p.name) { why = "it can {p.name}, and only Linux can keep random inputs from doing harm there" } }
+            for p in self.powers() { if "read write run net window".contains(p.name) { why = "it can {if p.name == "window" { "open a window" } else { p.name }}, and only Linux can keep random inputs from doing harm there" } }
             self.main_inst = main
             self.tests = tests
         }
@@ -326,7 +326,8 @@ fn Comp.powers(mut self) -> List<Power> {
     while i < q.len {
         let f = self.insts[q[i]]
         let nm = self.syms[self.fns[f.decl].sym]
-        if self.files[self.fns[f.decl].file].is_std and self.fns[f.decl].recv == 0 {
+        let lib = self.files[self.fns[f.decl].file].is_std
+        if lib and self.fns[f.decl].recv == 0 {
             for pw in POWERS.split(' ') {
                 let a = pw.split(':')
                 if a[0] == nm {
@@ -341,7 +342,8 @@ fn Comp.powers(mut self) -> List<Power> {
                 }
             }
         }
-        for j in 0..f.ncalls {
+        // what a window needs to open (on Linux a secret from a file) is part of `window`, as `__lock` lets it be
+        for j in 0..if lib and nm == "open_window" { 0 } else { f.ncalls } {
             let c = self.calls[f.first_call + j] as i64
             if c < 0 { continue }
             if not seen[c] {

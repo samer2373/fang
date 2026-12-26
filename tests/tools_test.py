@@ -23,6 +23,9 @@ for f, (status, small) in json.loads(open(f"{here}/hunt_bugs.json", encoding="ut
     if not g or g[0]["status"] != status or small not in g[0]["test"]: bad.append(f"hunt {f}: wanted {status} {small}, got {g}")
 tool("grade", ["hunt", "../examples/hunt.fang", "--grade"], 0, "ok ", "planted bugs caught")
 tool("allow none", ["run", "--allow", "none", "power.fang"], 1, "not-allowed")
+for e in ("sheet", "voxel", "sql", "search"): tool(f"example {e}", ["test", f"../examples/{e}/main.fang"], 0, "ok")
+tool("allow window", ["check", "--allow", "window", "window.fang"], 0, "ok")  # what opening one needs is part of it
+tool("allow no window", ["check", "--allow", "read", "window.fang"], 1, "not-allowed", "--allow window")
 tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "2999997", *(["locked true"] if linux else ["no second lock"]))
 open(f"{t}/f.fang", "w", newline="").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1
 if open(f"{t}/f.fang").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")

@@ -20,7 +20,7 @@ tests that start it and talk to it. `fang build` turns an app into one static fi
 
 The compiler carries these modules, so there is nothing to download: `std/http` (server), `std/store` (storage that
 survives crashes), `std/json`, `std/fetch` (calls to other servers, through `curl`), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`. `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
+`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
 
@@ -30,6 +30,22 @@ How it held up on this machine:
 | one connection, small JSON requests | 160,000 to 230,000 per second |
 | broken, slow, oversized and random requests | refused with the right status; the server keeps going |
 | storage killed 60 times while writing (405,169 writes) | nothing it had reported as safe was lost |
+
+## Made with it
+
+![The spreadsheet](docs/images/sheet.png)
+
+| | |
+|---|---|
+| [sheet](examples/sheet) | a desktop spreadsheet with 44 functions, charts and undo. Computes 200,000 formulas in 40 ms |
+| [voxel](examples/voxel) | a 3D engine that follows light with the processor, and a world to dig and build in |
+| [sql](examples/sql) | an SQL database: B+ trees, joins, subqueries, transactions. 15,000 random queries give the answers of SQLite |
+| [search](examples/search) | a code search tool with its own regular expressions. Faster than GNU grep (which uses one thread) in all five cases measured, slower than ripgrep in four of them |
+
+`sheet` and `voxel` open their own windows on Linux, Windows, macOS and in a browser, from the same source and without any library.
+Their pages say how they were measured and where they lose.
+
+![The voxel world](docs/images/voxel.jpg)
 
 ## The idea
 
@@ -112,7 +128,8 @@ compiles its own 13,500 lines in about 30 ms.
 | Linux arm64, riscv64 | 94 language, library and trap tests in an emulator |
 | Windows x64 | the same tests in Wine, plus hunting and the web server; not yet on a real Windows |
 | WebAssembly | the same tests in Node, and a page with files, storage and input in Chrome |
-| macOS arm64 and x64, Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
+| macOS arm64 | the same tests, the tools, the example web app and windows, on a real M5 Mac |
+| macOS x64, Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
 
 `fang build --target NAME` builds for any of them from any of them. `tests/platform_test.py` runs the tests elsewhere, and
 `.github/workflows/test.yml` does it on real machines. On Windows `build.ps1` builds the compiler. What differs between systems is in
@@ -120,7 +137,7 @@ compiles its own 13,500 lines in about 30 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 386 checks on both backends in about 30 s, including the web server over real sockets, the
+`python3 tests/run.py ./fang` runs 399 checks on both backends in about 30 s, including the web server over real sockets, the
 example app, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -140,13 +157,13 @@ could be made to use gigabytes by a slow chunked upload, a store that lost data 
 
 ## Limits
 
-- No package manager, phone or desktop interface, or way to call C libraries.
+- No package manager, phones, or way to call C libraries. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
 - The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS), handles one request at a time, and stops if a
   handler traps, so it needs something like systemd to restart it. Hashing a password takes about half a second, during which others wait.
 - The store keeps all data in memory and belongs to one program at a time. There are no clients for SQL databases, and no WebSockets.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
-  and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about the plain form of
-  this in loops, not about every form. `FANG_MEMORY` limits the damage.
+  and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two
+  common forms, not about every one. `FANG_MEMORY` limits the damage.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - Lambdas do not capture variables. There are no interfaces or traits, and no debugger support.
 - `--release` wraps on integer overflow; `--dev` traps. The dev backend runs `par for` on one thread.
