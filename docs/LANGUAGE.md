@@ -601,7 +601,7 @@ Such programs always go through clang or zig, and do not work for `web` and `was
 
 `fang new myapp` makes a web app with accounts, sessions, a JSON API, a page and storage to start from, with tests and
 notes on putting it on a server. `fang build main.fang -o app` gives one static file that needs nothing installed (unless it calls C);
-`embed("page.html")` puts files inside it. `fang fmt FILE` tidies the layout. `editors/` has VS Code support.
+`embed("page.html")` puts files inside it. `fang fmt FILE` tidies the layout. `fang lsp` is the language server for editors, see `editors/README.md`.
 
 ## Mistakes to avoid
 

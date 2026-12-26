@@ -78,7 +78,7 @@ fn Bind.define(mut self, line: str, ours: bool) {
     let name = line[0..n]
     if name == "__SIZEOF_LONG__" { self.long = line[n..].trim().parse_int() ?? 8 }
     // with nothing behind it or with arguments it is no constant
-    if ours and n < line.len and line[n] == ' ' and line[n..].trim() != "" and name[0] != '_' and not self.seen.has("#{name}") {
+    if ours and n < line.len and line[n] == ' ' and line[n..].trim() != "" and name[0] != '_' and name != "true" and name != "false" and not self.seen.has("#{name}") {
         self.seen.set("#{name}", true)
         self.macros.push(name)
     }
@@ -117,7 +117,7 @@ fn Bind.extras(mut self) {
     while true {
         let w = self.word()
         match w {
-            "__attribute__", "__attribute", "__declspec", "_Alignas", "alignas" => {
+            "__attribute__", "__attribute", "__declspec", "__pragma", "_Alignas", "alignas" => {
                 let from = self.p
                 self.p += 1
                 self.pass()
@@ -136,7 +136,7 @@ fn Bind.extras(mut self) {
                     if t.kind == '"' { self.symbol = self.symbol + t.text[1..t.text.len - 1] }
                 }
             }
-            "__extension__", "__restrict", "restrict", "__restrict__", "volatile", "__volatile__", "__volatile", "register", "_Noreturn", "__inline", "__inline__", "inline", "_Thread_local", "__thread", "__cdecl", "__stdcall", "_Nullable", "_Nonnull" => { self.p += 1 }
+            "__extension__", "__restrict", "restrict", "__restrict__", "volatile", "__volatile__", "__volatile", "register", "_Noreturn", "__inline", "__inline__", "inline", "_Thread_local", "__thread", "__cdecl", "__stdcall", "__fastcall", "__vectorcall", "__forceinline", "__unaligned", "__ptr32", "__ptr64", "__w64", "__sptr", "__uptr", "_Nullable", "_Nonnull" => { self.p += 1 }
             else => { return }
         }
     }
@@ -144,7 +144,7 @@ fn Bind.extras(mut self) {
 fn Bind.starts_type(self) -> bool {
     let w = self.word()
     if w == "" { return false }
-    return " const __const void char short int long float double signed unsigned __signed__ __signed _Bool bool struct union enum __extension__ volatile __builtin_va_list __int128 _Float128 __float128 ".contains(" {w} ") or self.typedefs.has(w)
+    return " const __const void char short int long float double signed unsigned __signed__ __signed _Bool bool struct union enum __extension__ volatile __builtin_va_list __int128 _Float128 __float128 __int8 __int16 __int32 __int64 _int64 ".contains(" {w} ") or self.typedefs.has(w)
 }
 struct CSpec { ty: i64, typedef_: bool, static_: bool }
 // What stands before the names in a declaration.
@@ -167,6 +167,14 @@ fn Bind.spec(mut self) -> CSpec {
             "unsigned" => { signed = 2 }
             "long" => { long += 1 }
             "short" => { long = -1 }
+            // of Microsoft
+            "__int64", "_int64" => { long = 2 }
+            "__int32" => { base = "int" }
+            "__int16" => { long = -1 }
+            "__int8" => {
+                base = "char"
+                if signed == 0 { signed = 1 }
+            }
             "void", "char", "int", "float", "double", "_Bool", "bool" => {
                 // `bool` may also be the name of a typedef
                 if base != "" or out.ty >= 0 { break }
@@ -981,7 +989,7 @@ fn bind_header(argv: []str) {
         var found = false
         for r in 0..b.records.len {
             let n = c_type_name(if b.records[r].name != "" { b.records[r].name } else { b.records[r].tag })
-            if not b.records[r].odd and (third.err.contains(": {n}\n") or third.err.contains("\"{n}\"")) {
+            if not b.records[r].odd and (third.err.contains(": {n}\n") or third.err.contains(": {n}.") or third.err.contains("\"{n}\"")) {
                 b.records[r].odd = true
                 found = true
             }

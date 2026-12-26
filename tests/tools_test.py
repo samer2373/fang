@@ -45,6 +45,7 @@ script("work beside the server", [sys.executable, f"{here}/http_work_test.py", f
 script("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine")
 script("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed")
 script("reading headers of C", [sys.executable, f"{here}/bind_test.py", fang], "checks passed")
+script("editors", [sys.executable, f"{here}/lsp_test.py", fang], "0 failed")
 script("https server", [sys.executable, f"{here}/https_test.py", fang, "--release"], "checks passed")
 script("live connections over https", [sys.executable, f"{here}/over_tls.py", fang, "http_live_test.py", "--release"], "checks passed")
 script("the other end", [sys.executable, f"{here}/live_test.py", fang, "--release"], "checks passed")

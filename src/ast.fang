@@ -26,7 +26,7 @@ struct Tok { kind: TK, pos: i32, sym: i32, x: i64 }
 // Types are interned: equal ids mean equal types.
 struct Ty { kind: TyK, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, done: bool }
 
-struct FieldT { sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
+struct FieldT { pos: i32, sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
 
 struct Param { sym: i32, tnode: i32, mutable: bool, pos: i32 }
 
@@ -76,7 +76,12 @@ struct Extern { name: str, dir: str, pos: i32 }
 // a `par for` that writes slices of `elem` and uses a value of type `ty`, which contains functions
 struct ValueUse { pos: i32, ty: i32, elem: i32 }
 
+// For editors: a name at `at` leads to the declaration at `decl`. `kind`: l local, f function (`x`: which), t type, c constant, m field,
+// v variant; for completion r what stands before the dot, n a variable that can be seen
+struct Note { at: i32, decl: i32, kind: u8, ty: i32, x: i32 }
+
 struct Comp {
+    noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,
     externs: List<Extern>,
     // packages (0 is the program itself), names that more than one of them defines ("NAME PACKAGE"), and what these are called instead
     units: List<str>, clash: Map<str, i64>, renamed: Map<i64, i64>, deps: Map<i64, i64>, own: Map<i64, i64>, again: bool,
@@ -277,6 +282,44 @@ fn Comp.node(mut self, kind: NK, pos: i64, a: i64, b: i64) -> i64 {
     return id
 }
 
+fn is_word(c: u8) -> bool { return c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' }
+// Where the name of a function stands: in `fn Shape.area(` behind the dot.
+fn Comp.name_at(self, i: i64) -> i64 {
+    let d = self.fns[i]
+    if d.recv == 0 { return d.pos }
+    var at = d.pos as i64
+    while at < self.src.len and self.src[at] != '.' and self.src[at] != '(' and self.src[at] != '\n' { at += 1 }
+    return if at < self.src.len and self.src[at] == '.' { at + 1 } else { d.pos as i64 }
+}
+// A declaration begins before its name: `let x`, `mut x`, `const X`. 0: no such name there.
+fn Comp.find_name(self, pos: i64, name: str) -> i64 {
+    var i = pos
+    if i <= 0 { return 0 }
+    while i < min(pos + 300, self.src.len) {
+        var k = i
+        while k < self.src.len and is_word(self.src[k]) { k += 1 }
+        if k > i and self.src[i..k] == name { return i }
+        i = max(k, i + 1)
+    }
+    return 0
+}
+fn Comp.note(mut self, at0: i64, decl: i64, kind: u8, ty: i64, x: i64) {
+    if not self.noting or at0 <= 0 or at0 >= self.src.len { return }
+    var at = at0
+    // a field or variant is known by its dot
+    if self.src[at] == '.' {
+        at += 1
+        while at < self.src.len and (self.src[at] == ' ' or self.src[at] == '\n') { at += 1 }
+    }
+    var from = if kind == 'f' { self.name_at(x) } else { decl }
+    if kind == 'l' or kind == 'c' {
+        var e = at
+        while e < self.src.len and is_word(self.src[e]) { e += 1 }
+        from = self.find_name(decl, self.src[at..e])
+        if from <= 0 { return }
+    }
+    self.notes.push(Note{at: at as i32, decl: from as i32, kind: kind, ty: ty as i32, x: x as i32})
+}
 fn Comp.locate(self, pos: i64) -> str {
     for f in self.files {
         if pos >= f.start and pos <= f.start + f.len {

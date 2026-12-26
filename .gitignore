@@ -9,3 +9,4 @@ __pycache__/
 /fang.exe
 *.pdb
 *.obj
+a.out

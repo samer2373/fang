@@ -1,7 +1,7 @@
 {
   "name": "fang",
   "displayName": "Fang",
-  "description": "Colours, errors as you save, and formatting for the Fang language",
+  "description": "Colours, errors as you type, completion, hover, definitions, renaming and formatting for the Fang language",
   "version": "0.2.0",
   "publisher": "fang",
   "engines": { "vscode": "^1.75.0" },

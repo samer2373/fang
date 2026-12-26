@@ -12,6 +12,7 @@ use "hunt"
 use "derive"
 use "pkg"
 use "bind"
+use "lsp"
 
 const VERSION = "0.2.0"
 const CORE = embed("../std/core.fang")
@@ -106,6 +107,20 @@ fn new_comp() -> Comp {
     return c
 }
 
+// `a/b/../c.fang` is `a/c.fang`: a file has one name, however it is reached.
+fn tidy_path(p: str) -> str {
+    if not p.contains("./") { return p }
+    var out = List<str>{}
+    for x in p.split('/') {
+        if x == "." { continue }
+        if x == ".." and out.len > 0 and out[out.len - 1] != ".." and out[out.len - 1] != "" {
+            out.pop()
+            continue
+        }
+        out.push(x)
+    }
+    return out.join("/")
+}
 fn dir_of(p: str) -> str {
     var i = p.len
     while i > 0 {
@@ -124,7 +139,7 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
         text = module_text(path[4..path.len - 5])
         if text.len == 0 { return false }
     } else {
-        let t = read_file(path) else { return false }
+        let t = c.open.get(path) ?? read_file(path) else { return false }
         text = t
     }
     let start = buf.len
@@ -137,7 +152,7 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
             let q = rest.index('"') ?? 0
             let own = rest[0..q].starts_with("std/")
             let pkg = rest[0..q].starts_with("pkg/")
-            let dep = if pkg { pkg_path(root, rest[0..q]) } else { "{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang" }
+            let dep = if pkg { pkg_path(root, rest[0..q]) } else { tidy_path("{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang") }
             if pkg { c.deps.set(c.unit_of(path, root) * 4096 + c.unit_of(dep, root), 1) }
             if not load(mut c, mut buf, dep, root) {
                 if own {
@@ -208,6 +223,7 @@ fn usage() {
     print("  fang add                 get every package listed in fang.pkgs")
     print("  fang bind  HEADER LIB    write the declarations to call a C library, from its header")
     print("  fang fmt   FILE...       tidy indentation and blank lines (--check only lists the files)")
+    print("  fang lsp                 for editors: errors as you type, completion, definitions, renaming (Language Server Protocol)")
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
     print("  --release / --dev        choose the backend for run, build and test")
@@ -224,11 +240,15 @@ fn usage() {
 
 // Load and parse a program, with an optional edit "position:length:text" and extra library source.
 fn front(file: str, patch: str, extra: str) -> Comp {
-    var c = front_with(file, patch, extra, Map<str, i64>{})
+    return front_open(file, patch, extra, Map<str, str>{})
+}
+// `open`: what an editor has not saved yet, by path
+fn front_open(file: str, patch: str, extra: str, open: Map<str, str>) -> Comp {
+    var c = front_with(file, patch, extra, Map<str, i64>{}, open)
     // names that packages share get longer ones; a new name may in theory meet another
     for _i in 0..20 {
         if not c.again { break }
-        c = front_with(file, patch, extra, c.clash)
+        c = front_with(file, patch, extra, c.clash, open)
     }
     return c
 }
@@ -242,8 +262,9 @@ fn Comp.unit_of(mut self, path: str, root: str) -> i64 {
     self.units.push(name)
     return self.units.len - 1
 }
-fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>) -> Comp {
+fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map<str, str>) -> Comp {
     var c = new_comp()
+    c.open = open
     c.clash = clash
     var buf = List<u8>{}
     buf.add(CORE)
@@ -435,6 +456,8 @@ fn main() {
     }
     if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
     if argv.len >= 2 and argv[1] == "bind" { bind_header(argv[2..]) }
+    if argv.len >= 2 and argv[1] == "lsp" { language_server(argv[0]) }
+    if argv.len == 6 and argv[1] == "look" { look(argv[2], argv[3], argv[4].parse_int() ?? 0, argv[5]) }
     if argv.len < 3 {
         usage()
         exit(if argv.len < 2 { 0 } else { 2 })

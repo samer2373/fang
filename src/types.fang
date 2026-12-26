@@ -66,6 +66,7 @@ fn Comp.resolve(mut self, n: i64, soft: bool) -> i64 {
                 return self.t_err
             }
             let td = self.tdecls[d]
+            if self.noting { self.note(nd.pos, td.pos, 't', 0, d) }
             var args = List<i32>{}
             var a = nd.a as i64
             while a != 0 {

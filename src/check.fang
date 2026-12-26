@@ -63,6 +63,7 @@ fn Comp.new_local(mut self, sym: i64, ty: i64, mutable: bool, pos: i64) -> i64 {
     if sym != 0 {
         l.shadow = self.sym_local[sym]
         self.sym_local[sym] = id as i32
+        if self.noting { self.note(self.find_name(pos, self.syms[sym]), pos, 'l', ty, 0) }
     }
     self.locals.push(l)
     self.layout(ty)
@@ -721,6 +722,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
     let d = self.fns[di]
     let pos = self.nodes[n].pos as i64
     let name = self.syms[d.sym]
+    if self.noting { self.note(if self.nodes[n].kind == NK.Call { self.nodes[self.nodes[n].a].pos as i64 } else { pos }, d.pos, 'f', 0, di) }
     var args = List<i64>{}
     var a = args0
     while a != 0 {
@@ -1261,7 +1263,8 @@ fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
             let sym = self.locals[l].name
             let f = self.node(NK.Field, nd.pos, self.name_node(nd.pos, env), 0)
             self.nodes[f].sym = sym
-            let st = self.node(NK.Let, nd.pos, 0, f)
+            // declared where the variable itself is
+            let st = self.node(NK.Let, self.locals[l].pos, 0, f)
             self.nodes[st].sym = sym
             self.nodes[st].flag = 2
             if first == 0 { first = st } else { self.nodes[last].next = st as i32 }
@@ -1671,11 +1674,13 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if l != 0 {
         self.nodes[n].kind = NK.Local
         self.nodes[n].x = l
+        if self.noting { self.note(nd.pos, self.locals[l].pos, 'l', self.locals[l].ty, 0) }
         return self.locals[l].ty
     }
     let c = self.sym_const[self.seen(nd.sym, nd.pos)] as i64
     if c != 0 {
         let cd = self.consts[c]
+        if self.noting { self.note(nd.pos, cd.pos, 'c', 0, c) }
         if cd.state == 1 {
             self.err(nd.pos, "const-cycle", "constant refers to itself", "")
             return self.t_err
@@ -1709,6 +1714,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let f = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
     if f != 0 {
         let d = self.fns[f]
+        if self.noting { self.note(nd.pos, d.pos, 'f', 0, f) }
         if d.ntparams > 0 {
             self.err(nd.pos, "generic-value", "a generic function cannot be used as a value", "wrap it in a lambda")
             return self.t_err
@@ -1728,6 +1734,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         self.fntys.push(ft as i32)
         return ft
     }
+    if self.noting and nd.sym as i64 == self.here { for i in 1..self.locals.len { if self.locals[i].sym != 0 and self.sym_local[self.locals[i].sym] as i64 == i { self.note(nd.pos, 0, 'n', self.locals[i].ty, self.locals[i].sym) } } }
     let nm = self.syms[nd.sym]
     var fix = self.suggest(nm, 1)
     if nm == "null" or nm == "None" or nm == "nil" or nm == "undefined" or nm == "NULL" or nm == "nullptr" { fix = "a missing value is `none`, in a variable of an optional type such as `?i64`" }
@@ -1959,6 +1966,10 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     // `Type.Variant`
     let b = self.nodes[nd.a]
     if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[self.seen(b.sym, b.pos)] != 0 or b.kind == NK.TName {
+        if self.noting and b.kind == NK.Name {
+            let d = self.sym_type[self.seen(b.sym, b.pos)] as i64
+            self.note(b.pos, self.tdecls[d].pos, 't', 0, d)
+        }
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -1970,6 +1981,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         t = self.types[t].elem
     }
     self.layout(t)
+    if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
     let k = self.types[t].kind
     if nd.sym == self.s_len and (k == TyK.Str or k == TyK.Slice or k == TyK.Array) {
         if k == TyK.Array {
@@ -1996,6 +2008,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.t_err
         }
         self.nodes[n].x = f
+        if self.noting { self.note(nd.pos, self.fields[f].pos, 'm', self.fields[f].ty, 0) }
         return self.fields[f].ty
     }
     if t == self.t_err { return t }
@@ -2040,6 +2053,7 @@ fn Comp.check_dot(mut self, n: i64, nd: Node, t: i64) -> i64 {
         return self.t_err
     }
     self.layout(t)
+    if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 1) }
     let v = self.find_variant(t, nd.sym)
     if v < 0 {
         let tn = self.type_name(t)
@@ -2047,6 +2061,7 @@ fn Comp.check_dot(mut self, n: i64, nd: Node, t: i64) -> i64 {
         return self.t_err
     }
     let f = self.fields[self.types[t].fields + v]
+    if self.noting { self.note(nd.pos, f.pos, 'v', t, 0) }
     var a = nd.b as i64
     var first = 0
     var last = 0
@@ -2136,6 +2151,7 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             seen[i - ty.fields] = true
             self.nodes[f].a = self.own(self.check_to(fd.a, self.fields[i].ty, "field `{self.syms[fd.sym]}`")) as i32
             self.nodes[f].x = i
+            if self.noting { self.note(fd.pos, self.fields[i].pos, 'm', self.fields[i].ty, 0) }
         }
         f = fd.next
     }
@@ -2162,6 +2178,10 @@ fn Comp.find_method(self, t: i64, sym: i64) -> i64 {
 fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let b = self.nodes[nd.a]
     if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[self.seen(b.sym, b.pos)] != 0 or b.kind == NK.TName {
+        if self.noting and b.kind == NK.Name {
+            let d = self.sym_type[self.seen(b.sym, b.pos)] as i64
+            self.note(b.pos, self.tdecls[d].pos, 't', 0, d)
+        }
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -2189,6 +2209,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
     }
     self.layout(t)
+    if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
     let m = self.find_method(t, nd.sym)
     if m != 0 and self.is_list(t) and self.elem_of(t) != self.t_u8 and self.files[self.fns[m].file].is_std {
         // building text works on bytes; on other elements it would overwrite them with something else
@@ -2573,11 +2594,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                     p = pd.next
                     continue
                 }
+                if self.noting and pd.sym as i64 == self.here { self.note(pd.pos, 0, 'r', st, 1) }
                 let v = self.find_variant(st, pd.sym)
                 if v < 0 {
                     let tn = self.type_name(st)
                     self.err(pd.pos, "unknown-variant", "`{tn}` has no variant `{self.syms[pd.sym]}`", self.variants_of(st))
                 } else {
+                    if self.noting { self.note(pd.pos, self.fields[sty.fields + v].pos, 'v', st, 0) }
                     if covered[v] { self.err(pd.pos, "duplicate", "variant is already handled above", "remove this pattern") }
                     covered[v] = true
                     self.nodes[p].x = v

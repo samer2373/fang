@@ -28,7 +28,14 @@ fn Comp.tok_text(self) -> str {
     if t.kind == TK.Eof { return "end of file" }
     if t.kind == TK.Int or t.kind == TK.Float { return "number" }
     if t.kind == TK.Str { return "string" }
-    return self.syms[t.sym]
+    let s = self.syms[t.sym]
+    if s.len == 1 and s[0] >= 128 {
+        // the whole character, not its first byte
+        var e = t.pos as i64 + 1
+        while e < self.src.len and self.src[e] >= 128 and self.src[e] < 192 { e += 1 }
+        return self.src[t.pos..e]
+    }
+    return s
 }
 fn Comp.want(mut self, p: P, what: str) {
     if self.at(p) {
@@ -58,6 +65,7 @@ fn Comp.habit(self, want: P) -> str {
         if self.toks[self.p + 1].sym == P.Assign as i32 { return "declare a variable with `let x = ...`, or `var x = ...` if it changes" }
     }
     if self.at(P.Plus) and was == P.Plus as i64 or self.at(P.Minus) and was == P.Minus as i64 { return "use `x += 1` or `x -= 1`" }
+    if self.tok_text()[0] >= 128 { return "names are written with a-z, A-Z, 0-9 and `_`; other characters belong in text or comments" }
     if self.tok_text() == "~" { return "to flip every bit write `x ^ -1` (for a u64, `x ^ 0xFFFFFFFFFFFFFFFF`); to clear the low bits of a number write `x & -8`" }
     if self.at(P.Fn) { return "functions are declared at the top level of the file, not inside other functions" }
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
@@ -1121,6 +1129,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     var fs = List<FieldT>{}
     while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
         let p0 = self.p
+        let fpos = self.pos()
         let fname = self.ident(if is_enum { "a variant name" } else { "a field name" })
         var t = 0
         var last = 0
@@ -1140,7 +1149,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
             self.want(P.Colon, "after field name")
             t = self.parse_type()
         }
-        fs.push(FieldT{sym: fname as i32, node: t as i32})
+        fs.push(FieldT{pos: fpos as i32, sym: fname as i32, node: t as i32})
         let c = self.eat(P.Comma)
         self.skip_nl()
         if self.p == p0 { self.p += 1 }

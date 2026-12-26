@@ -1,0 +1,640 @@
+// `fang lsp`: what editors ask for while somebody types. It speaks the Language Server Protocol on standard input and output.
+// It remembers only the open files. Every answer comes from `fang look`, a process of its own that reads the whole program anew: that takes
+// milliseconds, and whatever half-written code does to it, the server lives on.
+use "std/json"
+use "std/store"
+use "std/fs"
+
+// ---- fang look PROGRAM FILE OFFSET WHAT: one answer, as JSON. Unsaved files come on standard input: path, length, text ----
+struct Place { file: str, from: i64, to: i64 }
+struct Found { name: str, text: str, doc: str, at: ?Place, uses: List<Place>, own: bool }
+struct Choice { name: str, kind: i64, text: str, doc: str }
+struct Outline { name: str, kind: i64, from: i64, to: i64 }
+
+const HERE = "zz_here"
+const HEX = "0123456789ABCDEF"
+fn word_end(s: str, at: i64) -> i64 {
+    var e = at
+    while e < s.len and is_word(s[e]) { e += 1 }
+    return e
+}
+// `root` is the program that `file` is a part of, or `file` itself.
+fn look(root: str, file: str, at: i64, what: str) {
+    var open = Map<str, str>{}
+    while let path = read_line() {
+        let n = (read_line() ?? "").parse_int() ?? 0
+        let text = read_bytes(n) else { break }
+        open.set(path, text)
+    }
+    let text = open.get(file) ?? read_file(file) ?? ""
+    if what == "names" {
+        // what is being typed becomes a name that nobody has: the checker says what could stand there
+        let e = word_end(text, min(at, text.len))
+        open.set(file, "{text[0..min(at, text.len)]}{HERE}{text[e..]}")
+    }
+    var c = front_open(root, "", "", open)
+    if c.start_of(file) < 0 { c = front_open(file, "", "", open) }
+    c.noting = what != "check"
+    c.here = c.intern(HERE)
+    let broken = c.diags.len > 0
+    if what == "outline" {
+        write_out(to_json(c.outline(file)))
+        exit(0)
+    }
+    if not broken or what != "check" { c.check_all(true) }
+    if what == "check" and c.diags.len == 0 { c.prove_all() }
+    match what {
+        "check" => {
+            report(c, c.diags, true)
+            report(c, c.warns, true)
+        }
+        "names" => { write_out(to_json(c.choices(c.start_of(file) + at))) }
+        "at" => { write_out(to_json(c.found(c.start_of(file) + at))) }
+        else => {}
+    }
+    exit(0)
+}
+fn Comp.start_of(self, file: str) -> i64 {
+    for f in self.files { if f.name == file { return f.start } }
+    return -1
+}
+fn Comp.place(self, at: i64) -> ?Place {
+    for f in self.files { if at >= f.start and at <= f.start + f.len { return Place{file: f.name, from: at - f.start, to: word_end(self.src, at) - f.start} } }
+    return none
+}
+// Lines of `//` right above a declaration.
+fn Comp.words_about(self, at: i64) -> str {
+    var out: List<str> = []
+    var l = self.line_of(at) - 1
+    while l > 0 {
+        let t = self.src[self.lines[l]..self.lines[l + 1] - 1].trim()
+        if not t.starts_with("//") { break }
+        out.push(t[2..].trim())
+        l -= 1
+    }
+    out.reverse()
+    return out.join("\n")
+}
+fn Comp.fn_words(self, i: i64) -> str {
+    let d = self.fns[i]
+
+    if d.ext != 0 { return self.line_text(d.pos).trim() }
+    let end = max(self.nodes[d.body].pos as i64, d.pos)
+    return "fn {self.src[d.pos..end].trim()}"
+}
+fn Comp.type_words(self, at: i64) -> str {
+    var i = at
+    var depth = 0
+    while i < self.src.len {
+        if self.src[i] == '{' { depth += 1 }
+        if self.src[i] == '}' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        i += 1
+    }
+    let l = self.lines[self.line_of(at)]
+    let whole = self.src[l..min(i + 1, self.src.len)]
+    return if whole.len > 1500 { "{self.line_text(at).trim()} ..." } else { whole }
+}
+fn Comp.found(mut self, at: i64) -> Found {
+    var f = Found{}
+    var decl = 0
+    // the name itself where it is declared
+    for i in 1..self.fns.len {
+        let name = self.name_at(i)
+        if not self.fns[i].is_test and at >= name and at < word_end(self.src, name) {
+            decl = name
+            f.text = self.fn_words(i)
+        }
+    }
+    for t in self.tdecls[1..] {
+        if at >= t.pos and at < word_end(self.src, t.pos) {
+            decl = t.pos
+            f.text = self.type_words(t.pos)
+        }
+        for v in self.fields[t.fields..t.fields + t.nfields] {
+            if v.pos > 0 and at >= v.pos and at < word_end(self.src, v.pos) {
+                decl = v.pos
+                f.text = "{self.syms[t.sym]}.{self.syms[v.sym]}"
+            }
+        }
+    }
+    for k in self.consts[1..] {
+        let name = self.find_name(k.pos, self.syms[k.sym])
+        if name > 0 and at >= name and at < word_end(self.src, name) {
+            decl = name
+            f.text = self.line_text(k.pos)
+        }
+    }
+    // the types of methods
+    for i in 1..self.fns.len {
+        let f = self.fns[i]
+        if f.recv != 0 and self.sym_type[f.recv] != 0 { self.note(f.pos, self.tdecls[self.sym_type[f.recv]].pos, 't', 0, self.sym_type[f.recv]) }
+    }
+    for n in self.notes {
+        if n.decl > 0 and at >= n.at and at <= word_end(self.src, n.at) {
+            // two names touch only if this is the end of one, which then is the one before
+            if decl != 0 and at == word_end(self.src, n.at) { continue }
+            decl = n.decl
+            f.text = match n.kind {
+                'f' => self.fn_words(n.x)
+                't' => self.type_words(n.decl)
+                'c' => self.line_text(n.decl).trim()
+                'v' => "{self.type_name(n.ty)}.{self.src[n.decl..word_end(self.src, n.decl)]}"
+                else => "{self.src[n.decl..word_end(self.src, n.decl)]}: {self.type_name(n.ty)}"
+            }
+        }
+    }
+    if decl == 0 { return f }
+    f.name = self.src[decl..word_end(self.src, decl)]
+    f.doc = self.words_about(decl)
+    f.at = self.place(decl)
+    var seen = Map<i64, bool>{}
+    seen.set(decl, true)
+    for n in self.notes { if n.decl == decl and self.src[n.at..word_end(self.src, n.at)] == f.name { seen.set(n.at, true) } }
+    // of the program itself, not of the library
+    f.own = true
+    for s in self.files {
+        if decl >= s.start and decl <= s.start + s.len and (s.is_std or s.unit != 0) { f.own = false }
+        if s.is_std { continue }
+        for p in seen.keys { if p >= s.start and p <= s.start + s.len { f.uses.push(Place{file: s.name, from: p - s.start, to: p - s.start + f.name.len}) } }
+    }
+    return f
+}
+fn Comp.choices(self, at: i64) -> List<Choice> {
+    var out = List<Choice>{}
+    var had = Map<str, bool>{}
+    var dot = at - 1
+    while dot > 0 and (self.src[dot] == ' ' or self.src[dot] == '\n') { dot -= 1 }
+    if self.src[dot] == '.' and self.src[dot - 1] != '.' {
+        var t = 0
+        var variants = false
+        for n in self.notes {
+            if n.kind == 'r' and n.at as i64 == at {
+                t = n.ty
+                variants = n.x == 1
+            }
+        }
+        if t == 0 { return out }
+        let ty = self.types[t]
+        if ty.kind == TyK.Struct and not self.is_list(t) and not self.is_map(t) or variants {
+            for f in self.fields[ty.fields..ty.fields + ty.nfields] {
+                let n = self.syms[f.sym]
+                if n.starts_with("__") { continue }
+                out.push(Choice{name: n, kind: if variants { 20 } else { 5 }, text: if variants { "{self.type_name(t)}.{n}" } else { self.type_name(f.ty) }})
+            }
+        }
+        if variants { return out }
+        if ty.kind == TyK.Str or ty.kind == TyK.Slice or ty.kind == TyK.Array or self.is_list(t) { out.push(Choice{name: "len", kind: 5, text: "i64"}) }
+        let r = self.recv_sym(t)
+        for i in 1..self.fns.len {
+            let d = self.fns[i]
+            let n = self.syms[d.sym]
+            if n.starts_with("__") or d.is_test or had.has(n) { continue }
+            let mine = d.recv != 0 and d.recv as i64 == r
+            // `x.f()` also calls a function whose first argument can be x; those that take anything would drown the rest
+            if not mine and (d.recv != 0 or d.ntparams > 0 and self.nodes[self.params[d.params].tnode].kind == NK.TName or not self.fits_first(i, t)) { continue }
+            had.set(n, true)
+            out.push(Choice{name: n, kind: 2, text: self.fn_words(i), doc: self.words_about(d.pos)})
+        }
+        return out
+    }
+    for n in self.notes {
+        if n.kind != 'n' or n.at as i64 != at { continue }
+        let name = self.syms[n.x]
+        if had.has(name) or name[0] == '$' or name == "_" { continue }
+        had.set(name, true)
+        out.push(Choice{name: name, kind: 6, text: self.type_name(n.ty)})
+    }
+    for i in 1..self.fns.len {
+        let d = self.fns[i]
+        let n = self.syms[d.sym]
+        if d.recv != 0 or d.is_test or n.starts_with("__") or had.has(n) { continue }
+        had.set(n, true)
+        out.push(Choice{name: n, kind: 3, text: self.fn_words(i), doc: self.words_about(d.pos)})
+    }
+    for d in self.tdecls[1..] {
+        let n = self.syms[d.sym]
+        if n.ends_with("__") or n == "_" or had.has(n) { continue }
+        had.set(n, true)
+        out.push(Choice{name: n, kind: if d.is_enum { 13 } else { 22 }, text: self.line_text(d.pos).trim(), doc: self.words_about(d.pos)})
+    }
+    for k in self.consts[1..] {
+        let n = self.syms[k.sym]
+        if n.starts_with("__") or had.has(n) { continue }
+        had.set(n, true)
+        out.push(Choice{name: n, kind: 21, text: self.line_text(k.pos).trim()})
+    }
+    for n in ["i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "f64", "f32", "bool", "str"] { out.push(Choice{name: n, kind: 25}) }
+    for n in PNAMES.split(' ') { if n[0] >= 'a' and n[0] <= 'z' { out.push(Choice{name: n, kind: 14}) } }
+    return out
+}
+fn Comp.outline(self, file: str) -> List<Outline> {
+    var out = List<Outline>{}
+    let from = self.start_of(file)
+    var to = from
+    for f in self.files { if f.start == from { to = f.start + f.len } }
+    for d in self.fns[1..] {
+        if d.pos < from or d.pos > to { continue }
+        let end = max(self.nodes[d.body].pos, d.pos) as i64 - from
+        let name = if d.is_test { "test {self.strs[d.name_str]}" } else if d.recv != 0 { "{self.syms[d.recv]}.{self.syms[d.sym]}" } else { self.syms[d.sym] }
+        out.push(Outline{name: name, kind: if d.recv != 0 { 6 } else { 12 }, from: d.pos as i64 - from, to: end})
+    }
+    for d in self.tdecls[1..] { if d.pos >= from and d.pos <= to { out.push(Outline{name: self.syms[d.sym], kind: if d.is_enum { 10 } else { 23 }, from: d.pos as i64 - from, to: word_end(self.src, d.pos) - from}) } }
+    for d in self.consts[1..] { if d.pos >= from and d.pos <= to { out.push(Outline{name: self.syms[d.sym], kind: 14, from: d.pos as i64 - from, to: word_end(self.src, d.pos) - from}) } }
+    return out
+}
+
+// ---- the server ----
+// Lines and columns as editors count them: from 0, and a character beyond U+FFFF is two.
+struct Spot { line: i64, character: i64 }
+struct Span { start: Spot, end: Spot }
+fn spot(s: str, at: i64) -> Spot {
+    var line = 0
+    var from = 0
+    let to = min(at, s.len)
+    for i in 0..to {
+        if s[i] == '\n' {
+            line += 1
+            from = i + 1
+        }
+    }
+    var n = 0
+    for c in s[from..to] { n += if c < 128 or c >= 192 and c < 240 { 1 } else if c >= 240 { 2 } else { 0 } }
+    return Spot{line: line, character: n}
+}
+fn spot_of(s: str, line: i64, character: i64) -> i64 {
+    var i = 0
+    var l = 0
+    while l < line and i < s.len {
+        if s[i] == '\n' { l += 1 }
+        i += 1
+    }
+    var n = 0
+    while n < character and i < s.len and s[i] != '\n' {
+        n += if s[i] >= 240 { 2 } else { 1 }
+        i += 1
+        while i < s.len and s[i] >= 128 and s[i] < 192 { i += 1 }
+    }
+    return i
+}
+fn span(s: str, from: i64, to: i64) -> Span { return Span{start: spot(s, from), end: spot(s, to)} }
+fn path_of_uri(u: str) -> str {
+    var b = List<u8>{}
+    let s = u.after("file://") ?? u
+    var i = 0
+    while i < s.len {
+        if s[i] == '%' and i + 2 < s.len {
+            let h = hex_val(s[i + 1]) * 16 + hex_val(s[i + 2])
+            if h >= 0 {
+                b.push(h as u8)
+                i += 3
+                continue
+            }
+        }
+        b.push(s[i])
+        i += 1
+    }
+    let p = b.str()
+    // file:///C:/folder
+    return if p.len > 2 and p[0] == '/' and p[2] == ':' { p[1..] } else { p }
+}
+fn uri_of(path: str) -> str {
+    var b = List<u8>{}
+    b.add("file://")
+    if path.len > 1 and path[1] == ':' { b.push('/') }
+    for c in path { if is_word(c) or c == '/' or c == ':' or c == '.' or c == '-' or c == '~' or c >= 128 { b.push(c) } else { b.add("%{HEX[(c >> 4) as i64..(c >> 4) as i64 + 1]}{HEX[(c & 15) as i64..(c & 15) as i64 + 1]}") } }
+    return b.str()
+}
+fn j(v: Json, path: str) -> Json {
+    var x = v
+    for k in path.split('.') { x = (if k[0] >= '0' and k[0] <= '9' { x.at(k.parse_int() ?? 0) } else { x.get(k) }) ?? Json.Null }
+    return x
+}
+fn js(v: Json, path: str) -> str { return j(v, path).as_str() ?? "" }
+fn ji(v: Json, path: str) -> i64 { return j(v, path).as_int() ?? 0 }
+fn say(body: str) {
+    write_out("Content-Length: {body.len}\r\n\r\n{body}")
+    flush()
+}
+fn reply(id: Json, result: str) { say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)},\"result\":{result}\}") }
+
+// `late`: changed and not looked at again yet
+struct Desk { me: str, docs: Store, marked: Store, late: Store, roots: Store }
+// Paths go to `fang look` as the editor names them.
+fn Desk.ask(self, path: str, at: i64, what: str) -> Output { return self.ask_in(self.root(path), path, at, what) }
+fn Desk.ask_in(self, root: str, path: str, at: i64, what: str) -> Output {
+    var b = List<u8>{}
+    for p in self.docs.keys("") {
+        let t = self.docs.get(p) ?? ""
+        b.add("{p}\n{t.len}\n{t}")
+    }
+    return run_capture([self.me, "look", root, path, "{at}", what], b.str())
+}
+fn Desk.text(self, path: str) -> str { return self.docs.get(path) ?? read_file(path) ?? "" }
+// Where the library lies, so that editors can show it: written down once for each version.
+fn real_file(path: str) -> str {
+    if not path.starts_with("std/") and path != "core.fang" { return path }
+    let text = if path == "core.fang" { CORE } else { module_text(path[4..path.len - 5]) }
+    let home = env("XDG_CACHE_HOME") ?? env("LOCALAPPDATA") ?? "{env("HOME") ?? "/tmp"}/.cache"
+    let dir = "{home.replace("\\", "/")}/fang/{VERSION}/std"
+    if not exists(dir) and not make_dir(dir) { return path }
+    let to = "{dir}/{path[(path.rfind("/") ?? -1) + 1..]}"
+    if read_file(to) != text and not write_file(to, text) { return path }
+    return to
+}
+fn Desk.where_(self, p: Place) -> str {
+    let real = real_file(p.file)
+    return "\{\"uri\":{to_json(uri_of(real))},\"range\":{to_json(span(self.text(real), p.from, p.to))}\}"
+}
+// The programs that a file is a part of, the likeliest first: files with a `main` that use it, directly or through others. What is in
+// one file is often only right together with the rest.
+fn Desk.find_roots(self, path: str) {
+    // the project: up to where git or a list of packages is
+    var top = dir_of(path)
+    var up = top
+    for i in 0..5 {
+        if up.len < 2 { break }
+        if exists("{up}.git") or exists("{up}fang.pkgs") {
+            top = up
+            break
+        }
+        up = dir_of(up[0..up.len - 1])
+    }
+    var files = List<str>{}
+    project_files(top, 0, mut files)
+    var users = Map<str, List<str>>{}
+    var mains = Map<str, bool>{}
+    for f in files {
+        for l in self.text(f).lines() {
+            if l.starts_with("fn main(") { mains.set(f, true) }
+            if not l.starts_with("use \"") or l.starts_with("use \"std/") { continue }
+            let to = tidy_path("{dir_of(f)}{l[5..5 + (l[5..].index('"') ?? 0)]}.fang")
+            var list = users.get(to) ?? []
+            list.push(f)
+            users.set(to, list)
+        }
+    }
+    var seen = Map<str, bool>{}
+    seen.set(path, true)
+    var todo: List<str> = [path]
+    var i = 0
+    var with_main = List<str>{}
+    var without = List<str>{}
+    while i < todo.len {
+        let f = todo[i]
+        i += 1
+        let by = users.get(f) ?? []
+        if mains.has(f) { with_main.push(f) } else if by.len == 0 { without.push(f) }
+        for u in by {
+            if seen.has(u) { continue }
+            seen.set(u, true)
+            todo.push(u)
+        }
+    }
+    for f in without { with_main.push(f) }
+    if with_main.len == 0 { with_main.push(path) }
+    self.roots.put(path, with_main[0..min(with_main.len, 12)].join("\n"))
+}
+fn project_files(dir: str, depth: i64, mut out: List<str>) {
+    for n in list_dir(if dir == "" { "." } else { dir }) ?? [] {
+        if out.len >= 1000 { return }
+        if n.starts_with(".") or n == "vendor" or n == "node_modules" { continue }
+        if n.ends_with(".fang") { out.push("{dir}{n}") } else if depth < 4 and not n.contains(".") { project_files("{dir}{n}/", depth + 1, mut out) }
+    }
+}
+fn Desk.root(self, path: str) -> str { return (self.roots.get(path) ?? path).split('\n')[0] }
+struct Finding { warning: ?bool, code: str, at: str, message: str, fix: str }
+// `path` is a whole program here.
+fn Desk.check(self, path: str) {
+    let r = self.ask_in(path, path, 0, "check")
+    var by = Map<str, List<str>>{}
+    by.set(path, [])
+    for l in r.out.lines() {
+        let f = from_json<Finding>(l) else { continue }
+        let p = f.at.split(':')
+        if p.len < 3 { continue }
+        let file = f.at[0..f.at.len - p[p.len - 1].len - p[p.len - 2].len - 2]
+        let text = self.text(file)
+        var at = spot_of(text, (p[p.len - 2].parse_int() ?? 1) - 1, 0) + (p[p.len - 1].parse_int() ?? 1) - 1
+        at = min(at, text.len)
+        let to = max(word_end(text, at), min(at + 1, text.len))
+        var list = by.get(file) ?? []
+        list.push("\{\"range\":{to_json(span(text, at, to))},\"severity\":{if f.warning ?? false { 2 } else { 1 }},\"source\":\"fang\",\"code\":{to_json(f.code)},\"message\":{to_json(if f.fix == "" { f.message } else { "{f.message}\n{f.fix}" })}\}")
+        by.set(file, list)
+    }
+    if r.out == "" and r.err.starts_with("error: ") { by.set(path, ["\{\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":0,\"character\":1\}\},\"severity\":1,\"source\":\"fang\",\"message\":{to_json(r.err.trim()[7..])}\}"]) }
+    // files that were marked because of this one and are fine now
+    for old in (self.marked.get(path) ?? "").lines() { if not by.has(old) { by.set(old, []) } }
+    self.marked.put(path, by.keys.join("\n"))
+    for file, list in by { say("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{to_json(uri_of(real_file(file)))},\"diagnostics\":[{list.join(",")}]\}\}") }
+}
+fn word_at(s: str, at: i64) -> i64 {
+    var i = at
+    while i > 0 and is_word(s[i - 1]) { i -= 1 }
+    return i
+}
+fn Desk.names(self, path: str, text: str, at: i64) -> str {
+    var l = at
+    while l > 0 and text[l - 1] != '\n' { l -= 1 }
+    let line = text[l..at]
+    if line.starts_with("use \"") {
+        var out = List<str>{}
+        for m in "{MODULES} https live acme c heap".split(' ') { out.push("\{\"label\":\"std/{m}\",\"kind\":9\}") }
+        return "[{out.join(",")}]"
+    }
+    let from = word_at(text, at)
+    let r = self.ask(path, from, "names")
+    var out = List<str>{}
+    for c in from_json<List<Choice>>(r.out) ?? [] {
+        // private to a file of the library, or what makes no sense to begin with
+        out.push("\{\"label\":{to_json(c.name)},\"kind\":{c.kind},\"detail\":{to_json(c.text)},\"documentation\":{to_json(c.doc)}\}")
+    }
+    return "[{out.join(",")}]"
+}
+// The function whose arguments are being written, and which of them.
+fn Desk.arguments(self, path: str, text: str, at: i64) -> str {
+    var i = at - 1
+    var depth = 0
+    var nth = 0
+    while i >= 0 {
+        let c = text[i]
+        if c == ')' or c == ']' or c == '}' { depth += 1 } else if c == '[' or c == '{' {
+            depth -= 1
+            if depth < 0 { return "null" }
+        } else if c == '(' {
+            if depth == 0 { break }
+            depth -= 1
+        } else if c == ',' and depth == 0 { nth += 1 }
+        if at - i > 5000 { return "null" }
+        i -= 1
+    }
+    if i <= 0 { return "null" }
+    let name = word_at(text, i)
+    if name == i { return "null" }
+    // the call as it is now may be half written: ask with nothing between the brackets first
+    let f = from_json<Found>(self.ask(path, name, "at").out) ?? Found{}
+    if not f.text.starts_with("fn ") { return "null" }
+    let open = f.text.index('(') ?? -1
+    if open < 0 { return "null" }
+    var ps = List<str>{}
+    var from = open + 1
+    var d = 0
+    for k in open + 1..f.text.len {
+        let c = f.text[k]
+        if c == '(' or c == '<' or c == '[' { d += 1 } else if (c == ')' or c == '>' or c == ']') and d > 0 { if f.text[k - 1] != '-' { d -= 1 } } else if (c == ',' or c == ')') and d == 0 {
+            if k > from { ps.push(f.text[from..k].trim()) }
+            from = k + 1
+            if c == ')' { break }
+        }
+    }
+    if ps.len > 0 and (ps[0] == "self" or ps[0] == "mut self") { ps.remove(0) } else if name > 0 and text[name - 1] == '.' and ps.len > 0 { ps.remove(0) }
+    var labels = List<str>{}
+    for p in ps { labels.push("\{\"label\":{to_json(p)}\}") }
+    return "\{\"signatures\":[\{\"label\":{to_json(f.text)},\"documentation\":{to_json(f.doc)},\"parameters\":[{labels.join(",")}]\}],\"activeSignature\":0,\"activeParameter\":{nth}\}"
+}
+
+fn language_server(me: str) {
+    let d = Desk{me: me, docs: memory_store(), marked: memory_store(), late: memory_store(), roots: memory_store()}
+    var over = false
+    while not over {
+        scratch {
+            // errors when nobody waits for something else: who types fast gets them when they pause
+            for path in d.late.keys("") {
+                if input_waiting() { break }
+                d.late.remove(path)
+                d.check(path)
+            }
+            var n = -1
+            while let l = read_line() {
+                if l == "" { break }
+                if l.lower().starts_with("content-length:") { n = l[15..].trim().parse_int() ?? -1 }
+            }
+            if n < 0 { over = true } else if let b = read_bytes(n) { over = d.serve(b) } else { over = true }
+        }
+    }
+    exit(0)
+}
+// The library as shown by `real_file` is right as it is.
+fn Desk.look_later(self, path: str) { if not path.contains("/fang/{VERSION}/std/") { self.late.put(self.root(path), "") } }
+// One message. true: this was the last.
+fn Desk.serve(self, body: str) -> bool {
+    let m = from_json<Json>(body) else { return false }
+    let id = j(m, "id")
+    let path = path_of_uri(js(m, "params.textDocument.uri"))
+    let what = js(m, "method")
+    match what {
+        "initialize" => {
+            reply(id, "\{\"capabilities\":\{\"textDocumentSync\":\{\"openClose\":true,\"change\":2,\"save\":true\},\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\"\\\"\",\"/\"]\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}\},\"serverInfo\":\{\"name\":\"fang\",\"version\":\"{VERSION}\"\}\}")
+            return false
+        }
+        "exit" => { return true }
+        "shutdown" => {
+            reply(id, "null")
+            return false
+        }
+        "textDocument/didOpen" => {
+            self.docs.put(path, js(m, "params.textDocument.text"))
+            self.find_roots(path)
+            self.look_later(path)
+            return false
+        }
+        "textDocument/didChange" => {
+            var text = self.text(path)
+            let list = j(m, "params.contentChanges")
+            for i in 0..list.len() {
+                let c = list.at(i) ?? Json.Null
+                if c.get("range") == none { text = js(c, "text") } else {
+                    let from = spot_of(text, ji(c, "range.start.line"), ji(c, "range.start.character"))
+                    let to = max(from, spot_of(text, ji(c, "range.end.line"), ji(c, "range.end.character")))
+                    text = "{text[0..from]}{js(c, "text")}{text[to..]}"
+                }
+            }
+            self.docs.put(path, text)
+            self.look_later(path)
+            return false
+        }
+        "textDocument/didSave" => {
+            // others may use this file
+            for p in self.docs.keys("") {
+                self.find_roots(p)
+                self.look_later(p)
+            }
+            return false
+        }
+        "textDocument/didClose" => {
+            self.docs.remove(path)
+            self.roots.remove(path)
+            return false
+        }
+        else => {}
+    }
+    if not what.starts_with("textDocument/") {
+        // a question nobody here can answer; what is no question needs no answer
+        if id != Json.Null and what != "" { say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)},\"error\":\{\"code\":-32601,\"message\":\"unknown method\"\}\}") }
+        return false
+    }
+    let text = self.text(path)
+    let at = spot_of(text, ji(m, "params.position.line"), ji(m, "params.position.character"))
+    match what {
+        "textDocument/formatting" => {
+            let new_ = format(text)
+            reply(id, if new_ == text { "[]" } else { "[\{\"range\":{to_json(span(text, 0, text.len))},\"newText\":{to_json(new_)}\}]" })
+        }
+        "textDocument/documentSymbol" => {
+            var out = List<str>{}
+            for o in from_json<List<Outline>>(self.ask(path, 0, "outline").out) ?? [] {
+                let s = to_json(span(text, o.from, max(o.to, o.from)))
+                out.push("\{\"name\":{to_json(o.name)},\"kind\":{o.kind},\"range\":{s},\"selectionRange\":{s}\}")
+            }
+            reply(id, "[{out.join(",")}]")
+        }
+        "textDocument/completion" => { reply(id, self.names(path, text, at)) }
+        "textDocument/signatureHelp" => { reply(id, self.arguments(path, text, at)) }
+        "textDocument/hover", "textDocument/definition", "textDocument/references", "textDocument/documentHighlight", "textDocument/rename" => {
+            var f = from_json<Found>(self.ask(path, at, "at").out) ?? Found{}
+            if f.name != "" and (what.ends_with("references") or what.ends_with("rename")) {
+                // everywhere: also in the other programs of the project that this file is a part of
+                var had = Map<str, bool>{}
+                for u in f.uses { had.set("{u.from} {u.file}", true) }
+                let home = f.at ?? Place{}
+                if f.own { self.find_roots(home.file) }
+                for root in (self.roots.get(if f.own { home.file } else { path }) ?? path).split('\n') {
+                    let more = from_json<Found>((if f.own { self.ask_in(root, home.file, home.from, "at") } else { self.ask_in(root, path, at, "at") }).out) ?? Found{}
+                    for u in more.uses {
+                        if had.has("{u.from} {u.file}") { continue }
+                        had.set("{u.from} {u.file}", true)
+                        f.uses.push(u)
+                    }
+                }
+            }
+            if f.name == "" {
+                reply(id, "null")
+                return false
+            }
+            if what.ends_with("hover") { reply(id, "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{to_json("```fang\n{f.text}\n```\n{f.doc}")}\}\}") } else if what.ends_with("definition") { reply(id, if f.at != none { self.where_(f.at!) } else { "null" }) } else if what.ends_with("rename") {
+                let name = js(m, "params.newName")
+                if not f.own or name == "" or word_end(name, 0) != name.len or name[0] >= '0' and name[0] <= '9' or f.uses.len == 0 {
+                    say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)},\"error\":\{\"code\":-32602,\"message\":{to_json(if f.own { "`{name}` is not a name" } else { "`{f.name}` belongs to a library" })}\}\}")
+                    return false
+                }
+                var by = Map<str, List<str>>{}
+                for u in f.uses {
+                    var list = by.get(u.file) ?? []
+                    list.push("\{\"range\":{to_json(span(self.text(u.file), u.from, u.to))},\"newText\":{to_json(name)}\}")
+                    by.set(u.file, list)
+                }
+                var files = List<str>{}
+                for file, list in by { files.push("{to_json(uri_of(file))}:[{list.join(",")}]") }
+                reply(id, "\{\"changes\":\{{files.join(",")}\}\}")
+            } else {
+                var out = List<str>{}
+                for u in f.uses { if what.ends_with("references") { out.push(self.where_(u)) } else if u.file == path { out.push("\{\"range\":{to_json(span(text, u.from, u.to))}\}") } }
+                reply(id, "[{out.join(",")}]")
+            }
+        }
+        else => { if id != Json.Null { reply(id, "null") } }
+    }
+    return false
+}
