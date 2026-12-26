@@ -1,0 +1,1062 @@
+// Pictures from files: PNG and JPEG, whichever it is.
+//
+//     let photo = must(read_image(read_file("photo.jpg")!, 50_000_000))     // no more than so many pixels: a small file can say it is huge
+//     w.canvas().picture(photo, 0, 0, photo.width, photo.height)
+//     write_file("small.jpg", photo.resized(400, 300).jpeg(85))
+//
+// Colours are taken as they are in the file: colour profiles are not applied. Photos are turned the way the camera was held.
+use "std/draw"
+use "std/zip"
+
+struct ImageSize { width: i64, height: i64 }
+fn read_image(data: str, most: i64) -> Result<Canvas, str> {
+    if data.starts_with("\x89PNG\r\n\x1a\n") { return __png_read(data, most) }
+    if data.starts_with("\xff\xd8") {
+        var j = JpegReader__{s: data}
+        if not j.file(most, false) { return .Err(j.why) }
+        return .Ok(j.canvas())
+    }
+    return .Err("neither a PNG nor a JPEG file")
+}
+// How large it is, from the first lines of the file: the rest may be missing or damaged.
+fn image_size(data: str) -> ?ImageSize {
+    if data.starts_with("\x89PNG\r\n\x1a\n") {
+        if data.len < 24 or data[12..16] != "IHDR" { return none }
+        return ImageSize{width: __be4(data, 16), height: __be4(data, 20)}
+    }
+    if not data.starts_with("\xff\xd8") { return none }
+    var j = JpegReader__{s: data}
+    if not j.file(1 << 40, true) { return none }
+    return if j.turn >= 5 { ImageSize{width: j.height, height: j.width} } else { ImageSize{width: j.width, height: j.height} }
+}
+fn __be2(s: str, at: i64) -> i64 { return s[at] as i64 << 8 | s[at + 1] as i64 }
+fn __be4(s: str, at: i64) -> i64 { return __be2(s, at) << 16 | __be2(s, at + 2) }
+
+// ---- PNG ----
+const __PNG_X: [7]i64 = [0, 4, 0, 2, 0, 1, 0]
+const __PNG_Y: [7]i64 = [0, 0, 4, 0, 2, 0, 1]
+const __PNG_DX: [7]i64 = [8, 8, 4, 4, 2, 2, 1]
+const __PNG_DY: [7]i64 = [8, 8, 8, 4, 4, 2, 2]
+fn __png_read(d: str, most: i64) -> Result<Canvas, str> {
+    let short = "the file ends too early"
+    var at = 8
+    var w = 0
+    var h = 0
+    var depth = 0
+    var kind = 0
+    var laced = false
+    var colors = ""
+    var clear = ""
+    var packed: List<u8> = []
+    while true {
+        if at + 12 > d.len { return .Err(short) }
+        let n = __be4(d, at)
+        if n > d.len - at - 12 { return .Err(short) }
+        let name = d[at + 4..at + 8]
+        let body = d[at + 8..at + 8 + n]
+        let sum = __be4(d, at + 8 + n)
+        at += 12 + n
+        // small letters: something that can be left out
+        if name[0] >= 'a' and name != "tRNS" { continue }
+        if crc32(body, crc32(name, 0)) != sum { return .Err("the file is damaged") }
+        if (w == 0) != (name == "IHDR") { return .Err("the parts of the file are out of order") }
+        match name {
+            "IHDR" => {
+                if n != 13 { return .Err("a head of the wrong size") }
+                w = __be4(body, 0)
+                h = __be4(body, 4)
+                depth = body[8] as i64
+                kind = body[9] as i64
+                laced = body[12] == 1
+                let fits = match kind {
+                    0 => depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16,
+                    3 => depth == 1 or depth == 2 or depth == 4 or depth == 8,
+                    2, 4, 6 => depth == 8 or depth == 16,
+                    else => false
+                }
+                if not fits or body[10] != 0 or body[11] != 0 or body[12] > 1 { return .Err("a kind of PNG that does not exist") }
+                if w == 0 or h == 0 or w >= 1 << 31 or h >= 1 << 31 { return .Err("a picture without a size") }
+                if w * h > most { return .Err("{w} x {h} are more than {most} pixels") }
+            }
+            "PLTE" => {
+                if n == 0 or n % 3 != 0 or n > 768 { return .Err("a palette of the wrong size") }
+                colors = body
+            }
+            "tRNS" => { clear = body }
+            "IDAT" => { packed.add(body) }
+            "IEND" => { break }
+            else => { return .Err("a part nobody knows: {name.bytes[0]} {name.bytes[1]} {name.bytes[2]} {name.bytes[3]}") }
+        }
+    }
+    if kind == 3 and colors == "" { return .Err("the palette is missing") }
+    let values = match kind {
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        else => 1
+    }
+    let bits = values * depth
+    // the bytes of a pixel, for the filters
+    let step = max(1, bits / 8)
+    var need = 0
+    for p in (if laced { 0 } else { 7 })..(if laced { 7 } else { 8 }) {
+        let pw = if p == 7 { w } else { (w - __PNG_X[p] + __PNG_DX[p] - 1) / __PNG_DX[p] }
+        let ph = if p == 7 { h } else { (h - __PNG_Y[p] + __PNG_DY[p] - 1) / __PNG_DY[p] }
+        if pw > 0 and ph > 0 { need += ph * ((pw * bits + 7) / 8 + 1) }
+    }
+    // some writers add a little
+    let raw = match unzlib(packed.str(), need + 65536) {
+        .Ok(t) => t,
+        .Err(e) => { return .Err(e) }
+    }
+    if raw.len < need { return .Err("lines are missing") }
+    // what each colour of the palette is, or the one that is see-through
+    var table = [0xFF000000 as u32; 256]
+    var none_at = -1
+    if kind == 3 {
+        for i in 0..colors.len / 3 {
+            let a = if i < clear.len { clear[i] as i64 } else { 255 }
+            table[i] = (255 - a << 24 | colors[i * 3] as i64 << 16 | colors[i * 3 + 1] as i64 << 8 | colors[i * 3 + 2] as i64) as u32
+        }
+    } else if kind == 0 and clear.len >= 2 { none_at = __be2(clear, 0) } else if kind == 2 and clear.len >= 6 { none_at = __be2(clear, 0) << 32 | __be2(clear, 2) << 16 | __be2(clear, 4) }
+    let out = canvas(w, h)
+    let known = colors.len / 3
+    var r = 0
+    for p in (if laced { 0 } else { 7 })..(if laced { 7 } else { 8 }) {
+        let x0 = if p == 7 { 0 } else { __PNG_X[p] }
+        let y0 = if p == 7 { 0 } else { __PNG_Y[p] }
+        let dx = if p == 7 { 1 } else { __PNG_DX[p] }
+        let dy = if p == 7 { 1 } else { __PNG_DY[p] }
+        let pw = (w - x0 + dx - 1) / dx
+        let ph = (h - y0 + dy - 1) / dy
+        if pw <= 0 or ph <= 0 { continue }
+        let size = (pw * bits + 7) / 8
+        // `step` zeros stand before each line
+        var above = [0 as u8; size + step]
+        var line = [0 as u8; size + step]
+        for y in 0..ph {
+            let from = raw.bytes[r + 1..r + 1 + size]
+            let to = line[step..step + size]
+            let left = line[0..size]
+            let up = above[step..step + size]
+            let corner = above[0..size]
+            match raw[r] {
+                0 => { for i in 0..size { to[i] = from[i] } }
+                1 => { for i in 0..size { to[i] = (from[i] as i64 + left[i] as i64 & 255) as u8 } }
+                2 => { for i in 0..size { to[i] = (from[i] as i64 + up[i] as i64 & 255) as u8 } }
+                3 => { for i in 0..size { to[i] = (from[i] as i64 + ((left[i] as i64 + up[i] as i64) >> 1) & 255) as u8 } }
+                4 => {
+                    for i in 0..size {
+                        let a = left[i] as i64
+                        let b = up[i] as i64
+                        let c = corner[i] as i64
+                        let pa = abs(b - c)
+                        let pb = abs(a - c)
+                        let pc = abs(a + b - 2 * c)
+                        let guess = if pa <= pb and pa <= pc { a } else if pb <= pc { b } else { c }
+                        to[i] = (from[i] as i64 + guess & 255) as u8
+                    }
+                }
+                else => { return .Err("a line that is packed in no known way") }
+            }
+            r += 1 + size
+            let row = out.pixels[(y0 + y * dy) * w..(y0 + y * dy + 1) * w]
+            if depth == 8 and kind == 2 and none_at < 0 {
+                for x in 0..pw { row[x0 + x * dx] = (to[x * 3] as i64 << 16 | to[x * 3 + 1] as i64 << 8 | to[x * 3 + 2] as i64) as u32 }
+            } else if depth == 8 and kind == 6 {
+                for x in 0..pw { row[x0 + x * dx] = (255 - to[x * 4 + 3] as i64 << 24 | to[x * 4] as i64 << 16 | to[x * 4 + 1] as i64 << 8 | to[x * 4 + 2] as i64) as u32 }
+            } else if depth == 16 {
+                for x in 0..pw {
+                    let o = x * step
+                    let red = to[o] as i64
+                    let green = if values >= 3 { to[o + 2] as i64 } else { red }
+                    let blue = if values >= 3 { to[o + 4] as i64 } else { red }
+                    var a = if values == 2 or values == 4 { to[o + step - 2] as i64 } else { 255 }
+                    if none_at >= 0 {
+                        var v = 0
+                        for i in 0..step { v = v << 8 | to[o + i] as i64 }
+                        if v == none_at { a = 0 }
+                    }
+                    row[x0 + x * dx] = (255 - a << 24 | red << 16 | green << 8 | blue) as u32
+                }
+            } else if kind == 2 {
+                for x in 0..pw {
+                    let v = to[x * 3] as i64 << 32 | to[x * 3 + 1] as i64 << 16 | to[x * 3 + 2] as i64
+                    row[x0 + x * dx] = ((if v == none_at { 255 } else { 0 }) << 24 | v >> 16 & 0xFF0000 | v >> 8 & 0xFF00 | v & 255) as u32
+                }
+            } else if kind == 4 {
+                for x in 0..pw { row[x0 + x * dx] = (255 - to[x * 2 + 1] as i64 << 24 | to[x * 2] as i64 * 0x10101) as u32 }
+            } else {
+                // one value of up to 8 bits
+                let mask = (1 << depth) - 1
+                let grey = 255 / mask
+                for x in 0..pw {
+                    let v = to[x * depth >> 3] as i64 >> (8 - depth - (x * depth & 7)) & mask
+                    if kind == 3 {
+                        if v >= known { return .Err("a colour that is not in the palette") }
+                        row[x0 + x * dx] = table[v]
+                    } else { row[x0 + x * dx] = ((if v == none_at { 255 } else { 0 }) << 24 | v * grey * 0x10101) as u32 }
+                }
+            }
+            let t = above
+            above = line
+            line = t
+        }
+    }
+    return .Ok(out)
+}
+
+// ---- JPEG, reading ----
+const __ZIGZAG: [64]i64 = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+// `fast`: by the next 9 bits, symbol << 4 | length for short codes, else 0. `first`: the first code of each length, `end`: the one behind the last.
+struct JpegCodes__ { fast: [mut]i32, order: [mut]u8, first: [mut]i64, end: [mut]i64, place: [mut]i64, there: bool }
+// One of the colours. `wide` and `high` count its blocks, `cols` and `rows` what of them is in the picture, `w` and `h` its pixels.
+struct JpegPart__ { id: i64, across: i64, down: i64, table: i64, dc: i64, ac: i64, before: i64, wide: i64, high: i64, cols: i64, rows: i64, w: i64, h: i64, values: [mut]i16, plane: [mut]u8, seen: bool }
+struct JpegReader__ {
+    s: str, at: i64, acc: u64, n: i64, over: i64, ended: bool, why: str, width: i64, height: i64, parts: List<JpegPart__>, dc: List<JpegCodes__>, ac: List<JpegCodes__>,
+    tables: List<List<i64>>, across: i64, down: i64, turn: i64, adobe: i64, jfif: bool, steps: bool, every: i64, rest: i64, scans: i64
+}
+fn JpegReader__.fail(mut self, why: str) -> bool {
+    if self.why == "" { self.why = why }
+    return false
+}
+fn __jpeg_codes() -> JpegCodes__ { return JpegCodes__{fast: [0 as i32; 512], order: [0 as u8; 256], first: [0; 18], end: [0; 18], place: [0; 18]} }
+fn JpegCodes__.make(mut self, counts: str, symbols: str) -> bool {
+    for i in 0..512 { self.fast[i] = 0 }
+    for i, c in symbols.bytes { self.order[i] = c }
+    var code = 0
+    var k = 0
+    for l in 1..17 {
+        let n = counts[l - 1] as i64
+        self.first[l] = code
+        self.place[l] = k
+        if code + n > 1 << l { return false }
+        if l <= 9 {
+            for i in 0..n {
+                let e = (symbols[k + i] as i64 << 4 | l) as i32
+                for j in (code + i) << (9 - l)..(code + i + 1) << (9 - l) { self.fast[j] = e }
+            }
+        }
+        code += n
+        k += n
+        self.end[l] = code
+        code = code << 1
+    }
+    self.there = true
+    return true
+}
+// At least 32 bits. A marker ends the data: behind it they are 0, and counted.
+fn JpegReader__.fill(mut self) {
+    while self.n <= 48 {
+        var b = 0
+        if not self.ended {
+            if self.at < self.s.len { b = self.s[self.at] as i64 } else { self.ended = true }
+            if b == 0xFF {
+                if self.at + 1 < self.s.len and self.s[self.at + 1] == 0 { self.at += 2 } else {
+                    self.ended = true
+                    b = 0
+                }
+            } else { self.at += 1 }
+        }
+        if self.ended { self.over += 8 }
+        self.acc = self.acc << 8 | b as u64
+        self.n += 8
+    }
+}
+fn JpegReader__.bits(mut self, n: i64) -> i64 {
+    if self.n < n { self.fill() }
+    self.n -= n
+    return (self.acc >> self.n as u64) as i64 & ((1 << n) - 1)
+}
+// A number of n bits, of which the lower half are the negative ones.
+fn JpegReader__.number(mut self, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    let v = self.bits(n)
+    return if v < 1 << (n - 1) { v - (1 << n) + 1 } else { v }
+}
+fn JpegReader__.symbol(mut self, c: JpegCodes__) -> i64 {
+    if self.n < 16 { self.fill() }
+    let e = c.fast[(self.acc >> (self.n - 9) as u64 & 511) as i64] as i64
+    if e != 0 {
+        self.n -= e & 15
+        return e >> 4
+    }
+    let next = (self.acc >> (self.n - 16) as u64 & 0xFFFF) as i64
+    for l in 10..17 {
+        let v = next >> (16 - l)
+        if v < c.end[l] {
+            self.n -= l
+            return c.order[c.place[l] + v - c.first[l]] as i64
+        }
+    }
+    self.fail("a code that does not exist")
+    // so that every loop comes to its end
+    self.n -= 16
+    return 0
+}
+fn __fit16(v: i64) -> i16 { return max(-32768, min(v, 32767)) as i16 }
+
+// Reads the file. `size`: only up to where it says how large it is.
+fn JpegReader__.file(mut self, most: i64, size: bool) -> bool {
+    self.adobe = -1
+    self.turn = 1
+    for _i in 0..4 {
+        self.dc.push(__jpeg_codes())
+        self.ac.push(__jpeg_codes())
+        self.tables.push(List<i64>{})
+    }
+    let s = self.s
+    var whole = false
+    self.at = 2
+    while true {
+        // to the next marker
+        while self.at + 1 < s.len and not (s[self.at] == 0xFF and s[self.at + 1] != 0 and s[self.at + 1] != 0xFF) { self.at += 1 }
+        if self.at + 1 >= s.len { break }
+        let kind = s[self.at + 1] as i64
+        self.at += 2
+        if kind == 0xD9 {
+            whole = true
+            break
+        }
+        if kind == 1 or kind >= 0xD0 and kind <= 0xD8 { continue }
+        if self.at + 2 > s.len { break }
+        let n = __be2(s, self.at)
+        if n < 2 or self.at + n > s.len { return self.fail("the file ends too early") }
+        let body = s[self.at + 2..self.at + n]
+        self.at += n
+        match kind {
+            0xC0, 0xC1, 0xC2 => {
+                if not self.head(body, kind == 0xC2, most, size) { return false }
+                if size { return true }
+            }
+            0xC4 => { if not self.codes(body) { return false } }
+            0xDB => {
+                var i = 0
+                while i < body.len {
+                    let wide = body[i] >> 4
+                    let which = body[i] as i64 & 15
+                    if wide > 1 or which > 3 or i + 1 + 64 * (wide as i64 + 1) > body.len { return self.fail("damaged numbers for the quality") }
+                    i += 1
+                    var t = List<i64>{}
+                    for k in 0..64 {
+                        t.push(if wide == 1 { __be2(body, i + k * 2) } else { body[i + k] as i64 })
+                    }
+                    i += 64 * (wide as i64 + 1)
+                    self.tables[which] = t
+                }
+            }
+            0xDD => {
+                if body.len < 2 { return self.fail("a part of the wrong size") }
+                self.every = __be2(body, 0)
+            }
+            0xDA => { if not self.scan(body) { return false } }
+            0xE0 => { if body.starts_with("JFIF") { self.jfif = true } }
+            0xE1 => { if body.starts_with("Exif\0\0") { self.turn = __exif_turn(body[6..]) } }
+            0xEE => { if body.starts_with("Adobe") and body.len >= 12 { self.adobe = body[11] as i64 } }
+            0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF => { return self.fail("a rare kind of JPEG (without loss, or packed arithmetically) that cannot be read here") }
+            else => {}
+        }
+    }
+    // passes that are missing would only show as a picture that is not sharp
+    if self.steps and not whole { return self.fail("the file ends too early") }
+    for p in self.parts { if not p.seen { return self.fail("the file ends too early") } }
+    return if self.parts.len == 0 { self.fail("no picture in it") } else { true }
+}
+// How the camera was held: 1 to 8 as in Exif.
+fn __exif2(t: str, i: i64) -> i64 { return if t[0] == 'I' { t[i + 1] as i64 << 8 | t[i] as i64 } else { __be2(t, i) } }
+fn __exif_turn(t: str) -> i64 {
+    if t.len < 8 { return 1 }
+    let at = if t[0] == 'I' { __exif2(t, 6) << 16 | __exif2(t, 4) } else { __exif2(t, 4) << 16 | __exif2(t, 6) }
+    if at + 2 > t.len { return 1 }
+    for i in 0..__exif2(t, at) {
+        let e = at + 2 + i * 12
+        if e + 12 > t.len { return 1 }
+        if __exif2(t, e) == 0x112 {
+            let v = __exif2(t, e + 8)
+            return if v >= 1 and v <= 8 { v } else { 1 }
+        }
+    }
+    return 1
+}
+fn JpegReader__.head(mut self, b: str, steps: bool, most: i64, size: bool) -> bool {
+    if self.parts.len > 0 { return self.fail("two pictures in one") }
+    if b.len < 6 or b.len < 6 + b[5] as i64 * 3 { return self.fail("a part of the wrong size") }
+    if b[0] != 8 { return self.fail("{b[0]} bits for each colour cannot be read here") }
+    self.steps = steps
+    self.height = __be2(b, 1)
+    self.width = __be2(b, 3)
+    if self.width == 0 or self.height == 0 { return self.fail("a picture without a size") }
+    if size { return true }
+    if self.width * self.height > most { return self.fail("{self.width} x {self.height} are more than {most} pixels") }
+    let n = b[5] as i64
+    if n != 1 and n != 3 and n != 4 { return self.fail("{n} colours cannot be read here") }
+    self.across = 1
+    self.down = 1
+    for i in 0..n {
+        let across = b[7 + i * 3] as i64 >> 4
+        let down = b[7 + i * 3] as i64 & 15
+        if across < 1 or across > 4 or down < 1 or down > 4 or b[8 + i * 3] > 3 { return self.fail("a colour that makes no sense") }
+        self.across = max(self.across, across)
+        self.down = max(self.down, down)
+        self.parts.push(JpegPart__{id: b[6 + i * 3] as i64, across: across, down: down, table: b[8 + i * 3] as i64})
+    }
+    let wide = (self.width + 8 * self.across - 1) / (8 * self.across)
+    let high = (self.height + 8 * self.down - 1) / (8 * self.down)
+    for i in 0..n {
+        let across = self.parts[i].across
+        let down = self.parts[i].down
+        self.parts[i].wide = wide * across
+        self.parts[i].high = high * down
+        self.parts[i].w = (self.width * across + self.across - 1) / self.across
+        self.parts[i].h = (self.height * down + self.down - 1) / self.down
+        self.parts[i].cols = (self.parts[i].w + 7) / 8
+        self.parts[i].rows = (self.parts[i].h + 7) / 8
+        self.parts[i].values = [0 as i16; wide * across * high * down * 64]
+    }
+    return true
+}
+fn JpegReader__.codes(mut self, b: str) -> bool {
+    var i = 0
+    while i < b.len {
+        if i + 17 > b.len { return self.fail("a table of codes that is cut off") }
+        var n = 0
+        for k in 0..16 { n += b[i + 1 + k] as i64 }
+        let which = b[i] as i64 & 15
+        if n > 256 or i + 17 + n > b.len or b[i] >> 4 > 1 or which > 3 { return self.fail("a table of codes that makes no sense") }
+        let counts = b[i + 1..i + 17]
+        let symbols = b[i + 17..i + 17 + n]
+        if not (if b[i] >> 4 == 0 { self.dc[which].make(counts, symbols) } else { self.ac[which].make(counts, symbols) }) { return self.fail("a table of codes that makes no sense") }
+        i += 17 + n
+    }
+    return true
+}
+
+struct JpegScan__ { from: i64, to: i64, high: i64, low: i64 }
+fn JpegReader__.scan(mut self, b: str) -> bool {
+    if self.parts.len == 0 { return self.fail("the parts of the file are out of order") }
+    if b.len < 1 { return self.fail("a part of the wrong size") }
+    let n = b[0] as i64
+    if n < 1 or n > 4 or b.len < 4 + n * 2 { return self.fail("a part of the wrong size") }
+    // a hundred bytes could ask for all the pixels again and again
+    self.scans += 1
+    if self.scans > 200 { return self.fail("more passes than any picture needs") }
+    var which = List<i64>{}
+    let c = JpegScan__{from: b[1 + n * 2] as i64, to: b[2 + n * 2] as i64, high: b[3 + n * 2] as i64 >> 4, low: b[3 + n * 2] as i64 & 15}
+    if self.steps and (c.to > 63 or c.from > c.to or c.from == 0 and c.to != 0 or c.from > 0 and n != 1 or c.low > 13) { return self.fail("a pass that makes no sense") }
+    for i in 0..n {
+        var found = -1
+        for k, p in self.parts { if p.id == b[1 + i * 2] as i64 { found = k } }
+        for k in which { if k == found { found = -1 } }
+        let codes = b[2 + i * 2] as i64
+        if found < 0 or codes >> 4 > 3 or codes & 15 > 3 { return self.fail("a pass that makes no sense") }
+        self.parts[found].dc = codes >> 4
+        self.parts[found].ac = codes & 15
+        if (not self.steps or c.from == 0 and c.high == 0) and not self.dc[codes >> 4].there or (not self.steps or c.from > 0) and not self.ac[codes & 15].there { return self.fail("a table of codes is missing") }
+        if c.from == 0 or not self.steps { self.parts[found].seen = true }
+        which.push(found)
+    }
+    self.start()
+    // one colour alone: only the blocks that are in the picture. Several: as many of each as belong together.
+    let one = self.parts[which[0]]
+    let wide = if n == 1 { one.cols } else { one.wide / one.across }
+    let high = if n == 1 { one.rows } else { one.high / one.down }
+    var left = self.every
+    for y in 0..high {
+        for x in 0..wide {
+            if self.every > 0 {
+                if left == 0 {
+                    if not self.next_part() { return false }
+                    left = self.every
+                }
+                left -= 1
+            }
+            if n == 1 { self.block(which[0], (y * one.wide + x) * 64, c) } else {
+                for i in which {
+                    let p = self.parts[i]
+                    for v in 0..p.down { for u in 0..p.across { self.block(i, ((y * p.down + v) * p.wide + x * p.across + u) * 64, c) } }
+                }
+            }
+            if self.over > self.n { return self.fail("the file ends too early") }
+            if self.why != "" { return false }
+        }
+    }
+    return true
+}
+fn JpegReader__.start(mut self) {
+    self.acc = 0
+    self.n = 0
+    self.over = 0
+    self.ended = false
+    self.rest = 0
+    for i in 0..self.parts.len { self.parts[i].before = 0 }
+}
+// Markers stand between pieces that can be read alone.
+fn JpegReader__.next_part(mut self) -> bool {
+    let s = self.s
+    while self.at + 1 < s.len and not (s[self.at] == 0xFF and s[self.at + 1] != 0 and s[self.at + 1] != 0xFF) { self.at += 1 }
+    if self.at + 1 >= s.len or s[self.at + 1] < 0xD0 or s[self.at + 1] > 0xD7 { return self.fail("the file ends too early") }
+    self.at += 2
+    self.start()
+    return true
+}
+fn JpegReader__.block(mut self, part: i64, base: i64, c: JpegScan__) {
+    let p = self.parts[part]
+    let v = p.values[base..base + 64]
+    if not self.steps or c.from == 0 {
+        if self.steps and c.high > 0 {
+            if self.bits(1) == 1 { v[0] = __fit16(v[0] as i64 | 1 << c.low) }
+            return
+        }
+        let n = self.symbol(self.dc[p.dc])
+        if n > 15 {
+            self.fail("a code that does not exist")
+            return
+        }
+        let now = p.before + self.number(n)
+        self.parts[part].before = now
+        v[0] = __fit16(if self.steps { now * (1 << c.low) } else { now })
+        if self.steps { return }
+        let ac = self.ac[p.ac]
+        var k = 1
+        while k < 64 {
+            let e = self.symbol(ac)
+            let size = e & 15
+            if size == 0 {
+                if e != 0xF0 { break }
+                k += 16
+                continue
+            }
+            k += e >> 4
+            if k > 63 {
+                self.fail("a block that is too full")
+                return
+            }
+            v[__ZIGZAG[k]] = self.number(size) as i16
+            k += 1
+        }
+        return
+    }
+    let ac = self.ac[p.ac]
+    if c.high == 0 {
+        if self.rest > 0 {
+            self.rest -= 1
+            return
+        }
+        var k = c.from
+        while k <= c.to {
+            let e = self.symbol(ac)
+            let run = e >> 4
+            let size = e & 15
+            if size == 0 {
+                if run < 15 {
+                    self.rest = (1 << run) - 1 + (if run > 0 { self.bits(run) } else { 0 })
+                    break
+                }
+                k += 16
+                continue
+            }
+            k += run
+            if k > 63 {
+                self.fail("a block that is too full")
+                return
+            }
+            v[__ZIGZAG[k]] = __fit16(self.number(size) * (1 << c.low))
+            k += 1
+        }
+        return
+    }
+    // one more bit for what is there, and what was 0 until now
+    let bit = 1 << c.low
+    var k = c.from
+    if self.rest == 0 {
+        while k <= c.to {
+            let e = self.symbol(ac)
+            var run = e >> 4
+            var new_one = 0
+            if e & 15 != 0 { new_one = if self.bits(1) == 1 { bit } else { -bit } } else if run < 15 {
+                self.rest = (1 << run) + (if run > 0 { self.bits(run) } else { 0 })
+                break
+            }
+            while k <= c.to {
+                let i = __ZIGZAG[k]
+                if v[i] != 0 { self.refine(v, i, bit) } else {
+                    if run == 0 { break }
+                    run -= 1
+                }
+                k += 1
+            }
+            if new_one != 0 and k <= c.to { v[__ZIGZAG[k]] = new_one as i16 }
+            k += 1
+        }
+    }
+    if self.rest > 0 {
+        while k <= c.to {
+            let i = __ZIGZAG[k]
+            if v[i] != 0 { self.refine(v, i, bit) }
+            k += 1
+        }
+        self.rest -= 1
+    }
+}
+fn JpegReader__.refine(mut self, v: [mut]i16, i: i64, bit: i64) {
+    if self.bits(1) == 0 { return }
+    let old = v[i] as i64
+    if abs(old) & bit == 0 { v[i] = __fit16(if old > 0 { old + bit } else { old - bit }) }
+}
+
+fn __byte(v: i64) -> u8 { return max(0, min(v, 255)) as u8 }
+// From frequencies to pixels, in the whole numbers that the usual library computes with: the pixels are the same.
+fn __jpeg_block(v: []i16, q: []i64, t: [mut]i64, out: [mut]u8, at: i64, wide: i64) {
+    for i in 0..8 {
+        if (v[8 + i] | v[16 + i] | v[24 + i] | v[32 + i] | v[40 + i] | v[48 + i] | v[56 + i]) == 0 {
+            let d = v[i] as i64 * q[i] * 4
+            for k in 0..8 { t[k * 8 + i] = d }
+            continue
+        }
+        __jpeg_eight(v[i] as i64 * q[i], v[8 + i] as i64 * q[8 + i], v[16 + i] as i64 * q[16 + i], v[24 + i] as i64 * q[24 + i], v[32 + i] as i64 * q[32 + i], v[40 + i] as i64 * q[40 + i], v[48 + i] as i64 * q[48 + i], v[56 + i] as i64 * q[56 + i], t, i, 8, 1024, 11)
+    }
+    for y in 0..8 {
+        let r = t[y * 8..y * 8 + 8]
+        __jpeg_eight(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r, 0, 1, 131072 + (128 << 18), 18)
+        let o = out[at + y * wide..at + y * wide + 8]
+        for x in 0..8 { o[x] = __byte(r[x]) }
+    }
+}
+fn __jpeg_eight(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, to: [mut]i64, at: i64, step: i64, half: i64, down: i64) {
+    let e = (a2 + a6) * 4433
+    let e2 = e - a6 * 15137
+    let e3 = e + a2 * 6270
+    let e0 = (a0 + a4) * 8192 + half
+    let e1 = (a0 - a4) * 8192 + half
+    let s0 = e0 + e3
+    let s3 = e0 - e3
+    let s1 = e1 + e2
+    let s2 = e1 - e2
+    let z5 = (a7 + a3 + a5 + a1) * 9633
+    let z1 = (a7 + a1) * -7373
+    let z2 = (a5 + a3) * -20995
+    let z3 = (a7 + a3) * -16069 + z5
+    let z4 = (a5 + a1) * -3196 + z5
+    let o0 = a7 * 2446 + z1 + z3
+    let o1 = a5 * 16819 + z2 + z4
+    let o2 = a3 * 25172 + z2 + z3
+    let o3 = a1 * 12299 + z1 + z4
+    to[at] = (s0 + o3) >> down
+    to[at + 7 * step] = (s0 - o3) >> down
+    to[at + step] = (s1 + o2) >> down
+    to[at + 6 * step] = (s1 - o2) >> down
+    to[at + 2 * step] = (s2 + o1) >> down
+    to[at + 5 * step] = (s2 - o1) >> down
+    to[at + 3 * step] = (s3 + o0) >> down
+    to[at + 4 * step] = (s3 - o0) >> down
+}
+fn JpegPart__.row(self, y: i64) -> [mut]u8 { return self.plane[y * self.wide * 8..y * self.wide * 8 + self.w] }
+// A line of one colour, as wide as the picture. Colours that are stored smaller are made larger softly.
+fn JpegReader__.line(self, p: JpegPart__, y: i64, out: [mut]u8) {
+    let ax = self.across / p.across
+    let ay = self.down / p.down
+    let whole = ax * p.across == self.across and ay * p.down == self.down
+    if whole and ax == 1 and ay == 1 {
+        let r = p.row(y)
+        for x in 0..self.width { out[x] = r[x] }
+        return
+    }
+    if whole and ay <= 2 and (ax == 1 or ax == 2 and p.w > 2) {
+        let near = p.row(y / ay)
+        let far = if ay == 1 { near } else if y % 2 == 0 { p.row(max(y / 2 - 1, 0)) } else { p.row(min(y / 2 + 1, p.h - 1)) }
+        let n = p.w
+        if ax == 1 {
+            for x in 0..self.width { out[x] = (near[x] as i64 * 3 + far[x] as i64 + 1 + y % 2 >> 2) as u8 }
+            return
+        }
+        if ay == 1 {
+            out[0] = near[0]
+            out[1] = (near[0] as i64 * 3 + near[1] as i64 + 2 >> 2) as u8
+            for x in 1..n - 1 {
+                let v = near[x] as i64 * 3
+                out[x * 2] = (v + near[x - 1] as i64 + 1 >> 2) as u8
+                out[x * 2 + 1] = (v + near[x + 1] as i64 + 2 >> 2) as u8
+            }
+            out[n * 2 - 2] = (near[n - 1] as i64 * 3 + near[n - 2] as i64 + 1 >> 2) as u8
+            out[n * 2 - 1] = near[n - 1]
+            return
+        }
+        var last = near[0] as i64 * 3 + far[0] as i64
+        var now = last
+        for x in 0..n {
+            let next = if x + 1 < n { near[x + 1] as i64 * 3 + far[x + 1] as i64 } else { now }
+            out[x * 2] = (now * 3 + last + 8 >> 4) as u8
+            out[x * 2 + 1] = (now * 3 + next + 7 >> 4) as u8
+            last = now
+            now = next
+        }
+        return
+    }
+    let r = p.row(y * p.down / self.down)
+    for x in 0..self.width { out[x] = r[x * p.across / self.across] }
+}
+fn JpegReader__.canvas(mut self) -> Canvas {
+    let w = self.width
+    let h = self.height
+    var t = [0; 64]
+    var lines: List<[mut]u8> = []
+    for i in 0..self.parts.len {
+        let p = self.parts[i]
+        var q = [1; 64]
+        for k, v in self.tables[p.table] { q[__ZIGZAG[k]] = v }
+        let plane = [0 as u8; p.wide * p.high * 64]
+        for y in 0..p.rows { for x in 0..p.cols {
+            let at = (y * p.wide + x) * 64
+            __jpeg_block(p.values[at..at + 64], q, t, plane, (y * p.wide * 8 + x) * 8, p.wide * 8)
+        } }
+        self.parts[i].plane = plane
+        lines.push([0 as u8; p.w * 2 + w + 2])
+    }
+    let out = canvas(w, h)
+    let n = self.parts.len
+    let a = self.parts[0]
+    let named = n == 3 and a.id == 'R' and self.parts[1].id == 'G' and self.parts[2].id == 'B'
+    let plain = if self.adobe >= 0 { self.adobe == 0 } else { n == 4 or named and not self.jfif }
+    for y in 0..h {
+        for i in 0..n { self.line(self.parts[i], y, lines[i]) }
+        let row = out.pixels[y * w..y * w + w]
+        let l0 = lines[0][0..w]
+        if n == 1 {
+            for x in 0..w { row[x] = (l0[x] as i64 * 0x10101) as u32 }
+            continue
+        }
+        let l1 = lines[1][0..w]
+        let l2 = lines[2][0..w]
+        if plain {
+            for x in 0..w { row[x] = (l0[x] as i64 << 16 | l1[x] as i64 << 8 | l2[x] as i64) as u32 }
+        } else {
+            for x in 0..w {
+                let v = l0[x] as i64
+                let cb = l1[x] as i64 - 128
+                let cr = l2[x] as i64 - 128
+                let r = max(0, min(v + (91881 * cr + 32768 >> 16), 255))
+                let g = max(0, min(v + (32768 - 22554 * cb - 46802 * cr >> 16), 255))
+                let b = max(0, min(v + (116130 * cb + 32768 >> 16), 255))
+                row[x] = (r << 16 | g << 8 | b) as u32
+            }
+        }
+        if n == 4 {
+            // cyan, magenta, yellow and black, which everybody stores the wrong way round
+            let l3 = lines[3][0..w]
+            for x in 0..w {
+                let c = if plain { row[x] as i64 } else { row[x] as i64 ^ 0xFFFFFF }
+                let k = l3[x] as i64
+                row[x] = (((c >> 16) * k + 127) / 255 << 16 | ((c >> 8 & 255) * k + 127) / 255 << 8 | ((c & 255) * k + 127) / 255) as u32
+            }
+        }
+    }
+    return if self.turn == 1 { out } else { __turned(out, self.turn) }
+}
+fn __turned(c: Canvas, turn: i64) -> Canvas {
+    let w = c.width
+    let h = c.height
+    let out = if turn >= 5 { canvas(h, w) } else { canvas(w, h) }
+    for y in 0..out.height {
+        for x in 0..out.width {
+            let from = match turn {
+                2 => y * w + w - 1 - x,
+                3 => (h - 1 - y) * w + w - 1 - x,
+                4 => (h - 1 - y) * w + x,
+                5 => x * w + y,
+                6 => (h - 1 - x) * w + y,
+                7 => (h - 1 - x) * w + w - 1 - y,
+                8 => x * w + w - 1 - y,
+                else => y * w + x
+            }
+            out.pixels[y * out.width + x] = c.pixels[from]
+        }
+    }
+    return out
+}
+
+// ---- JPEG, writing ----
+const __JPEG_LIGHT: [64]i64 = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+const __JPEG_COLOR: [64]i64 = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
+struct JpegWriter__ { out: List<u8>, acc: i64, n: i64, counts: List<[mut]i64>, codes: List<[mut]i64> }
+fn JpegWriter__.bits(mut self, v: i64, n: i64) {
+    self.acc = self.acc << n | v
+    self.n += n
+    while self.n >= 8 {
+        self.n -= 8
+        let b = self.acc >> self.n & 255
+        self.out.push(b as u8)
+        if b == 255 { self.out.push(0) }
+    }
+    self.acc = self.acc & ((1 << self.n) - 1)
+}
+fn __bit_count(v: i64) -> i64 { return if v == 0 { 0 } else { 64 - clz(abs(v) as u64) as i64 } }
+// `code` 0 and 1: the tables for brightness, 2 and 3 for colour. In the first round it only counts what is needed.
+fn JpegWriter__.symbol(mut self, code: i64, s: i64, count: bool) {
+    if count { self.counts[code][s] += 1 } else {
+        let c = self.codes[code][s]
+        self.bits(c >> 5, c & 31)
+    }
+}
+fn JpegWriter__.block(mut self, v: []i16, before: i64, code: i64, count: bool) {
+    let d = v[0] as i64 - before
+    let n = __bit_count(d)
+    self.symbol(code, n, count)
+    if not count { self.bits(if d < 0 { d + (1 << n) - 1 } else { d }, n) }
+    var run = 0
+    for k in 1..64 {
+        let x = v[k] as i64
+        if x == 0 {
+            run += 1
+            continue
+        }
+        while run > 15 {
+            self.symbol(code + 1, 0xF0, count)
+            run -= 16
+        }
+        let m = __bit_count(x)
+        self.symbol(code + 1, run << 4 | m, count)
+        if not count { self.bits(if x < 0 { x + (1 << m) - 1 } else { x }, m) }
+        run = 0
+    }
+    if run > 0 { self.symbol(code + 1, 0, count) }
+}
+fn JpegWriter__.part(mut self, kind: i64, body: str) {
+    for b in [255, kind, body.len + 2 >> 8, body.len + 2 & 255] { self.out.push(b as u8) }
+    self.out.add(body)
+}
+// The shortest codes for what was counted, none longer than 16 bits and none of ones alone.
+fn JpegWriter__.table(mut self, code: i64) {
+    let counts = [0; 257]
+    for i in 0..256 { counts[i] = self.counts[code][i] * 2 }
+    counts[256] = 1
+    let lengths = __code_lengths(counts, 16)
+    var sizes: List<u8> = [0; 16]
+    var symbols: List<u8> = []
+    // the one that nobody uses is the last of the longest
+    var last = 0
+    for i in 0..257 { last = max(last, lengths[i] as i64) }
+    var value = 0
+    for l in 1..last + 1 {
+        for s in 0..256 {
+            if lengths[s] as i64 == l {
+                self.codes[code][s] = value << 5 | l
+                value += 1
+                symbols.push(s as u8)
+                sizes[l - 1] = sizes[l - 1] + 1
+            }
+        }
+        value = value << 1
+    }
+    var b: List<u8> = [((code & 1) << 4 | code >> 1) as u8]
+    b.append(sizes)
+    b.append(symbols)
+    self.part(0xC4, b.str())
+}
+// The picture as a JPEG file: small, and a little changed. `quality` from 1 to 100; 85 is good for photos. What is see-through becomes white.
+fn Canvas.jpeg(self, quality: i64) -> str {
+    let w = self.width
+    let h = self.height
+    if w < 1 or h < 1 or w > 65535 or h > 65535 { panic("{w} x {h} is not a size for a JPEG file") }
+    let grade = max(1, min(quality, 100))
+    let scale = if grade < 50 { 5000 / grade } else { 200 - grade * 2 }
+    // colour at half the size, which nobody sees, except in the best quality
+    let half = if grade < 90 { 2 } else { 1 }
+    var j = JpegWriter__{}
+    for _i in 0..4 {
+        j.counts.push([0; 256])
+        j.codes.push([0; 256])
+    }
+    j.out.add("\xff\xd8")
+    j.part(0xE0, "JFIF\0\x01\x01\0\0\x01\0\x01\0\0")
+    var tables: List<[mut]i64> = []
+    for i in 0..2 {
+        let q = [0; 64]
+        var b: List<u8> = [i as u8]
+        for k in 0..64 {
+            let n = __ZIGZAG[k]
+            q[n] = max(1, min(((if i == 0 { __JPEG_LIGHT[n] } else { __JPEG_COLOR[n] }) * scale + 50) / 100, 255))
+            b.push(q[n] as u8)
+        }
+        tables.push(q)
+        j.part(0xDB, b.str())
+    }
+    var head: List<u8> = [8, (h >> 8) as u8, (h & 255) as u8, (w >> 8) as u8, (w & 255) as u8, 3, 1, (half << 4 | half) as u8, 0, 2, 0x11, 1, 3, 0x11, 1]
+    j.part(0xC0, head.str())
+    // blocks one after the other as they are written
+    let unit = 8 * half
+    let across = (w + unit - 1) / unit
+    let down = (h + unit - 1) / unit
+    let each = half * half + 2
+    let all = [0 as i16; across * down * each * 64]
+    let px = [0; 64]
+    let light = [0; 256]
+    let blue = [0; 256]
+    let red = [0; 256]
+    var at = 0
+    for my in 0..down { for mx in 0..across {
+        for y in 0..unit {
+            let line = min(my * unit + y, h - 1) * w
+            for x in 0..unit {
+                let p = self.pixels[line + min(mx * unit + x, w - 1)] as i64
+                let c = if p >> 24 == 0 { p } else { __paint(0xFFFFFF, p, __weight(p)) as i64 }
+                let r = c >> 16 & 255
+                let g = c >> 8 & 255
+                let b = c & 255
+                let i = y * unit + x
+                light[i] = 19595 * r + 38470 * g + 7471 * b + 32768 >> 16
+                blue[i] = 8421375 - 11059 * r - 21709 * g + 32768 * b >> 16
+                red[i] = 8421375 + 32768 * r - 27439 * g - 5329 * b >> 16
+            }
+        }
+        for v in 0..half { for u in 0..half {
+            for y in 0..8 { for x in 0..8 { px[y * 8 + x] = light[(v * 8 + y) * unit + u * 8 + x] - 128 } }
+            // blocks behind the edge cost next to nothing: as bright as the one before, and nothing in them
+            if at % (each * 64) > 0 and (mx * unit + u * 8 >= w or my * unit + v * 8 >= h) { all[at] = all[at - 64] } else { __jpeg_pack(px, tables[0], all[at..at + 64]) }
+            at += 64
+        } }
+        for c in [blue, red] {
+            for y in 0..8 {
+                // below the picture its last line again
+                let o = min(y, (h - 1) / half - my * 8) * half * unit
+                for x in 0..8 { px[y * 8 + x] = (if half == 1 { c[o + x] } else { c[o + x * 2] + c[o + x * 2 + 1] + c[o + x * 2 + 16] + c[o + x * 2 + 17] + 1 + x % 2 >> 2 }) - 128 }
+            }
+            __jpeg_pack(px, tables[1], all[at..at + 64])
+            at += 64
+        }
+    } }
+    for count in [true, false] {
+        if not count {
+            for i in 0..4 { j.table(i) }
+            j.part(0xDA, "\x03\x01\0\x02\x11\x03\x11\0\x3f\0")
+        }
+        let before = [0; 3]
+        for i in 0..across * down * each {
+            let k = max(i % each - half * half + 1, 0)
+            let v = all[i * 64..i * 64 + 64]
+            j.block(v, before[k], if k == 0 { 0 } else { 2 }, count)
+            before[k] = v[0] as i64
+        }
+    }
+    if j.n > 0 { j.bits((1 << (8 - j.n)) - 1, 8 - j.n) }
+    j.out.add("\xff\xd9")
+    return j.out.str()
+}
+fn __jpeg_pack(d: [mut]i64, q: []i64, out: [mut]i16) {
+    for y in 0..8 { __jpeg_forth(d, y * 8, 1, 4, 1024, 11, 0) }
+    for x in 0..8 { __jpeg_forth(d, x, 8, 1, 16384, 15, 2) }
+    for k in 0..64 {
+        let i = __ZIGZAG[k]
+        let by = q[i] * 8
+        let v = (abs(d[i]) + by / 2) / by
+        out[k] = max(-1023, min(if d[i] < 0 { -v } else { v }, 1023)) as i16
+    }
+}
+fn __jpeg_forth(d: [mut]i64, at: i64, step: i64, times: i64, half: i64, down: i64, less: i64) {
+    let d0 = d[at]
+    let d1 = d[at + step]
+    let d2 = d[at + 2 * step]
+    let d3 = d[at + 3 * step]
+    let d4 = d[at + 4 * step]
+    let d5 = d[at + 5 * step]
+    let d6 = d[at + 6 * step]
+    let d7 = d[at + 7 * step]
+    let a = d0 + d7 + d3 + d4
+    let b = d1 + d6 + d2 + d5
+    let c = d1 + d6 - d2 - d5
+    let e = d0 + d7 - d3 - d4
+    let round = if less > 0 { 1 << (less - 1) } else { 0 }
+    d[at] = (a + b) * times + round >> less
+    d[at + 4 * step] = (a - b) * times + round >> less
+    let m = (c + e) * 4433 + half
+    d[at + 2 * step] = m + e * 6270 >> down
+    d[at + 6 * step] = m - c * 15137 >> down
+    let t4 = d3 - d4
+    let t5 = d2 - d5
+    let t6 = d1 - d6
+    let t7 = d0 - d7
+    let z5 = (t4 + t6 + t5 + t7) * 9633 + half
+    let z1 = (t4 + t7) * -7373
+    let z2 = (t5 + t6) * -20995
+    let z3 = (t4 + t6) * -16069 + z5
+    let z4 = (t5 + t7) * -3196 + z5
+    d[at + 7 * step] = t4 * 2446 + z1 + z3 >> down
+    d[at + 5 * step] = t5 * 16819 + z2 + z4 >> down
+    d[at + 3 * step] = t6 * 25172 + z2 + z3 >> down
+    d[at + step] = t7 * 12299 + z1 + z4 >> down
+}
+
+// ---- another size ----
+struct Spread__ { first: List<i64>, weights: List<List<f64>> }
+// Which pixels go into each new one, and how much of them.
+fn __shares(from: i64, to: i64) -> Spread__ {
+    var s = Spread__{}
+    let ratio = from as f64 / to as f64
+    let reach = max(ratio, 1.0)
+    for i in 0..to {
+        let mid = (i as f64 + 0.5) * ratio
+        let a = max((mid - reach + 0.5) as i64, 0)
+        let b = min((mid + reach + 0.5) as i64, from)
+        var w = List<f64>{}
+        var sum = 0.0
+        for k in a..b {
+            let v = max(0.0, 1.0 - abs((k as f64 + 0.5 - mid) / reach))
+            w.push(v)
+            sum += v
+        }
+        for k in 0..w.len { w[k] = w[k] / sum }
+        s.first.push(a)
+        s.weights.push(w)
+    }
+    return s
+}
+fn __share(v: f64, a: f64) -> i64 { return min((v / a + 0.5) as i64, 255) }
+// The picture in another size, with nothing left out: each new pixel is made of all that it covers.
+fn Canvas.resized(self, width: i64, height: i64) -> Canvas {
+    let out = canvas(width, height)
+    if self.width < 1 or self.height < 1 or out.width < 1 or out.height < 1 { return out }
+    let sx = __shares(self.width, width)
+    let sy = __shares(self.height, height)
+    // four numbers for each pixel: how solid it is, and its colours times that
+    let mid = [0.0 as f32; width * self.height * 4]
+    for y in 0..self.height {
+        let row = self.pixels[y * self.width..(y + 1) * self.width]
+        for x in 0..width {
+            var a = 0.0
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            let first = sx.first[x]
+            for k, w in sx.weights[x] {
+                let p = row[first + k] as i64
+                let solid = w * (255 - (p >> 24)) as f64
+                a += solid
+                r += solid * (p >> 16 & 255) as f64
+                g += solid * (p >> 8 & 255) as f64
+                b += solid * (p & 255) as f64
+            }
+            let o = (y * width + x) * 4
+            mid[o] = a as f32
+            mid[o + 1] = r as f32
+            mid[o + 2] = g as f32
+            mid[o + 3] = b as f32
+        }
+    }
+    let sum = [0.0; width * 4]
+    for y in 0..height {
+        for i in 0..sum.len { sum[i] = 0.0 }
+        for k, w in sy.weights[y] {
+            let o = (sy.first[y] + k) * width * 4
+            let row = mid[o..o + width * 4]
+            for i in 0..sum.len { sum[i] += w * row[i] as f64 }
+        }
+        for x in 0..width {
+            let a = sum[x * 4]
+            if a < 0.5 {
+                out.pixels[y * width + x] = 0xFF000000
+                continue
+            }
+            out.pixels[y * width + x] = (255 - min((a + 0.5) as i64, 255) << 24 | __share(sum[x * 4 + 1], a) << 16 | __share(sum[x * 4 + 2], a) << 8 | __share(sum[x * 4 + 3], a)) as u32
+        }
+    }
+    return out
+}

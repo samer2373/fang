@@ -15,6 +15,7 @@ jobs:
             echo "${p#*:}  $n.tgz" | sha256sum -c; tar xzf $n.tgz -C /tmp; sudo install $(find /tmp/$n-linux-amd64 -type f -name $n) /usr/local/bin/; rm $n.tgz
           done
       - run: ./build.sh
+      - run: sudo apt-get install -y -qq python3-pil
       - run: python3 tests/run.py ./fang
   native:
     strategy:

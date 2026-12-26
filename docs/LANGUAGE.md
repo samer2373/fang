@@ -546,11 +546,26 @@ later). Nothing has to be installed. The window is a rectangle of pixels in memo
 - `w.key('w')` and `w.held(1)`: is it down now? `w.capture(true)` hides the mouse and gives `MouseTurn(dx, dy)`, for games.
 - `w.copy(text)` and `w.paste()` use the clipboard of the system.
 - Canvas: `fill rect frame dot round circle line polygon picture text`, `clip(x, y, w, h)` for a part that nothing leaves, `png()` for a
-  file. `canvas(w, h)` makes one without a window. `fade(color, 0.5)` is see-through, `blend(a, b, t)` mixes, `rgb(r, g, b)`.
+  file (std/image reads them, and JPEG). `canvas(w, h)` makes one without a window. `fade(color, 0.5)` is see-through, `blend(a, b, t)` mixes, `rgb(r, g, b)`.
 - Text: `c.text(font, size, x, y, text, color)` stands on `y` and gives the x where it ends. `font.width(size, text)`, `font.above(size)`,
   `font.below(size)`. `ui_font()` and `mono_font()` come along; `open_font(embed("my.ttf"))` reads any TrueType font. Letters are placed one
   after the other: no right-to-left scripts and no joined letters.
 - There is no menu, no file dialog, no sound and one window for each program.
+
+### std/image
+
+```
+use "std/image"
+let photo = try read_image(read_file("photo.jpg") ?? "", 50_000_000)      // Result<Canvas, str>; at most so many pixels
+write_file("small.jpg", photo.resized(400, 300).jpeg(85))
+w.canvas().picture(photo, 0, 0, photo.width, photo.height)
+```
+
+- `read_image(data, most)` reads PNG (every kind) and JPEG (with one or several passes, grey, colour and CMYK) and says in words why it cannot.
+  Photos stand upright, however the camera was held. A small file can claim to be huge: `most` is the limit.
+- `image_size(data)` needs only the beginning of a file. `c.resized(w, h)` leaves nothing out. `c.png()` loses nothing, `c.jpeg(quality)` is small.
+- A pixel is `0xTTRRGGBB`, where TT is how much one sees *through* it: 0 is solid, 255 is nothing. `picture` lets the page shine through.
+- Colour profiles are not applied. No GIF, WebP or HEIC, no JPEG with arithmetic coding or 12 bits.
 
 ### std/ui
 

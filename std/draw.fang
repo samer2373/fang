@@ -9,6 +9,7 @@
 // are f64. (0, 0) is the top left corner. Text stands on the line `y`. Nothing is drawn outside the canvas or its `clip`.
 use "std/heap"
 use "std/window"
+use "std/zip"
 
 struct Canvas { pixels: [mut]u32, width: i64, height: i64, left: i64, top: i64, right: i64, bottom: i64 }
 
@@ -227,7 +228,7 @@ fn __edge(acc: [mut]f32, w: i64, h: i64, ax: f64, ay: f64, bx: f64, by: f64) {
         x = next
     }
 }
-// Copies a picture, scaled to w x h.
+// Copies a picture, scaled to w x h. Quick and rough: `resized` from std/image gives a better one to keep.
 fn Canvas.picture(self, from: Canvas, x: i64, y: i64, w: i64, h: i64) {
     if w <= 0 or h <= 0 or from.width <= 0 or from.height <= 0 { return }
     for yy in max(y, self.top)..min(y + h, self.bottom) {
@@ -239,68 +240,75 @@ fn Canvas.picture(self, from: Canvas, x: i64, y: i64, w: i64, h: i64) {
             if a < b {
                 let out = self.pixels[to + a..to + b]
                 let src = from.pixels[row + a - x..row + b - x]
-                for i in 0..out.len { out[i] = src[i] }
+                for i in 0..out.len { if src[i] >> 24 == 0 { out[i] = src[i] } else { out[i] = __paint(out[i], src[i] as i64, __weight(src[i] as i64)) } }
             }
-        } else { for xx in max(x, self.left)..min(x + w, self.right) { self.pixels[to + xx] = from.pixels[row + (xx - x) * from.width / w] } }
+        } else { for xx in max(x, self.left)..min(x + w, self.right) {
+            let p = from.pixels[row + (xx - x) * from.width / w]
+            self.pixels[to + xx] = if p >> 24 == 0 { p } else { __paint(self.pixels[to + xx], p as i64, __weight(p as i64)) }
+        } }
     }
 }
 
-// The picture as a PNG file: `write_file("out.png", c.png())`. Not compressed, so it is large.
+// The picture as a PNG file: `write_file("out.png", c.png())`. What is see-through stays so.
 fn Canvas.png(self) -> str {
-    var raw: List<u8> = []
+    var clear = false
+    for p in self.pixels[0..self.width * self.height] { if p >> 24 != 0 { clear = true } }
+    let step = if clear { 4 } else { 3 }
+    let size = self.width * step
+    let raw = [0 as u8; self.height * (size + 1)]
+    // `step` zeros before each line
+    var above = [0 as u8; size + step]
+    var line = [0 as u8; size + step]
     for y in 0..self.height {
-        raw.push(0)
-        for x in 0..self.width {
-            let p = self.pixels[y * self.width + x]
-            raw.push((p >> 16 & 255) as u8)
-            raw.push((p >> 8 & 255) as u8)
-            raw.push((p & 255) as u8)
+        let row = self.pixels[y * self.width..(y + 1) * self.width]
+        let now = line[step..]
+        for x in 0..row.len {
+            let p = row[x] as i64
+            now[x * step] = (p >> 16 & 255) as u8
+            now[x * step + 1] = (p >> 8 & 255) as u8
+            now[x * step + 2] = (p & 255) as u8
+            if clear { now[x * step + 3] = (255 - (p >> 24)) as u8 }
         }
+        // as it is, or what is different from the pixel before or above: whatever looks smallest
+        let up = above[step..]
+        var sums = [0; 3]
+        for i in 0..size {
+            let v = now[i] as i64
+            sums[0] += min(v, 256 - v)
+            let a = v - line[i] as i64 & 255
+            sums[1] += min(a, 256 - a)
+            let b = v - up[i] as i64 & 255
+            sums[2] += min(b, 256 - b)
+        }
+        let way = if sums[2] <= sums[1] and sums[2] <= sums[0] { 2 } else if sums[1] <= sums[0] { 1 } else { 0 }
+        let out = raw[y * (size + 1)..(y + 1) * (size + 1)]
+        out[0] = way as u8
+        let to = out[1..]
+        for i in 0..size {
+            let from = if way == 0 { 0 } else if way == 1 { line[i] as i64 } else { up[i] as i64 }
+            to[i] = (now[i] as i64 - from & 255) as u8
+        }
+        let t = above
+        above = line
+        line = t
     }
-    let all = raw.str()
-    var z: List<u8> = []
-    z.add("\x78\x01")
-    var i = 0
-    while i < all.len or i == 0 {
-        let n = min(all.len - i, 65535)
-        z.push(if i + n == all.len { 1 } else { 0 })
-        for v in [n & 255, n >> 8, 255 - (n & 255), 255 - (n >> 8)] { z.push(v as u8) }
-        z.add(all[i..i + n])
-        i += max(n, 1)
-    }
-    var a = 1
-    var b = 0
-    for v in all {
-        a = (a + v as i64) % 65521
-        b = (b + a) % 65521
-    }
-    __be(mut z, b << 16 | a)
     var out: List<u8> = []
     out.add("\x89PNG\r\n\x1a\n")
     var head: List<u8> = []
     __be(mut head, self.width)
     __be(mut head, self.height)
-    head.add("\x08\x02\0\0\0")
+    head.add(if clear { "\x08\x06\0\0\0" } else { "\x08\x02\0\0\0" })
     __png_part(mut out, "IHDR", head.str())
-    __png_part(mut out, "IDAT", z.str())
+    __png_part(mut out, "IDAT", zlib(__mem(__ptr(raw), raw.len)))
     __png_part(mut out, "IEND", "")
     return out.str()
 }
 fn __be(mut b: List<u8>, v: i64) { for i in 0..4 { b.push((v >> (24 - i * 8) & 255) as u8) } }
 fn __png_part(mut out: List<u8>, kind: str, data: str) {
-    let table = [0; 256]
-    for i in 0..256 {
-        var c = i
-        for k in 0..8 { c = if (c & 1) != 0 { 0xEDB88320 ^ c >> 1 } else { c >> 1 } }
-        table[i] = c
-    }
-    var c = 0xFFFFFFFF
-    for v in kind { c = table[(c ^ v as i64) & 255] ^ c >> 8 }
-    for v in data { c = table[(c ^ v as i64) & 255] ^ c >> 8 }
     __be(mut out, data.len)
     out.add(kind)
     out.add(data)
-    __be(mut out, c ^ 0xFFFFFFFF)
+    __be(mut out, crc32(data, crc32(kind, 0)))
 }
 
 // ---- text: TrueType outlines ----

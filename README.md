@@ -23,7 +23,7 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them). C libraries can be called directly, and `fang bind cairo.h cairo`
+`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them), `std/image` (PNG and JPEG: read, resize, write). C libraries can be called directly, and `fang bind cairo.h cairo`
 writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
