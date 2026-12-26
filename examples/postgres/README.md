@@ -13,6 +13,8 @@ let r = db.together(|| { ... })                                                 
 - Logs in with SCRAM-SHA-256, which never sends the password. Older ways (md5, clear text) are refused.
 - To other computers the connection is encrypted (TLS 1.3, by Fang's own `std/tls`), and the server must prove who it is. If its
   certificate is your own, name the file in `SSL_CERT_FILE`. `?sslmode=disable` at the end of the address turns this off.
+- One command may take 30 seconds with its whole answer; `db.limit(300)` allows more. After that the connection is over.
+- The server has to prove that it knows the password too, and an answer that makes no sense is an error, not a crash.
 - In a web server, open the connection inside `req.work(|| ...)`, so that a slow query holds nobody up.
 
 `fang run main.fang postgres://...` tries it out, `test.py fang` does so with a database of its own if PostgreSQL is installed.

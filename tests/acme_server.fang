@@ -1,0 +1,10 @@
+// The server that tests/acme_test.py starts.
+use "std/acme"
+
+fn main() {
+    let a = args()
+    let srv = must(listen_auto("127.0.0.1", a[1].parse_int()!, a[2].split(','), a[3]))
+    print("port {srv.port()}")
+    flush()
+    while true { scratch { srv.next().text("hello") } }
+}

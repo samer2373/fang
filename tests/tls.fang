@@ -103,6 +103,12 @@ test "certificates" {
     assert check_certificates(ok, "a.test.org", roots, TIME) == "" and check_certificates(ok, "test.org", roots, TIME) != "" and check_certificates(ok, "a.b.test.org", roots, TIME) != "" and check_certificates(ok, ".test.org", roots, TIME) != ""
     assert check_certificates(ok, "localhost", [], TIME) != "" and check_certificates(ok, "localhost", [ok[0]], TIME) == ""
 }
+fn say(name: str) -> str { return check_certificates(part(name), "localhost", part("limits"), TIME) }
+test "authorities with limits" {
+    for n in ["yes-limit", "yes-limit-below", "yes-limit-address", "yes-rules", "yes-usage"] { assert say(n) == "" }
+    for n in ["no-limit", "no-limit-second", "no-never", "no-never-star", "no-limit-address"] { assert say(n).contains("not issued by an authority") }
+    for n in ["no-usage", "no-anything"] { assert say(n).ends_with("not for servers") }
+}
 test "damaged certificates are refused" {
     let roots = part("roots")
     var r = rng(7)

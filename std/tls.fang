@@ -37,7 +37,12 @@ fn start_tls_with(c: Connection, host: str, authorities: str) -> Result<Connecti
 fn __begin(c: Connection, host: str, roots: List<str>) -> Result<Connection, str> {
     let name = if host.ends_with(".") { host[0..host.len - 1].lower() } else { host.lower() }
     var h = Handshake{c: c, host: name}
+    // all of it within the limit of one call
+    let p = __handle(c.__id, "connection")
+    let before = __load(p + 104)
+    c.__finish(__until(p))
     let r = h.run(roots)
+    c.__finish(before)
     if r != "" {
         let far = c.failed()
         return .Err(if far != "" { far } else { r })
@@ -524,6 +529,7 @@ fn __tls_read(c: i64, t: i64, until: i64) -> bool {
         scratch { did = __tls_open(c, t, raw[0..5], raw[5..5 + n], until) }
         if did == 1 { return true }
         if did == 2 { return false }
+        if clock_ns() > until { return if __load(c + 96) == 1 { false } else { __gave_up(c, -110) } }
     }
     return false
 }
@@ -576,7 +582,8 @@ fn __tls_open(c: i64, t: i64, head: str, sealed: str, until: i64) -> i64 {
 // ---- certificates ----
 struct Certificate {
     all: str, signed: str, issuer: str, subject: str, from: i64, until: i64, key: str, how: str, signature: str,
-    names: List<str>, addresses: List<str>, authority: bool, depth: i64, may_sign: bool, for_servers: bool, odd: bool,
+    names: List<str>, addresses: List<str>, authority: bool, depth: i64, may_sign: bool, for_servers: bool, may_serve: bool, for_all: bool, odd: bool,
+    only: List<str>, never: List<str>,
 }
 struct DerPiece { kind: i64, from: i64, at: i64, to: i64 }
 fn certificate_list(m: str) -> ?List<str> {
@@ -635,7 +642,7 @@ fn read_certificate(d: str) -> ?Certificate {
     if dates.len != 2 or d[f[2].from..f[2].to] != d[three[1].from..three[1].to] { return none }
     var c = Certificate{
         all: d, signed: d[three[0].from..three[0].to], issuer: d[f[3].from..f[3].to], subject: d[f[5].from..f[5].to], from: try __moment(d[dates[0].at..dates[0].to], dates[0].kind),
-        until: try __moment(d[dates[1].at..dates[1].to], dates[1].kind), key: d[f[6].from..f[6].to], how: d[three[1].at..three[1].to], signature: d[three[2].at + 1..three[2].to], depth: 100, may_sign: true, for_servers: true,
+        until: try __moment(d[dates[1].at..dates[1].to], dates[1].kind), key: d[f[6].from..f[6].to], how: d[three[1].at..three[1].to], signature: d[three[2].at + 1..three[2].to], depth: 100, may_sign: true, for_servers: true, may_serve: true,
     }
     for x in f[7..f.len] {
         if x.kind != 0xA3 { continue }
@@ -664,20 +671,76 @@ fn read_certificate(d: str) -> ?Certificate {
                 "551d0f" => {
                     if inner.len != 1 or inner[0].kind != 3 or inner[0].to - inner[0].at < 2 { return none }
                     c.may_sign = (d[inner[0].at + 1] & 4) != 0
+                    c.may_serve = (d[inner[0].at + 1] & 0xA8) != 0
                 }
                 "551d25" => {
                     if inner.len != 1 { return none }
                     c.for_servers = false
                     for u in try __inside(d, inner[0], 0x30) {
                         let use_ = hex(d[u.at..u.to])
-                        if use_ == "2b06010505070301" or use_ == "551d2500" { c.for_servers = true }
+                        if use_ == "2b06010505070301" { c.for_servers = true }
+                        // "for anything" is enough for an authority, but not for a server: OpenSSL sees it the same way
+                        if use_ == "551d2500" { c.for_all = true }
                     }
                 }
+                // for which names an authority may sign
+                "551d1e" => {
+                    if inner.len != 1 { return none }
+                    for part in try __inside(d, inner[0], 0x30) {
+                        for one in try __inside(d, part, part.kind) {
+                            let n = try __inside(d, one, 0x30)
+                            if n.len == 0 or part.kind != 0xA0 and part.kind != 0xA1 { return none }
+                            // a limit of another kind (a company, an address of e-mail) says nothing about servers, but may be meant seriously
+                            if n[0].kind != 0x82 and n[0].kind != 0x87 { if serious { c.odd = true } } else {
+                                let what = "{__one_byte(n[0].kind)}{d[n[0].at..n[0].to].lower()}"
+                                if part.kind == 0xA0 { c.only.push(what) } else { c.never.push(what) }
+                            }
+                        }
+                    }
+                }
+                // under which rules it was issued: every rule is fine here
+                "551d20" => {}
                 else => { if serious { c.odd = true } }
             }
         }
     }
     return c
+}
+// Do the limits of an authority allow all the names of this certificate?
+fn __allows(by: Certificate, leaf: Certificate) -> bool {
+    var all = List<str>{}
+    for n in leaf.names { all.push("\x82{n.lower()}") }
+    for a in leaf.addresses { all.push("\x87{a}") }
+    for n in all {
+        for x in by.never { if __within(n, x, true) { return false } }
+        var limited = false
+        var good = false
+        for x in by.only {
+            if x[0] == n[0] {
+                limited = true
+                if __within(n, x, false) { good = true }
+            }
+        }
+        if limited and not good { return false }
+    }
+    return true
+}
+// Is a name, or for `some` a part of what a star stands for, below this one? Both begin with their kind.
+fn __within(name: str, limit: str, some: bool) -> bool {
+    if name[0] != limit[0] { return false }
+    let n = name[1..name.len]
+    let x = limit[1..limit.len]
+    if name[0] == 0x87 {
+        if x.len != 2 * n.len { return some }
+        for i in 0..n.len { if (n[i] ^ x[i]) & x[n.len + i] != 0 { return false } }
+        return true
+    }
+    if x == "" { return true }
+    let star = n.starts_with("*.")
+    let bare = if star { n[2..n.len] } else { n }
+    let below = if x.starts_with(".") { x } else { ".{x}" }
+    if bare == below[1..below.len] { return star or not x.starts_with(".") }
+    return bare.ends_with(below) or some and star and below.ends_with(".{bare}")
 }
 fn __is_for(c: Certificate, host: str) -> bool {
     let ip = __ip(host)
@@ -699,7 +762,7 @@ fn check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) ->
     if not __is_for(leaf, host) { return __not_for(leaf, host) }
     if at < leaf.from { return "the certificate is not valid yet, or the clock is wrong" }
     if at > leaf.until { return "the certificate has expired" }
-    if leaf.odd or not leaf.for_servers { return "the certificate is not for servers" }
+    if leaf.odd or not leaf.for_servers or not leaf.may_serve { return "the certificate is not for servers" }
     for r in roots { if r == certs[0] { return "" } }
     var others = List<Certificate>{}
     for d in certs[1..certs.len] { if let c = read_certificate(d) { others.push(c) } }
@@ -710,13 +773,15 @@ fn check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) ->
             // a look before the whole work
             if not d.contains(now_at.issuer) { continue }
             let r = read_certificate(d) else { continue }
+            if r.subject != now_at.issuer { continue }
             tries += 1
-            if tries < 30 and __signed_by(now_at, r, level, at) { return "" }
+            if tries < 30 and __allows(r, leaf) and __signed_by(now_at, r, level, at) { return "" }
         }
         var found = -1
         for i, c in others {
+            if c.subject != now_at.issuer { continue }
             tries += 1
-            if tries < 30 and __signed_by(now_at, c, level, at) {
+            if tries < 30 and __allows(c, leaf) and __signed_by(now_at, c, level, at) {
                 found = i
                 break
             }
@@ -728,7 +793,7 @@ fn check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) ->
     return if now_at.issuer == now_at.subject { "the certificate was not issued by an authority this computer trusts, but by the server itself" } else { "the certificate was not issued by an authority this computer trusts" }
 }
 fn __signed_by(c: Certificate, by: Certificate, level: i64, at: i64) -> bool {
-    if c.issuer != by.subject or not by.authority or not by.may_sign or not by.for_servers or by.odd or by.depth < level or at < by.from or at > by.until { return false }
+    if c.issuer != by.subject or not by.authority or not by.may_sign or not (by.for_servers or by.for_all) or by.odd or by.depth < level or at < by.from or at > by.until { return false }
     let how = __pieces(c.how, 0, c.how.len) ?? []
     if how.len == 0 or how[0].kind != 6 { return false }
     let scheme = match hex(c.how[how[0].at..how[0].to]) {
@@ -962,7 +1027,7 @@ fn __rsa_key(d: str) -> ?PrivateKey {
 }
 // The kind of signature `sign` makes with this key, by its number in TLS.
 fn signs_as(k: PrivateKey) -> i64 { return if k.curve == 256 { 0x0403 } else if k.curve == 384 { 0x0503 } else { 0x0804 } }
-// A signature that `check_signature(k.open, signs_as(k), data, signature)` accepts.
+// A signature that `check_signature(k.open, signs_as(k), data, signature)` accepts. "" if the numbers of an RSA key do not belong together.
 fn sign(k: PrivateKey, data: str) -> str { return __sign(k, data, 0) }
 fn __sign(k: PrivateKey, data: str, table: i64) -> str {
     let room = [0 as u8; 1024]
@@ -1093,7 +1158,7 @@ fn __sign_rsa(k: PrivateKey, data: str) -> str {
     db[0] = db[0] & 127
     let s = __rsa_secret(k, "{db.str()}{h}\xbc")
     // a computer that miscalculated here would give the key away
-    if not __verify_rsa(PublicKey{a: k.numbers[0], b: k.numbers[1]}, 256, true, data, s) { panic("the numbers of this RSA key do not belong together") }
+    if not __verify_rsa(PublicKey{a: k.numbers[0], b: k.numbers[1]}, 256, true, data, s) { return "" }
     return s
 }
 // A number twice as long, modulo this one, in the form that `mul` works with.

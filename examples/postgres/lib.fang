@@ -19,7 +19,9 @@ struct Rows { columns: List<str>, rows: List<List<?str>>, changed: i64, done: st
 // The connection is encrypted and the server must prove who it is, except on this computer; `?sslmode=require` at the end encrypts there
 // too, and `?sslmode=disable` never does.
 fn pg_open(url: str) -> Result<Postgres, str> {
-    let rest = url.after("postgres://") ?? url.after("postgresql://") ?? ""
+    let whole = url.after("postgres://") ?? url.after("postgresql://") ?? ""
+    let options = whole.find_from("?", whole.rfind("@") ?? 0) ?? whole.len
+    let rest = whole[0..options]
     let at = rest.rfind("@") ?? -1
     let slash = rest.find_from("/", max(at, 0)) ?? rest.len
     let host = rest[at + 1..slash]
@@ -27,13 +29,13 @@ fn pg_open(url: str) -> Result<Postgres, str> {
     let colon = who.index(':') ?? who.len
     let user = unescaped(who[0..colon])
     let secret = unescaped(who[min(colon + 1, who.len)..who.len])
-    let base = unescaped(rest[min(slash + 1, rest.len)..rest.index('?') ?? rest.len])
+    let base = unescaped(rest[min(slash + 1, rest.len)..rest.len])
     let port = host.index(':') ?? host.len
     if user.len == 0 or port == 0 { return .Err("the address must look like postgres://user:password@host:5432/database") }
     let link = try connect(host[0..port], if port == host.len { 5432 } else { host[port + 1..host.len].parse_int() ?? 0 })
     var mode = ""
-    for o in rest[rest.index('?') ?? rest.len..rest.len].replace("?", "&").split('&') { mode = o.after("sslmode=") ?? mode }
-    let near = host[0..port] == "localhost" or host.starts_with("127.")
+    for o in whole[options..whole.len].replace("?", "&").split('&') { mode = o.after("sslmode=") ?? mode }
+    let near = host[0..port] == "localhost" or this_computer(host[0..port])
     if mode != "disable" and (not near or mode != "") {
         let why = encrypted(link, host[0..port])
         if why != "" {
@@ -50,6 +52,12 @@ fn pg_open(url: str) -> Result<Postgres, str> {
         }
     }
 }
+fn this_computer(host: str) -> bool {
+    for c in host { if not (c >= '0' and c <= '9' or c == '.') { return false } }
+    return host.starts_with("127.")
+}
+// How long one command may take, with its whole answer: 30 seconds at first.
+fn Postgres.limit(self, seconds: i64) { self.link.limit(seconds) }
 // Asks the server to go on encrypted. "" if that went well.
 fn encrypted(link: Connection, host: str) -> str {
     link.send("\0\0\0\x08\x04\xd2\x16\x2f")
@@ -67,6 +75,9 @@ fn Postgres.close(self) {
 // Runs one command with the values for $1, $2 ...
 fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
     if sql.index(0) != none { return .Err("the command contains a zero byte") }
+    if values.len > 65535 { return .Err("more than 65535 values") }
+    for v in values { if let s = v { if s.len > 1 << 30 { return .Err("a value of more than 1 GB") } } }
+    self.link.start_clock()
     var bind = Packet{}
     bind.text("")
     bind.text("")
@@ -88,14 +99,18 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
         var p = Packet{b: List<u8>{}, all: m.body}
         match m.kind {
             'T' => {
-                for i in 0..p.read_short() {
+                let n = p.read_short()
+                if n * 19 > m.body.len { return .Err("the server's answer makes no sense") }
+                for i in 0..n {
                     out.columns.push(p.read_text())
                     p.at += 18
                 }
             }
             'D' => {
                 var row = List<?str>{}
-                for i in 0..p.read_short() {
+                let many = p.read_short()
+                if many * 4 > m.body.len { return .Err("the server's answer makes no sense") }
+                for i in 0..many {
                     let n = p.read_long()
                     row.push(if n < 0 { none } else { p.read(n) })
                 }
@@ -119,7 +134,7 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
 fn Postgres.all<T>(self, sql: str, values: []?str) -> Result<List<T>, str> {
     let found = try self.run("select row_to_json(q)::text from ({sql}) q", values)
     var out = List<T>{}
-    for r in found.rows { out.push(try read_json<T>(r[0] ?? "")) }
+    for r in found.rows { out.push(try read_json<T>(if r.len == 1 { r[0] ?? "" } else { "" })) }
     return .Ok(out)
 }
 // Runs `f` as one step: all of it happens, or nothing if it gives an error.
@@ -205,19 +220,24 @@ fn Message.complaint(self) -> str {
 }
 fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str> {
     if user.index(0) != none or base.index(0) != none { return .Err("a name contains a zero byte") }
+    self.link.start_clock()
     self.tell(0, "\0\x03\0\0user\0{user}\0database\0{base}\0client_encoding\0UTF8\0\0")
     let nonce = random_token(18)
     let hello = "n=,r={nonce}"
+    var let_in = false
     var proof = ""        // what the server must show to prove that it knows the password too
     while true {
         let m = try self.hear()
         var p = Packet{all: m.body}
         match m.kind {
             'E' => { return .Err(m.complaint()) }
-            'Z' => { return .Ok(true) }
+            'Z' => { return if let_in { .Ok(true) } else { .Err("the server did not prove that it knows the password") } }
             'R' => {
                 match p.read_long() {
-                    0 => { if proof.len > 0 and proof != "seen" { return .Err("the server did not prove that it knows the password") } }
+                    0 => {
+                        if proof.len > 0 and proof != "seen" { return .Err("the server did not prove that it knows the password") }
+                        let_in = true
+                    }
                     10 => {
                         if not m.body.contains("SCRAM-SHA-256\0") { return .Err("the server wants a way to log in that this client does not know") }
                         var b = Packet{}

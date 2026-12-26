@@ -33,6 +33,9 @@ fn join_with(call: Call) -> Result<Live, str> {
     __store(w, s.__id)
     __store(w + 8, __load(__handle(s.__id, "stream")))
     __store(w + 64, clock_ns())
+    let link = Connection{__id: __load(w + 8)}
+    link.__finish(0)
+    link.limit(30)
     return .Ok(Live{__id: __handle_new(w)})
 }
 // Sends a message. False if the connection is gone.

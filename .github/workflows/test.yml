@@ -8,6 +8,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get install -y -qq strace && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Let's Encrypt's test server, for std/acme
+      - run: |
+          for p in pebble:7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2 pebble-challtestsrv:00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6; do
+            n=${p%:*}; curl -sSfL -o $n.tgz https://github.com/letsencrypt/pebble/releases/download/v2.10.3/$n-linux-amd64.tar.gz
+            echo "${p#*:}  $n.tgz" | sha256sum -c; tar xzf $n.tgz -C /tmp; sudo install $(find /tmp/$n-linux-amd64 -type f -name $n) /usr/local/bin/; rm $n.tgz
+          done
       - run: ./build.sh
       - run: python3 tests/run.py ./fang
   native:

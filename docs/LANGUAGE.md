@@ -352,6 +352,20 @@ P-256 (by far the fastest), P-384, or RSA from 2048 bits. TLS 1.3 only, which ev
 (`wss://`), and cookies are marked `Secure`. Whoever comes with plain http is told to use https. `listen_tls(port, ...)` is for this
 computer only.
 
+### std/acme
+
+```
+use "std/acme"
+let srv = must(listen_auto("0.0.0.0", 443, ["example.org", "www.example.org"], "data/certs"))
+```
+
+Gets the certificate by itself from [Let's Encrypt](https://letsencrypt.org) and renews it in the last third of its life, without certbot or a
+restart. The names must lead to this computer, and port 443 must be open to the world (port 80 is not needed; a proxy that ends TLS in
+front of it does not work with this). The folder keeps the keys: only this user can read them. In the first seconds, until the certificate is
+there, browsers warn. If it does not work, the reason is printed and it is tried again later, less and less often. By using it you accept the
+authority's terms. For trying things out set `ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory`. Linux and macOS;
+no names with `*`.
+
 ### std/store
 
 ```
@@ -399,7 +413,8 @@ match fetch(Call{url: "https://api.example.com/v1/items", headers: h, body: to_j
 
 Calls other servers over http or https; nothing needs to be installed. `method` and `seconds` (30) are optional. The answer has `status`,
 `kind`, `headers` (names in lower case), `location` of a redirect (not followed) and `body`. A proxy named in `https_proxy` or `http_proxy`
-is used.
+is used. `seconds` is the limit for the whole call, however slowly the other side sends. An answer of more than 256 MB is an error; `stream`
+has no such limit.
 
 Answers that come bit by bit, as language models and other live services send them:
 

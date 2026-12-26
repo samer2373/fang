@@ -1,0 +1,18 @@
+// Asks a server that lies: tests/postgres_test.py
+use "../examples/postgres/lib"
+
+struct One { id: i64 }
+
+fn main() {
+    let a = args()
+    match pg_open(a[1]) {
+        .Err(e) => { print("not open: {e}") }
+        .Ok(db) => {
+            db.limit(2)
+            match db.all<One>("select $1", ["1"]) {
+                .Err(e) => { print("no answer: {e}") }
+                .Ok(rows) => { print("{rows}") }
+            }
+        }
+    }
+}

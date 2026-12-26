@@ -92,10 +92,10 @@ fn listen_on(address: str, port: i64) -> Result<Server, str> {
     }
     return .Ok(Server{__id: __handle_new(s)})
 }
-// What `__restart` left behind: process, socket, turn.
+// What `__restart` left behind: process, socket, turn, and a pipe with what std/https needs.
 fn __kept_part(i: i64) -> i64 {
     let v = (env("FANG_LISTEN") ?? "").split(':')
-    return if v.len == 3 { v[i].parse_int() ?? -1 } else { -1 }
+    return if v.len == 4 { v[i].parse_int() ?? -1 } else { -1 }
 }
 // The listening socket that `__restart` left open for this address, or -1.
 fn __kept(want: i64) -> i64 {
@@ -142,7 +142,8 @@ fn __restart(s: i64) {
         if not __from_cstr(__load(p)).starts_with("FANG_LISTEN=") { envp.push(__load(p)) }
         p += 8
     }
-    envp.push(__cstr("FANG_LISTEN={process_id()}:{__load(s + 8)}:{__load(s + 64)}"))
+    let more = if __load(s + 176) != 0 { __wire(s, 0, 5, 0, 0) } else { -1 }
+    envp.push(__cstr("FANG_LISTEN={process_id()}:{__load(s + 8)}:{__load(s + 64)}:{more}"))
     envp.push(0)
     let exe = __cstr("/proc/self/exe")
     eprint(if late == 0 { "fang: this was after the answer; the server starts again" } else if live { "fang: {line} failed" } else { "fang: `{line}` was answered with 500" })
@@ -282,7 +283,8 @@ fn __welcome(s: i64) {
         __watch(s, 1, fd, 1)
     }
 }
-// Reads (0) or writes (1) `n` bytes at `p`, says goodbye (2) or forgets the connection (3): as they are, or as std/https does it.
+// Reads (0) or writes (1) `n` bytes at `p`, says goodbye (2) or forgets the connection (3); 4 once a second, 5 what to
+// leave for the program when it starts again: as they are, or as std/https does it.
 fn __wire(s: i64, c: i64, what: i64, p: i64, n: i64) -> i64 {
     if __load(s + 176) == 0 { return if what == 0 { __syscall(0, __load(c), p, n, 0, 0, 0) } else if what == 1 { __syscall(44, __load(c), p, n, 0x4000, 0, 0) } else { 0 } }
     let f = [__no_wire]
@@ -363,6 +365,8 @@ fn __receive(s: i64, c: i64) -> bool {
         __store(c + 24, __load(c + 24) + r)
         __store(c + 64, clock_ns())
     }
+    // it had its turn; the rest when the others had theirs
+    if __load(c + 392) & 2 != 0 { __in_line(s, c) }
     return __load(c + 392) & 1 == 0 or __load(c + 112) == 1 or __send(s, c)
 }
 
@@ -422,7 +426,9 @@ fn __next(id: i64, s: i64, until: i64) -> ?Request {
         let again = __load(s + 32)
         if again != 0 and __load(s + 168) == 0 {
             __store(s + 168, 1)
-            __leave_line(s, __load(__load(s + 16) + (again - 1) * 8))
+            let c = __load(__load(s + 16) + (again - 1) * 8)
+            __leave_line(s, c)
+            if __load(c + 392) & 2 != 0 and __load(c + 72) != 2 and __load(c + 112) == 0 and not __busy(c) and not __receive(s, c) { continue }
             if let r = __request(id, s, again - 1) { return r }
             continue
         }
@@ -434,6 +440,7 @@ fn __next(id: i64, s: i64, until: i64) -> ?Request {
         let t = clock_ns()
         if t - __load(s + 40) > 1000000000 {
             __store(s + 40, t)
+            if __load(s + 176) != 0 { __wire(s, 0, 4, 0, 0) }
             for fd in 0..__load(s + 144) {
                 let c = __load(__load(s + 16) + fd * 8)
                 if c <= 0 or __busy(c) { continue }
@@ -643,7 +650,7 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     r.method = __keep(first[0])
     r.__target(first[1])
     let conn = (r.headers.get("connection") ?? "").lower()
-    __store(c + 72, if ended or conn.contains("close") or old and not conn.contains("keep-alive") { 1 } else { 0 })
+    __store(c + 72, if ended and __load(c + 24) <= skip + used or conn.contains("close") or old and not conn.contains("keep-alive") { 1 } else { 0 })
     __store(c + 120, if r.method == "HEAD" { 1 } else { 0 })
     __zero(c + 152, 40)
     __store(c + 208, skip + used)

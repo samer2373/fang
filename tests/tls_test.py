@@ -28,7 +28,7 @@ def ok(what, cond, info=""):
     if not cond: print("FAILED", what, info, flush=True); os._exit(1)
     done += 1
 for old, new in (("old", "ok-p256-p384-inter"), ("old-rsa", "ok-rsa4-rsa3")): parts[old] = parts[new]; open(f"{tmp}/{old}", "w").write(parts[new])
-ports = {k: server(k) for k in parts if k != "roots"}; ex = cf.ThreadPoolExecutor(6)
+ports = {k: server(k) for k in parts if k[:3] in ("ok-", "bad", "old")}; ex = cf.ThreadPoolExecutor(6)
 for name, out in zip(ports, ex.map(client, ports.values())):
     ok(name, out == want if name.startswith("o") else out.startswith("ERR localhost: the certificate"), out)
 ok("after a beginning in the open", client(ports["ok-server"], "start") == want)

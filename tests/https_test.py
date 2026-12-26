@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """std/https against OpenSSL, and against clients that lie, stop halfway or send nonsense. usage: https_test.py FANG --dev|--release [ALLOW] [SEED]"""
-import atexit, concurrent.futures as cf, os, random, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
+import atexit, base64, concurrent.futures as cf, os, random, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
 fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(prefix="fang-https-"); done = 0
 allow = ["--allow", sys.argv[3]] if len(sys.argv) > 3 and sys.argv[3] != "all" else []; seed = int(sys.argv[4]) if len(sys.argv) > 4 else 5
 exe = f"{tmp}/server" + (".exe" if os.name == "nt" else "")
@@ -42,6 +42,23 @@ fails("TLS 1.2", "PROTOCOL_VERSION", maximum_version=ssl.TLSVersion.TLSv1_2); fa
 c = context(set_alpn_protocols=["h2", "http/1.1"]).wrap_socket(socket.create_connection(("127.0.0.1", port)), server_hostname="localhost"); ok("which protocol", c.selected_alpn_protocol() == "http/1.1" and c.version() == "TLSv1.3"); c.close()
 for g in ("X25519", "prime256v1", "secp384r1"): ok(g, talk(port, ctx=context(set_ecdh_curve=g)).endswith(b"GET /x 0"))
 s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"GET / HTTP/1.1\r\n" + H); ok("without the s", b"This port speaks https" in s.recv(999))
+# files that go bad while it runs: it keeps the pair it has, also when it has to start anew after a crash
+p2, port2 = start(put("cert2", parts["ok-p384-p256"])); ok("before", talk(port2).endswith(b"GET /x 0")); put("cert2", "garbage")
+for _ in range(3 if not allow and os.name != "nt" else 0):     # there it ends instead, see docs/LANGUAGE.md
+    try: talk(port2, b"GET /trap HTTP/1.1\r\n" + H)
+    except (ssl.SSLError, OSError): pass
+    ok("after a crash, with bad files", talk(port2).endswith(b"GET /x 0") and p2.poll() is None)
+p2.kill()
+# a key whose parts do not fit together must not give a wrong signature away, which would tell the key
+def damaged(text, back):
+    a, b, z = re.search("(-----BEGIN[A-Z ]*PRIVATE KEY-----)(.*?)(-----END)", text, re.S).groups(); d = bytearray(base64.b64decode(b)); d[-back] ^= 1; return text.replace(b, "\n" + base64.encodebytes(bytes(d)).decode())
+for back in (5, 150, 300, 500):
+    p2, port2 = start(put("cert3", damaged(parts["ok-rsa4-rsa3"], back)))
+    if isinstance(port2, int):
+        try: talk(port2); ok("a damaged key", False, back)
+        except (ssl.SSLError, OSError): ok("a damaged key", p2.poll() is None, back)
+        p2.kill()
+    else: ok("a damaged key", port2 != "", port2)
 # by hand: the first message, changed in every way. Whatever comes, the server answers with an alert or nothing, and lives
 def first(ctx=None):
     i, o = ssl.MemoryBIO(), ssl.MemoryBIO(); b = (ctx or context()).wrap_bio(i, o, server_hostname="localhost")
@@ -125,6 +142,10 @@ b, i, o, s, m = by_hand(); b.write(GET); q = o.read()
 try: b.unwrap()
 except ssl.SSLWantReadError: pass
 s.sendall(m + q + o.read()); ok("a goodbye right behind the question", hear(b, i, s).endswith(b"GET /x 0"))
+b, i, o, s, m = by_hand(); b.write(b"".join(b"GET /%d HTTP/1.1\r\nHost: a\r\n\r\n" % k for k in range(9))); q = o.read()
+try: b.unwrap()
+except ssl.SSLWantReadError: pass
+s.sendall(m + q + o.read()); s.shutdown(1); ok("nine questions and a goodbye", hear(b, i, s).count(b"200 OK") == 9)
 # what was encrypted may not change, move, come twice or go missing
 def forged(n):
     r = random.Random(n); b, i, o, s, m = by_hand(); q = []

@@ -38,6 +38,9 @@ def raw(data, wait=5, pieces=None):
     s.close(); return out
 def req(m, p, body=None, h={}):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10); c.request(m, p, body, h); r = c.getresponse(); d = r.read(); c.close(); return r, d
+s = socket.create_connection(("127.0.0.1", port)); s.settimeout(5); s.sendall(b"".join(b"GET /echo%d HTTP/1.1\r\nHost: a\r\n\r\n" % i for i in range(9))); s.shutdown(socket.SHUT_WR); out = b""
+while b := s.recv(65536): out += b
+s.close(); ok("nine requests, then nothing more to say", all(b"/echo%d" % i in out for i in range(9)), out)
 H = b"Host: x\r\nConnection: close\r\n"
 for p in ("..%5Cbuild.sh", "x%5C..%5C..%5Cbuild.sh"): r, d = req("GET", "/file?p=" + p); ok("backslash leaves the folder", r.status == 404, p)
 r, d = req("GET", "/?q=%3Cb%3E+1"); ok("html", r.status == 200 and d == b"<p>&lt;b&gt; 1</p>" and "text/html" in r.headers["content-type"], d)

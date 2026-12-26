@@ -33,6 +33,7 @@ fn module_text(name: str) -> str {
         "fetch" => embed("../std/fetch.fang"),
         "net" => embed("../std/net.fang"),
         "tls" => embed("../std/tls.fang"),
+        "acme" => embed("../std/acme.fang"),
         "live" => embed("../std/live.fang"),
         "https" => embed("../std/https.fang"),
         "window" => embed("../std/window.fang"),

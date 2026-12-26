@@ -18,7 +18,13 @@ fn listen_tls_on(address: str, port: i64, certificate: str, key: str) -> Result<
     __buf_add(g + 8, certificate)
     __buf_add(g + 32, key)
     let wrong = __stock(g)
-    if wrong != "" { return .Err(wrong) }
+    // started again after a trap: what worked until then is good enough while the files are not
+    let left = __left_behind()
+    if wrong != "" {
+        let two = left.split(0)
+        if two.len != 2 or __take_pair(g, two[0], two[1], certificate, key) != "" { return .Err(wrong) }
+        eprint("fang: still using the certificate from before: {wrong}")
+    }
     let srv = try listen_on(address, port)
     let s = __handle(srv.__id, "server")
     let f = [__tls_wire]
@@ -29,8 +35,26 @@ fn listen_tls_on(address: str, port: i64, certificate: str, key: str) -> Result<
     return .Ok(srv)
 }
 // Words of what a server needs: 0 when to look at the files again, 1-3 and 4-6 their names, 7-9 what was in them,
-// 10-12 the message with the certificates, 13 the curve of the key (0: RSA), 14-16 its secret numbers, 17-19 the table to sign with.
-const __SHOP = 20
+// 10-12 the message with the certificates, 13 the curve of the key (0: RSA), 14-16 its secret numbers, 17-19 the table to sign with;
+// for std/acme 20-22 its folder, 23 what to call every second, 24-26 the names, 27 the process at work, 28 when to look again;
+// 29-31 the certificate and the key in use.
+const __SHOP = 32
+// For the program that starts again in this process: a pipe with the pair in use. Files may have changed, and nobody else can see this.
+fn __leave_behind(g: i64) -> i64 {
+    let p = [0]
+    if __load(g + 248) == 0 or __syscall(293, __ptr(p), 2048, 0, 0, 0, 0) != 0 { return -1 }
+    __syscall(1, p[0] >> 32, __load(g + 232), __load(g + 248), 0, 0, 0)
+    __syscall(3, p[0] >> 32, 0, 0, 0, 0, 0)
+    return p[0] & 0xFFFFFFFF
+}
+fn __left_behind() -> str {
+    let fd = __kept_part(3)
+    if fd < 3 or __kept_part(0) != process_id() { return "" }
+    let room = [0 as u8; 1 << 16]
+    let n = __syscall(0, fd, __ptr(room), room.len, 0, 0, 0)
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    return if n > 0 { __str_of(room[0..n]) } else { "" }
+}
 // Reads the files, if there is something new in them. Says what is wrong with them.
 fn __stock(g: i64) -> str {
     __store(g, clock_ns() + 60000000000)
@@ -49,6 +73,9 @@ fn __stock(g: i64) -> str {
     __zero(__load(g + 56), __load(g + 72))
     __store(g + 72, 0)
     __buf_add(g + 56, both)
+    return __take_pair(g, cert, key, cert_file, key_file)
+}
+fn __take_pair(g: i64, cert: str, key: str, cert_file: str, key_file: str) -> str {
     let certs = pem_blocks(cert, "CERTIFICATE")
     if certs.len == 0 { return "there is no certificate in `{cert_file}`" }
     let k = match read_key(key) {
@@ -73,6 +100,9 @@ fn __stock(g: i64) -> str {
         __buf_room(g + 136, table.len * 8)
         for i in 0..table.len { __store(__load(g + 136) + i * 8, table[i] as i64) }
     } else { for x in k.numbers { __buf_add(g + 112, __sized(2, x)) } }
+    __zero(__load(g + 232), __load(g + 248))
+    __store(g + 248, 0)
+    __buf_add(g + 232, "{cert}\0{key}")
     return ""
 }
 fn __shop_key(g: i64) -> PrivateKey {
@@ -93,6 +123,16 @@ const __TALK = 27
 const __MOST = 16384
 // What std/http calls instead of the network.
 fn __tls_wire(s: i64, c: i64, what: i64, p: i64, n: i64) -> i64 {
+    if what == 5 { return __leave_behind(__load(s + 184)) }
+    if what == 4 {
+        let h = __load(__load(s + 184) + 184)
+        if h != 0 {
+            let f = [__no_tick]
+            __store(__ptr(f), h)
+            f[0](s)
+        }
+        return 0
+    }
     if __load(c + 384) == 0 {
         if what > 1 { return 0 }
         let t = __heap_get(__TALK * 8)
@@ -111,6 +151,7 @@ fn __tls_wire(s: i64, c: i64, what: i64, p: i64, n: i64) -> i64 {
     }
     return r
 }
+fn __no_tick(s: i64) -> i64 { return 0 }
 fn __tls_forget(c: i64, t: i64) -> i64 {
     for b in [t + 72, t + 104, t + 192] { if __load(b + 16) > 0 { __zero(__load(b), __load(b + 16)) } }
     for b in [t + 32, t + 72, t + 104, t + 128, t + 152, t + 192] { __buf_free(b) }
@@ -187,6 +228,7 @@ fn __refuse_tls(c: i64, t: i64, code: i64) -> i64 {
 }
 // Up to `n` bytes (at least 16384) of what was said, once it is decrypted; 0 at the end, -11 if there is nothing yet.
 fn __tls_in(s: i64, c: i64, t: i64, p: i64, n: i64) -> i64 {
+    var idle = 0
     while __load(t + 24) & 2 == 0 {
         let raw = __mem(__load(t + 32) + __load(t + 56), __load(t + 48) - __load(t + 56))
         let size = if raw.len < 5 { 0 } else { __number(raw, 3, 2) }
@@ -227,6 +269,9 @@ fn __tls_in(s: i64, c: i64, t: i64, p: i64, n: i64) -> i64 {
         var got = 0
         scratch { got = __tls_one(s, c, t, raw[0..5], raw[5..5 + size], p, n) }
         if got != 0 { return got }
+        // much without any data in it: others are waiting
+        idle += 1
+        if idle == 32 { return -11 }
     }
     return 0
 }
@@ -332,6 +377,7 @@ fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
     var groups = ""
     var shares: ?str = none
     var names = ""
+    var name = ""
     var seen = List<i64>{}
     var i = 0
     while i < extra.len {
@@ -342,6 +388,7 @@ fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
         if seen.len > 100 or seen.has(kind) { return 47 }
         seen.push(kind)
         var k = 0
+        if kind == 0 and x.len > 5 and x[2] == 0 { name = x[5..x.len].lower() }
         if kind == 43 {
             let v = __next_part(x, mut k, 1) else { return 50 }
             if k != x.len or v.len % 2 != 0 { return 50 }
@@ -357,20 +404,36 @@ fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
     if squeeze != "\0" { return 47 }
     let suite = if __has_pair(suites, 0x1303) { 0x1303 } else if __has_pair(suites, 0x1301) { 0x1301 } else { 0 }
     if suite == 0 { return 40 }
-    let curve = __load(g + 104)
+    // which application: only this one is spoken here
+    var ours = names == ""
+    var proving = false
+    var j = 0
+    while j < names.len {
+        let x = __next_part(names, mut j, 1) else { return 50 }
+        if x == "http/1.1" { ours = true }
+        if x == "acme-tls/1" { proving = __load(g + 176) > 0 }
+    }
+    if not ours and not proving { return 120 }
+    // an authority that wants to see that this name leads here (std/acme) gets a certificate made for the purpose
+    var key = PrivateKey{}
+    var shown = ""
+    if proving {
+        for ch in name { if not (ch >= 'a' and ch <= 'z' or ch >= '0' and ch <= '9' or ch == '-' or ch == '.') { return 112 } }
+        let text = read_file("{__buf_text(g + 160)}/challenge-{name}.pem") ?? ""
+        let c = pem_blocks(text, "CERTIFICATE").first() else { return 112 }
+        key = match read_key(text) {
+            .Ok(k) => k
+            .Err(e) => return 80
+        }
+        shown = "\0{__sized(3, "{__sized(3, c)}\0\0")}"
+    } else {
+        key = __shop_key(g)
+        shown = __buf_text(g + 80)
+    }
+    let curve = key.curve
     let scheme = if curve == 256 { 0x0403 } else if curve == 384 { 0x0503 } else { 0x0804 }
     if signs == "" or groups == "" or shares == none { return 109 }
     if not __has_pair(signs, scheme) { return 40 }
-    // which application: only this one is spoken here
-    if names != "" {
-        var ours = false
-        var k = 0
-        while k < names.len {
-            let x = __next_part(names, mut k, 1) else { return 50 }
-            if x == "http/1.1" { ours = true }
-        }
-        if not ours { return 120 }
-    }
     // a key of a kind that both know
     let hinted = __load(t + 184)
     var group = 0
@@ -424,13 +487,14 @@ fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
     __keep_lane(t + 64, __lane(from_them, suite))
     __keep_lane(t + 96, __lane(from_us, suite))
     var rest = List<u8>{}
-    let chosen = "\x08{__sized(3, __sized(2, if names == "" { "" } else { __part(16, __sized(2, __sized(1, "http/1.1"))) }))}"
+    let chosen = "\x08{__sized(3, __sized(2, if names == "" { "" } else { __part(16, __sized(2, __sized(1, if proving { "acme-tls/1" } else { "http/1.1" }))) }))}"
     log.add(chosen)
     rest.add(chosen)
-    let certs = "\x0b{__sized(3, __buf_text(g + 80))}"
+    let certs = "\x0b{__sized(3, shown)}"
     log.add(certs)
     rest.add(certs)
-    let proof = __sign(__shop_key(g), "{" ".repeat(64)}TLS 1.3, server CertificateVerify\0{sha256(log.str()).str()}", if curve == 0 { 0 } else { __load(g + 136) })
+    let proof = __sign(key, "{" ".repeat(64)}TLS 1.3, server CertificateVerify\0{sha256(log.str()).str()}", if curve == 0 or proving { 0 } else { __load(g + 136) })
+    if proof == "" { return 80 }
     let verify = "\x0f{__sized(3, "{__one_byte(scheme >> 8)}{__one_byte(scheme)}{__sized(2, proof)}")}"
     log.add(verify)
     rest.add(verify)

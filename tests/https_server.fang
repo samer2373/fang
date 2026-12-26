@@ -13,6 +13,10 @@ fn main() {
             let req = srv.next()
             match req.path {
                 "/big" => { req.text("0123456789abcdef".repeat(200000)) }
+                "/trap" => {
+                    let none_ = List<i64>{}
+                    req.text("{none_[n]}")
+                }
                 "/cookie" => {
                     req.set_cookie("a", "b", 60)
                     req.text("")

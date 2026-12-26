@@ -1,0 +1,289 @@
+// A web server that gets its certificate by itself, from Let's Encrypt or another authority that speaks ACME (RFC 8555), and renews it.
+//
+//     let srv = must(listen_auto("0.0.0.0", 443, ["example.org", "www.example.org"], "certs"))
+//
+// Everything else is as with std/http. The names must lead to this computer, and it must be reached on port 443: the authority
+// connects there to see that they are yours (tls-alpn-01; port 80 is not needed). The folder keeps the keys and the certificate; a
+// copy of it is worth having. Until the certificate is there, some seconds the first time, one that nobody trusts is used. By using
+// this you accept the terms of the authority (https://letsencrypt.org/repository). ACME_DIRECTORY names another one, such as
+// https://acme-staging-v02.api.letsencrypt.org/directory for trying things out.
+use "std/https"
+use "std/fetch"
+use "std/fs"
+use "std/time"
+
+fn listen_auto(address: str, port: i64, names: List<str>, folder: str) -> Result<Server, str> {
+    if platform().starts_with("windows") or platform().starts_with("wasm") { return .Err("certificates cannot be fetched on this system yet: use `listen_tls_on`") }
+    if names.len == 0 { return .Err("which names is the certificate for?") }
+    for n in names { if not __a_name(n) { return .Err("`{n}` is not a name to get a certificate for (small letters, no *)") } }
+    if not make_dir(folder) { return .Err("cannot make the folder `{folder}`") }
+    let file = "{folder}/cert.pem"
+    if pem_blocks(read_file(file) ?? "", "CERTIFICATE").len == 0 {
+        let k = new_key(256)
+        // looks as if it were nearly over, so a real one is fetched
+        let c = __make_certificate(k, names, now() - 30 * 86400, now() + 86400, "")
+        if not __keep_private(file, "{key_text(k)}{pem_text(c, "CERTIFICATE")}") { return .Err("cannot write to the folder `{folder}`") }
+    }
+    let srv = try listen_tls_on(address, port, file, file)
+    let g = __load(__handle(srv.__id, "server") + 184)
+    __buf_add(g + 160, folder)
+    __buf_add(g + 192, names.join(" "))
+    let f = [__acme_tick]
+    let h = __heap_get(8)
+    __store(h, __load(__load(__ptr(f))))
+    __store(g + 184, h)
+    let tries = __tries(folder)
+    let wait = tries[0] + __pause(tries[1]) - now()
+    if wait > 0 and __too_old(g) {
+        eprint("fang: the last attempt to get a certificate failed; the next is in {if wait < 120 { "{wait} seconds" } else { "{(wait + 59) / 60} minutes" }} (remove `{folder}/tries` to have it at once)")
+        __store(g + 224, clock_ns() + wait * 1000000000)
+    }
+    return .Ok(srv)
+}
+fn __a_name(n: str) -> bool {
+    for c in n { if not (c >= 'a' and c <= 'z' or c >= '0' and c <= '9' or c == '-' or c == '.') { return false } }
+    return n.len > 0 and n.len < 254 and n[0] != '.' and n[0] != '-' and not n.contains("..")
+}
+// Only for the eyes of this user.
+fn __keep_private(path: str, text: str) -> bool {
+    var fd = 0
+    scratch { fd = __syscall(2, __cstr(path), 65, 384, 0, 0, 0) }
+    if fd < 0 { return false }
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    return replace_file(path, text)
+}
+// When it was tried last, and how often in a row it did not work. In a file, so that a program that crashes and starts again and
+// again does not use up what the authority allows.
+fn __tries(folder: str) -> List<i64> {
+    let w = (read_file("{folder}/tries") ?? "").trim().split(' ')
+    return if w.len == 2 { [w[0].parse_int() ?? 0, w[1].parse_int() ?? 0] } else { [0, 0] }
+}
+fn __pause(times: i64) -> i64 { return if times <= 0 { 0 } else if times == 1 { 60 } else if times == 2 { 600 } else if times == 3 { 3600 } else { 6 * 3600 } }
+// Is it time for a new certificate? In the last third of its life, or if it is for other names.
+fn __too_old(g: i64) -> bool {
+    let certs = pem_blocks(read_file("{__buf_text(g + 160)}/cert.pem") ?? "", "CERTIFICATE")
+    if certs.len == 0 { return true }
+    let c = read_certificate(certs[0]) else { return true }
+    for n in __buf_text(g + 192).split(' ') { if not c.names.has(n) { return true } }
+    return now() > c.until - (c.until - c.from) / 3
+}
+// Called once a second by the server. The work is done by a copy of this process, since the authority wants to talk to the server
+// in the meantime.
+fn __acme_tick(s: i64) -> i64 {
+    let g = __load(s + 184)
+    let pid = __load(g + 216)
+    if pid > 0 {
+        if __syscall(61, pid, __load(s + 80), 1, 0, 0, 0) == 0 { return 0 }
+        __store(g + 216, 0)
+        if __too_old(g) { __store(g + 224, clock_ns() + __pause(__tries(__buf_text(g + 160))[1]) * 1000000000) } else {
+            let wrong = __stock(g)
+            if wrong != "" { eprint("fang: {wrong}") }
+        }
+        return 0
+    }
+    if clock_ns() < __load(g + 224) { return 0 }
+    __store(g + 224, clock_ns() + 3600000000000)
+    if not __too_old(g) { return 0 }
+    let folder = __keep(__buf_text(g + 160))
+    let names = __keep(__buf_text(g + 192)).split(' ')
+    // before it begins: also a crash in the middle counts
+    if not __keep_private("{folder}/tries", "{now()} {__tries(folder)[1] + 1}\n") {
+        eprint("fang: cannot write to the folder `{folder}`: no new certificate")
+        return 0
+    }
+    flush()
+    let child = __syscall(57, 0, 0, 0, 0, 0, 0)
+    if child != 0 {
+        if child > 0 { __store(g + 216, child) }
+        return 0
+    }
+    __set_slot(22, 0)
+    __set_slot(23, 1)
+    __set_slot(11, 1)
+    __syscall(157, 1, 9, 0, 0, 0, 0)
+    // the connections belong to the server
+    for fd in 0..__load(s + 144) { if __load(__load(s + 16) + fd * 8) != 0 { __syscall(3, fd, 0, 0, 0, 0, 0) } }
+    __syscall(3, __load(s), 0, 0, 0, 0, 0)
+    __syscall(3, __load(s + 8), 0, 0, 0, 0, 0)
+    let t = [0, 0, 300, 0]
+    __syscall(38, 0, __ptr(t), 0, 0, 0, 0)
+    match __obtain(names, folder) {
+        .Ok(until) => {
+            remove_file("{folder}/tries")
+            eprint("fang: got a certificate for {names.join(", ")}, good until {date_of(until)}")
+        }
+        .Err(why) => eprint("fang: no certificate for {names.join(", ")}: {why}")
+    }
+    for n in names { remove_file("{folder}/challenge-{n}.pem") }
+    flush()
+    __syscall(231, 0, 0, 0, 0, 0, 0)
+    return 0
+}
+
+// ---- talking to the authority ----
+struct AcmeInternal__ { key: PrivateKey, who: str, nonce: str, more: str }
+fn __url64(data: str) -> str { return base64(data).replace("+", "-").replace("/", "_").replace("=", "") }
+fn AcmeInternal__.public(self) -> str {
+    let open = self.key.open
+    return "\{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"{__url64(open[open.len - 64..open.len - 32])}\",\"y\":\"{__url64(open[open.len - 32..open.len])}\"\}"
+}
+// The two numbers of a signature one after the other, 32 bytes each.
+fn __two_numbers(der: str) -> str {
+    let p = __inside(der, __pieces(der, 0, der.len)![0], 0x30)!
+    var out = ""
+    for x in p {
+        let b = __bare(der[x.at..x.to])
+        out = "{out}{"\0".repeat(32 - b.len)}{b}"
+    }
+    return out
+}
+// A signed question; an empty `body` asks to see what is at the url.
+fn AcmeInternal__.ask(mut self, url: str, body: str) -> Result<Answer, str> {
+    for turn in 0..8 {
+        if self.nonce == "" {
+            let n = try fetch(Call{method: "HEAD", url: self.more})
+            self.nonce = n.headers.get("replay-nonce") ?? ""
+        }
+        let who = if self.who == "" { "\"jwk\":{self.public()}" } else { "\"kid\":{to_json(self.who)}" }
+        let head = __url64("\{\"alg\":\"ES256\",{who},\"nonce\":{to_json(self.nonce)},\"url\":{to_json(url)}\}")
+        let text = __url64(body)
+        let proof = __url64(__two_numbers(sign(self.key, "{head}.{text}")))
+        var h = Map<str, str>{}
+        h.set("Content-Type", "application/jose+json")
+        let a = try fetch(Call{method: "POST", url: url, headers: h, body: "\{\"protected\":\"{head}\",\"payload\":\"{text}\",\"signature\":\"{proof}\"\}"})
+        self.nonce = a.headers.get("replay-nonce") ?? ""
+        if a.status < 400 { return .Ok(a) }
+        let j = from_json<Json>(a.body) ?? Json.Null
+        // a number used up or forgotten: once more with the new one
+        if __field(j, "type").ends_with(":badNonce") and turn < 7 { continue }
+        return .Err("the authority answered {a.status}: {__field(j, "detail")}")
+    }
+    return .Err("the authority takes none of its own numbers")
+}
+fn AcmeInternal__.look(mut self, url: str) -> Result<Json, str> { return read_json<Json>((try self.ask(url, "")).body) }
+fn __field(j: Json, name: str) -> str {
+    let v = j.get(name) else { return "" }
+    return v.as_str() ?? ""
+}
+fn __items(j: Json, name: str) -> List<Json> {
+    var out = List<Json>{}
+    let v = j.get(name) else { return out }
+    for i in 0..v.len() { if let x = v.at(i) { out.push(x) } }
+    return out
+}
+// Gets a certificate and puts it into the folder. Until when it is good, in seconds since 1970.
+fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
+    let start = env("ACME_DIRECTORY") ?? "https://acme-v02.api.letsencrypt.org/directory"
+    let answer = try fetch(Call{url: start})
+    let places = try read_json<Json>(answer.body)
+    if answer.status != 200 or __field(places, "newOrder") == "" { return .Err("no authority at {start}") }
+    let account = "{folder}/account.pem"
+    let key = match read_key(read_file(account) ?? "") {
+        .Ok(k) => k
+        .Err(e) => new_key(256)
+    }
+    if not __keep_private(account, key_text(key)) { return .Err("cannot write `{account}`") }
+    var a = AcmeInternal__{key: key, more: __field(places, "newNonce")}
+    let me = try a.ask(__field(places, "newAccount"), "\{\"termsOfServiceAgreed\":true\}")
+    a.who = me.headers.get("location") ?? ""
+    if a.who == "" { return .Err("the authority gave us no account") }
+    var ids = List<str>{}
+    for n in names { ids.push("\{\"type\":\"dns\",\"value\":{to_json(n)}\}") }
+    let made = try a.ask(__field(places, "newOrder"), "\{\"identifiers\":[{ids.join(",")}]\}")
+    let order_url = made.headers.get("location") ?? ""
+    var order = try read_json<Json>(made.body)
+    let thumb = __url64(sha256(a.public()).str())
+
+    // show for every name that it leads here
+    for u in __items(order, "authorizations") {
+        let url = u.as_str() ?? ""
+        var w = try a.look(url)
+        if __field(w, "status") == "valid" { continue }
+        let name = __field(w.get("identifier") ?? Json.Null, "value")
+        if not names.has(name) { return .Err("the authority asks about `{name}`") }
+        var token = ""
+        var go = ""
+        for c in __items(w, "challenges") {
+            if __field(c, "type") == "tls-alpn-01" {
+                token = __field(c, "token")
+                go = __field(c, "url")
+            }
+        }
+        if token == "" { return .Err("the authority offers no check over port 443 for {name}") }
+        let k = new_key(256)
+        let proof = __der(0x30, "{__der(6, "\x2b\x06\x01\x05\x05\x07\x01\x1f")}\x01\x01\xff{__der(4, __der(4, sha256("{token}.{thumb}").str()))}")
+        let c = __make_certificate(k, [name], now() - 86400, now() + 86400, proof)
+        if not __keep_private("{folder}/challenge-{name}.pem", "{key_text(k)}{pem_text(c, "CERTIFICATE")}") { return .Err("cannot write to `{folder}`") }
+        try a.ask(go, "\{\}")
+        var left = 60
+        while true {
+            w = try a.look(url)
+            let how = __field(w, "status")
+            if how == "valid" { break }
+            if how != "pending" or left == 0 {
+                for c in __items(w, "challenges") { if let e = c.get("error") { return .Err("{name}: {__field(e, "detail")}") } }
+                return .Err("{name}: the authority did not find us")
+            }
+            left -= 1
+            sleep_ms(if left > 50 { 500 } else { 2000 })
+        }
+    }
+
+    // the key for the certificate is a new one each time
+    let k = new_key(256)
+    try a.ask(__field(order, "finalize"), "\{\"csr\":\"{__url64(__make_request(k, names))}\"\}")
+    var left = 60
+    while __field(order, "certificate") == "" {
+        sleep_ms(if left > 50 { 500 } else { 2000 })
+        order = try a.look(order_url)
+        let how = __field(order, "status")
+        if how == "invalid" { return .Err("the authority refused in the end: {__field(order.get("error") ?? Json.Null, "detail")}") }
+        left -= 1
+        if left == 0 { return .Err("the authority did not finish in time") }
+    }
+    let chain = (try a.ask(__field(order, "certificate"), "")).body
+    let certs = pem_blocks(chain, "CERTIFICATE")
+    if certs.len == 0 { return .Err("the authority sent no certificate") }
+    let leaf = read_certificate(certs[0]) else { return .Err("the authority sent a certificate that cannot be read") }
+    if leaf.key != k.open { return .Err("the authority sent a certificate for another key") }
+    var text = List<u8>{}
+    text.add(key_text(k))
+    for c in certs { text.add(pem_text(c, "CERTIFICATE")) }
+    if not __keep_private("{folder}/cert.pem", text.str()) { return .Err("cannot write `{folder}/cert.pem`") }
+    return .Ok(leaf.until)
+}
+
+// ---- making certificates ----
+fn __all_names(names: List<str>) -> str {
+    var b = List<u8>{}
+    for n in names { b.add(__der(0x82, n)) }
+    return __der(0x30, "{__der(6, "\x55\x1d\x11")}{__der(4, __der(0x30, b.str()))}")
+}
+fn __proof(k: PrivateKey, body: str) -> str {
+    let how = __der(0x30, __der(6, "\x2a\x86\x48\xce\x3d\x04\x03\x02"))
+    return __der(0x30, "{body}{how}{__der(3, "\0{sign(k, body)}")}")
+}
+// What an authority wants to have for a certificate (PKCS#10).
+fn __make_request(k: PrivateKey, names: List<str>) -> str {
+    let wish = __der(0x30, "{__der(6, "\x2a\x86\x48\x86\xf7\x0d\x01\x09\x0e")}{__der(0x31, __der(0x30, __all_names(names)))}")
+    return __proof(k, __der(0x30, "\x02\x01\0\x30\0{k.open}{__der(0xA0, wish)}"))
+}
+// A certificate that vouches for itself, for a P-256 key.
+fn __make_certificate(k: PrivateKey, names: List<str>, from: i64, until: i64, more: str) -> str {
+    let how = __der(0x30, __der(6, "\x2a\x86\x48\xce\x3d\x04\x03\x02"))
+    let who = __der(0x30, __der(0x31, __der(0x30, "{__der(6, "\x55\x04\x03")}{__der(12, "not trusted yet")}")))
+    let extra = __der(0xA3, __der(0x30, "{__all_names(names)}{more}"))
+    let number = "\x01{random_bytes(15).str()}"
+    return __proof(k, __der(0x30, "\xa0\x03\x02\x01\x02{__der(2, number)}{how}{who}{__der(0x30, "{__a_moment(from)}{__a_moment(until)}")}{who}{k.open}{extra}"))
+}
+fn __a_moment(t: i64) -> str {
+    let d = date_of(t)
+    var b = List<u8>{}
+    for v in [d.year / 100, d.year % 100, d.month, d.day, d.hour, d.minute, d.second] {
+        b.push('0' + (v / 10) as u8)
+        b.push('0' + (v % 10) as u8)
+    }
+    b.push('Z')
+    // two digits for the year until 2049
+    return if d.year < 2050 { __der(0x17, b.str()[2..15]) } else { __der(0x18, b.str()) }
+}

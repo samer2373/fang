@@ -65,6 +65,27 @@ for base in (H, X):
     for bad in ("short", "badchunk", "cutchunk", "nonsense"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and a.startswith("localhost: "), a)
     for to, want in (("/a?b", "/a?b"), ("//x.org/y", None), ("https://q.org/", None), ("z", "/z"), ("?q", "/to?q?q")): a = fetch(f"{base}/to{to}"); ok("redirect", a["location"] == (base + want if want else (base.split("//")[0] if to[0] == "/" else "") + to) or to == "?q", (to, a))
     t = time.time(); a = fetch(f"{base}/slow", seconds=2); ok("time limit", isinstance(a, str) and time.time() - t < 6, (a, time.time() - t)); ok("early answer", fetch(f"{base}/early", body="x" * 1000)["status"] == 413)
+# servers that never come to an end: none of them holds the program longer than it said, or fills its memory
+def interim(k, tls):
+    k.recv(65536)
+    while True: k.sendall(b"HTTP/1.1 100 Continue\r\n\r\n"); time.sleep(.3)
+def interims(k, tls):
+    k.recv(65536)
+    while True: k.sendall(b"HTTP/1.1 100 Continue\r\nA: " + b"x" * 60000 + b"\r\n\r\n")
+def dripping(first, drop):
+    def go(k, tls):
+        k.recv(65536); k.sendall(first)
+        while True: k.sendall(drop); time.sleep(.3)
+    return go
+start = b"HTTP/1.1 200 OK\r\n"
+def held(c): t = time.time(); return c[0], fetch(f"{c[1]}://localhost:{serve(c[2])}/", seconds=2), time.time() - t
+from concurrent.futures import ThreadPoolExecutor
+for what, a, t in ThreadPoolExecutor(8).map(held, (("100 without end", "http", interim), ("many 100", "http", interims), ("chunks without end", "http", dripping(start + b"Transfer-Encoding: chunked\r\n\r\n", b"1\r\na\r\n")), ("a slow body", "http", dripping(start + b"Content-Length: 100000\r\n\r\n", b"a")),
+                     ("a slow head", "http", dripping(b"", b"H")), ("a slow handshake", "https", dripping(b"\x16\3\3\0\1\2", b"\x16\3\3\0\1\0")), ("a handshake of nothing", "https", dripping(b"\x16\3\3\0\1\2", b"\x14\3\3\0\1\1")))): ok(what, isinstance(a, str) and t < 6, (a, t))
+def endless(k, tls):
+    k.recv(65536); k.sendall(start + b"\r\n"); m = bytes(1 << 20)
+    while True: k.sendall(m)
+a = fetch(f"http://localhost:{serve(endless)}/"); ok("a body without end", isinstance(a, str), str(a)[:200])
 ok("login", json.loads(fetch(f"http://ann:p%40s@localhost:{P}/echo")["body"])[1]["authorization"] == "basic " + base64.b64encode(b"ann:p@s").decode().lower())
 for url in ("ftp://x", "http://", "http://a b/", "http://x:99999/", "http://localhost:1/", "http://no.such.name.invalid/"): ok("refused", isinstance(fetch(url), str), url)
 for h in ({"a b": "1"}, {"a": "1\r\nX: y"}, {"Content-Length": "5"}, {"": "x"}): ok("header", isinstance(fetch(f"{H}/echo", headers=h), str), h)
