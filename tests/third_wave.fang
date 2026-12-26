@@ -108,3 +108,21 @@ test "result type of a block lambda" {
     })
     assert c[0] == 1.5
 }
+
+// braces that cannot begin a value stand for themselves; text joined with `+`
+test "braces and joined text" {
+    let k = 2
+    let name = "\{n\}"
+    assert "{" == "\{" and "{}" == "\{\}" and "{\n".len == 2 and "{{".len == 2 and "{ " == "\{ "
+    assert name.starts_with("{") and name.ends_with("}")
+    assert not (name == "{" or name == "}")
+    assert "{" + "n" + "}" == name and "{" + "a" + "," + "b" + "}" == "\{a,b\}"
+    assert "a{"x".repeat(k)}b{" ".repeat(k)}c" == "axxb  c"
+    assert "{("x" == "x")} {k}" == "true 2"
+    assert "{name.find("{") ?? 9}{name.find("}") ?? 9}{if k > 1 { "}" } else { "{" }}" == "02}"
+    var s = "{" + name + "}" + ("a" + "b") + "{k}!"
+    assert s == "\{\{n\}\}ab2!"
+    s = s + "z"
+    let o: ?str = "q" + s[0..1]
+    assert o ?? "" == "q\{" and (name + "abc").len == 6
+}

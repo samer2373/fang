@@ -25,6 +25,58 @@ fn escape_char(c: u8) -> i64 {
 }
 
 // Tokenize src[from..to], appending to `toks`. `nl` controls newline tokens.
+// Does the `{` at `i` in a string stand for itself? So it is where no value can begin: `"{"`, `"{}"`, `"{\n"`.
+// `"{" + a + "}"` must not become the text ` + a + `, while `"{" ".repeat(n)}"` is a value: a string at the start needs
+// something done to it.
+fn plain_brace(s: str, i: i64, to: i64) -> bool {
+    var j = i + 1
+    while j < to and s[j] == ' ' { j += 1 }
+    if j >= to or s[j] == '}' or s[j] == '\\' or s[j] == '\n' or s[j] == '\r' { return true }
+    if s[j] == '{' {
+        while j < to and s[j] == '{' { j += 1 }
+        return j >= to or s[j] == '"' and plain_brace(s, j - 1, to)       // `"{{"`
+    }
+    if s[j] != '"' { return false }
+    j += 1
+    while j < to and s[j] != '"' and s[j] != '\n' { j += if s[j] == '\\' { 2 } else { 1 } }
+    if j >= to or s[j] == '\n' { return true }
+    j += 1
+    return not (j + 1 < to and (s[j] == '.' and is_ident(s[j + 1]) or s[j] == '['))
+}
+// The closing quote of the string that opens at `i`, or -1. Values inside may hold strings of their own.
+// `open`: it ended within a value.
+fn string_end(s: str, i0: i64, to: i64, mut open: bool) -> i64 {
+    var i = i0 + 1
+    while i < to and s[i] != '"' and s[i] != '\n' {
+        if s[i] == '\\' { i += 1 } else if s[i] == '{' and not plain_brace(s, i, to) {
+            i = brace_end(s, i, to)
+            if i < 0 {
+                open = true
+                return -1
+            }
+        }
+        i += 1
+    }
+    return if i < to and s[i] == '"' { i } else { -1 }
+}
+// The `}` that closes the value which opens at `i` in a string, or -1.
+fn brace_end(s: str, i0: i64, to: i64) -> i64 {
+    var i = i0 + 1
+    var depth = 1
+    while i < to and s[i] != '\n' {
+        let c = s[i]
+        if c == '"' {
+            var open = false
+            i = string_end(s, i, to, mut open)
+            if i < 0 { return -1 }
+        } else if c == '\'' { i += if i + 1 < to and s[i + 1] == '\\' { 3 } else { 2 } } else if c == '{' { depth += 1 } else if c == '}' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    return -1
+}
 fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
     let s = self.src
     var i = from
@@ -102,14 +154,10 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
             continue
         }
         if c == '"' {
-            i += 1
-            var braces = 0
-            while i < to and (s[i] != '"' or braces > 0) {
-                if s[i] == '\\' { i += 1 } else if s[i] == '{' { braces += 1 } else if s[i] == '}' and braces > 0 { braces -= 1 } else if s[i] == '\n' { break }
-                i += 1
-            }
-            if i >= to or s[i] != '"' {
-                self.err(start, "unterminated-string", "string is not closed before the end of the line", if braces > 0 { "in a string, `\{` starts a value and needs its `\}`; for the character itself write `\\\{`" } else { "add a closing \"" })
+            var braces = false
+            i = string_end(s, i, to, mut braces)
+            if i < 0 {
+                self.err(start, "unterminated-string", "string is not closed before the end of the line", if braces { "in a string, `\{` starts a value and needs its `\}`; for the character itself write `\\\{`" } else { "add a closing \"" })
                 break
             }
             i += 1

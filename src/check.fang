@@ -405,6 +405,9 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         let wn = self.type_name(want)
         var fix = ""
         if self.is_num(have) and self.is_num(want) { fix = "convert explicitly: `x as {wn}`" }
+        if want == self.t_str and (self.is_num(have) or h.kind == TyK.Bool) { fix = "as text: `\"\{x\}\"`" }
+        if want == self.t_str and self.is_list(have) and self.elem_of(have) == self.t_u8 { fix = "add `.str()`" }
+        if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if h.kind == TyK.Ref and h.elem == want { fix = "pass the value's fields, or make the parameter a reference `&T`" }
         self.err(pos, "type-mismatch", "{what}: expected `{wn}`, found `{hn}`", fix)
@@ -845,6 +848,11 @@ fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
     for w in self.warns { if w.pos == pos { return } }
     let what = if self.nodes[arg].kind == NK.Local { "`{self.syms[self.locals[self.nodes[arg].x].name]}`" } else { "the first value" }
     self.warns.push(Diag{code: "copies", msg: "this call of `{name}` copies all of {what}, because a later argument changes it", pos: pos, fix: "work out that argument in a `let` on the line before", warn: true})
+}
+fn Comp.warn_text(mut self, pos: i64, name: str) {
+    if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
+    for w in self.warns { if w.pos == pos { return } }
+    self.warns.push(Diag{code: "copies", msg: "each round of this loop copies all of `{name}`", pos: pos, fix: "collect the pieces in a list: `var b = List<u8>\{\}` before the loop, `b.add(...)` in it, `b.str()` after", warn: true})
 }
 // Will a later argument change the memory of `arg`, a list or map passed by value?
 fn Comp.altered(mut self, arg: i64, args: []i64, i: i64) -> bool {
@@ -1765,6 +1773,15 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         self.nodes[n].b = 0
         return self.t_bool
     }
+    if op == Op.Add {
+        // text: `a + b + c` is put together in one go
+        var first = nd.a as i64
+        while self.nodes[first].kind == NK.Bin and self.nodes[first].op == Op.Add and self.nodes[first].ty == 0 { first = self.nodes[first].a }
+        let k = self.nodes[first].kind
+        if k == NK.Str or k == NK.Interp or not self.is_lit(first) and k != NK.DotName {
+            if self.check(first, want) == self.t_str { return self.join_text(n, nd) }
+        }
+    }
     let da = self.nodes[nd.a].kind == NK.DotName
     let la = self.is_lit(nd.a) or da
     let lb = self.is_lit(nd.b)
@@ -1873,7 +1890,7 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     }
     if not self.is_num(t) {
         let tn = self.type_name(t)
-        self.err(nd.pos, "type-mismatch", "arithmetic needs numbers, found `{tn}`", if k == TyK.Str { "build strings with interpolation: \"\\\{a\\}\\\{b\\}\"" } else if k == TyK.Opt { "the value may be missing: `x ?? 0`, `x!` or `if let v = x`" } else { "" })
+        self.err(nd.pos, "type-mismatch", "arithmetic needs numbers, found `{tn}`", if k == TyK.Str and op == Op.Add { "add text to text: `\"\" + a`, or put values into it: `\"\{a\}\{b\}\"`" } else if k == TyK.Opt { "the value may be missing: `x ?? 0`, `x!` or `if let v = x`" } else { "" })
         return self.t_err
     }
     let bitop = op == Op.And or op == Op.Or or op == Op.Xor or op == Op.WAdd or op == Op.WSub or op == Op.WMul
@@ -1882,6 +1899,30 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let b2 = self.nodes[self.nodes[n].b]
     if a2.kind == NK.Int and b2.kind == NK.Int and k == TyK.Int { return self.fold(n, op, a2.x, b2.x, t) }
     return t
+}
+fn Comp.join_text(mut self, n: i64, nd: Node) -> i64 {
+    var parts = 0
+    var x = n
+    while true {
+        let xd = self.nodes[x]
+        let more = xd.kind == NK.Bin and xd.op == Op.Add and (xd.ty == 0 or x == n)
+        let e = if more { xd.b as i64 } else { x }
+        let t = self.check(e, 0)
+        if t != self.t_str {
+            if t != self.t_err { self.err(self.nodes[e].pos, "type-mismatch", "only text can be added to text, found `{self.type_name(t)}`", "put values into the text: `\"total: \{x\}\"`") }
+            return self.t_err
+        }
+        let p = self.node(NK.FieldInit, self.nodes[e].pos, e, 0)
+        self.nodes[p].next = parts as i32
+        parts = p
+        if not more { break }
+        x = xd.a
+    }
+    self.nodes[n].kind = NK.Interp
+    self.nodes[n].op = Op.None
+    self.nodes[n].a = parts as i32
+    self.nodes[n].b = 0
+    return self.check_interp(n, self.nodes[n])
 }
 fn Comp.fold(mut self, n: i64, op: Op, a: i64, b: i64, t: i64) -> i64 {
     if let v = self.eval_int(op, a, b) {
@@ -2832,6 +2873,13 @@ fn Comp.comparable(mut self, t: i64, depth: i64) -> bool {
     }
     return false
 }
+// `(p0, p1)`, or nothing for none
+fn names_of(p: str, n: i64) -> str {
+    if n == 0 { return "" }
+    var o = List<u8>{}
+    for j in 0..n { o.add("{if j > 0 { ", " } else { "(" }}{p}{j}") }
+    return o.str() + ")"
+}
 // `__eq` for everything but plain structs, as source text
 fn Comp.eq_text(self, t: i64) -> str {
     let ty = self.types[t]
@@ -2842,20 +2890,10 @@ fn Comp.eq_text(self, t: i64) -> str {
         for i in 0..ty.nfields {
             let f = self.fields[ty.fields + i]
             let nm = self.syms[f.sym]
-            var pa = ""
-            var pb = ""
-            var same = "true"
-            for j in 0..f.nptys {
-                let c = if j > 0 { ", " } else { "" }
-                pa = "{pa}{c}p{j}"
-                pb = "{pb}{c}q{j}"
-                same = "{same} and p{j} == q{j}"
-            }
-            if f.nptys > 0 {
-                pa = "({pa})"
-                pb = "({pb})"
-            }
-            o.add(".{nm}{pa} => \{\nmatch b \{\n.{nm}{pb} => \{ return {same} \}\n{if ty.nfields > 1 { "else => \{ return false \}\n" } else { "" }}\}\n\}\n")
+            var same = List<u8>{}
+            same.add("true")
+            for j in 0..f.nptys { same.add(" and p{j} == q{j}") }
+            o.add(".{nm}{names_of("p", f.nptys)} => \{\nmatch b \{\n.{nm}{names_of("q", f.nptys)} => \{ return {same.str()} \}\n{if ty.nfields > 1 { "else => \{ return false \}\n" } else { "" }}\}\n\}\n")
         }
         o.add("\}\n\}")
         return o.str()
@@ -2877,13 +2915,9 @@ fn Comp.hash_text(self, t: i64) -> str {
         o.add("\{\nmatch k \{\n")
         for i in 0..ty.nfields {
             let f = self.fields[ty.fields + i]
-            var names = ""
             var h = "hash_int({i})"
-            for j in 0..f.nptys {
-                names = "{names}{if j > 0 { ", " } else { "" }}p{j}"
-                h = "__mix({h}, hash(p{j}))"
-            }
-            o.add(".{self.syms[f.sym]}{if f.nptys > 0 { "({names})" } else { "" }} => \{ return {h} \}\n")
+            for j in 0..f.nptys { h = "__mix({h}, hash(p{j}))" }
+            o.add(".{self.syms[f.sym]}{names_of("p", f.nptys)} => \{ return {h} \}\n")
         }
         o.add("\}\n\}")
         return o.str()
@@ -3217,6 +3251,14 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         self.check(nd.b, 0)
         return
     }
+    if to.kind == NK.Name and nd.op == Op.None and self.loop_depth > 0 {
+        // `s = s + x` in a loop
+        var first = nd.b as i64
+        while self.nodes[first].kind == NK.Bin and self.nodes[first].op == Op.Add { first = self.nodes[first].a }
+        if self.nodes[first].kind == NK.Interp and self.nodes[first].a != 0 and self.nodes[self.nodes[first].a].kind == NK.FieldInit { first = self.nodes[self.nodes[first].a].a }
+        let l = self.sym_local[to.sym] as i64
+        if self.nodes[first].kind == NK.Name and self.nodes[first].sym == to.sym and first != nd.b and l != 0 and self.locals[l].ty == self.t_str and self.locals[l].depth < self.loop_depth { self.warn_text(nd.pos, self.syms[to.sym]) }
+    }
     self.in_path = true
     let t = self.check(nd.a, 0)
     self.in_path = false
@@ -3271,7 +3313,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
     if op != Op.None {
         if not self.is_num(t) and t != self.t_err {
             let tn = self.type_name(t)
-            self.err(nd.pos, "type-mismatch", "`{tn}` does not support this operator", if self.types[t].kind == TyK.Str { "use a List<u8> and `.add(s)`" } else { "" })
+            self.err(nd.pos, "type-mismatch", "`{tn}` does not support this operator", if self.types[t].kind == TyK.Str { "text is put together with `a + b`; piece by piece it is faster in a list: `var b = List<u8>\{\}`, `b.add(s)`, at the end `b.str()`" } else { "" })
         }
         if self.types[t].kind == TyK.Float and (op == Op.And or op == Op.Or or op == Op.Xor or op == Op.Rem or op == Op.Shl or op == Op.Shr or op == Op.WAdd or op == Op.WSub or op == Op.WMul) { self.err(nd.pos, "type-mismatch", "this operator needs integers", "") }
     }

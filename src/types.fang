@@ -436,9 +436,21 @@ fn edit_distance(a: str, b: str) -> i64 {
     }
     return row[b.len]
 }
+// Something of a standard module that this program does not use yet.
+fn in_module(name: str, kind: i64) -> str {
+    if name.starts_with("_") or name.contains("\n") { return "" }
+    for m in MODULES.split(' ') {
+        let text = module_text(m)
+        let there = if kind == 0 { text.contains("\nstruct {name} ") or text.contains("\nstruct {name}<") or text.contains("\nenum {name} ") } else { text.contains("\nfn {name}(") or text.contains("\nfn {name}<") or text.contains("\nconst {name} ") or text.contains("\nconst {name}:") }
+        if there { return "add `use \"std/{m}\"` at the top of the file" }
+    }
+    return ""
+}
 fn Comp.suggest(self, name: str, kind: i64) -> str {
     let both = self.whose(name)
     if both.len > 0 { return both }
+    let there = in_module(name, kind)
+    if there.len > 0 { return there }
     var best = ""
     var bd = if name.len <= 3 { 2 } else { 3 }
     for i in 1..self.syms.len {
@@ -447,11 +459,15 @@ fn Comp.suggest(self, name: str, kind: i64) -> str {
         if kind == 1 { ok = self.sym_fn[i] != 0 or self.sym_const[i] != 0 or self.sym_local[i] != 0 }
         if ok and not self.syms[i].starts_with("__") {
             let d = edit_distance(name, self.syms[i])
-            if d < bd {
+            if d < bd and d < name.len {
                 bd = d
                 best = self.syms[i]
             }
         }
+    }
+    // `sleep` for `sleep_ms`
+    if best.len == 0 and name.len > 2 {
+        for i in 1..self.syms.len { if (kind == 1 and self.sym_fn[i] != 0) and self.syms[i].starts_with(name + "_") { best = self.syms[i] } }
     }
     if best.len == 0 { return "" }
     return "did you mean `{best}`?"

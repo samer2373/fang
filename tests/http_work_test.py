@@ -19,7 +19,8 @@ def ok(what, cond, info=""):
     done += 1
 def get(p, body=None, wait=20):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=wait)
-    c.request("POST" if body is not None else "GET", p, body); r = c.getresponse(); d = r.read(); c.close(); return r.status, d
+    try: c.request("POST" if body is not None else "GET", p, body); r = c.getresponse(); d = r.read(); c.close(); return r.status, d
+    except Exception as e: return 0, f"{p} after {done} checks: {e!r}".encode()
 def raw(data):
     s = socket.create_connection(("127.0.0.1", port)); s.settimeout(20); s.sendall(data); return s
 def rest(s):
@@ -76,6 +77,7 @@ if copies and not lock:
         l = srv.stdout.readline().split(); ok("same process, same port", l == ["port", str(port), pid], l)
     ok("log", "fang: `GET /half?n=7 HTTP/1.1` was answered with 500" in errors() and "X-Secret" not in errors())
     get("/sleep?n=1"); slow = pool.submit(lambda: rest(raw(m % (b"sleep?n=3000", b"")))); time.sleep(.2); get("/trap?n=3"); slow.result()
+    threading.Thread(target=srv.stdout.read, daemon=True).start()          # every start prints a line: a full pipe would stop the server
     # nobody is turned away meanwhile: connections made during the restart are served
     bad = 0; stop = time.time() + 1.5
     def hit(i):
@@ -83,12 +85,13 @@ if copies and not lock:
         while time.time() < stop:
             try: s = socket.create_connection(("127.0.0.1", port), timeout=10); s.close()
             except ConnectionRefusedError: n += 1
+            time.sleep(.003)            # thousands of connections a second use up the ports of some systems
         return n
     hits = [pool.submit(hit, i) for i in range(4)]
     while time.time() < stop: get("/trap?n=3")
     ok("never refused", sum(x.result() for x in hits) == 0)
     if sys.platform == "linux": time.sleep(.1); ok("files after restarts", len(os.listdir(f"/proc/{pid}/fd")) < 12, os.listdir(f"/proc/{pid}/fd"))
-    ok("work after a restart", get("/two?n=5") == (200, want)); ok("alive", srv.poll() is None)
+    r = get("/two?n=5"); ok("work after a restart", r == (200, want), r); ok("alive", srv.poll() is None)
 else:
     s, d = get("/trap?n=3"); ok("trap", s == 500, d); ok("ends", srv.wait(10) == 101, srv.returncode)
 print(done, "checks passed", flush=True); os._exit(0)

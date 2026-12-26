@@ -399,23 +399,14 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
             if v < 0 { self.err(i, "bad-escape", "unknown escape sequence", "valid escapes are \\n \\t \\r \\0 \\e \\xHH \\\\ \\\" \\\{ \\}") }
             buf.push((v & 255) as u8)
             i += 2
-        } else if c == '{' {
-            var j = i + 1
-            var d = 1
-            while j < stop {
-                if self.src[j] == '\\' {
-                    j += 2
-                    continue
-                }
-                if self.src[j] == '{' { d += 1 }
-                if self.src[j] == '}' {
-                    d -= 1
-                    if d == 0 { break }
-                }
-                j += 1
+        } else if c == '{' and not plain_brace(self.src, i, stop) {
+            if self.src[i + 1] == '{' {
+                self.err(i, "bad-interpolation", "`\{\{` in a string: doubling a brace does not make it a character", "write `\\\{` for the character `\{`")
+                return self.str_node(start, "")
             }
-            if j == i + 1 or d != 0 {
-                self.err(i, "bad-interpolation", "empty or unclosed `\{` in string", "write \\\{ for a literal brace")
+            let j = brace_end(self.src, i, stop)
+            if j < 0 {
+                self.err(i, "bad-interpolation", "unclosed `\{` in string", "write \\\{ for a literal brace")
                 return self.str_node(start, "")
             }
             // format spec: {expr:.3} or {expr:8.3}

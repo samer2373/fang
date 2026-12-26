@@ -133,10 +133,11 @@ fn last_part(url: str) -> str {
 }
 // The nearest folder above `file` with a list of packages, as a prefix for paths.
 fn pkg_root(file: str) -> str {
-    var d = dir_of(file)
+    var d = List<u8>{}
+    d.add(dir_of(file))
     for _i in 0..24 {
-        if read_file("{d}{PKGS}") != none { return d }
-        d = "{d}../"
+        if read_file("{d.str()}{PKGS}") != none { return d.str() }
+        d.add("../")
     }
     return dir_of(file)
 }

@@ -234,8 +234,9 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` pads to 8, `{x:.3}` prints 3 decimals; write `\{` for a brace. Any value
-can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
+`"{expr}"` interpolates; `{x:8}` pads to 8, `{x:.3}` prints 3 decimals. `a + b` joins two texts; there is no `+=` for text, because
+in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
+will do. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
 text that reads back exactly.
 
 ## Standard library

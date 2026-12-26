@@ -269,7 +269,7 @@ test "strings" {
     assert "abcabc".find("ca")! == 2 and "abc".find("x") == none
     assert "abc".contains("bc") and "abc".starts_with("ab") and "abc".ends_with("bc")
     assert "-123".parse_int()! == -123 and "12x".parse_int() == none
-    assert "{"x" == "x"} {true}" == "true true"
+    assert "{("x" == "x")} {true}" == "true true"
     assert "{42:6}|{7.0:.3}|" == "    42|7.000|"
     assert "a\tb\n".len == 4 and 'a' == 97 and "\{\}" == "\{\}"
     var b = List<u8>{}

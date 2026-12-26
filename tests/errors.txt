@@ -556,7 +556,7 @@ fn main() {
 ### bad-char
 fn main() { let c = 'a
 ### unterminated-string
-fn "{"
+fn "{x"
 ### scratch-escape
 fn poke<T>(xs: []T, f: fn(T) -> i64) -> i64 { return f(xs[0]) }
 fn w(x: [mut]str) -> i64 {
