@@ -148,6 +148,15 @@ __attribute__((used)) u128 __umodti3(u128 a, u128 b) { u128 r; rt_divmod(a, b, &
 __attribute__((used)) __int128 __divti3(__int128 a, __int128 b) { u128 r, q = rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return (a < 0) != (b < 0) ? -q : q; }
 __attribute__((used)) __int128 __modti3(__int128 a, __int128 b) { u128 r; rt_divmod(a < 0 ? -(u128)a : a, b < 0 ? -(u128)b : b, &r); return a < 0 ? -r : r; }
 #endif
+// Linux may empty the scalable vector registers in every system call, so the compiler must not keep anything in them across one.
+// (Without this, a worker thread that had slept added up nonsense on ARM processors with SVE.)
+#if defined(__ARM_FEATURE_SVE)
+#define RT_LOST , "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "z0", "z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8", "z9", "z10", "z11", "z12", "z13", "z14", "z15", "z16", "z17", "z18", "z19", "z20", "z21", "z22", "z23", "z24", "z25", "z26", "z27", "z28", "z29", "z30", "z31"
+#elif defined(__riscv_vector)
+#define RT_LOST , "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "vl", "vtype"
+#else
+#define RT_LOST
+#endif
 #if RT_FREE && RT_CPU == 0
 INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 r10 __asm__("r10") = d; register i64 r8 __asm__("r8") = e; register i64 r9 __asm__("r9") = f; i64 r;
@@ -157,12 +166,12 @@ INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
 #elif RT_FREE && RT_CPU == 1
 INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
-  __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc"); return x0;
+  __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc" RT_LOST); return x0;
 }
 #elif RT_FREE && RT_CPU == 2
 INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 a7 __asm__("a7") = n, a0 __asm__("a0") = a, a1 __asm__("a1") = b, a2 __asm__("a2") = c, a3 __asm__("a3") = d, a4 __asm__("a4") = e, a5 __asm__("a5") = f;
-  __asm__ volatile("ecall" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory"); return a0;
+  __asm__ volatile("ecall" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory" RT_LOST); return a0;
 }
 #endif
 #if !RT_FREE || RT_CPU != 0

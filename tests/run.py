@@ -8,7 +8,7 @@ os.environ.pop("DISPLAY", None)  # no test opens a window on the screen of whoev
 bad = []
 def cases(name):
     out = []
-    for part in open(f"{here}/{name}").read().split("### ")[1:]:
+    for part in open(f"{here}/{name}", encoding="utf-8").read().split("### ")[1:]:
         head, body = part.split("\n", 1)
         out.append((head.strip(), body))
     return out
@@ -16,15 +16,15 @@ def fail(kind, i, want, got, src):
     bad.append(f"{kind} #{i}: wanted `{want}`\n--- source\n{src}--- got\n{got}\n")
 def one_error(a):
     i, (code, src) = a
-    p = f"{tmp}/e{i}.fang"; open(p, "w").write(src)
-    r = subprocess.run([fang, "check", p, "--json"], capture_output=True, text=True, timeout=60)
+    p = f"{tmp}/e{i}.fang"; open(p, "w", encoding="utf-8").write(src)
+    r = subprocess.run([fang, "check", p, "--json"], capture_output=True, text=True, encoding="utf-8", timeout=60)
     if r.returncode != 1 or f'"code":"{code}"' not in r.stdout: fail("error", i, code, r.stdout + r.stderr, src)
 def one_trap(a):
     i, mode, (msg, src) = a
-    p = f"{tmp}/t{i}{mode}.fang"; open(p, "w").write(src)
-    r = subprocess.run([fang, "build", mode, p, "-o", p[:-5]], capture_output=True, text=True, timeout=60)
+    p = f"{tmp}/t{i}{mode}.fang"; open(p, "w", encoding="utf-8").write(src)
+    r = subprocess.run([fang, "build", mode, p, "-o", p[:-5]], capture_output=True, text=True, encoding="utf-8", timeout=60)
     if r.returncode: return fail("trap " + mode, i, msg, r.stdout + r.stderr, src)
-    r = subprocess.run([p[:-5]], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([p[:-5]], capture_output=True, text=True, encoding="utf-8", timeout=60)
     if r.returncode != 101 or msg not in r.stderr: fail("trap " + mode, i, msg, f"exit {r.returncode}: {r.stdout}{r.stderr}", src)
 errs = list(enumerate(cases("errors.txt")))
 traps = [(i, m, c) for i, c in enumerate(cases("traps.txt")) for m in ("--dev", "--release")]
@@ -33,7 +33,7 @@ with cf.ThreadPoolExecutor(8) as ex:
 n = len(errs) + len(traps)
 def one_file(a):
     f, m = a
-    r = subprocess.run([fang, "test", m, f"{here}/{f}"], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([fang, "test", m, f"{here}/{f}"], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode: bad.append(f"{f} {m}\n{r.stdout[-400:]}{r.stderr}")
     return r.stdout.count("ok\033")
 with cf.ThreadPoolExecutor(8) as ex:
@@ -41,18 +41,18 @@ with cf.ThreadPoolExecutor(8) as ex:
 # hunting, grading and permissions
 def tool(name, args, rc, *wants, no=()):
     global n; n += 1
-    r = subprocess.run([fang, *args], capture_output=True, text=True, timeout=120, cwd=here); t = r.stdout + r.stderr
+    r = subprocess.run([fang, *args], capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=here); t = r.stdout + r.stderr
     if r.returncode != rc or any(w not in t for w in wants) or any(w in t for w in no): bad.append(f"{name}: exit {r.returncode}, wanted {rc} and {wants}\n{t[:1500]}")
     return r.stdout
 rep = [json.loads(l) for l in tool("hunt", ["hunt", "hunt_bugs.fang", "--json"], 1).splitlines()]
-want = json.loads(open(f"{here}/hunt_bugs.json").read())
+want = json.loads(open(f"{here}/hunt_bugs.json", encoding="utf-8").read())
 n += len(want)
 for f, (status, small) in want.items():
     g = [r for r in rep if r["function"] == f]
     if not g or g[0]["status"] != status or small not in g[0]["test"]: bad.append(f"hunt {f}: wanted {status} {small}, got {g}")
 for r in rep:                                   # every suggested test must compile and fail
     if r["status"] == "bug" and r["function"] != "spin":
-        n += 1; p = f"{tmp}/h.fang"; open(p, "w").write(open(f"{here}/hunt_bugs.fang").read() + "\n" + r["test"])
+        n += 1; p = f"{tmp}/h.fang"; open(p, "w", encoding="utf-8").write(open(f"{here}/hunt_bugs.fang", encoding="utf-8").read() + "\n" + r["test"])
         if subprocess.run([fang, "test", p], capture_output=True, timeout=60).returncode != 101: bad.append(f"suggested test for {r['function']} does not fail:\n{r['test']}")
 tool("grade", ["hunt", "../examples/hunt.fang", "--grade"], 0, "ok ", "planted bugs caught")
 tool("audit", ["audit", "power.fang"], 0, "main -> helper -> load -> read_file", no=("run other",))
@@ -68,7 +68,7 @@ tool("no lock", ["run", "power.fang"], 0, "locked false")
 # a web server over real sockets, on both backends and inside the lock; random programs
 def script(name, *a):
     global n; n += 1
-    r = subprocess.run([sys.executable, f"{here}/{name}", fang, *a], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([sys.executable, f"{here}/{name}", fang, *a], capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
 with cf.ThreadPoolExecutor(4) as ex:
     list(ex.map(lambda a: script(*a), [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release")]))
@@ -78,31 +78,31 @@ with cf.ThreadPoolExecutor(3) as ex:
 for d in (f"{here}/../examples/tasks", f"{tmp}/newapp"):
     n += 1
     if d.startswith(tmp): subprocess.run([fang, "new", d], capture_output=True)
-    r = subprocess.run(["sh", f"{d}/test.sh"], capture_output=True, text=True, timeout=120, env={**os.environ, "FANG": fang})
+    r = subprocess.run(["sh", f"{d}/test.sh"], capture_output=True, text=True, encoding="utf-8", timeout=120, env={**os.environ, "FANG": fang})
     if r.returncode or "all fine" not in r.stdout: bad.append(f"app {d}\n{r.stdout[-800:]}{r.stderr[-800:]}")
 # output that cannot be written is an error, and closed standard input or output does not confuse child programs
-open(f"{tmp}/o.fang", "w").write('fn main() {\n    print("x")\n    let o = run_capture(["cat"], "y")\n    eprint("{o.code} {o.out}")\n}\n')
+open(f"{tmp}/o.fang", "w", encoding="utf-8").write('fn main() {\n    print("x")\n    let o = run_capture(["cat"], "y")\n    eprint("{o.code} {o.out}")\n}\n')
 for m in ("--dev", "--release"):
     subprocess.run([fang, "build", m, f"{tmp}/o.fang", "-o", f"{tmp}/o"])
     for redirect, rc, want in (("> /dev/full", 1, "0 y\nfang: the output could not be written\n"), ("<&-", 0, "0 y\n"), ("<&- >&-", 0, "0 y\n"), (">&-", 0, "0 y\n")):
-        n += 1; r = subprocess.run(["bash", "-c", f"{tmp}/o {redirect}"], capture_output=True, text=True)
+        n += 1; r = subprocess.run(["bash", "-c", f"{tmp}/o {redirect}"], capture_output=True, text=True, encoding="utf-8")
         if r.returncode != rc or r.stderr != want: bad.append(f"output {m} {redirect}: {r}")
 # parallel float totals: the same digits from both backends (with --strict-fp) and from any number of threads
-n += 2; got = {(m, t): subprocess.run([fang, "run", *m.split(), f"{here}/sums.fang"], capture_output=True, text=True, env={**os.environ, "FANG_THREADS": t}).stdout for m, t in (("--dev", "1"), ("--release --strict-fp", "1"), ("--release --strict-fp", "5"), ("--release", "1"), ("--release", "7"))}
+n += 2; got = {(m, t): subprocess.run([fang, "run", *m.split(), f"{here}/sums.fang"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_THREADS": t}).stdout for m, t in (("--dev", "1"), ("--release --strict-fp", "1"), ("--release --strict-fp", "5"), ("--release", "1"), ("--release", "7"))}
 if len({v for (m, _), v in got.items() if m != "--release"}) != 1 or got["--dev", "1"].count("\n") < 30: bad.append(f"sums: strict differs from dev")
 if got["--release", "1"] != got["--release", "7"]: bad.append("sums: the number of threads changes the result")
-open(f"{tmp}/w.fang", "w").write("fn row(b: List<i64>, i: i64) -> List<i64> {\n    var out = b\n    out.push(i)\n    return out\n}\nfn main() {\n    var b = List<i64>{}\n    for i in 0..20000 { b = row(b, i) }\n    print(b.len)\n}\n")
-open(f"{tmp}/nomain.fang", "w").write("fn f() {}\n"); tool("no main", ["run", f"{tmp}/nomain.fang"], 1, "nomain.fang:1:1")
+open(f"{tmp}/w.fang", "w", encoding="utf-8").write("fn row(b: List<i64>, i: i64) -> List<i64> {\n    var out = b\n    out.push(i)\n    return out\n}\nfn main() {\n    var b = List<i64>{}\n    for i in 0..20000 { b = row(b, i) }\n    print(b.len)\n}\n")
+open(f"{tmp}/nomain.fang", "w", encoding="utf-8").write("fn f() {}\n"); tool("no main", ["run", f"{tmp}/nomain.fang"], 1, "nomain.fang:1:1")
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
 for m in ("--dev", "--release"):          # stops at the limit instead of taking all memory
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])
-    r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, env={**os.environ, "FANG_MEMORY": "50"})
+    r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.returncode != 101 or "out of memory" not in r.stderr: bad.append(f"memory limit {m}: {r}")
 import glob
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)
-open(f"{tmp}/f.fang", "w").write("fn main() {\nif true {\n\t\tprint(\"{ if true { 1 } else { 2 } }\")   \n\n\n\n}\n  }\n")
+open(f"{tmp}/f.fang", "w", encoding="utf-8").write("fn main() {\nif true {\n\t\tprint(\"{ if true { 1 } else { 2 } }\")   \n\n\n\n}\n  }\n")
 tool("format", ["fmt", f"{tmp}/f.fang"], 0)
-if open(f"{tmp}/f.fang").read() != 'fn main() {\n    if true {\n        print("{ if true { 1 } else { 2 } }")\n    }\n}\n': bad.append("format: " + open(f"{tmp}/f.fang").read())
+if open(f"{tmp}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("{ if true { 1 } else { 2 } }")\n    }\n}\n': bad.append("format: " + open(f"{tmp}/f.fang", encoding="utf-8").read())
 tool("guide", ["guide"], 0, "# The Fang language")
 for b in bad: print(b)
 print(f"{n - len(bad)} passed, {len(bad)} failed")

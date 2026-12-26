@@ -13,7 +13,7 @@ def run(p, *a, **k):
 def run_(p, *a, **k): return subprocess.run([*runner, p, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **k)
 def build(cmd, src, out, *a):
     if os.path.exists(out): os.remove(out)
-    return subprocess.run([fang, cmd, *a, "--generic", "--target", target, src, "-o", out], capture_output=True, text=True)
+    return subprocess.run([fang, cmd, *a, "--generic", "--target", target, src, "-o", out], capture_output=True, text=True, encoding="utf-8")
 def one_file(f):
     out = f"{work}/{f[:-5]}{end}"; b = build("test", f"{here}/{f}", out)
     if b.returncode: bad.append(f"{f}: {b.stderr[-600:]}"); return 0
@@ -21,17 +21,17 @@ def one_file(f):
     if r.returncode: bad.append(f"{f}: exit {r.returncode}\n{r.stdout[-300:]}{r.stderr[-600:]}")
     return r.stdout.count("ok\033")
 def one_trap(a):
-    i, part = a; head, body = part.split("\n", 1); src = f"{work}/t{i}.fang"; out = f"{work}/t{i}{end}"; open(src, "w").write(body)
+    i, part = a; head, body = part.split("\n", 1); src = f"{work}/t{i}.fang"; out = f"{work}/t{i}{end}"; open(src, "w", encoding="utf-8").write(body)
     b = build("build", src, out)
     if b.returncode: bad.append(f"trap {i}: {b.stderr[-600:]}"); return 0
     r = run(out)
     if r.returncode != 101 or head.strip() not in r.stderr: bad.append(f"trap {i}: wanted {head}, got {r.returncode} {r.stdout[-200:]}{r.stderr[-300:]}")
     return 1
 with cf.ThreadPoolExecutor(6) as ex:
-    n += sum(ex.map(one_file, [f for f in sorted(os.listdir(here)) if f.endswith(".fang") and "\ntest \"" in open(f"{here}/{f}").read() and f not in skip]))
-    n += sum(ex.map(one_trap, enumerate(open(f"{here}/traps.txt").read().split("### ")[1:])))
+    n += sum(ex.map(one_file, [f for f in sorted(os.listdir(here)) if f.endswith(".fang") and "\ntest \"" in open(f"{here}/{f}", encoding="utf-8").read() and f not in skip]))
+    n += sum(ex.map(one_trap, enumerate(open(f"{here}/traps.txt", encoding="utf-8").read().split("### ")[1:])))
 # parallel totals must be the same digits everywhere
-n += 1; out = f"{work}/sums{end}"; build("build", f"{here}/sums.fang", out, "--strict-fp"); want = subprocess.run([fang, "run", "--release", "--strict-fp", f"{here}/sums.fang"], capture_output=True, text=True).stdout
+n += 1; out = f"{work}/sums{end}"; build("build", f"{here}/sums.fang", out, "--strict-fp"); want = subprocess.run([fang, "run", "--release", "--strict-fp", f"{here}/sums.fang"], capture_output=True, text=True, encoding="utf-8").stdout
 got = run(out).stdout.replace("\r", "")
 if got != want: bad.append("sums differ:\n" + "\n".join(f"{a}  |  {b}" for a, b in zip(want.split("\n"), got.split("\n")) if a != b)[:600])
 for b in bad: print(b)

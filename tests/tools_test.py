@@ -12,9 +12,9 @@ def tool(name, args, rc, *wants, **k):
 tool("check", ["check", "std.fang"], 0, "ok")
 tool("run", ["run", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
 tool("run release", ["run", "--release", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
-open(f"{t}/deep.fang", "w").write("fn f(n: i64) -> i64 { return if n == 0 { 0 } else { f(n + 1) * 3 + f(n + 2) } }\nfn main() { print(f(1)) }\n")
+open(f"{t}/deep.fang", "w", encoding="utf-8").write("fn f(n: i64) -> i64 { return if n == 0 { 0 } else { f(n + 1) * 3 + f(n + 2) } }\nfn main() { print(f(1)) }\n")
 tool("stack overflow", ["run", f"{t}/deep.fang"], 139, "stack overflow")
-open(f"{t}/args.fang", "w").write('fn main() {\n    var a = args()\n    a.remove(0)\n    print(a.join("|"))\n    print(env("FANG_X") ?? "none")\n    while true {\n        let l = read_line() else { break }\n        print("<{l}>")\n    }\n    exit(7)\n}\n')
+open(f"{t}/args.fang", "w", encoding="utf-8").write('fn main() {\n    var a = args()\n    a.remove(0)\n    print(a.join("|"))\n    print(env("FANG_X") ?? "none")\n    while true {\n        let l = read_line() else { break }\n        print("<{l}>")\n    }\n    exit(7)\n}\n')
 tool("arguments", ["run", f"{t}/args.fang", "a b", 'q"x', "back\\", "back\\\\ s\\", "", "é✓"], 7, 'a b|q"x|back\\|back\\\\ s\\||é✓\nyes\n<one>\n<two é>\n', input="one\r\ntwo é", env={**os.environ, "FANG_X": "yes"})
 rep = [json.loads(l) for l in tool("hunt", ["hunt", "hunt_bugs.fang", "--json"], 1).splitlines() if l.startswith("{")]
 for f, (status, small) in json.loads(open(f"{here}/hunt_bugs.json", encoding="utf-8").read()).items():
@@ -27,8 +27,8 @@ for e in ("sheet", "voxel", "sql", "search"): tool(f"example {e}", ["test", f"..
 tool("allow window", ["check", "--allow", "window", "window.fang"], 0, "ok")  # what opening one needs is part of it
 tool("allow no window", ["check", "--allow", "read", "window.fang"], 1, "not-allowed", "--allow window")
 tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "2999997", *(["locked true"] if linux else ["no second lock"]))
-open(f"{t}/f.fang", "w", newline="").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1
-if open(f"{t}/f.fang").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")
+open(f"{t}/f.fang", "w", newline="", encoding="utf-8").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1
+if open(f"{t}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")
 # a web server over real sockets, and the example app: accounts, sessions, storage, a crash
 def script(name, args, want):
     global n; n += 1
