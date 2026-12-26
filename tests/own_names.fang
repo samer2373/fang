@@ -1,0 +1,49 @@
+// The program's own names come before those of the library, which goes on using its own.
+use "std/http"
+const PI = 3
+struct Server { name: str, n: i64 }
+struct Request { a: i64 }
+enum Result { Good, Bad(str) }
+struct Key { a: i64, b: str }
+fn Server.port(self) -> i64 { return self.n }
+fn sum(a: i64, b: i64) -> i64 { return a + b + 1000 }
+fn min(a: i64, b: i64) -> i64 { return a * 100 + b }
+fn hash(x: i64) -> i64 { return 5 }
+fn copy(x: i64) -> i64 { return x }
+fn sort(xs: []i64) -> str { return "mine" }
+fn escape(s: str) -> str { return "<{s}>" }
+fn half(n: i64) -> Result { return if n % 2 == 0 { .Good } else { .Bad("odd") } }
+fn largest<T>(xs: []T, f: fn(T, T) -> T) -> T {
+    var m = xs[0]
+    for x in xs { m = f(m, x) }
+    return m
+}
+
+test "functions, also called like methods" {
+    let xs: List<i64> = [3, 1, 2]
+    assert sum(1, 2) == 1003 and xs.sum() == 6 and min(1, 2) == 102 and hash(1) == 5 and copy(4) == 4
+    assert xs.sort() == "mine" and escape("a") == "<a>" and largest([1, 2], min) == 10102
+    var low = 7
+    for x in xs { low = min(low, x) }
+    assert low == 7030102
+}
+test "types and constants" {
+    let s = Server{name: "x", n: 7}
+    assert s.port() == 7 and "{s} {Request{a: 1}} {half(3)} {half(2)} {PI}" == "Server\{name: x, n: 7\} Request\{a: 1\} Bad(odd) Good 3"
+}
+test "the library is not disturbed" {
+    var m = Map<Key, i64>{}
+    m.set(Key{a: 1, b: "q"}, 4)
+    var a = [Key{a: 2, b: "x"}]
+    var ys: List<List<i64>> = [[1], [2]]
+    let zs = ys
+    ys[0].push(5)
+    assert m.get(Key{a: 1, b: "q"}) == 4 and "{zs} {ys}" == "[[1], [2]] [[1, 5], [2]]" and a[0].a == 2
+    // no sockets in WebAssembly
+    match listen(0) {
+        .Ok(srv) => { assert srv.port() > 0 }
+        .Err(e) => { assert e.len > 0 }
+    }
+    assert content_type("a.html").starts_with("text/html")
+    if let t = read_file("/no/such") { assert t == "" }
+}

@@ -480,7 +480,8 @@ commit that file and leave `vendor` out of git. `use "pkg/colours"` reads its `l
 that a package needs come along; if two want different versions of a third, the one listed first is used and you are told.
 
 All names of a package are visible. If two packages define `parse`, each keeps using its own, and elsewhere they are
-`parse__colours` and `parse__shapes` (`-` in a package name becomes `_`); a name of your own wins over a package's in your files.
+`parse__colours` and `parse__shapes` (`-` in a package name becomes `_`); a name of your own wins over a package's in your files. The library's names
+are not taken either: define your own `sum` or `Server` if you like, the library goes on using its own (for a package's, write `sum__colours`).
 `fang audit FILE` lists what a program can do with everything it uses, so check it after adding a package.
 `fang test` runs only your own tests.
 

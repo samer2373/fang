@@ -262,10 +262,16 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>) -> Comp {
     }
     if extra.len > 0 {
         for t in [HUNT, extra] {
-            c.files.push(SrcFile{name: "hunt.fang", start: buf.len, len: t.len, is_std: true})
+            c.files.push(SrcFile{name: "hunt.fang", start: buf.len, len: t.len, is_std: true, program: t != HUNT})
             buf.add(t)
             buf.push('\n')
         }
+    }
+    for k in clash.keys {
+        let w = k.split(' ')
+        let s = c.intern(w[0])
+        if w[1] == "/" { c.own.set(s, c.twin(s)) }
+        if w[1] == "//" and not c.own.has(s) { c.own.set(s, -1) }
     }
     for u in 1..c.units.len {
         for k in clash.keys {

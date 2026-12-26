@@ -2213,6 +2213,8 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.check_field(n, self.nodes[n], exp)
         }
         di = self.sym_fn[self.seen(nd.sym, nd.pos)]
+        // the program's own `sum` does not take `xs.sum()` away, unless it is for such a value
+        if self.own.has(nd.sym) and di != 0 and self.sym_fn[nd.sym] != 0 and not self.fits_first(di, t) { di = self.sym_fn[nd.sym] }
         let k = self.types[t].kind
         if di == 0 and (k == TyK.Slice or k == TyK.Array) {
             let mn = self.syms[nd.sym]
@@ -2354,6 +2356,19 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         return self.t_err
     }
     return self.call_value(n, nd.a, nd.b)
+}
+// Could a value of type `t` be the first argument of this function?
+fn Comp.fits_first(self, di: i64, t: i64) -> bool {
+    let d = self.fns[di]
+    if d.nparams == 0 { return false }
+    let n = self.nodes[self.params[d.params].tnode]
+    let ty = self.types[t]
+    if n.kind == NK.TSlice { return ty.kind == TyK.Slice or ty.kind == TyK.Array or self.is_list(t) }
+    if n.kind != NK.TName { return true }
+    for i in 0..d.ntparams { if self.tpsyms[d.tparams + i] == n.sym { return true } }
+    let s = self.seen(n.sym, n.pos)
+    if self.sym_type[s] != 0 { return (ty.kind == TyK.Struct or ty.kind == TyK.Enum) and ty.decl == self.sym_type[s] }
+    return self.type_name(t) == self.syms[s]
 }
 fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     if (k as i64) < IN.Sqrt as i64 and not self.in_std and not self.trusted {
@@ -2643,7 +2658,7 @@ fn Comp.mk_method(mut self, pos: i64, recv: i64, name: str, args: i64) -> i64 {
     return self.node(NK.ExprStmt, pos, m, 0)
 }
 fn Comp.mk_call(mut self, pos: i64, name: str, args: i64) -> i64 {
-    let f = self.name_node(pos, self.intern(name))
+    let f = self.name_node(pos, self.std_sym(name))
     return self.node(NK.Call, pos, f, args)
 }
 fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
@@ -2652,7 +2667,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
     let u8n = self.node(NK.TName, nd.pos, 0, 0)
     self.nodes[u8n].sym = self.intern("u8") as i32
     let ln = self.node(NK.TName, nd.pos, u8n, 0)
-    self.nodes[ln].sym = self.s_List as i32
+    self.nodes[ln].sym = self.std_sym("List") as i32
     let init = self.node(NK.StructLit, nd.pos, ln, 0)
     let bsym = self.intern("$b")
     let lb = self.node(NK.Let, nd.pos, 0, init)
@@ -3284,7 +3299,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
                 if c.kind == NK.Call and self.nodes[c.a].kind == NK.Name and c.b != 0 {
                     let fs = self.nodes[c.a].sym as i64
                     let a1 = self.nodes[c.b]
-                    if (fs == self.s_min or fs == self.s_max) and a1.kind == NK.Name and self.sym_local[a1.sym] == l and a1.next != 0 {
+                    if (fs == self.s_min or fs == self.s_max) and self.seen(fs, self.nodes[c.a].pos) == fs and a1.kind == NK.Name and self.sym_local[a1.sym] == l and a1.next != 0 {
                         op = if fs == self.s_min { Op.Min } else { Op.Max }
                         rhs = a1.next
                     }

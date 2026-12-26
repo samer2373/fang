@@ -990,12 +990,12 @@ fn Comp.fn_decl(mut self, ext: i64) {
     var ntp = self.tparams_decl()
     let own = ntp                       // type parameters of the receiver
     if self.eat(P.Dot) {
-        d.recv = self.seen_by(name, self.files[self.cur_file].unit) as i32
+        d.recv = self.seen_by(name, self.files[self.cur_file]) as i32
         name = self.ident("a method name")
         ntp += self.tparams_decl()
     }
     if d.recv == 0 {
-        let own = self.seen_by(name, self.files[self.cur_file].unit)
+        let own = self.seen_by(name, self.files[self.cur_file])
         if own != name and ext != 0 { d.name_str = self.str_node(npos, self.syms[name]) as i32 }
         name = own
     }
@@ -1093,7 +1093,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     self.p += 1
     let pos = self.pos()
     let word = self.ident("a type name")
-    let name = self.seen_by(word, self.files[self.cur_file].unit)
+    let name = self.seen_by(word, self.files[self.cur_file])
     if not is_type_name(self.syms[name]) and name != self.s_wild { self.err(pos, "type-case", "type names start with an uppercase letter", "") }
     var d = TypeDecl{sym: name as i32, pos: pos as i32, is_enum: is_enum, tparams: self.tpsyms.len as i32}
     d.ntparams = self.tparams_decl() as i32
@@ -1166,7 +1166,7 @@ fn Comp.parse_file(mut self) {
         self.decl_from = pos
         if self.at(P.Fn) { self.fn_decl(0) } else if self.at(P.Struct) { self.type_decl(false) } else if self.at(P.Enum) { self.type_decl(true) } else if self.eat(P.Const) {
             let word = self.ident("a constant name")
-            let name = self.seen_by(word, self.files[self.cur_file].unit)
+            let name = self.seen_by(word, self.files[self.cur_file])
             var t = 0
             if self.eat(P.Colon) { t = self.parse_type() }
             self.want(P.Assign, "after constant name")
