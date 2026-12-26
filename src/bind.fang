@@ -1,0 +1,1028 @@
+// `fang bind HEADER LIBRARY`: reads a header of C and writes the declarations that Fang needs to call the library. The C compiler
+// does the including and the macros; what is left is read here.
+use "std/fs"
+
+enum CK { Odd, Void, Bool, Int, Float, Ptr, Array, Fn, Record }
+// A type of C. `to`: what a pointer leads to, what an array consists of, what a function gives back; for a record its number.
+struct CType { kind: CK, size: i64, signed: bool, fixed: bool, to: i64, n: i64, from: i64, count: i64, open: bool, char: bool }
+struct CName { name: str, ty: i64 }
+// A struct or union. `odd`: Fang cannot say how it looks (bit fields and the like), so only pointers to it can be used.
+struct CRecord { tag: str, name: str, spelled: str, whole: bool, union_: bool, odd: bool, from: i64, count: i64, size: i64, align: i64, returned: bool, by_value: bool, ours: bool, wanted: bool, sham: bool }
+struct CFunc { name: str, symbol: str, ty: i64 }
+struct CTok { kind: u8, text: str, ours: bool }
+struct CHead { name: str, ty: i64 }
+struct CValue { ok: bool, float: bool, i: i64, f: f64 }
+
+struct Bind {
+    toks: List<CTok>, p: i64, types: List<CType>, members: List<CName>, records: List<CRecord>, tags: Map<str, i64>, typedefs: Map<str, i64>, values: Map<str, i64>,
+    funcs: List<CFunc>, seen: Map<str, bool>, consts: List<CName>, macros: List<str>, skipped: List<str>, inline: List<str>, long: i64, all: bool, symbol: str, packed: bool,
+}
+
+// ---- reading ----
+fn c_name_start(c: u8) -> bool { return c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c == '_' or c == '$' }
+fn c_digit(c: u8) -> bool { return c >= '0' and c <= '9' }
+// Cuts preprocessed C into words. Lines like `# 12 "file"` say where the rest comes from; `mine` tells which files matter.
+fn Bind.cut(mut self, s: str, header: str) {
+    var i = 0
+    var ours = false
+    var root = ""
+    while i < s.len {
+        let c = s[i]
+        if c == '\n' or c == ' ' or c == '\t' or c == '\r' or c == 12 {
+            i += 1
+            continue
+        }
+        let start = i
+        if c == '#' and (i == 0 or s[i - 1] == '\n') {
+            while i < s.len and s[i] != '\n' { i += 1 }
+            let line = s[start..i]
+            if line.starts_with("#define ") { self.define(line[8..], ours) } else if line.starts_with("#undef ") {} else if let a = line.index('"') {
+                let b = line.rfind("\"") ?? a
+                let file = line[min(a + 1, b)..b]
+                if root == "" and not file.starts_with("<") and file.ends_with(header) { root = file }
+                // the C library itself is spread over many files
+                ours = root != "" and (self.all or c_mine(file, root))
+            }
+            continue
+        }
+        var kind = c
+        if c_name_start(c) {
+            while i < s.len and (c_name_start(s[i]) or c_digit(s[i])) { i += 1 }
+            kind = 'a'
+        } else if c_digit(c) or c == '.' and i + 1 < s.len and c_digit(s[i + 1]) {
+            while i < s.len and (c_name_start(s[i]) or c_digit(s[i]) or s[i] == '.' or (s[i] == '+' or s[i] == '-') and (s[i - 1] == 'e' or s[i - 1] == 'E' or s[i - 1] == 'p') and not s[start..i].starts_with("0x")) { i += 1 }
+            kind = '0'
+        } else if c == '"' or c == '\'' {
+            i += 1
+            while i < s.len and s[i] != c { i += if s[i] == '\\' { 2 } else { 1 } }
+            i = min(i + 1, s.len)
+        } else {
+            i += 1
+            for two in ["<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "..", "->"] { if i < s.len and s[start..i + 1] == two { i += 1 } }
+            if s[start..i] == ".." and i < s.len and s[i] == '.' { i += 1 }
+        }
+        self.toks.push(CTok{kind: kind, text: s[start..i], ours: ours})
+    }
+}
+// The header itself, and what lies beside it. In a folder shared by all libraries only files whose names begin alike.
+fn c_mine(file: str, root: str) -> bool {
+    if file == root { return true }
+    let dir = root[0..(root.rfind("/") ?? -1) + 1]
+    if dir == "" or not file.starts_with(dir) { return false }
+    if not dir.ends_with("/include/") and not dir.contains("-linux-") and not dir.ends_with("-gnu/") { return true }
+    return file[dir.len..].starts_with(root[dir.len..].split('.')[0])
+}
+fn Bind.define(mut self, line: str, ours: bool) {
+    var n = 0
+    while n < line.len and (c_name_start(line[n]) or c_digit(line[n])) { n += 1 }
+    let name = line[0..n]
+    if name == "__SIZEOF_LONG__" { self.long = line[n..].trim().parse_int() ?? 8 }
+    // with nothing behind it or with arguments it is no constant
+    if ours and n < line.len and line[n] == ' ' and line[n..].trim() != "" and name[0] != '_' and not self.seen.has("#{name}") {
+        self.seen.set("#{name}", true)
+        self.macros.push(name)
+    }
+}
+fn Bind.at(self, t: str) -> bool { return self.p < self.toks.len and self.toks[self.p].text == t }
+fn Bind.eat(mut self, t: str) -> bool {
+    if not self.at(t) { return false }
+    self.p += 1
+    return true
+}
+fn Bind.word(self) -> str { return if self.p < self.toks.len and self.toks[self.p].kind == 'a' { self.toks[self.p].text } else { "" } }
+// From an opening bracket to behind its end.
+fn Bind.pass(mut self) {
+    var depth = 0
+    while self.p < self.toks.len {
+        let t = self.toks[self.p].text
+        self.p += 1
+        if t == "(" or t == "[" or t == "\{" { depth += 1 } else if t == ")" or t == "]" or t == "\}" {
+            depth -= 1
+            if depth <= 0 { return }
+        }
+    }
+}
+fn Bind.make(mut self, t: CType) -> i64 {
+    self.types.push(t)
+    return self.types.len - 1
+}
+fn Bind.int(mut self, size: i64, signed: bool) -> i64 { return self.make(CType{kind: CK.Int, size: size, signed: signed}) }
+fn Bind.fixed(mut self, t: i64) -> i64 {
+    var c = self.types[t]
+    c.fixed = true
+    return self.make(c)
+}
+// `__attribute__((...))`, `__asm__("name")` and other words that change nothing here.
+fn Bind.extras(mut self) {
+    while true {
+        let w = self.word()
+        match w {
+            "__attribute__", "__attribute", "__declspec", "_Alignas", "alignas" => {
+                let from = self.p
+                self.p += 1
+                self.pass()
+                for i in from..self.p {
+                    let t = self.toks[i].text
+                    if t.contains("packed") or t.contains("aligned") or t.contains("vector_size") or t == "_Alignas" { self.packed = true }
+                }
+            }
+            "__asm__", "asm", "__asm" => {
+                self.p += 1
+                let from = self.p
+                self.pass()
+                self.symbol = ""
+                for i in from..self.p {
+                    let t = self.toks[i]
+                    if t.kind == '"' { self.symbol = self.symbol + t.text[1..t.text.len - 1] }
+                }
+            }
+            "__extension__", "__restrict", "restrict", "__restrict__", "volatile", "__volatile__", "__volatile", "register", "_Noreturn", "__inline", "__inline__", "inline", "_Thread_local", "__thread", "__cdecl", "__stdcall", "_Nullable", "_Nonnull" => { self.p += 1 }
+            else => { return }
+        }
+    }
+}
+fn Bind.starts_type(self) -> bool {
+    let w = self.word()
+    if w == "" { return false }
+    return " const __const void char short int long float double signed unsigned __signed__ __signed _Bool bool struct union enum __extension__ volatile __builtin_va_list __int128 _Float128 __float128 ".contains(" {w} ") or self.typedefs.has(w)
+}
+struct CSpec { ty: i64, typedef_: bool, static_: bool }
+// What stands before the names in a declaration.
+fn Bind.spec(mut self) -> CSpec {
+    var out = CSpec{ty: -1}
+    var fixed = false
+    var signed = 0
+    var long = 0
+    var base = ""
+    while true {
+        self.extras()
+        let w = self.word()
+        if w == "" { break }
+        match w {
+            "typedef" => { out.typedef_ = true }
+            "static" => { out.static_ = true }
+            "extern", "auto" => {}
+            "const", "__const", "constexpr" => { fixed = true }
+            "signed", "__signed__", "__signed" => { signed = 1 }
+            "unsigned" => { signed = 2 }
+            "long" => { long += 1 }
+            "short" => { long = -1 }
+            "void", "char", "int", "float", "double", "_Bool", "bool" => {
+                // `bool` may also be the name of a typedef
+                if base != "" or out.ty >= 0 { break }
+                base = w
+            }
+            "struct", "union" => { out.ty = self.record(w == "union") }
+            "enum" => { out.ty = self.enumeration() }
+            "__typeof__", "typeof", "__typeof", "_Atomic", "_Complex", "__complex__", "__int128", "_Float128", "__float128", "_Float16", "_Float32", "_Float64", "_Float32x", "_Float64x", "__int128_t", "__uint128_t", "_BitInt", "__builtin_va_list" => {
+                self.p += 1
+                if self.at("(") { self.pass() }
+                self.p -= 1
+                out.ty = 0
+            }
+            else => {
+                if out.ty >= 0 or base != "" or signed != 0 or long != 0 { break }
+                let t = self.typedefs.get(w) else { break }
+                out.ty = t
+            }
+        }
+        if w != "struct" and w != "union" and w != "enum" { self.p += 1 }
+    }
+    if out.ty < 0 {
+        out.ty = match base {
+            "void" => 1
+            "_Bool", "bool" => self.make(CType{kind: CK.Bool, size: 1})
+            "char" => self.make(CType{kind: CK.Int, size: 1, signed: signed == 1, char: signed == 0})
+            "float" => self.make(CType{kind: CK.Float, size: 4})
+            "double" => if long > 0 { 0 } else { self.make(CType{kind: CK.Float, size: 8}) }
+            else => if base == "" and signed == 0 and long == 0 { -1 } else { self.int(if long < 0 { 2 } else if long == 0 { 4 } else if long == 1 { self.long } else { 8 }, signed != 2) }
+        }
+    }
+    if fixed and out.ty >= 0 { out.ty = self.fixed(out.ty) }
+    return out
+}
+fn Bind.record(mut self, union_: bool) -> i64 {
+    let ours = self.toks[self.p].ours
+    self.p += 1
+    self.packed = false
+    self.extras()
+    var strange = self.packed
+    var tag = self.word()
+    if tag != "" { self.p += 1 } else { tag = "\{{self.records.len}" }
+    let key = "{if union_ { "union" } else { "struct" }} {tag}"
+    let at = self.tags.get(key) ?? self.records.len
+    if at == self.records.len {
+        self.tags.set(key, at)
+        self.records.push(CRecord{tag: tag, spelled: if tag[0] == '{' { "" } else { key }, union_: union_, align: 1, ours: ours})
+    }
+    let me = self.make(CType{kind: CK.Record, to: at})
+    if not self.eat("\{") { return me }
+    var mine = List<CName>{}
+    while self.p < self.toks.len and not self.eat("\}") {
+        if self.eat(";") { continue }
+        if self.word() == "_Static_assert" or self.word() == "static_assert" {
+            self.p += 1
+            self.pass()
+            continue
+        }
+        self.packed = false
+        let from = self.p
+        let s = self.spec()
+        if s.ty < 0 {
+            strange = true
+            while self.p < self.toks.len and not self.at(";") and not self.at("\}") { if self.at("\{") { self.pass() } else { self.p += 1 } }
+            continue
+        }
+        if self.at(";") { mine.push(CName{name: "", ty: s.ty}) }
+        while self.p < self.toks.len and not self.at(";") {
+            let h = self.head(s.ty)
+            if self.eat(":") {
+                strange = true
+                self.expr(3)
+            }
+            self.extras()
+            mine.push(CName{name: h.name, ty: h.ty})
+            if not self.eat(",") { break }
+        }
+        if self.packed { strange = true }
+        // whatever this is, go on behind it
+        while self.p < self.toks.len and not self.at(";") and not self.at("\}") { self.p += 1 }
+        if self.p == from { self.p += 1 }
+    }
+    self.packed = false
+    self.extras()
+    if self.packed { strange = true }
+    var r = self.records[at]
+    r.whole = true
+    r.from = self.members.len
+    r.count = mine.len
+    r.ours = ours
+    var size = 0
+    for i, m in mine {
+        self.members.push(m)
+        let k = self.types[m.ty].kind
+        let s = self.size(m.ty)
+        let a = self.align(m.ty)
+        if k == CK.Odd or k == CK.Void or k == CK.Fn or s <= 0 or m.name == "" and k != CK.Record { strange = true }
+        r.align = max(r.align, a)
+        size = if union_ { max(size, s) } else { (size + a - 1) / a * a + s }
+    }
+    r.size = (size + r.align - 1) / r.align * r.align
+    r.odd = strange or mine.len == 0
+    self.records[at] = r
+    return me
+}
+fn Bind.size(self, t: i64) -> i64 {
+    let c = self.types[t]
+    return match c.kind {
+        .Bool, .Int, .Float => c.size
+        .Ptr => 8
+        .Array => c.n * self.size(c.to)
+        .Record => if self.records[c.to].odd { 0 } else { self.records[c.to].size }
+        else => 0
+    }
+}
+fn Bind.align(self, t: i64) -> i64 {
+    let c = self.types[t]
+    return match c.kind {
+        .Array => self.align(c.to)
+        .Record => self.records[c.to].align
+        else => max(self.size(t), 1)
+    }
+}
+fn Bind.enumeration(mut self) -> i64 {
+    let ours = self.toks[self.p].ours
+    self.p += 1
+    self.extras()
+    let tag = self.word()
+    if tag != "" { self.p += 1 }
+    if self.eat(":") { return self.spec().ty }
+    if not self.eat("\{") { return self.tags.get("enum {tag}") ?? self.int(4, true) }
+    var next = 0
+    var low = 0
+    var high = 0
+    while self.p < self.toks.len and not self.eat("\}") {
+        let name = self.word()
+        self.p += 1
+        self.extras()
+        if self.eat("=") {
+            let v = self.expr(0)
+            next = v.i
+        }
+        self.values.set(name, next)
+        low = min(low, next)
+        high = max(high, next)
+        if ours and name != "" and name[0] != '_' and not self.seen.has("#{name}") {
+            self.seen.set("#{name}", true)
+            self.consts.push(CName{name: name, ty: next})
+        }
+        next = next +% 1
+        if not self.eat(",") {
+            while self.p < self.toks.len and not self.at("\}") { self.p += 1 }
+        }
+    }
+    let t = self.int(if low < -(1 << 31) or high > 0xFFFFFFFF { 8 } else { 4 }, low < 0 or high < 1 << 31)
+    if tag != "" { self.tags.set("enum {tag}", t) }
+    return t
+}
+// A name with what belongs to it: stars before it, brackets behind it. `(*f)(int)` is read from the inside out.
+fn Bind.head(mut self, base: i64) -> CHead {
+    var t = base
+    self.extras()
+    while self.eat("*") or self.eat("^") {
+        t = self.make(CType{kind: CK.Ptr, size: 8, to: t})
+        self.extras()
+        while self.word() == "const" or self.word() == "__const" {
+            self.p += 1
+            t = self.fixed(t)
+            self.extras()
+        }
+    }
+    var inside = -1
+    var name = ""
+    if self.at("(") {
+        let bracket = self.p
+        self.p += 1
+        self.extras()
+        let nested = self.at("*") or self.at("^") or self.at("(") or self.word() != "" and not self.starts_type()
+        self.p = bracket
+        if nested {
+            inside = self.p + 1
+            self.pass()
+        }
+    } else if self.word() != "" {
+        name = self.word()
+        self.p += 1
+    }
+    self.extras()
+    t = self.tail(t)
+    if inside >= 0 {
+        let behind = self.p
+        self.p = inside
+        let h = self.head(t)
+        self.p = behind
+        return h
+    }
+    return CHead{name: name, ty: t}
+}
+fn Bind.tail(mut self, t: i64) -> i64 {
+    if self.eat("[") {
+        var n = 0
+        self.extras()
+        while self.word() == "static" or self.word() == "const" { self.p += 1 }
+        if not self.at("]") { n = self.expr(0).i }
+        while self.p < self.toks.len and not self.eat("]") { self.p += 1 }
+        let of = self.tail(t)
+        return self.make(CType{kind: CK.Array, to: of, n: n})
+    }
+    if self.eat("(") {
+        var ps = List<CName>{}
+        var open = false
+        while self.p < self.toks.len and not self.eat(")") {
+            if self.eat("...") {
+                open = true
+                continue
+            }
+            let from = self.p
+            let s = self.spec()
+            if s.ty >= 0 {
+                let h = self.head(s.ty)
+                self.extras()
+                var ty = h.ty
+                let c = self.types[ty]
+                // arrays and functions are passed as pointers
+                if c.kind == CK.Array { ty = self.make(CType{kind: CK.Ptr, size: 8, to: c.to}) } else if c.kind == CK.Fn { ty = self.make(CType{kind: CK.Ptr, size: 8, to: ty}) }
+                if c.kind != CK.Void { ps.push(CName{name: h.name, ty: ty}) }
+            } else { ps.push(CName{ty: 0}) }
+            while self.p < self.toks.len and not self.at(",") and not self.at(")") { if self.at("(") { self.pass() } else { self.p += 1 } }
+            if not self.eat(",") and self.p == from { self.p += 1 }
+        }
+        let from = self.members.len
+        for p in ps { self.members.push(p) }
+        return self.make(CType{kind: CK.Fn, to: t, from: from, count: ps.len, open: open})
+    }
+    return t
+}
+
+// ---- constants ----
+fn c_int(i: i64) -> CValue { return CValue{ok: true, i: i} }
+fn c_level(op: str) -> i64 {
+    return match op {
+        "||" => 1
+        "&&" => 2
+        "|" => 3
+        "^" => 4
+        "&" => 5
+        "==", "!=" => 6
+        "<", ">", "<=", ">=" => 7
+        "<<", ">>" => 8
+        "+", "-" => 9
+        "*", "/", "%" => 10
+        else => -1
+    }
+}
+fn Bind.expr(mut self, level: i64) -> CValue {
+    var a = self.single()
+    while a.ok and self.p < self.toks.len {
+        let op = self.toks[self.p].text
+        if op == "?" and level == 0 {
+            self.p += 1
+            let yes = self.expr(0)
+            if not self.eat(":") { return CValue{} }
+            let no = self.expr(0)
+            return if a.i != 0 or a.f != 0.0 { yes } else { no }
+        }
+        let l = c_level(op)
+        if l < 0 or l <= level { break }
+        self.p += 1
+        let b = self.expr(l)
+        if not b.ok { return b }
+        if a.float or b.float {
+            let x = if a.float { a.f } else { a.i as f64 }
+            let y = if b.float { b.f } else { b.i as f64 }
+            a = CValue{ok: true, float: true, f: match op {
+                "+" => x + y
+                "-" => x - y
+                "*" => x * y
+                "/" => x / y
+                else => 0.0
+            }}
+            if l < 9 or op == "%" { return CValue{} }
+            continue
+        }
+        let x = a.i
+        let y = b.i
+        if (op == "/" or op == "%") and (y == 0 or y == -1) or l == 8 and (y < 0 or y > 63) { return CValue{} }
+        a = c_int(match op {
+            "||" => if x != 0 or y != 0 { 1 } else { 0 }
+            "&&" => if x != 0 and y != 0 { 1 } else { 0 }
+            "|" => x | y
+            "^" => x ^ y
+            "&" => x & y
+            "==" => if x == y { 1 } else { 0 }
+            "!=" => if x != y { 1 } else { 0 }
+            "<" => if x < y { 1 } else { 0 }
+            ">" => if x > y { 1 } else { 0 }
+            "<=" => if x <= y { 1 } else { 0 }
+            ">=" => if x >= y { 1 } else { 0 }
+            "<<" => x << y
+            ">>" => x >> y
+            "+" => x +% y
+            "-" => x -% y
+            "*" => x *% y
+            "/" => x / y
+            else => x % y
+        })
+    }
+    return a
+}
+fn Bind.single(mut self) -> CValue {
+    if self.p >= self.toks.len { return CValue{} }
+    let t = self.toks[self.p]
+    self.p += 1
+    match t.text {
+        "-" => {
+            let v = self.single()
+            return if v.float { CValue{ok: v.ok, float: true, f: -v.f} } else { CValue{ok: v.ok, i: 0 -% v.i} }
+        }
+        "+" => { return self.single() }
+        "~" => {
+            let v = self.single()
+            return CValue{ok: v.ok and not v.float, i: v.i ^ -1}
+        }
+        "!" => {
+            let v = self.single()
+            return CValue{ok: v.ok and not v.float, i: if v.i == 0 { 1 } else { 0 }}
+        }
+        "(" => {
+            if self.starts_type() {
+                let s = self.spec()
+                let h = self.head(s.ty)
+                if not self.eat(")") { return CValue{} }
+                let v = self.single()
+                let c = self.types[h.ty]
+                if not v.ok or h.name != "" { return CValue{} }
+                if c.kind == CK.Float { return CValue{ok: true, float: true, f: if v.float { v.f } else { v.i as f64 }} }
+                if c.kind != CK.Int and c.kind != CK.Bool or v.float { return CValue{} }
+                let bits = 64 - c.size * 8
+                return if bits == 0 { v } else if c.signed { c_int(v.i << bits >> bits) } else { c_int(v.i & (1 << c.size * 8) - 1) }
+            }
+            let v = self.expr(0)
+            return if self.eat(")") { v } else { CValue{} }
+        }
+        "sizeof", "_Alignof" => {
+            if not self.eat("(") or not self.starts_type() { return CValue{} }
+            let s = self.spec()
+            let h = self.head(s.ty)
+            if not self.eat(")") { return CValue{} }
+            let n = if t.text == "sizeof" { self.size(h.ty) } else { self.align(h.ty) }
+            return CValue{ok: n > 0, i: n}
+        }
+        else => {}
+    }
+    if t.kind == 'a' {
+        let v = self.values.get(t.text) else { return CValue{} }
+        return c_int(v)
+    }
+    if t.kind == '\'' {
+        let b = t.text
+        if b.len == 3 { return c_int(b[1] as i64) }
+        if b.len == 4 and b[1] == '\\' {
+            return match b[2] {
+                'n' => c_int(10)
+                't' => c_int(9)
+                'r' => c_int(13)
+                '0' => c_int(0)
+                '\\', '\'', '"' => c_int(b[2] as i64)
+                else => CValue{}
+            }
+        }
+        return CValue{}
+    }
+    if t.kind != '0' { return CValue{} }
+    var n = t.text.lower().replace("'", "")
+    let hex_ = n.starts_with("0x")
+    if not hex_ and (n.contains(".") or n.contains("e")) {
+        while n.ends_with("f") or n.ends_with("l") { n = n[0..n.len - 1] }
+        if n.ends_with(".") { n = n + "0" }
+        if n.starts_with(".") { n = "0" + n }
+        let f = n.parse_float() else { return CValue{} }
+        return CValue{ok: true, float: true, f: f}
+    }
+    while n.ends_with("u") or n.ends_with("l") or n.ends_with("z") { n = n[0..n.len - 1] }
+    let base = if hex_ { 16 } else if n.starts_with("0b") { 2 } else if n.starts_with("0") { 8 } else { 10 }
+    var v = 0
+    for c in n[if hex_ or base == 2 { 2 } else { 0 }..] {
+        let d = if c_digit(c) { (c - '0') as i64 } else if c >= 'a' and c <= 'f' { (c - 'a') as i64 + 10 } else { 99 }
+        if d >= base { return CValue{} }
+        v = v *% base +% d
+    }
+    return c_int(v)
+}
+
+// ---- all declarations ----
+fn Bind.read_all(mut self) {
+    while self.p < self.toks.len {
+        if self.eat(";") { continue }
+        if self.at("\{") {
+            self.pass()
+            continue
+        }
+        let w = self.word()
+        if w == "_Static_assert" or w == "static_assert" {
+            self.p += 1
+            self.pass()
+            continue
+        }
+        let from = self.p
+        let ours = self.toks[from].ours
+        let s = self.spec()
+        if s.ty < 0 {
+            // a word nobody knows: on to the end of this
+            while self.p < self.toks.len and not self.at(";") and not self.at("\{") { if self.at("(") { self.pass() } else { self.p += 1 } }
+            if self.p == from { self.p += 1 }
+            continue
+        }
+        while self.p < self.toks.len and not self.at(";") {
+            let before = self.p
+            self.symbol = ""
+            self.packed = false
+            let h = self.head(s.ty)
+            self.extras()
+            let c = self.types[h.ty]
+            if s.typedef_ and self.packed and c.kind == CK.Record { self.records[c.to].odd = true }
+            if s.typedef_ { self.name_type(h) } else if h.name != "" and c.kind == CK.Fn {
+                // with a body it is part of the header, and not in the library
+                let body = self.at("\{")
+                if ours and h.name[0] != '_' and not self.seen.has(h.name) {
+                    self.seen.set(h.name, true)
+                    if body { self.inline.push(h.name) } else { self.funcs.push(CFunc{name: h.name, symbol: if self.symbol == "" { h.name } else { self.symbol }, ty: h.ty}) }
+                }
+                if body {
+                    self.pass()
+                    break
+                }
+            }
+            while self.p < self.toks.len and not self.at(",") and not self.at(";") { if self.at("(") or self.at("\{") { self.pass() } else { self.p += 1 } }
+            if not self.eat(",") or self.p == before { break }
+        }
+    }
+}
+fn Bind.name_type(mut self, h: CHead) {
+    if h.name == "" { return }
+    self.typedefs.set(h.name, h.ty)
+    let c = self.types[h.ty]
+    // the name that the library uses for a struct, or for a pointer to it, is the best one
+    if c.kind == CK.Record {
+        if self.records[c.to].name == "" { self.records[c.to].name = h.name }
+        if self.records[c.to].spelled == "" { self.records[c.to].spelled = h.name }
+    }
+    if c.kind == CK.Ptr and self.types[c.to].kind == CK.Record {
+        let r = self.types[c.to].to
+        let x = self.records[r]
+        // `typedef struct HWND__ { int unused; } *HWND`: such a struct is only there to tell pointers apart
+        if x.count == 1 and x.name == "" and self.types[self.members[x.from].ty].kind == CK.Int { self.records[r].sham = true }
+        if x.name == "" and (not x.whole or self.records[r].sham) { self.records[r].name = h.name }
+    }
+}
+
+// ---- writing ----
+const C_WORDS = " fn struct enum const use test let var if else while for par in return break continue match scratch assert prove requires ensures mut new as and or not true false none try when is print write self extern "
+fn c_safe(n: str, i: i64) -> str {
+    if n == "" { return "a{i + 1}" }
+    var s = n
+    while s.starts_with("_") { s = s[1..] }
+    if s == "" or c_digit(s[0]) { return "a{i + 1}" }
+    // names that begin with a capital letter are types
+    if s[0] >= 'A' and s[0] <= 'Z' { s = "{s[0..1].lower()}{s[1..]}" }
+    return if C_WORDS.contains(" {s} ") { "{s}_" } else { s }
+}
+fn c_type_name(n: str) -> str {
+    var s = n
+    while s.starts_with("_") { s = s[1..] }
+    if s == "" { return "Unnamed" }
+    if c_digit(s[0]) { s = "C{s}" }
+    return "{s[0..1].upper()}{s[1..]}"
+}
+fn Bind.int_name(self, c: CType) -> str { return "{if c.signed { "i" } else { "u" }}{c.size * 8}" }
+// Is this record written out with its fields? Otherwise a pointer to it is all that Fang sees.
+fn Bind.open_record(self, r: i64) -> bool {
+    let x = self.records[r]
+    if not x.whole or x.odd or x.union_ or x.sham and not x.by_value { return false }
+    if x.by_value or not x.returned { return true }
+    // the library makes them itself: with pointers inside they are its own business
+    for m in self.members[x.from..x.from + x.count] { if not self.only_numbers(m.ty) { return false } }
+    return true
+}
+fn Bind.only_numbers(self, t: i64) -> bool {
+    let c = self.types[t]
+    if c.kind == CK.Array { return self.only_numbers(c.to) }
+    if c.kind == CK.Record {
+        let x = self.records[c.to]
+        for m in self.members[x.from..x.from + x.count] { if not self.only_numbers(m.ty) { return false } }
+        return true
+    }
+    return c.kind == CK.Int or c.kind == CK.Float or c.kind == CK.Bool
+}
+fn Bind.want(mut self, r: i64) -> str {
+    self.records[r].wanted = true
+    return c_type_name(if self.records[r].name != "" { self.records[r].name } else { self.records[r].tag })
+}
+// A type where Fang wants plain data: in a struct, behind a pointer, in a callback. "" if there is none.
+fn Bind.plain(mut self, t: i64) -> str {
+    let c = self.types[t]
+    match c.kind {
+        .Bool => { return "bool" }
+        .Int => { return if c.char { "u8" } else { self.int_name(c) } }
+        .Float => { return "f{c.size * 8}" }
+        .Ptr => {
+            let to = self.types[c.to]
+            return if to.kind == CK.Record and not self.open_record(to.to) and not self.records[to.to].union_ { self.want(to.to) } else { "i64" }
+        }
+        .Array => {
+            let of = self.plain(c.to)
+            return if of == "" or c.n <= 0 { "" } else { "[{c.n}]{of}" }
+        }
+        .Record => {
+            let r = self.records[c.to]
+            if r.odd or not r.whole { return "" }
+            if r.union_ or c_nameless(r) { return "[{r.size / r.align}]u{r.align * 8}" }
+            return if self.open_record(c.to) { self.want(c.to) } else { "" }
+        }
+        else => { return "" }
+    }
+}
+fn c_nameless(r: CRecord) -> bool { return r.name == "" and r.tag[0] == '{' or r.name != "" and r.name[0] == '{' }
+fn c_counts(n: str) -> bool {
+    let s = n.lower()
+    if s == "n" or s == "sz" or s == "cb" or s.starts_with("n_") or s.ends_with("len") { return true }
+    for w in ["length", "len_", "_len", "size", "count", "num", "cnt", "bytes", "amount", "nmemb", "nitems"] { if s.contains(w) { return true } }
+    return false
+}
+// Does argument `k` say how many there are of argument `i`?
+fn Bind.counts(self, f: CType, i: i64, k: i64, structs: bool) -> bool {
+    if k < 0 or k >= f.count { return false }
+    let m = self.members[f.from + k]
+    var t = self.types[m.ty]
+    if t.kind == CK.Ptr { t = self.types[t.to] }
+    let s = m.name.lower()
+    if t.kind != CK.Int or t.size < 2 { return false }
+    if s == "n{self.members[f.from + i].name.lower()}" { return true }
+    return c_counts(s) and (not structs or s == "n" or s.contains("count") or s.contains("num"))
+}
+fn Bind.callback(mut self, t: i64) -> str {
+    let c = self.types[t]
+    if c.open { return "" }
+    var ps = List<str>{}
+    for i in c.from..c.from + c.count {
+        let s = self.plain(self.members[i].ty)
+        if s == "" or s.starts_with("[") { return "" }
+        ps.push(s)
+    }
+    let ret = if self.types[c.to].kind == CK.Void { "" } else { self.plain(c.to) }
+    if ret == "" and self.types[c.to].kind != CK.Void or ret.starts_with("[") { return "" }
+    return "fn({ps.join(", ")}){if ret == "" { "" } else { " -> {ret}" }}"
+}
+// One parameter, or "" if it cannot be passed.
+fn Bind.param(mut self, f: CType, i: i64) -> str {
+    let p = self.members[f.from + i]
+    let name = c_safe(p.name, i)
+    let c = self.types[p.ty]
+    if c.kind != CK.Ptr {
+        let s = self.plain(p.ty)
+        return if s == "" or s.starts_with("[") { "" } else { "{name}: {s}" }
+    }
+    let to = self.types[c.to]
+    let counted = self.counts(f, i, i + 1, to.kind == CK.Record) or self.counts(f, i, i - 1, to.kind == CK.Record)
+    match to.kind {
+        .Fn => {
+            let s = self.callback(c.to)
+            return "{name}: {if s == "" { "i64" } else { "?{s}" }}"
+        }
+        .Void => { return "{name}: {if not counted { "i64" } else if to.fixed { "[]u8" } else { "[mut]u8" }}" }
+        .Int, .Float, .Bool => {
+            if to.char { return "{name}: {if to.fixed { "?str" } else { "[mut]u8" }}" }
+            let s = self.plain(c.to)
+            if s == "u8" and not to.fixed { return "{name}: [mut]u8" }
+            return if to.fixed { "{name}: []{s}" } else if counted { "{name}: [mut]{s}" } else { "mut {name}: {s}" }
+        }
+        .Record => {
+            if self.open_record(to.to) {
+                let s = self.want(to.to)
+                return if to.fixed { "{name}: []{s}" } else if counted { "{name}: [mut]{s}" } else { "mut {name}: {s}" }
+            }
+            return "{name}: {self.plain(p.ty)}"
+        }
+        .Ptr => {
+            let s = self.plain(c.to)
+            return if to.fixed and s != "i64" { "{name}: []{s}" } else if to.fixed { "{name}: i64" } else { "mut {name}: {s}" }
+        }
+        else => { return "{name}: i64" }
+    }
+}
+fn Bind.function(mut self, f: CFunc) -> str {
+    let t = self.types[f.ty]
+    var ps = List<str>{}
+    var used = Map<str, bool>{}
+    for i in 0..t.count {
+        var s = self.param(t, i)
+        if s == "" {
+            self.skipped.push("{f.name}: Fang has no type for argument {i + 1}")
+            return ""
+        }
+        let name = s.replace("mut ", "").split(':')[0]
+        if used.has(name) { s = s.replace("{name}:", "{name}{i + 1}:") }
+        used.set(name, true)
+        ps.push(s)
+    }
+    if t.open { ps.push("...") }
+    let r = self.types[t.to]
+    var ret = ""
+    if r.kind != CK.Void {
+        ret = if r.kind == CK.Ptr and self.types[r.to].kind == CK.Int and self.types[r.to].char { "?str" } else { self.plain(t.to) }
+        if ret == "" or ret.starts_with("[") {
+            self.skipped.push("{f.name}: Fang has no type for what it gives back")
+            return ""
+        }
+    }
+    let name = c_safe(f.name, 0)
+    // a function's name may begin with a capital, but not be a word of Fang
+    let mine = if " sqrt floor popcount ctz clz ".contains(" {f.name} ") { "c_{f.name}" } else if name == "{f.name}_" { name } else { f.name }
+    return "    fn {mine}({ps.join(", ")}){if ret == "" { "" } else { " -> {ret}" }}{if mine != f.symbol { " = \"{f.symbol}\"" } else { "" }}\n"
+}
+// How the types are used decides what they become.
+fn Bind.study(mut self) {
+    for f in self.funcs {
+        let t = self.types[f.ty]
+        for i in -1..t.count {
+            let ty = self.types[if i < 0 { t.to } else { self.members[t.from + i].ty }]
+            if ty.kind == CK.Record { self.records[ty.to].by_value = true }
+            if ty.kind != CK.Ptr { continue }
+            let to = self.types[ty.to]
+            if i < 0 and to.kind == CK.Record and not f.name.contains("copy") { self.records[to.to].returned = true }
+            if i >= 0 and to.kind == CK.Ptr and self.types[to.to].kind == CK.Record { self.records[self.types[to.to].to].returned = true }
+        }
+    }
+    for r in 0..self.records.len {
+        let x = self.records[r]
+        for m in self.members[x.from..x.from + x.count] {
+            var t = self.types[m.ty]
+            while t.kind == CK.Array { t = self.types[t.to] }
+            if t.kind != CK.Record { continue }
+            self.records[t.to].by_value = true
+            // a struct without a name inside another one
+            if self.records[t.to].name == "" and self.records[t.to].tag[0] == '{' and not c_nameless(x) and m.name != "" { self.records[t.to].name = "{if x.name != "" { x.name } else { x.tag }}_{m.name}" }
+        }
+    }
+}
+fn c_text_constant(toks: []CTok) -> ?str {
+    var out = List<u8>{}
+    for t in toks {
+        if t.kind != '"' { return none }
+        out.add(t.text[1..t.text.len - 1])
+    }
+    let s = out.str()
+    // what the two languages write alike
+    for i, c in s { if c == '\\' and (i + 1 == s.len or not "nrt0\\\"".contains(s[i + 1..i + 2])) or c == '{' or c == '}' { return none } }
+    return s
+}
+fn c_number(i: i64) -> str { return if i < -0x7FFFFFFFFFFFFFFF { "0x8000000000000000" } else { "{i}" } }
+
+struct CText { calls: str, structs: str, check: str, count: i64, kinds: i64 }
+fn Bind.write_down(mut self) -> CText {
+    var calls = List<u8>{}
+    var count = 0
+    self.skipped.clear()
+    for r in 0..self.records.len { self.records[r].wanted = false }
+    for f in self.funcs {
+        let s = self.function(f)
+        if s != "" { count += 1 }
+        calls.add(s)
+    }
+    for r in 0..self.records.len { if self.records[r].ours and self.open_record(r) and (self.records[r].name != "" or self.records[r].tag[0] != '{') { self.want(r) } }
+    // structs may need others: until nothing is new
+    var structs = List<u8>{}
+    var check = List<u8>{}
+    var done = Map<str, bool>{}
+    var kinds = 0
+    var again = true
+    while again {
+        again = false
+        for r in 0..self.records.len {
+            let x = self.records[r]
+            if not x.wanted { continue }
+            self.records[r].wanted = false
+            let name = self.want(r)
+            self.records[r].wanted = false
+            if done.has(name) { continue }
+            done.set(name, true)
+            again = true
+            kinds += 1
+            if not self.open_record(r) {
+                structs.add("struct {name} \{ ptr: i64 \}\n")
+                continue
+            }
+            var fs = List<str>{}
+            var fits = true
+            for k in x.from..x.from + x.count {
+                let m = self.members[k]
+                let s = self.plain(m.ty)
+                if s == "" { fits = false }
+                fs.push("{c_safe(m.name, k - x.from)}: {s}")
+                if m.name != "" and x.spelled != "" { check.add("#undef {m.name}\n_Static_assert(sizeof((({x.spelled}*)0)->{m.name}) == {self.size(m.ty)}, \"{name}.{m.name}\");\n") }
+            }
+            if not fits { give_up("cannot write {name} down in Fang") }
+            structs.add("struct {name} \{ {fs.join(", ")} \}\n")
+            if x.spelled != "" { check.add("_Static_assert(sizeof({x.spelled}) == {x.size} && _Alignof({x.spelled}) == {x.align}, \"{name}\");\n") }
+        }
+    }
+    return CText{calls: calls.str(), structs: structs.str(), check: check.str(), count: count, kinds: kinds}
+}
+fn bind_cc(options: []str, more: []str, text: str) -> Output {
+    var r = Output{code: 127}
+    let given = env("FANG_CC") ?? ""
+    let known: List<str> = ["clang", "zig cc", "cc", "gcc"]
+    let mine: List<str> = [given]
+    for name in if given != "" { mine } else { known } {
+        var a = name.split(' ')
+        for o in options { a.push(o) }
+        for o in more { a.push(o) }
+        for o in ["-x", "c", "-"] { a.push(o) }
+        r = run_capture(a.view(), text)
+        if r.code != 127 and r.code != -1 { return r }
+    }
+    give_up("this needs a C compiler: install clang, or zig (https://ziglang.org/download)")
+    return r
+}
+fn bind_header(argv: []str) {
+    var out = ""
+    var plain = List<str>{}
+    var options = List<str>{}
+    var i = 0
+    while i < argv.len {
+        if argv[i] == "-o" and i + 1 < argv.len {
+            i += 1
+            out = argv[i]
+        } else if argv[i] == "--" {
+            for o in argv[i + 1..] { options.push(o) }
+            break
+        } else if argv[i].starts_with("-") { options.push(argv[i]) } else { plain.push(argv[i]) }
+        i += 1
+    }
+    if plain.len != 2 { give_up("usage: fang bind HEADER LIBRARY [-o FILE] [options for the C compiler], such as `fang bind zlib.h z -o zlib.fang`") }
+    let header = plain[0]
+    let library = plain[1]
+    let p = run_capture(["pkg-config", "--cflags", library], "")
+    if p.code == 0 { for o in p.out.trim().split(' ') { if o != "" { options.push(o) } } }
+    // some compilers read what comes in from a folder of their own
+    options.push("-I.")
+    let include = if exists(header) { "#include \"{header}\"\n" } else { "#include <{header}>\n" }
+    let first = bind_cc(options.view(), ["-E", "-dD"], include)
+    if first.code != 0 { give_up("the C compiler cannot read {header}:\n{first.err.trim()}") }
+    var b = Bind{long: 8}
+    b.make(CType{})
+    b.make(CType{kind: CK.Void})
+    b.all = library == "c" or library == "m"
+    b.cut(first.out, header[(header.rfind("/") ?? -1) + 1..])
+    b.read_all()
+    if b.funcs.len == 0 and b.consts.len == 0 and b.macros.len == 0 { give_up("{header} declares nothing") }
+    b.study()
+
+    // the C compiler works the constants out: `name` stays because of the quotes, NAME becomes what it stands for
+    var ask = List<u8>{}
+    ask.add(include)
+    for i, m in b.macros { ask.add("\n\"@fang\" {i} {m} ;") }
+    let second = bind_cc(options.view(), ["-E", "-P"], ask.str())
+    let start = second.out.find("\"@fang\"") ?? second.out.len
+    b.toks.clear()
+    b.p = 0
+    b.cut(second.out[start..], "")
+    var consts = List<u8>{}
+    var many = 0
+    for c in b.consts {
+        consts.add("const {c.name} = {c_number(c.ty)}\n")
+        many += 1
+    }
+    while b.p < b.toks.len {
+        if not b.eat("\"@fang\"") {
+            b.p += 1
+            continue
+        }
+        let name = b.macros[b.toks[b.p].text.parse_int() ?? 0]
+        b.p += 1
+        let from = b.p
+        var to = from
+        while to < b.toks.len and b.toks[to].text != ";" { to += 1 }
+        if to == from or b.values.has(name) or b.seen.has(name) { continue }
+        if b.toks[from].kind == '"' {
+            if let s = c_text_constant(b.toks[from..to]) {
+                consts.add("const {name} = \"{s}\"\n")
+                many += 1
+            }
+            continue
+        }
+        let v = b.expr(0)
+        if not v.ok or b.p != to { continue }
+        let text = if v.float { "{v.f}" } else { c_number(v.i) }
+        if text == "inf" or text == "-inf" or text == "nan" { continue }
+        consts.add("const {name} = {text}\n")
+        many += 1
+    }
+
+    var w = b.write_down()
+    let dir = private_dir()
+    for turn in 0..20 {
+        var ask = List<u8>{}
+        ask.add("#include <stddef.h>\n{include}{w.check}")
+        let third = bind_cc(options.view(), ["-c", "-o", "{dir}/fang.o", "-ferror-limit=0"], ask.str())
+        remove_file("{dir}/fang.o")
+        if third.code == 0 { break }
+        // C sees some structs differently: only pointers to those, then
+        var found = false
+        for r in 0..b.records.len {
+            let n = c_type_name(if b.records[r].name != "" { b.records[r].name } else { b.records[r].tag })
+            if not b.records[r].odd and (third.err.contains(": {n}\n") or third.err.contains("\"{n}\"")) {
+                b.records[r].odd = true
+                found = true
+            }
+        }
+        if not found or turn == 19 {
+            drop_private_dir(dir)
+            give_up("some structs look different in C than expected; please report this:\n{third.err.trim()}")
+        }
+        w = b.write_down()
+    }
+
+    drop_private_dir(dir)
+    var t = List<u8>{}
+    t.add("// {header}, made by `fang bind {header} {library}`: {w.count} functions, {w.kinds} types, {many} constants. Change it as you like.\n")
+    var open = false
+    for f in b.funcs { if b.types[f.ty].open { open = true } }
+    t.add("// `?str` is text, `none` is NULL. `[]T` is the address of the first of them: `[x]` for one, `[]` for NULL. `mut` passes the address of a\n// variable. A struct of one `ptr` is a pointer that the library hands out; 0 is NULL. An `i64` with a pointer in it: see `std/c`.\n")
+    if open { t.add("// Functions with `...` take more: write behind it what you pass, `fn log_two(how: ?str, ..., a: i64, b: ?str) = \"log\"`.\n") }
+    t.add(consts.str())
+    t.add(w.structs)
+    t.add("\nextern \"{library}\" \{\n{w.calls}\}\n")
+    if b.skipped.len > 0 {
+        t.add("\n// Not here:\n")
+        for s in b.skipped { t.add("//   {s}\n") }
+    }
+    if b.inline.len > 0 {
+        t.add("\n// Written out in the header, so the library does not have them; a small C file of your own can call them:")
+        var wide = 200
+        for n in b.inline {
+            if wide + n.len > 130 {
+                t.add("\n//  ")
+                wide = 4
+            }
+            t.add(" {n}")
+            wide += n.len + 1
+        }
+        t.add("\n")
+    }
+    if out == "" { write_out(t.str()) } else {
+        if not write_file(out, t.str()) { give_up("cannot write {out}") }
+        print("{out}: {w.count} functions, {w.kinds} types, {many} constants{if b.skipped.len + b.inline.len > 0 { "; {b.skipped.len + b.inline.len} functions are not in the library or cannot be called, listed at its end" } else { "" }}")
+    }
+    exit(0)
+}

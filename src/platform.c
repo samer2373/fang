@@ -799,7 +799,9 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
 #endif
     return k; }
   case 291: { int k = kqueue(); if (k >= 0) fcntl(k, F_SETFD, FD_CLOEXEC); return k < 0 ? rt_no() : k; }
-  case 293: { int *o = (int *)a; if (pipe(o)) return rt_no(); fcntl(o[0], F_SETFD, FD_CLOEXEC); fcntl(o[1], F_SETFD, FD_CLOEXEC); return 0; }
+  case 293: { int *o = (int *)a; if (pipe(o)) return rt_no(); // the flags are those of Linux
+    for (int i = 0; i < 2; i++) { if (b & 0x80000) fcntl(o[i], F_SETFD, FD_CLOEXEC); if (b & 2048) fcntl(o[i], F_SETFL, O_NONBLOCK); }
+    return 0; }
   case 319: { char t[] = "/tmp/fang-XXXXXX"; int k = mkstemp(t); if (k < 0) return rt_no(); unlink(t); fcntl(k, F_SETFD, FD_CLOEXEC); return k; }
   case 1007: {
 #ifdef __APPLE__

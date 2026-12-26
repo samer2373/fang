@@ -1378,13 +1378,20 @@ fn Comp.extern_c(mut self, i: i64) {
     self.w(" X{i}(")
     var copies = false
     for j in 0..f.nparams {
+        let ty = self.types[self.locals[f.first_local + j].ty]
+        if ty.kind == TyK.Str or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str { copies = true }
+    }
+    for j in 0..f.nparams {
         let l = self.locals[f.first_local + j]
         let ty = self.types[l.ty]
         if j > 0 { self.w(",") }
-        if ty.kind == TyK.Str {
+        if j > 0 and j as i64 == d.open as i64 {
+            self.w("...")
+            break
+        }
+        if ty.kind == TyK.Str or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str {
             self.w("char *")
-            copies = true
-        } else if ty.kind == TyK.Slice {
+        } else if ty.kind == TyK.Opt { self.w("void *") } else if ty.kind == TyK.Slice {
             self.cty(ty.elem)
             self.w("*")
         } else {
@@ -1393,6 +1400,7 @@ fn Comp.extern_c(mut self, i: i64) {
         }
     }
     if f.nparams == 0 { self.w("void") }
+    if d.open as i64 == f.nparams as i64 and d.open > 0 { self.w(",...") }
     self.w(") __asm__(RT_C_NAME \"{if d.name_str != 0 { self.strs[self.nodes[d.name_str].x] } else { self.syms[d.sym] }}\"); ")
     if copies { self.w("i64 m=rt_get(0); ") }
     if text { self.w("char *r=") } else if f.ret != self.t_void {
@@ -1406,11 +1414,15 @@ fn Comp.extern_c(mut self, i: i64) {
         let l = self.locals[n]
         let ty = self.types[l.ty]
         if j > 0 { self.w(",") }
-        if ty.kind == TyK.Str {
-            self.w("rt_to_c(l{n},")
+        // `none` is NULL
+        let one = ty.kind == TyK.Opt and self.is_scalar(l.ty)
+        if ty.kind == TyK.Opt { self.w("{if one { "l{n}" } else { "l{n}.has" }}?") }
+        let value = if ty.kind == TyK.Opt and not one { "l{n}.v" } else { "l{n}" }
+        if ty.kind == TyK.Str or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str {
+            self.w("rt_to_c({value},")
             self.loc(d.pos)
-            self.w(")")
-        } else if ty.kind == TyK.Slice and ty.elem == self.t_u8 { self.w("l{n}.p") } else if ty.kind == TyK.Slice { self.w("l{n}.p") } else if self.is_handle(l.ty) { self.w(if l.by_ref { "(i64*)l{n}" } else { "l{n}.f0" }) } else { self.w(if ty.kind == TyK.Fn { "*(void**)l{n}" } else { "l{n}" }) }
+            self.w("){if ty.kind == TyK.Opt { ":(char*)0" } else { "" }}")
+        } else if ty.kind == TyK.Opt { self.w("*(void**){value}:(void*)0") } else if ty.kind == TyK.Slice { self.w("(l{n}.n?l{n}.p:0)") } else if self.is_handle(l.ty) { self.w(if l.by_ref { "(i64*)l{n}" } else { "l{n}.f0" }) } else { self.w(if ty.kind == TyK.Fn { "*(void**)l{n}" } else { "l{n}" }) }
     }
     self.w(")")
     if not text and self.is_handle(f.ret) { self.w("\}") }

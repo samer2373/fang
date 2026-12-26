@@ -35,6 +35,7 @@ struct FnDecl {
     sym: i32, recv: i32, pos: i32, tparams: i32, ntparams: i32, params: i32, nparams: i32,
     ret: i32, body: i32, reqs: i32, enss: i32, file: i32, is_test: bool, name_str: i32, insts: i32,
     ext: i32,           // from C: 1 + its place in `externs`
+    open: i32,          // how many parameters stand before its `...`, 0 if it has none
 }
 struct TypeDecl { sym: i32, pos: i32, is_enum: bool, tparams: i32, ntparams: i32, fields: i32, nfields: i32 }
 // `lit`: 0 not looked at, 1 a plain number, 2 not; `known` is its value when `known_for` was the wanted type (+1)

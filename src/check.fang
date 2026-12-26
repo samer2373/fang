@@ -780,7 +780,8 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 self.in_path = false
                 self.ro_hint = false
                 self.lend = false
-                if d.ext != 0 and self.types[t].kind == TyK.Fn and self.nodes[arg].kind != NK.FnRef {
+                let bare = if self.nodes[arg].kind == NK.Wrap { self.nodes[arg].a as i64 } else { arg }
+                if d.ext != 0 and (self.types[t].kind == TyK.Fn or self.types[t].kind == TyK.Opt and self.types[self.types[t].elem].kind == TyK.Fn and self.nodes[arg].kind != NK.None) and self.nodes[bare].kind != NK.FnRef {
                     self.err(self.nodes[arg].pos, "extern-type", "C can only call a function that takes nothing along", "pass the name of a function, or a lambda that uses no variables from outside")
                 }
                 self.unify(p.tnode, t, d, bind)
@@ -1211,8 +1212,9 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
     self.pop_scope(base)
     self.unify(ft.b, rt, d, bind)
 }
-fn Comp.lambda(mut self, n: i64, exp: i64) -> i64 {
+fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
     let nd = self.nodes[n]
+    let exp = if self.types[want].kind == TyK.Opt { self.types[want].elem as i64 } else { want }
     if exp == 0 or self.types[exp].kind != TyK.Fn {
         self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the type: `let f: fn(i64) -> bool = |x| ...`")
         return self.t_err
@@ -3687,11 +3689,19 @@ fn Comp.passes_c(self, t: i64, out: bool, mutable: bool) -> bool {
     if out { return t == self.t_void or t == self.t_err or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str }
     if ty.kind == TyK.Enum { return ty.bits == 32 }
     if ty.kind == TyK.Slice { return self.plain_c(ty.elem) }
+    // `none` is NULL
+    if ty.kind == TyK.Opt { return self.types[ty.elem].kind == TyK.Str or self.types[ty.elem].kind == TyK.Fn and self.passes_c(ty.elem, false, false) }
     if ty.kind == TyK.Fn {
         for i in 0..ty.nargs { if not self.plain_c(self.tylist[ty.args + i]) { return false } }
         return ty.elem == self.t_void or self.plain_c(ty.elem)
     }
     return t == self.t_err
+}
+fn Comp.layout_fn(mut self, t: i64) {
+    let ty = self.types[t]
+    if ty.kind != TyK.Fn { return }
+    for i in 0..ty.nargs { self.layout(self.tylist[ty.args + i]) }
+    self.layout(ty.elem)
 }
 fn Comp.extern_types(mut self, id: i64) {
     let fi = self.insts[id]
@@ -3699,8 +3709,12 @@ fn Comp.extern_types(mut self, id: i64) {
     for i in 0..fi.nparams {
         let p = self.params[d.params + i]
         let t = self.tylist[fi.ptys + i] as i64
+        // structs that nothing has used so far do not know their fields yet
+        let whole = self.types[t]
+        if whole.kind == TyK.Slice { self.layout(whole.elem) } else if whole.kind == TyK.Fn { self.layout_fn(t) } else if whole.kind == TyK.Opt { self.layout_fn(whole.elem) } else { self.layout(t) }
         if not self.passes_c(t, false, p.mutable) { self.err(p.pos, "extern-type", "C has no `{if p.mutable { "mut " } else { "" }}{self.type_name(t)}`", "pass numbers, `str`, a slice of numbers, a struct of numbers, or a struct with one `i64` for a pointer; `mut` in front passes its address") }
     }
+    self.layout(fi.ret)
     if not self.passes_c(fi.ret, true, false) { self.err(d.pos, "extern-type", "C cannot return `{self.type_name(fi.ret)}`", "return a number, `str`, `?str`, a struct of numbers, or a struct with one `i64` for a pointer") }
 }
 // Parse generated statements into a block, as the body of a function of a standard module.

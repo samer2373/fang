@@ -1017,6 +1017,13 @@ fn Comp.fn_decl(mut self, ext: i64) {
     self.want(P.LParen, "to open the parameter list")
     var ps = List<Param>{}
     while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+        if ext != 0 and ps.len > 0 and d.open == 0 and self.at(P.DotDot) {
+            self.p += 1
+            self.want(P.Dot, "of `...`: what follows is passed as C passes any number of arguments")
+            d.open = ps.len as i32
+            if not self.eat(P.Comma) { break }
+            continue
+        }
         let m = self.eat(P.Mut)
         let ppos = self.pos()
         let pn = self.ident("a parameter name")

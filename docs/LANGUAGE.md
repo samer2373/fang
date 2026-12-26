@@ -578,8 +578,21 @@ extern "sqlite3" {                                         // a library; also "l
 struct Db { handle: i64 }                                  // a struct of one i64 holds a pointer
 ```
 
+`fang bind HEADER LIBRARY -o FILE` writes all this from the header of a library: every function, struct and constant, in a moment.
+
+```
+$ fang bind cairo.h cairo -o cairo.fang         # names stay as in C, types begin with a capital: `cairo_t` is `Cairo_t`
+$ fang bind mylib.h ./mylib.c -- -Iinclude      # what follows `--` is for the C compiler
+```
+
+`use "cairo"`, and call it. The C compiler compares every struct with what was written. Look through the result: C does not say
+whether a pointer leads to one thing or many, so the names of the parameters decide, and you may know better.
+
 Numbers, `bool`, `str` (copied, with a zero at its end), plain structs, slices of plain data, and functions that take nothing along
-can be passed. A `char *` comes back as `str`, or `?str` if it may be null; the text is copied. The compiler cannot check that
+can be passed. An empty slice is NULL, and so is `none` for a `?str` or a `?fn(...)`. For functions that take any number of arguments write a `...`
+and behind it what you pass, once for each way: `fn log_two(how: str, ..., a: i64, b: f64) = "log"`.
+A `char *` comes back as `str`, or `?str` if it may be null; the text is copied. `std/c` reads and writes memory behind a pointer
+that is in an `i64`: `c_text(p)`, `c_bytes(p, n)`, `c_read(p, mut_slice)`, `c_write(p, slice)`, `c_address(slice)`, `c_new(n, size)`, `c_free(p)`. The compiler cannot check that
 the declaration matches the C function: a wrong one can do anything. `fang audit` shows every use, and `--allow` refuses them without `c`.
 Such programs always go through clang or zig, and do not work for `web` and `wasm`. Extra options for the C compiler: `FANG_CFLAGS`.
 `examples/sqlite` is a complete binding.

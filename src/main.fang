@@ -11,6 +11,7 @@ use "emit_x86"
 use "hunt"
 use "derive"
 use "pkg"
+use "bind"
 
 const VERSION = "0.2.0"
 const CORE = embed("../std/core.fang")
@@ -21,6 +22,7 @@ const HUNT = embed("../std/hunt.fang")
 const MODULES = "json fs time random crypto csv store http fetch net tls window draw"
 fn module_text(name: str) -> str {
     return match name {
+        "c" => embed("../std/c.fang"),
         "json" => embed("../std/json.fang"),
         "fs" => embed("../std/fs.fang"),
         "time" => embed("../std/time.fang"),
@@ -204,6 +206,7 @@ fn usage() {
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
     print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
     print("  fang add                 get every package listed in fang.pkgs")
+    print("  fang bind  HEADER LIB    write the declarations to call a C library, from its header")
     print("  fang fmt   FILE...       tidy indentation and blank lines (--check only lists the files)")
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
@@ -431,6 +434,7 @@ fn main() {
         exit(0)
     }
     if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
+    if argv.len >= 2 and argv[1] == "bind" { bind_header(argv[2..]) }
     if argv.len < 3 {
         usage()
         exit(if argv.len < 2 { 0 } else { 2 })

@@ -1,0 +1,71 @@
+// Uses what `fang bind` makes of odd.h.
+use "odd"
+use "std/c"
+
+extern "./odd.c" {
+    fn sum3(count: i32, ..., a: i64, b: i64, c: i64) -> i64 = "odd_sum"
+    fn show(to: [mut]u8, size: u64, how: ?str, ..., a: f64, b: ?str) -> i32 = "odd_print"
+}
+
+fn order(a: i64, b: i64) -> i32 {
+    let x = [0 as i32]
+    let y = [0 as i32]
+    c_read(a, x)
+    c_read(b, y)
+    return y[0] - x[0]
+}
+
+test "constants" {
+    assert ODD_VERSION == "2.5-beta" and ODD_BLUE == 32 and ODD_MASK == 47 and ODD_LETTER == 120 and ODD_ALL == 0xFFFFFFFF and ODD_LOW == -2147483648
+    assert abs(ODD_RATIO - 0.0015) < 1e-9
+    assert ODD_RED == 0 and ODD_GREEN == 7 and ODD_PINK == 8 and ODD_LAST == 24 and ODD_NEGATIVE == -3 and ODD_NEXT == -2
+}
+test "calls" {
+    assert odd_add(2, 3) == 5 and odd_small(-100, 40, true) == -59
+    assert odd_name(ODD_NEXT)! == "next" and odd_name(5) == none
+    var p = odd_middle([Odd_point{x: 1.0, y: 2.0}, Odd_point{x: 3.0, y: 6.0}], 2)
+    assert p.x == 2.0 and p.y == 4.0 and odd_middle([], 0).x == 0.0
+    odd_move(mut p, 0.5)
+    assert p.x == 2.5 and p.y == 4.5
+    let room = [0 as u8; 40]
+    assert odd_read(room, 8) == 8 and room[7] == 7 and room[8] == 0
+    let xs = [3 as i32, 9, 1, 7]
+    odd_sort(xs, 4, none)
+    assert xs[0] == 3
+    odd_sort(xs, 4, order)
+    assert xs[0] == 9 and xs[3] == 1
+    odd_each(none, 0)
+    odd_each(|i, name, data| { assert c_text(name)! == if i == 1 { "one" } else { "two" } and data == 5 }, 5)
+    assert sum3(3, 1 << 40, 2, -3) == (1 << 40) - 1
+    let n = show(room, 40, "%.2f %s", 2.5, "text")
+    assert n == 9 and c_bytes(c_address(room), n as i64) == "2.50 text"
+}
+test "handles" {
+    let t = odd_thing_new("a thing")
+    assert odd_thing_name(t)! == "a thing" and odd_thing_new(none).ptr == 0 and odd_thing_name(Odd_thing{}) == none
+    odd_thing_free(t)
+    var u = Odd_thing{}
+    assert odd_thing_find("other", mut u) == 1 and odd_thing_name(u)! == "other"
+    odd_thing_free(u)
+    assert odd_close(odd_open(2)) == 2 and odd_open(3).ptr == 0
+}
+test "a struct with everything" {
+    var b = Odd_box{colour: 100}
+    b.corners[1].y = 1.0
+    b.grid[1][2] = 2.0
+    b.inner.b = 30
+    b.bytes[2] = 4
+    assert odd_box_fill(mut b, 1000, 10000) == 11137.0
+    assert c_text(b.title)! == "a title" and b.corners[0].x == 1.25 and b.more == 200 and b.any[0] == 0x1122334455667788 and b.grid[0][1] == 0.5 and b.colour == ODD_PINK
+    assert b.inner.a == -5 and b.next != 0
+    // read it again from where C sees it
+    let copy = [Odd_box{}]
+    c_read(b.next, copy)
+    assert copy[0].more == 200
+    let room = c_new(1, odd_box_size() as i64)
+    c_write(room, copy)
+    let back = [Odd_box{}]
+    c_read(room, back)
+    assert back[0].corners[0].x == 1.25
+    c_free(room)
+}

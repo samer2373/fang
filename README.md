@@ -23,8 +23,8 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/json`, `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly
-([examples/sqlite](examples/sqlite)); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
+`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly, and `fang bind cairo.h cairo`
+writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
 
@@ -151,8 +151,8 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 476 checks on both backends in about 30 s, including the web server over real sockets, the
-example app, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
+`python3 tests/run.py ./fang` runs 567 checks on both backends in two to three minutes, including the web servers over real sockets, the
+example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
 - `tests/fuzz_values.py`: random programs that copy, share and change nested lists and maps, compared with Python.
@@ -172,10 +172,16 @@ could be made to use gigabytes by a slow chunked upload, a store that lost data 
 A third round, by another Claude after C calls and capturing lambdas were added, found eleven problems, four of them memory errors and some of
 them older. They are fixed, with tests in `tests/third_wave.fang`.
 
+Two more rounds by Claude went after WebSockets, crash handling and the encryption. The last one compared 65,000 results of the
+cryptography with other libraries and altered 500,000 certificates without a difference that matters, but found twelve problems around
+it: `fetch` could be held up for ever or fed until memory ran out, limits on what an authority may sign were ignored if not marked as
+critical, floods of empty messages kept others waiting, a damaged key or a bad certificate file could end the server, and a lying
+PostgreSQL server could crash the client. All are fixed and tested.
+
 ## Limits
 
-- No phones. Packages are plain git repositories without a central index, and there are hardly any yet. C libraries can be called, but each needs its
-  declarations written by hand. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
+- No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or
+  inline functions, `fang bind` cannot use. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
   outside experts yet. It does not ask whether a certificate was revoked.
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
