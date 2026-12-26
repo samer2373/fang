@@ -67,6 +67,7 @@ fn meta(p: &mut Parser, line: str) {
     let db = p.db
     match words[0] {
         ".json" => db.json = true,
+        ".profile" => db.profile = not db.profile,
         ".table" => db.json = false,
         ".tables" => print(catalog(db).join("  ")),
         ".schema" => {
@@ -190,12 +191,6 @@ fn main() {
     disk.close()
 }
 
-test "leaf boundaries and repeated high keys" {
-    let high = [num(1), num(1), num(2), num(7)]
-    assert first_leaf(high, num(1), false) == 0
-    assert first_leaf(high, num(1), true) == 2
-    assert first_leaf(high, num(9), false) == 4
-}
 test "quoted CSV" {
     assert csv_valid("a,b\n1,\"hello,\n\"\"there\"\"\"")
     assert not csv_valid("a\n\"incomplete")

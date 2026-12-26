@@ -28,7 +28,21 @@ fn aggregate(name: str) -> bool {
 // Resolve names even if the relation turns out to be empty.
 fn bind(p: &mut Parser, id: i64, cols: List<Field>, allow: bool) -> bool {
     let n = p.nodes[id]
-    if n.op == "col" { p.nodes[id].slot = resolve(p, cols, n.name) }
+    if n.op == "col" {
+        if p.nested and n.name.contains(".") {
+            var local = false
+            for c in cols { if n.name.starts_with("{c.source}.") { local = true } }
+            if not local {
+                if not p.params.has(n.name) {
+                    if not p.outer_names.has(n.name) { p.outer_names.push(n.name) }
+                    p.explain = true
+                }
+                p.nodes[id] = Node{op: "literal", val: p.params.get(n.name) ?? V{}}
+                return false
+            }
+        }
+        p.nodes[id].slot = resolve(p, cols, n.name)
+    }
     if n.op == "star" { fail(p, "unexpected *") }
     var agg = false
     if n.op == "call" {
@@ -52,43 +66,40 @@ fn bind(p: &mut Parser, id: i64, cols: List<Field>, allow: bool) -> bool {
     return agg
 }
 
-fn reduce_group(p: &mut Parser, n: Node, group: List<Row>) -> V {
-    var seen = Map<V, bool>{}
-    var total = num(0)
-    var best = V{}
-    var count = 0
-    let arg = n.args[0]
-    if p.nodes[arg].op == "star" { return num(group.len) }
-    for row in group {
-        let v = eval(p, arg, row, List<Row>{})
-        if v.k == 0 { continue }
-        if n.distinct {
-            if seen.has(key(v)) { continue }
-            seen.set(key(v), true)
-        }
-        count += 1
-        if n.name == "sum" or n.name == "avg" { total = binary("+", total, v) }
-        if count == 1 or n.name == "min" and cmp(v, best) < 0 or n.name == "max" and cmp(v, best) > 0 { best = v }
-    }
-    if n.name == "count" { return num(count) }
-    if count == 0 { return V{} }
-    if n.name == "sum" { return total }
-    if n.name == "avg" { return real(number(total) / (count as f64)) }
-    return best
-}
-
-fn eval(p: &mut Parser, id: i64, r: Row, g: List<Row>) -> V {
+fn eval(p: &mut Parser, id: i64, r: Row, g: List<V>) -> V {
     let n = p.nodes[id]
     let xs = n.args
     if n.op == "literal" { return n.val }
     if n.op == "col" { return if n.slot < r.cells.len { r.cells[n.slot] } else { V{} } }
+    if n.op == "sub" {
+        let sub = new Parser{db: p.db, tokens: p.tokens, at: n.slot, nested: true}
+        sub.nodes.push(Node{op: "literal", val: num(1)})
+        for i in 1..xs.len {
+            sub.params.set(p.nodes[xs[i]].name, eval(p, xs[i], r, g))
+        }
+        let q = query(sub)
+        if sub.error != "" {
+            p.error = sub.error
+            return V{}
+        }
+        if n.name == "exists" { return flag(q.rows.len > 0) }
+        if n.name == "scalar" { return if q.rows.len > 0 { q.rows[0].cells[0] } else { V{} } }
+        let a = eval(p, xs[0], r, g)
+        var answer = num(0)
+        for row in q.rows {
+            let eq = binary("=", a, row.cells[0])
+            if truth(eq) { return eq }
+            if eq.k == 0 { answer = V{} }
+        }
+        return answer
+    }
     if n.op == "case" {
         for i in 0..xs.len / 2 {
             if truth(eval(p, xs[i * 2], r, g)) { return eval(p, xs[i * 2 + 1], r, g) }
         }
         return eval(p, xs.last()!, r, g)
     }
-    if n.op == "call" and aggregate(n.name) { return reduce_group(p, n, g) }
+    if n.op == "result" { return g[n.slot] }
     let a = eval(p, xs[0], r, g)
     if n.op == "unary" {
         if n.name == "not" { return negate(a) }

@@ -3,8 +3,9 @@ use "std/store"
 
 struct Token { word: str, pos: i64 }
 struct Node { op: str, name: str, val: V, args: List<i64>, distinct: bool, slot: i64, depth: i64 }
-struct Session { disk: Store, pending: Store, active: bool, json: bool }
+struct Session { disk: Store, pending: Store, active: bool, json: bool, profile: bool }
 struct Parser {
+    nested: bool, outer_names: List<str>, params: Map<str, V>,
     db: &mut Session, tokens: List<Token>, at: i64, error: str,
     nodes: List<Node>, level: i64, explain: bool, plan: List<str>
 }
@@ -129,16 +130,46 @@ fn exprs(p: &mut Parser) -> List<i64> {
     return xs
 }
 
+// A nested parser shares the token buffer. A qualified name outside its
+// scope becomes a parameter bound by the surrounding SELECT. Uncorrelated
+// SELECTs still run just once, including when their result is empty.
+fn subquery(p: &mut Parser, mode: str, lhs: i64) -> i64 {
+    let start = p.at
+    let sub = new Parser{db: p.db, tokens: p.tokens, at: start, nested: true, level: p.level, explain: p.explain}
+    sub.nodes.push(Node{op: "literal", val: num(1)})
+    let q = query(sub)
+    p.at = sub.at
+    if sub.error != "" { p.error = sub.error }
+    need(p, ")")
+    if mode != "exists" and q.names.len != 1 { fail(p, "expected one subquery column") }
+    if p.error != "" { return 0 }
+    if p.explain {
+        p.plan.push(if sub.outer_names.len > 0 { "CORRELATED SUBQUERY" } else { "SUBQUERY" })
+        for step in sub.plan { p.plan.push("  {step}") }
+    }
+    var args: List<i64> = [lhs]
+    if sub.outer_names.len > 0 {
+        for name in sub.outer_names { args.push(add_node(p, Node{op: "col", name: name})) }
+        return add_node(p, Node{op: "sub", name: mode, slot: start, args: args})
+    }
+    if mode == "exists" { return literal(p, flag(q.rows.len > 0)) }
+    if mode == "scalar" {
+        return literal(p, if q.rows.len > 0 { q.rows[0].cells[0] } else { V{} })
+    }
+    for r in q.rows { args.push(literal(p, r.cells[0])) }
+    return add_node(p, Node{op: "in", args: args})
+}
+
 fn atom(p: &mut Parser) -> i64 {
     let w = take(p)
+    if w == "exists" {
+        need(p, "(")
+        need(p, "select")
+        if p.error != "" { return 0 }
+        return subquery(p, "exists", 0)
+    }
     if w == "(" {
-        if eat(p, "select") {
-            let q = query(p)
-            need(p, ")")
-            if q.names.len != 1 { fail(p, "scalar SELECT needs one column") }
-            if q.rows.len == 0 or p.error != "" { return literal(p, V{}) }
-            return literal(p, q.rows[0].cells[0])
-        }
+        if eat(p, "select") { return subquery(p, "scalar", 0) }
         let id = expr(p, 1)
         need(p, ")")
         return id
@@ -160,6 +191,9 @@ fn atom(p: &mut Parser) -> i64 {
     if w == "not" or w == "-" or w == "+" {
         if w == "-" and eat(p, "9223372036854775808") { return literal(p, num(-9223372036854775808)) }
         let child = expr(p, if w == "not" { 3 } else { 8 })
+        if w == "-" and p.nodes[child].op == "literal" {
+            return literal(p, binary("-", num(0), p.nodes[child].val))
+        }
         return add_node(p, Node{op: "unary", name: w, args: [child]})
     }
     if w == "null" { return literal(p, V{}) }
@@ -210,9 +244,9 @@ fn expr(p: &mut Parser, floor_prec: i64) -> i64 {
         } else if op == "in" {
             need(p, "(")
             if eat(p, "select") {
-                let q = query(p)
-                if q.names.len != 1 { fail(p, "IN needs one column") }
-                if p.error == "" { for r in q.rows { xs.push(literal(p, r.cells[0])) } }
+                left = subquery(p, "in", left)
+                if invert { left = add_node(p, Node{op: "unary", name: "not", args: [left]}) }
+                continue
             } else if peek(p) != ")" { for x in exprs(p) { xs.push(x) } }
             need(p, ")")
         } else { xs.push(expr(p, priority(op) + 1)) }

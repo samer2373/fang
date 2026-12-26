@@ -17,7 +17,7 @@ def exercise(sql, folder):
     acknowledged = set()
     recovered = set()
     growing = 0
-    for round_no in range(30):
+    for round_no in range(100):
         p = subprocess.Popen([sql, db], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              text=True, bufsize=1)
 
@@ -71,10 +71,10 @@ def exercise(sql, folder):
         assert mirror == [[k, -k] for k in sorted(ids)]
         assert payload == [[max(ids), 350000]]
         recovered = ids
-    print(f"30 SIGKILLs ({growing} triggered by log growth), {len(acknowledged)} acknowledged, "
+    print(f"100 SIGKILLs ({growing} triggered by log growth), {len(acknowledged)} acknowledged, "
           f"{len(recovered)} recovered, no lost acknowledgments or partial transactions")
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=".") as folder:
         exercise(build(folder), folder)

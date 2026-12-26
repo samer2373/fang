@@ -1,16 +1,21 @@
-use "parse"
+use "tree"
 
 struct Column { name: str, kind: str, required: bool, primary: bool, unique: bool }
-struct Entry { v: V, rid: i64 }
-struct Index { name: str, col: i64, high: List<V>, implicit: bool }
-struct Table { name: str, cols: List<Column>, indexes: List<Index>, size: i64 }
-const LEAF = 128
+struct Index { name: str, col: i64, root: Root, implicit: bool, clustered: bool }
+struct Table {
+    name: str, cols: List<Column>, indexes: List<Index>, size: i64,
+    root: Root, serial: i64, format: i64
+}
+struct Relation { t: Table, rows: &mut Tree, indexes: List<&mut Tree> }
 
 // The overlay holds encoded replacements. Empty bytes are tombstones.
 fn fetch_key(db: &mut Session, k: str) -> str = db.pending.get(k) ?? (db.disk.get(k) ?? "")
 fn catalog(db: &mut Session) -> List<str> = from_json<List<str>>(fetch_key(db, "catalog")) ?? List<str>{}
 fn table(p: &mut Parser, name: str) -> Table {
-    if let t = from_json<Table>(fetch_key(p.db, "t/{name}")) { return t }
+    if let t = from_json<Table>(fetch_key(p.db, "t/{name}")) {
+        if t.format != 2 { fail(p, "old SQL format, export with the original binary") }
+        return t
+    }
     fail(p, "no such table {name}")
     return Table{}
 }
@@ -25,99 +30,149 @@ fn finish(db: &mut Session, commit: bool) -> str {
         }
         if not batch.commit() { return "commit failed" }
     }
-    for k in keys { db.pending.remove(k) }
+    if keys.len > 64 {
+        db.pending.close()
+        db.pending = memory_store()
+    } else { for k in keys { db.pending.remove(k) } }
     db.active = false
     if commit and keys.len > 0 and not db.disk.sync() { return "sync failed after commit, durability uncertain" }
     return ""
 }
 
-fn read_row(p: &mut Parser, t: Table, i: i64) -> Row {
-    return from_json<Row>(fetch_key(p.db, "r/{t.name}/{i}"))!
+fn relation(p: &mut Parser, t: Table) -> &mut Relation {
+    let heap = new Tree{db: p.db, root: t.root, prefix: "r/{t.name}", primary: true}
+    let rel = new Relation{t: t, rows: heap}
+    for i, idx in t.indexes {
+        if idx.clustered { rel.indexes.push(heap) } else {
+            rel.indexes.push(new Tree{db: p.db, root: idx.root, prefix: "i/{t.name}/{i}"})
+        }
+    }
+    return rel
 }
 
-fn scan(p: &mut Parser, t: Table) -> List<Row> {
-    var rows = List<Row>{}
-    for i in 0..t.size { rows.push(read_row(p, t, i)) }
-    return rows
-}
-
-fn before(a: Entry, b: Entry) -> bool {
-    let d = cmp(a.v, b.v)
-    return d < 0 or d == 0 and a.rid < b.rid
-}
-
-fn leaves(n: i64) -> i64 = (n + LEAF - 1) / LEAF
-// Bulk-load packed sorted runs. Validate all keys before touching the overlay.
-fn install(p: &mut Parser, old: Table, rows: List<Row>) {
+// Keep all changes private until the entire statement has succeeded.
+fn publish(p: &mut Parser, rel: &mut Relation) {
     if p.error != "" { return }
-    var t = old
-    t.size = rows.len
-    var runs = List<List<Entry>>{}
-    for j, idx in old.indexes {
-        var run = List<Entry>{}
-        for i, r in rows { run.push(Entry{v: r.cells[idx.col], rid: i}) }
-        sort_by(run.view_mut(), before)
-        let c = t.cols[idx.col]
-        if c.unique {
-            for i in 1..run.len {
-                if run[i].v.k != 0 and cmp(run[i].v, run[i - 1].v) == 0 {
-                    fail(p, "duplicate key {t.name}.{c.name}")
-                    return
-                }
+    rel.t.root = rel.rows.root
+    stage_tree(rel.rows)
+    for i, tree in rel.indexes {
+        if not tree.primary {
+            rel.t.indexes[i].root = tree.root
+            stage_tree(tree)
+        }
+    }
+    p.db.pending.save("t/{rel.t.name}", rel.t)
+}
+
+fn drop_pages(t: &mut Tree, id: i64) {
+    if id == 0 { return }
+    let q = page(t, id)
+    if not q.leaf { for e in q.items { drop_pages(t, e.child) } }
+    t.db.pending.put("{t.prefix}/{id}", "")
+}
+
+fn row_key(rid: i64) -> Entry = Entry{v: num(rid), rid: rid}
+fn add_row(p: &mut Parser, rel: &mut Relation, row: Row, old_id: ?i64) {
+    if p.error != "" { return }
+    var rid = old_id ?? rel.t.serial
+    if old_id == none { rel.t.serial += 1 }
+    for idx in rel.t.indexes { if idx.clustered { rid = row.cells[idx.col].i } }
+    var e = row_key(rid)
+    e.data = pack(row)
+    if not tree_insert(rel.rows, e, false) {
+        fail(p, "duplicate key in {rel.t.name}")
+        return
+    }
+    for i, idx in rel.t.indexes {
+        if idx.clustered { continue }
+        let v = row.cells[idx.col]
+        let unique = rel.t.cols[idx.col].unique and v.k != 0
+        if not tree_insert(rel.indexes[i], Entry{v: v, rid: rid}, unique) {
+            fail(p, "duplicate key {idx.name}")
+            return
+        }
+    }
+    rel.t.size += 1
+}
+
+fn erase_row(rel: &mut Relation, rid: i64, row: Row) {
+    assert tree_delete(rel.rows, row_key(rid))
+    for i, idx in rel.t.indexes {
+        if not idx.clustered {
+            assert tree_delete(rel.indexes[i], Entry{v: row.cells[idx.col], rid: rid})
+        }
+    }
+    rel.t.size -= 1
+}
+
+struct Cursor {
+    tree: &mut Tree, heap: &mut Tree, id: i64, pos: i64, reverse: bool,
+    upper: bool, lower: bool, strict_lo: bool, strict_hi: bool, lo: V, hi: V
+}
+
+fn cursor(rel: &mut Relation, seek: Seek, reverse_order: bool) -> &mut Cursor {
+    let tree = if seek.rank == 0 { rel.rows } else { rel.indexes[seek.index] }
+    let op = seek.op
+    let c = new Cursor{tree: tree, heap: rel.rows, reverse: reverse_order, lo: seek.lo, hi: seek.hi,
+        upper: op != "" and op != ">" and op != ">=", lower: op != "" and op != "<" and op != "<=",
+        strict_lo: op == ">", strict_hi: op == "<"}
+    if tree.root.top == 0 { return c }
+    var q = page(tree, tree.root.top)
+    if reverse_order and c.upper or not reverse_order and c.lower {
+        let target = Entry{v: if reverse_order { c.hi } else { c.lo }, rid: if reverse_order { HIGH } else { LOW }}
+        q = descend(tree, target)
+        c.pos = lower_bound(q.items.view(), target)
+        if reverse_order and (c.pos == q.items.len or less(target, q.items[c.pos])) { c.pos -= 1 }
+    } else {
+        while not q.leaf {
+            let child = if reverse_order { q.items.last()! } else { q.items[0] }
+            q = page(tree, child.child)
+        }
+        if reverse_order { c.pos = q.items.len - 1 }
+    }
+    c.id = q.id
+    return c
+}
+
+fn advance(c: &mut Cursor) -> ?Entry {
+    while c.id != 0 {
+        let q = page(c.tree, c.id)
+        if c.pos < 0 or c.pos >= q.items.len {
+            c.id = if c.reverse { q.prev } else { q.next }
+            c.pos = if c.reverse and c.id != 0 { page(c.tree, c.id).items.len - 1 } else { 0 }
+            continue
+        }
+        let e = q.items[c.pos]
+        c.pos += if c.reverse { -1 } else { 1 }
+        if c.upper {
+            let d = cmp(e.v, c.hi)
+            if d > 0 or d == 0 and c.strict_hi {
+                if c.reverse { continue }
+                break
             }
         }
-        runs.push(run)
-        var high = List<V>{}
-        for i in 0..leaves(rows.len) { high.push(run[min(rows.len, (i + 1) * LEAF) - 1].v) }
-        t.indexes[j].high = high
-    }
-    let stage = p.db.pending
-    for j, idx in t.indexes {
-        let run = runs[j]
-        for i in 0..idx.high.len {
-            let page = run[i * LEAF..min(run.len, (i + 1) * LEAF)]
-            stage.save("i/{t.name}/{j}/{i}", page)
+        if c.lower {
+            let d = cmp(e.v, c.lo)
+            if d < 0 or d == 0 and c.strict_lo {
+                if not c.reverse { continue }
+                break
+            }
         }
-        for i in idx.high.len..leaves(old.size) { stage.put("i/{t.name}/{j}/{i}", "") }
+        if c.tree.primary { return e }
+        return find_entry(c.heap, row_key(e.rid))
     }
-    for i, row in rows { stage.save("r/{t.name}/{i}", row) }
-    for i in rows.len..old.size { stage.put("r/{t.name}/{i}", "") }
-    stage.save("t/{t.name}", t)
-}
-// Lower bound, or upper bound for a strict > scan. These local postconditions
-// also hold for unsorted fuzz inputs. On a sorted directory they describe the
-// partition of the entire key space.
-fn first_leaf(high: []V, lo: V, strict: bool) -> i64
-    ensures result >= 0 and result <= high.len
-    ensures result == 0 or cmp(high[result - 1], lo) < 0 or strict and cmp(high[result - 1], lo) == 0
-    ensures result == high.len or cmp(high[result], lo) > 0 or not strict and cmp(high[result], lo) == 0
-{
-    var a = 0
-    var b = high.len
-    while a < b {
-        let mid = a + (b - a) / 2
-        let d = cmp(high[mid], lo)
-        if d < 0 or d == 0 and strict { a = mid + 1 } else { b = mid }
-    }
-    return a
+    return none
 }
 
-fn lookup(p: &mut Parser, t: Table, j: i64, op: str, lo: V, hi: V) -> List<Row> {
-    let idx = t.indexes[j]
-    let a = if op == "<" or op == "<=" { 0 } else { first_leaf(idx.high.view(), lo, op == ">") }
-    var ids = List<i64>{}
-    for i in a..idx.high.len {
-        let page = from_json<List<Entry>>(fetch_key(p.db, "i/{t.name}/{j}/{i}"))!
-        for e in page {
-            if op == "between" {
-                if cmp(e.v, lo) >= 0 and cmp(e.v, hi) <= 0 { ids.push(e.rid) }
-            } else if truth(binary(op, e.v, lo)) { ids.push(e.rid) }
-        }
-        if op != ">" and op != ">=" and cmp(idx.high[i], hi) > 0 { break }
+fn collect(c: &mut Cursor) -> List<Row> {
+    var rows = List<Row>{}
+    while true {
+        let e = advance(c) else { break }
+        rows.push(unpack(e.data))
     }
-    // Restore heap order, also giving deterministic tie breaking across plans.
-    sort(ids.view_mut())
-    var out = List<Row>{}
-    for i in ids { out.push(read_row(p, t, i)) }
-    return out
+    return rows
+}
+fn scan(p: &mut Parser, t: Table) -> List<Row> = collect(cursor(relation(p, t), Seek{}, false))
+fn lookup(p: &mut Parser, t: Table, j: i64, op: str, lo: V, hi: V) -> List<Row> {
+    return collect(cursor(relation(p, t), Seek{rank: 1, index: j, op: op, lo: lo, hi: hi}, false))
 }

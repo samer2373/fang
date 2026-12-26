@@ -7,7 +7,7 @@ fn boundary(p: &mut Parser) -> bool {
 }
 
 fn create_table(p: &mut Parser) {
-    var t = Table{name: ident(p)}
+    var t = Table{name: ident(p), format: 2}
     var names = catalog(p.db)
     if names.has(t.name) { fail(p, "table {t.name} exists") }
     need(p, "(")
@@ -32,7 +32,7 @@ fn create_table(p: &mut Parser) {
                 c.required = true
             } else if eat(p, "unique") { c.unique = true } else { break }
         }
-        if c.unique { t.indexes.push(Index{name: "{t.name}.{c.name}", col: t.cols.len, implicit: true}) }
+        if c.unique { t.indexes.push(Index{name: "{t.name}.{c.name}", col: t.cols.len, implicit: true, clustered: c.primary and c.kind == "integer"}) }
         t.cols.push(c)
         if not eat(p, ",") { break }
     }
@@ -55,7 +55,14 @@ fn create_index(p: &mut Parser) {
     }
     if not boundary(p) { return }
     t.indexes.push(Index{name: name, col: k})
-    install(p, t, scan(p, t))
+    let rel = relation(p, t)
+    let c = cursor(rel, Seek{}, false)
+    while true {
+        let e = advance(c) else { break }
+        let row = unpack(e.data)
+        assert tree_insert(rel.indexes.last()!, Entry{v: row.cells[k], rid: e.rid}, false)
+    }
+    publish(p, rel)
 }
 
 fn drop_table(p: &mut Parser) {
@@ -64,7 +71,9 @@ fn drop_table(p: &mut Parser) {
     if not boundary(p) { return }
     var names = catalog(p.db)
     names.remove(names.index_of(t.name)!)
-    install(p, t, List<Row>{})
+    let rel = relation(p, t)
+    drop_pages(rel.rows, t.root.top)
+    for tree in rel.indexes { if not tree.primary { drop_pages(tree, tree.root.top) } }
     p.db.pending.put("t/{t.name}", "")
     p.db.pending.save("catalog", names)
 }
@@ -99,7 +108,7 @@ fn insert_rows(p: &mut Parser) {
         need(p, ")")
     } else { for i in 0..t.cols.len { slots.push(i) } }
     need(p, "values")
-    var rows = scan(p, t)
+    let rel = relation(p, t)
     while p.error == "" {
         need(p, "(")
         let ids = exprs(p)
@@ -113,13 +122,13 @@ fn insert_rows(p: &mut Parser) {
         for i, x in ids {
             bind(p, x, List<Field>{}, false)
             if p.error != "" { return }
-            row.cells[slots[i]] = eval(p, x, Row{}, List<Row>{})
+            row.cells[slots[i]] = eval(p, x, Row{}, List<V>{})
         }
         for i, c in t.cols { row.cells[i] = convert(p, c, row.cells[i]) }
-        rows.push(row)
+        add_row(p, rel, row, none)
         if not eat(p, ",") { break }
     }
-    if boundary(p) { install(p, t, rows) }
+    if boundary(p) { publish(p, rel) }
 }
 
 fn change(p: &mut Parser, deleting: bool) {
@@ -142,18 +151,27 @@ fn change(p: &mut Parser, deleting: bool) {
     let cond = if eat(p, "where") { expr(p, 1) } else { 0 }
     bind(p, cond, cols, false)
     if not boundary(p) { return }
-    var rows = List<Row>{}
-    for old in scan(p, t) {
-        var r = old
-        if truth(eval(p, cond, old, List<Row>{})) {
-            if deleting { continue }
-            for i, k in slots {
-                r.cells[k] = convert(p, t.cols[k], eval(p, ids[i], old, List<Row>{}))
-            }
-        }
-        rows.push(r)
+    // Freeze just the matching IDs and old values before touching the tree.
+    // Remove all old keys before inserting replacements (including key swaps).
+    let rel = relation(p, t)
+    let c = cursor(rel, choose_seek(p, t, cond), false)
+    var matches = List<Entry>{}
+    while true {
+        let e = advance(c) else { break }
+        if truth(eval(p, cond, unpack(e.data), List<V>{})) { matches.push(e) }
     }
-    install(p, t, rows)
+    for e in matches { erase_row(rel, e.rid, unpack(e.data)) }
+    if not deleting {
+        for e in matches {
+            let old = unpack(e.data)
+            var r = old
+            for i, k in slots {
+                r.cells[k] = convert(p, t.cols[k], eval(p, ids[i], old, List<V>{}))
+            }
+            add_row(p, rel, r, e.rid)
+        }
+    }
+    publish(p, rel)
 }
 // std/csv accepts incomplete quoted fields. Reject them before import.
 fn csv_valid(data: str) -> bool {
@@ -199,7 +217,7 @@ fn import_rows(p: &mut Parser, t: Table, path: str) {
         fail(p, "missing CSV header")
         return
     }
-    var rows = scan(p, t)
+    let rel = relation(p, t)
     for i, record in records {
         if record.len != t.cols.len {
             fail(p, "wrong width at CSV record {i+1}")
@@ -221,7 +239,7 @@ fn import_rows(p: &mut Parser, t: Table, path: str) {
             }
             row.cells.push(convert(p, c, v))
         }
-        if i > 0 { rows.push(row) }
+        if i > 0 { add_row(p, rel, row, none) }
     }
-    install(p, t, rows)
+    publish(p, rel)
 }

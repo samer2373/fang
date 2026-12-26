@@ -28,7 +28,7 @@ def same(a, b):
 def differential(sql):
     rng = random.Random(9173)
     choose = rng.choice
-    ref = sqlite3.connect(":memory:")
+    ref = sqlite3.connect(":memory:", isolation_level=None)
     lines = [".json"]
     expected = []
     cases = []
@@ -84,9 +84,16 @@ def differential(sql):
         run(f"select a.x,count(b.id) as hits from a left join b on a.x=b.x group by a.x order by hits desc,a.x")
         run(f"select id from a where x in (select x from b where {pred()}) order by id")
         run("select id from a where y>(select avg(y) from b) order by id")
+        run("begin")
         run(f"update a set x=x+1,y=x where {pred()}")
         run(f"delete from a where {pred()}")
         run(f"select id,x,y,s,ok from a where x between {n} and {m} order by id")
+        run("rollback" if trial % 2 == 0 else "commit")
+        run("select id,x,y,s,ok from a order by id desc limit 8 offset 1")
+        run(f"select id from a where id between {n} and {m} order by id desc limit 3")
+        run("select a.id,(select count(*) from b where b.x=a.x) from a order by a.id")
+        run("select id from a where exists (select 1 from b where b.id=a.x) order by id")
+        run("select id from a where x not in (select x from b where b.id<a.id) order by id")
         run("drop table a")
         run("drop table b")
 
@@ -112,7 +119,9 @@ def shell(sql, folder):
     call("insert into t values " + ",".join(f"({i},{i},'a,b',true)" for i in range(400)))
     call("create index by_s on t(s)")
     assert "INDEX by_s" in call("explain select * from t where s='a,b'")
-    assert "HASH LEFT" in call("explain select * from t a left join t b on a.id=b.id")
+    assert "HASH LEFT" in call("explain select * from t a left join t b on a.s=b.s")
+    assert "IDENTITY" in call("explain select * from t a join t b on a.id=b.id")
+    assert "REUSE BUILD" in call("explain select * from t a join t b on a.id=b.x join t c on b.id=c.x")
     assert call("select count(*) from t where s='a,b'").splitlines()[-1].strip() == "400"
     assert "duplicate" in call("insert into t values (401,500,'a',1),(402,0,'b',0)", False)
     call("update t set x=0", False)
@@ -136,6 +145,41 @@ def shell(sql, folder):
     print("constraints, plans, DDL/DML rollback, disk reopen and CSV round trip passed")
 
 
+def persisted_trees(sql, folder):
+    # Every batch reopens the DB. Descending range walks across leaf links
+    # check that fence changes and predecessor fixes reached the same batch.
+    db = Path(folder) / "trees.db"
+    ref = sqlite3.connect(":memory:", isolation_level=None)
+    rng = random.Random(991)
+    ids = list(range(-1500, 1500))
+    rng.shuffle(ids)
+    lines = ["create table t(id integer primary key,x integer unique,k integer)",
+             "create index by_k on t(k)", "insert into t values " +
+             ",".join(f"({i},{-i},{i%11})" for i in ids)]
+    for batch in range(12):
+        if batch:
+            lines = ["begin"]
+            for i in ids[(batch-1)*250:batch*250]:
+                lines.append(f"update t set k=k+10 where x={-i}")
+                lines.append(f"delete from t where id={i}")
+            lines.append("rollback" if batch == 5 else "commit")
+        lines.extend(["select id,x,k from t order by x desc",
+                      "select id from t where k=5 order by id",
+                      "select x from t where x between -400 and 400 order by x desc limit 130",
+                      "select id from t where id > -501 order by id limit 70",
+                      "select count(*) from t a join t b on a.id=b.x join t c on b.id=c.x"])
+        expected = []
+        for line in lines:
+            result = ref.execute(line)
+            if result.description:
+                expected.append([list(r) for r in result])
+        run = subprocess.run([sql, db], input=".json\n"+"\n".join(lines)+"\n",
+                             text=True, capture_output=True, check=True, timeout=10)
+        assert not run.stderr and list(map(json.loads, run.stdout.splitlines())) == expected, (
+            batch, run.stderr[:400])
+    print("60 additional comparisons after shuffled inserts, deletes, updates, rollback and reopen passed")
+
+
 def long_session(sql):
     lines = ".json\ncreate table t(x integer primary key);insert into t values(1)\n"
     lines += "select x from t where x=1\n" * 20000
@@ -150,4 +194,5 @@ if __name__ == "__main__":
         exe = build(folder)
         shell(exe, folder)
         differential(exe)
+        persisted_trees(exe, folder)
         long_session(exe)
