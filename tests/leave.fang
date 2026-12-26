@@ -40,5 +40,6 @@ test "leaving scratch" {
 }
 test "memory stays flat" {
     let line = (read_file("/proc/self/statm") ?? "0 0").split(' ')
-    assert line[1].parse_int()! * 4 < 60000
+    // kilobytes; in Node its own 60 MB count too, and a leak would be over 300 MB
+    assert line[1].parse_int()! * 4 < 150000
 }
