@@ -1191,7 +1191,15 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
     if ret != 0 { self.lea(RAX, mem(RBP, ret)) }
     if nd.flag == 4 {
         self.rm(0, 0, 0xFF, 2, mem(RBP, code), false)
-    } else { self.call_inst(nd.x) }
+    } else {
+        if nd.x == self.rt_panic { self.store(mem(-1, SLOTS + 26 * 8), RBP) }
+        self.call_inst(nd.x)
+    }
+    if self.trace != 0 {
+        self.traced.push(self.code.len)
+        self.traced.push(nd.pos)
+        self.traced.push(self.trace)
+    }
     self.frame = save
 }
 fn Comp.lea_any(mut self, r: i64, m: AM) { self.lea(r, m) }
@@ -1615,6 +1623,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.b(3)
             self.store(mem(RCX, SLOTS), RAX)
         }
+        .Claim => { self.movi(RAX, 0) } // one thread only
         .Syscall => {
             var a = nd.a as i64
             let t = self.slot(56)
@@ -2422,6 +2431,7 @@ fn Comp.fn_x(mut self, i: i64) {
     self.assign_regs(f)
     while self.code.len & 15 != 0 { self.b(0xCC) }
     self.fnpos.view_mut()[i] = self.code.len
+    self.trace = if self.files[self.fns[f.decl].file].is_std { 0 } else { i }
     self.retlabel = self.label()
     // push rbp; mov rbp, rsp; sub rsp, frame
     self.b(0x55)
@@ -2505,6 +2515,7 @@ fn Comp.fn_x(mut self, i: i64) {
         let st = self.stubs[s]
         self.bind(st.label)
         if st.kind == 1 { self.mov(RSI, RAX) }
+        self.store(mem(-1, SLOTS + 26 * 8), RBP)
         let at = self.str_ro(self.locate(st.pos))
         self.rm(0, 1, 0x8D, RDI, at, false)
         if st.kind == 1 { self.call_inst(self.rt[4]) } else {
@@ -2524,13 +2535,63 @@ fn Comp.fn_x(mut self, i: i64) {
 
 fn le(mut b: List<u8>, v: i64, n: i64) { for i in 0..n { b.push(((v >> (i * 8)) & 255) as u8) } }
 
+// For every call in the program itself: the address after it, its line, and the text around the line number.
+fn Comp.trace_table(mut self, base: i64, robase: i64) {
+    var rows = List<u8>{}
+    var last = 0
+    var name = 0
+    for q in 0..self.traced.len / 3 {
+        let pos = self.traced[q * 3 + 1]
+        let i = self.traced[q * 3 + 2]
+        let l = self.line_of(pos)
+        if i != last {
+            last = i
+            let d = self.fns[self.insts[i].decl]
+            let file = self.files[d.file]
+            name = self.str_ro("{file.name}\n{if d.is_test { "test \"{self.strs[self.nodes[d.name_str].x]}\"" } else { self.fn_title(d) }}").disp
+        }
+        le(mut rows, self.traced[q * 3], 4)
+        le(mut rows, l - self.line_of(self.files[self.fns[self.insts[i].decl].file].start) + 1, 4)
+        le(mut rows, name, 8)
+    }
+    while self.ro.len & 7 != 0 { self.ro.push(0) }
+    let at = self.ro.len
+    self.ro64(self.traced.len / 3)
+    self.ro64(base)
+    self.ro64(robase)
+    self.ro.add(rows.str())
+    let v = robase + at
+    let r = self.ro.view_mut()
+    for k in 0..8 { r[self.trace_at + k] = ((v >> (k * 8)) & 255) as u8 }
+}
 fn Comp.emit_x86(mut self) -> str {
     for i in 0..self.insts.len { self.fnpos.push(0) }
     // _start: slots[3] = rsp; reserve the arena; call main; exit(0)
+    for i in 1..self.insts.len { if self.syms[self.fns[self.insts[i].decl].sym] == "panic" and self.files[self.fns[self.insts[i].decl].file].is_std { self.rt_panic = i } }
     self.store(mem(-1, SLOTS + 24), RSP)
+    // slot 25: the table of calls, which a trap shows the way with
+    self.trace_at = self.ro.len
+    self.ro64(0)
+    self.load(RAX, mem(-2, self.trace_at))
+    self.store(mem(-1, SLOTS + 25 * 8), RAX)
     self.mov(RBP, RSP)
     self.rr(0, 1, 0x83, 4, RSP)
     self.b(0xF0)
+    // what runs when the stack is full: the call jumps over it and leaves its address
+    self.b(0xE8)
+    let over = self.code.len
+    self.d32(0)
+    self.load(RAX, mem(RDX, 120))
+    self.store(mem(-1, SLOTS + 26 * 8), RAX)
+    self.load(RDI, mem(RSI, 16))
+    self.load(RSI, mem(-1, SLOTS + 24))
+    self.movi(RDX, 1 << 30)
+    self.rr(0, 1, 0x83, 5, RSP)
+    self.b(8)
+    self.call_inst(self.rt[10])
+    put32(mut self.code, over, self.code.len - over - 4)
+    self.b(0x58)
+    self.store(mem(-1, SLOTS + 27 * 8), RAX)
     self.call_inst(self.rt[9])
     if self.test_mode {
         for t in self.tests {
@@ -2549,6 +2610,7 @@ fn Comp.emit_x86(mut self) -> str {
     let hdr = 176
     let base = IMAGE + hdr
     let robase = base + self.code.len
+    self.trace_table(base, robase)
     for q in 0..self.callfix.len / 2 {
         let at = self.callfix[q * 2]
         let to = self.fnpos[self.callfix[q * 2 + 1]]
@@ -2600,7 +2662,7 @@ fn Comp.emit_x86(mut self) -> str {
     le(mut o, SLOTS, 8)
     le(mut o, SLOTS, 8)
     le(mut o, 0, 8)
-    le(mut o, 4096, 8)
+    le(mut o, 4096 + 65536, 8)
     le(mut o, 4096, 8)
     o.add(self.code.str())
     o.add(self.ro.str())

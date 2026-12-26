@@ -872,6 +872,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Syscall => { name = "rt_syscall" }
         .Slot => { name = "rt_get" }
         .SetSlot => { name = "rt_set" }
+        .Claim => { name = "rt_claim" }
         .Store => { name = "rt_store" }
         .Copy => { name = "rt_copy" }
         .Zero => { name = "rt_zero" }
@@ -1534,7 +1535,7 @@ fn Comp.glue_c(mut self, g: str) {
     var i = 0
     while i < g.len {
         if g[i] == '@' {
-            self.wn(if g[i + 1] == '0' { self.rt[4] } else { self.rt[5] })
+            self.wn(if g[i + 1] == '0' { self.rt[4] } else if g[i + 1] == '1' { self.rt[5] } else { self.rt[10] })
             i += 2
         } else {
             self.out.push(g[i])

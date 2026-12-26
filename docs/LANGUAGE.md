@@ -193,6 +193,17 @@ stop the program with a message and exit code 101. `--dev` also traps integer ov
 where a proof depends on the number not wrapping. A program whose output cannot be written ends with exit code 1.
 `+% -% *%` always wrap.
 
+A `--dev` build (Linux x64) also shows how the program got there; other builds name only the place:
+
+```
+fang: trap at shop.fang:2:55: index 2 out of bounds (len 2)
+    called from shop.fang:5 in total
+    called from shop.fang:12 in main
+```
+
+Recursion that never ends stops with `fang: stack overflow`, also with exit code 101. `panic(text)` and `must(result)` stop the
+program the same way.
+
 ```
 fn search(xs: []i64, want: i64) -> i64
     requires xs.len > 0
@@ -308,8 +319,8 @@ On Windows there are no such copies: `work` runs at once and the others wait.
 
 A trap in `work` gives that request 500 and nothing else happens. A trap in a handler itself also gives 500, and then the program
 starts again from `main` in the same process, with the port open all the time: variables and `memory_store` begin empty, a store on
-disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead, as it does after a stack
-overflow anywhere: let systemd or similar restart it.
+disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead: let systemd or similar
+restart it.
 
 ### std/store
 

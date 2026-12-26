@@ -185,7 +185,7 @@ them older. They are fixed, with tests in `tests/third_wave.fang`.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - `--release` wraps on integer overflow, except where a proof depends on it; `--dev` traps. The dev backend runs `par for` on one thread.
-- Unlimited recursion ends in a segmentation fault (a guard page stops it), not a neat message.
+- A crash names its line; the way there (which function called which) is shown by `--dev` builds only, on Linux x64.
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It skips generic functions, maps and function
   parameters, and cannot meet very narrow `requires`.

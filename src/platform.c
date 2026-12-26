@@ -798,11 +798,13 @@ static i64 *rt_block(i64 n, char **a, i64 m, char **v) {
 }
 #ifdef _WIN32
 static char *rt_utf8(const WCHAR *w) { int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0); char *s = HeapAlloc(GetProcessHeap(), 0, n + 1); WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, 0, 0); return s; }
-static LONG WINAPI rt_crash(EXCEPTION_POINTERS *e) { // ends at once with the system's own code for it, without a window or a debugger
-  DWORD c = e->ExceptionRecord->ExceptionCode; if (c == EXCEPTION_STACK_OVERFLOW || c == EXCEPTION_ACCESS_VIOLATION) TerminateProcess(GetCurrentProcess(), c); return EXCEPTION_CONTINUE_SEARCH;
+static void rt_fault(i64 addr, b8 deep);
+static LONG WINAPI rt_crash(EXCEPTION_POINTERS *e) { // ends at once, without a window or a debugger; with a message the first time
+  DWORD c = e->ExceptionRecord->ExceptionCode; static volatile LONG once; if ((c == EXCEPTION_STACK_OVERFLOW || c == EXCEPTION_ACCESS_VIOLATION) && !InterlockedExchange(&once, 1)) rt_fault((i64)e->ExceptionRecord->ExceptionInformation[1], c == EXCEPTION_STACK_OVERFLOW);
+  if (c == EXCEPTION_STACK_OVERFLOW || c == EXCEPTION_ACCESS_VIOLATION) TerminateProcess(GetCurrentProcess(), c); return EXCEPTION_CONTINUE_SEARCH;
 }
 static i64 *rt_begin(void) {
-  ULONG keep = 32768; SetThreadStackGuarantee(&keep); AddVectoredExceptionHandler(1, rt_crash);
+  AddVectoredExceptionHandler(1, rt_crash);
   SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
   DWORD std[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}, mode;
   for (int i = 0; i < 3; i++) { // colours and UTF-8 in a console; a missing one leads nowhere

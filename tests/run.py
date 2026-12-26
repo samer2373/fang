@@ -65,6 +65,46 @@ tool("allow files release", ["run", "--release", "--allow", "read,write", "power
 tool("server not allowed", ["run", "--allow", "read,write,run", "http_server.fang"], 1, "not-allowed", "use the network")
 tool("audit server", ["audit", "http_server.fang"], 0, "accept network connections", "read files", no=("run other",))
 tool("no lock", ["run", "power.fang"], 0, "locked false")
+# what a crash says: the way there, once, whatever fails and however many threads
+crash = f"{tmp}/crash.fang"; open(crash, "w", encoding="utf-8").write('''use "std/json"
+struct Cart { items: List<i64> }
+fn Cart.price(self, i: i64) -> i64 { return self.items[i] }
+fn total(c: Cart, n: i64) -> i64 {
+    var t = 0
+    for i in 0..n { t += c.price(i) }
+    return t
+}
+fn deep(n: i64) -> i64 { return if n == 0 { 0 } else { deep(n + 1) * 3 + deep(n + 2) } }
+fn main() {
+    let c = Cart{items: [1, 2]}
+    var out = [0; 900]
+    match args()[1] {
+        "index" => { print(total(c, 3)) }
+        "must" => { print(must(read_json<Cart>("nope")).items.len) }
+        "sort" => {
+            var xs = [3, 1, 2]
+            xs.sort_by(|a, b| c.price(a) < b)
+        }
+        "deep" => { print(deep(1)) }
+        "threads" => { par for i in 0..900 { out[i] = total(Cart{items: [1, 2]}, i + 3) } }
+        else => { par for i in 0..900 { out[i] = deep(i + 1) } }
+    }
+}
+test "adds up" { assert(total(Cart{items: [1]}, 2) == 1) }
+''')
+def crashed(what, *wants, no=()):
+    for m in ("--dev", "--release"):
+        global n; n += 1
+        r = subprocess.run([fang, "run", m, crash, what], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        t = r.stderr.replace(crash, "crash"); w = wants if m == "--dev" else wants[:1]
+        if r.returncode != 101 or t.count("fang: ") != 1 or any(x not in t for x in w) or any(x in t for x in no): bad.append(f"crash {what} {m}: exit {r.returncode}\n{t[:1500]}")
+crashed("index", "crash:3:55: index 2 out of bounds", "\n    called from crash:6 in total\n    called from crash:14 in main\n")
+crashed("must", "fang: panic: ", "\n    called from crash:15 in main\n")
+crashed("sort", "crash:3:55: index 2 out of bounds", "\n    called from crash:18 in lambda\n", "\n    called from crash:18 in main\n")
+crashed("deep", "fang: stack overflow", "\n    called from crash:9 in deep\n", " more ...\n", "\n    called from crash:20 in main\n")
+crashed("threads", "crash:3:55: index 2 out of bounds")
+crashed("deep threads", "fang: stack overflow")
+tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')
 tool("debugger names", ["build", "-g", "debug_names.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0); tool("debug the compiler", ["build", "-g", "../src/main.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0)
 os.path.exists(f"{tempfile.gettempdir()}/fang-g{os.getpid()}") and os.unlink(f"{tempfile.gettempdir()}/fang-g{os.getpid()}")
 # a web server over real sockets, on both backends and inside the lock; random programs

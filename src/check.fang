@@ -4,9 +4,9 @@
 // `scratch` escape rules.
 
 enum IN {
-    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Copy, Zero, Grow, Str, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
+    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
 }
-const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __copy __zero __grow __str sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
+const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
 
 fn Comp.clone(mut self, n: i64) -> i64 {
     if n == 0 { return 0 }
@@ -791,6 +791,16 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
     for i in 0..d.ntparams {
         if bind[i] == 0 {
             let tp = self.syms[self.tpsyms[d.tparams + i]]
+            // a value of another kind says nothing about the parameter, and is what is wrong
+            for q in 0..args.len {
+                let tn = self.nodes[self.params[d.params + q].tnode]
+                let t = self.nodes[args[q]].ty as i64
+                if tn.kind != NK.TName or tn.a == 0 or t == 0 or t == self.t_err { continue }
+                let ty = self.types[t]
+                if (ty.kind == TyK.Struct or ty.kind == TyK.Enum) and self.tdecls[ty.decl].sym == tn.sym { continue }
+                self.err(self.nodes[args[q]].pos, "type-mismatch", "argument of `{name}`: expected a `{self.syms[tn.sym]}`, found `{self.type_name(t)}`", if ty.kind == TyK.Opt { "the value may be missing: `x ?? other`, `x!` or `if let v = x`" } else { "" })
+                return self.t_err
+            }
             self.err(pos, "cannot-infer", "cannot infer type parameter `{tp}` of `{name}`", "annotate the result: `let x: T = ...`")
             return self.t_err
         }
@@ -3677,7 +3687,7 @@ fn Comp.root_fn(mut self, name: str) {
     self.rt.push(self.instantiate(f, [0 as i32]) as i32)
 }
 fn Comp.check_all(mut self, all: bool) {
-    for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init"] { self.root_fn(nm) }
+    for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init", "__trap_fault"] { self.root_fn(nm) }
     let m = self.sym_fn[self.intern(if self.entry.len > 0 { self.entry } else { "main" })] as i64
     if self.test_mode {
         for i in 1..self.fns.len { if self.fns[i].is_test and not self.files[self.fns[i].file].is_std and self.files[self.fns[i].file].unit == 0 { self.tests.push(self.instantiate(i, [0 as i32]) as i32) } }

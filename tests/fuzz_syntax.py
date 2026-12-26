@@ -37,7 +37,7 @@ def one(seed):
             x = f"{p[:-5]}{m}"
             try: q = subprocess.run(["timeout", "-s", "KILL", "6", fang, kind, m, "--strict-fp", p], capture_output=True, timeout=60, cwd=tmp, env={**os.environ, "DISPLAY": "", "FANG_THREADS": "2", "TMPDIR": tmp})
             except subprocess.TimeoutExpired: return seed, "hangs in the backend", p, m
-            e = q.stderr.decode("latin1"); got[m] = (q.returncode, q.stdout + q.stderr)
+            e = q.stderr.decode("latin1"); got[m] = (q.returncode, re.sub(rb"    (called from|\.\.\. ).*\n", b"", q.stdout + q.stderr))
             if "C compiler failed" in e or "trap at src/" in e or "Stack dump" in e: return seed, f"backend {m} exit {q.returncode}", p, e[-300:]
         a, b = got["--dev"], got["--release"]
         if a != b and -9 not in (a[0], b[0]) and not {137, 124} & {a[0], b[0]} and b"overflow" not in a[1]: return seed, "backends differ", p, repr(a)[-260:] + "\n" + repr(b)[-260:]

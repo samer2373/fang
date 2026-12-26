@@ -250,6 +250,8 @@ fn HuntState_.message(self, code: i64) -> str {
     if code != 101 { return "ended the whole program with `exit`" }
     if self.name.len == 0 { __syscall(8, self.fd, 0, 0, 0, 0, 0) }
     var t = (if self.name.len > 0 { self.text } else { __read_fd(self.fd) ?? "" }).trim()
+    if t.starts_with("fang: stack overflow") { return "crashed: most likely unlimited recursion" }
+    if let i = t.find("\n    called from ") { t = t[0..i] }
     if t.starts_with("fang: trap at ") { t = t[14..t.len] }
     return t
 }

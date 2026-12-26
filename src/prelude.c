@@ -275,6 +275,9 @@ INL f32 red_mul_f32(f32 a, f32 b) {
   RED_FREE
   return a * b; }
 static void fang_main(void);
+static void rt_guard(i64 size); // a full stack ends this thread's work with a message; `size` is the most the stack takes
+static i64 rt_first; // the thread that failed first speaks for all
+INL i64 rt_claim(i64 me) { i64 was = 0; __atomic_compare_exchange_n(&rt_first, &was, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return was == me ? 0 : was; }
 #define RT_ARENA (1ll << 38)
 static i64 rt_arena;
 #ifdef __wasi__
@@ -322,6 +325,7 @@ static void rt_wake(void) { pthread_mutex_lock(&rt_lock); pthread_mutex_unlock(&
 __attribute__((noreturn, used)) static void rt_worker(i64 id) {
   rt_thread *t = &rt_t[id];
   rt_become(t);
+  rt_guard(64ll << 20);
   i32 seen = 0;
   __atomic_fetch_add(&rt_ready, 1, __ATOMIC_ACQ_REL);
   for (;;) {
@@ -460,6 +464,7 @@ __attribute__((used, noreturn)) static void rt_start(i64 *sp) {
   rt_t[0].self = &rt_t[0]; rt_t[0].slot[3] = (i64)sp;
   rt_become(&rt_t[0]);
   rt_arena_main();
+  rt_guard(1ll << 30);
   i64 *a = sp + 1 + *sp + 1; while (*a) a++; // past the environment: what the system tells every program
   for (a++; *a; a += 2) if (*a == 25) __builtin_memcpy(&rt_t[0].slot[20], (void *)a[1], 8);
   // a closed input or output would give its number to the next file, which would then receive what is printed
@@ -489,6 +494,32 @@ INL i64 rt_mark_get(void) { return rt_get(0); }
 #endif
 INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); }
 //GLUE
+__attribute__((cold, noinline, unused)) static void rt_fault(i64 addr, b8 deep) { F@2(deep ? rt_get(27) - 1 : addr, rt_get(27), rt_get(28)); }
+#ifdef _WIN32
+static void rt_guard(i64 size) { ULONG keep = 65536; SetThreadStackGuarantee(&keep); rt_set(27, (i64)&keep); rt_set(28, size); }
+#elif defined(__wasi__)
+static void rt_guard(i64 size) { (void)size; }
+#elif RT_LINUX
+static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; (void)more; rt_fault(info[2], 0); }
+static void rt_guard(i64 size) {
+  i64 m = rt_syscall(9, 0, 65536, 3, 0x22, -1, 0), small[3] = {m, 0, 65536}; if (m < 0 && m > -4096) return;
+  rt_set(27, (i64)small); rt_set(28, size);
+#if RT_CPU == 0
+  i64 act[4] = {(i64)rt_on_fault, 0xCC000004, (i64)rt_on_fault, 0};
+  rt_syscall(131, (i64)small, 0, 0, 0, 0, 0); rt_syscall(13, 11, (i64)act, 0, 8, 0, 0); rt_syscall(13, 7, (i64)act, 0, 8, 0, 0);
+#else
+  i64 act[4] = {(i64)rt_on_fault, 0xC8000004, 0, 0};
+  rt_raw(132, (i64)small, 0, 0, 0, 0, 0); rt_raw(134, 11, (i64)act, 0, 8, 0, 0); rt_raw(134, 7, (i64)act, 0, 8, 0, 0);
+#endif
+}
+#else
+static void rt_on_fault(int n, siginfo_t *info, void *more) { (void)n; (void)more; rt_fault((i64)info->si_addr, 0); }
+static void rt_guard(i64 size) {
+  static __thread char room[65536]; stack_t small = {0}; small.ss_sp = room; small.ss_size = sizeof room; if (sigaltstack(&small, 0)) return;
+  rt_set(27, (i64)&small); rt_set(28, size);
+  struct sigaction act = {0}; act.sa_sigaction = rt_on_fault; act.sa_flags = SA_ONSTACK | SA_SIGINFO | SA_NODEFER | SA_RESETHAND; sigaction(SIGSEGV, &act, 0); sigaction(SIGBUS, &act, 0);
+}
+#endif
 COLD static void rt_oob(str at, i64 i, i64 n) { F@0(at, i, n); __builtin_unreachable(); }
 COLD static void rt_trap(str at, str m) { F@1(at, m); __builtin_unreachable(); }
 #if RT_GROWS

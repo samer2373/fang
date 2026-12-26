@@ -2,7 +2,7 @@
 """Differential fuzzer. Random programs full of loops, mutation and indexing are built with and
 without proofs, and with both backends. Any difference is a bug in the prover or a code generator.
 usage: fuzz.py FANG COUNT [SEED] [--release-every N]"""
-import random, subprocess, sys, os, tempfile, concurrent.futures as cf
+import random, re, subprocess, sys, os, tempfile, concurrent.futures as cf
 fang, count = os.path.abspath(sys.argv[1]), int(sys.argv[2])
 seed0 = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 every = int(sys.argv[5]) if len(sys.argv) > 5 else 20
@@ -253,7 +253,7 @@ fn main() {{
 def run(exe):
     try: r = subprocess.run([exe], capture_output=True, text=True, timeout=2)
     except subprocess.TimeoutExpired: return "timeout"
-    return f"{r.returncode} {r.stdout}{r.stderr}"
+    return re.sub("    (called from|\\.\\.\\. ).*\n", "", f"{r.returncode} {r.stdout}{r.stderr}")   # only one backend tells the way there
 def one(seed):
     src = Gen(seed).program(); p = f"{tmp}/p{seed}.fang"; open(p, "w").write(src)
     outs = {}

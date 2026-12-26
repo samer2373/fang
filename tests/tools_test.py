@@ -17,7 +17,7 @@ tool("run", ["run", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
 tool("lines from Windows", ["run", "../examples/wordcount.fang"], 0, "3 a", input="a b a\r\na\r\n")
 tool("run release", ["run", "--release", "../examples/wordcount.fang"], 0, "3", input="a b a a\n")
 open(f"{t}/deep.fang", "w", encoding="utf-8").write("fn f(n: i64) -> i64 { return if n == 0 { 0 } else { f(n + 1) * 3 + f(n + 2) } }\nfn main() { print(f(1)) }\n")
-tool("stack overflow", ["run", f"{t}/deep.fang"], 139, "stack overflow")
+tool("stack overflow", ["run", f"{t}/deep.fang"], 101, "stack overflow")
 open(f"{t}/args.fang", "w", encoding="utf-8").write('fn main() {\n    var a = args()\n    a.remove(0)\n    print(a.join("|"))\n    print(env("FANG_X") ?? "none")\n    while true {\n        let l = read_line() else { break }\n        print("<{l}>")\n    }\n    exit(7)\n}\n')
 tool("arguments", ["run", f"{t}/args.fang", "a b", 'q"x', "back\\", "back\\\\ s\\", "", "é✓"], 7, 'a b|q"x|back\\|back\\\\ s\\||é✓\nyes\n<one>\n<two é>\n', input="one\r\ntwo é", env={**os.environ, "FANG_X": "yes"})
 rep = [json.loads(l) for l in tool("hunt", ["hunt", "hunt_bugs.fang", "--json"], 1).splitlines() if l.startswith("{")]

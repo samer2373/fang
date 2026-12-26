@@ -72,7 +72,7 @@ if copies:
         fds = len(os.listdir(f"/proc/{pid}/fd")); ok("files closed", fds < 12, os.listdir(f"/proc/{pid}/fd"))
 # a trap in a handler: 500, and the program starts again in the same process
 if copies and not lock:
-    for i, p in enumerate(["/trap?n=3", "/half?n=7", "/par?n=1", "/both", "/trap?n=9"]):
+    for i, p in enumerate(["/trap?n=3", "/half?n=7", "/par?n=1", "/both", "/deep?n=1", "/deep?n=2", "/trap?n=9"]):
         s, d = get(p); ok("trap", s == 500, (p, s, d)); s, d = get("/fast"); ok("started again", s == 200 and int(d.split()[1]) < 5, d)
         l = srv.stdout.readline().split(); ok("same process, same port", l == ["port", str(port), pid], l)
     ok("log", "fang: `GET /half?n=7 HTTP/1.1` was answered with 500" in errors() and "X-Secret" not in errors())

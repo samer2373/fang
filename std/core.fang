@@ -650,9 +650,42 @@ fn clock_ns() -> i64 {
 fn __trap_bounds(at: str, i: i64, n: i64) { __trap("{at}: index {i} out of bounds (len {n})") }
 fn __trap_msg(at: str, msg: str) { __trap("{at}: {msg}") }
 fn __trap(s: str) {
+    __trap_first()
     eprint("fang: trap at {s}")
+    __trap_trace()
     __trap_hook()
     __syscall(231, 101, 0, 0, 0, 0, 0)
+}
+
+// Several threads may fail at once: the first one speaks for all.
+fn __trap_first() {
+    if __claim(__slot(10) + 1) != 0 {
+        let second = [1, 0]
+        while true { __syscall(35, __ptr(second), 0, 0, 0, 0, 0) }
+    }
+    // a test ends here
+    if __slot(29) != 0 {
+        __set_slot(29, 0)
+        write_out(" \e[31mfailed\e[0m\n")
+    }
+}
+// The system refused an access to memory at `addr`, by a thread whose stack takes `size` bytes below `top`.
+fn __trap_fault(addr: i64, top: i64, size: i64) {
+    __trap_first()
+    let deep = addr < top and addr > top - size
+    eprint(if deep { "fang: stack overflow: the calls go too deep; is there a recursion that never ends?" } else { "fang: the program used memory that is not its own" })
+    __trap_trace()
+    __trap_hook()
+    __syscall(231, 101, 0, 0, 0, 0, 0)
+}
+// In programs of the quick backend, slot 27 holds the code the system calls when the stack is full. It runs on a small stack of
+// its own, once.
+fn __guard() {
+    let small = [0x10001000, 0, 65536]
+    __syscall(131, __ptr(small), 0, 0, 0, 0, 0)
+    let act = [__slot(27), 0xCC000004, __slot(27), 0]
+    __syscall(13, 11, __ptr(act), 0, 8, 0, 0)
+    __syscall(13, 7, __ptr(act), 0, 8, 0, 0)
 }
 
 // A server answers the request it was working on and starts again: slot 22 holds what to call, and with what.
@@ -666,6 +699,43 @@ fn __trap_hook() {
     }
 }
 fn __nothing(x: i64) {}
+// The calls that led here, in programs of the quick backend. Slot 25: count, address of the code and of its end, then
+// for each call the offset behind it, its line, and where the text with file and function is. Slot 26: the frame that failed.
+fn __trap_trace() {
+    let t = __slot(25)
+    var f = __slot(26)
+    if t == 0 or f == 0 { return }
+    let first = f
+    var all = 0
+    for pass in 0..2 {
+        f = first
+        var k = 0
+        while true {
+            let ret = __load(f + 8) - __load(t + 8)
+            if ret <= 0 or ret >= __load(t + 16) - __load(t + 8) { break }
+            var lo = 0
+            var hi = __load(t)
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if (__load(t + 24 + mid * 16) & 0xFFFFFFFF) < ret { lo = mid + 1 } else { hi = mid }
+            }
+            let row = t + 24 + lo * 16
+            if lo < __load(t) and (__load(row) & 0xFFFFFFFF) == ret {
+                if pass == 1 and (all <= 13 or k < 8 or k >= all - 4) {
+                    let p = __load(t + 16) + __load(row + 8)
+                    let name = __mem(__load(p), __load(p + 8))
+                    let nl = name.index('\n') ?? 0
+                    eprint("    called from {name[0..nl]}:{__load(row) >> 32} in {name[nl + 1..name.len]}")
+                } else if pass == 1 and k == 8 { eprint("    ... {all - 12} more ...") }
+                k += 1
+            }
+            let next = __load(f)
+            if next <= f { break }
+            f = next
+        }
+        all = k
+    }
+}
 
 // ---- memory ----
 // Address space is only reserved. Where that is limited (ulimit -v), take the largest power of two that fits.
@@ -680,6 +750,7 @@ fn __init() {
             // megabytes a program may take before it stops with a message
             if let m = env("FANG_MEMORY") { if let most = m.parse_int() { if most > 0 and most < n >> 20 { __set_slot(1, p + (most << 20)) } } }
             __set_slot(20, __seed())
+            __guard()
             // a closed input or output would give its number to the next file, which would then receive what is printed
             let std = [0, 1, 2]
             if __syscall(7, __ptr(std), 3, 0, 0, 0, 0) > 0 { for x in std { if (x >> 48 & 32) != 0 { __syscall(2, __cstr("/dev/null"), 2, 0, 0, 0, 0) } } }
@@ -737,7 +808,9 @@ fn must<T>(r: Result<T, str>) -> T {
 }
 
 fn panic(msg: str) {
+    __trap_first()
     eprint("fang: panic: {msg}")
+    __trap_trace()
     __trap_hook()
     __syscall(231, 101, 0, 0, 0, 0, 0)
 }
@@ -750,8 +823,12 @@ fn __test_begin(name: str) {
     write_out("  ")
     write_out(name)
     flush()
+    __set_slot(29, 1)
 }
-fn __test_ok() { write_out(" \e[32mok\e[0m\n") }
+fn __test_ok() {
+    write_out(" \e[32mok\e[0m\n")
+    __set_slot(29, 0)
+}
 
 // A copy that shares no list with the original. The body is generated per type.
 fn __dup<T>(x: T) -> T { return x }
