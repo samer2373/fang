@@ -302,7 +302,7 @@ Answers: `req.reply(status, type, body)`, `html text json(value) error(status, m
 `serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
 `cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
 changes the largest body (10 MB). Text: `escape url_encode url_decode parse_query content_type`.
-HTTPS needs a proxy such as Caddy in front.
+For https without a proxy in front, see `std/https`.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
 long computations) belongs in `work`, which runs beside the server while others are served:
@@ -339,6 +339,18 @@ A trap in `work` gives that request 500 (a WebSocket is closed) and nothing else
 starts again from `main` in the same process, with the port open all the time: variables and `memory_store` begin empty, a store on
 disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead: let systemd or similar
 restart it.
+
+### std/https
+
+```
+use "std/https"
+let srv = must(listen_tls_on("0.0.0.0", 443, "fullchain.pem", "privkey.pem"))     // the rest is as with std/http
+```
+
+The files are what certbot, acme.sh or `openssl` write; a renewed certificate is used within a minute, without a restart. The key may be
+P-256 (by far the fastest), P-384, or RSA from 2048 bits. TLS 1.3 only, which every browser has had since 2018. WebSockets work too
+(`wss://`), and cookies are marked `Secure`. Whoever comes with plain http is told to use https. `listen_tls(port, ...)` is for this
+computer only.
 
 ### std/store
 
@@ -421,9 +433,9 @@ let d = try start_tls(open_connection, "db.example.org")          // for protoco
 ```
 
 TLS 1.3 and 1.2 written in Fang, without OpenSSL: X25519, P-256 and P-384, ChaCha20-Poly1305 and AES-128-GCM, certificates with RSA or ECDSA.
-Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. It does not
-ask whether a certificate was revoked, offers no certificate of its own, and nobody outside has examined it yet: where lives or
-fortunes hang on it, use a proxy with a proven library. Servers in Fang still need such a proxy for https.
+Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `sign(key, data)`, `check_signature` and `x25519` can be used alone. It does not
+ask whether a certificate was revoked, offers no certificate of its own as a client, and nobody outside has examined it yet: where lives or
+fortunes hang on it, use a proxy with a proven library.
 
 ### std/window and std/draw
 

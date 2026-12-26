@@ -539,6 +539,14 @@ INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ull << 40))) rt_trap(at,
 INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
 INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }
 INL void rt_zero(i64 d, i64 n) { __builtin_memset((void *)d, 0, n); }
+#ifdef __wasm__
+INL u64 rt_mul_high(u64 a, u64 b) {
+  u64 al = (u32)a, ah = a >> 32, bl = (u32)b, bh = b >> 32, m = ah * bl + (al * bl >> 32), n = al * bh + (u32)m;
+  return ah * bh + (m >> 32) + (n >> 32);
+}
+#else
+INL u64 rt_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64); }
+#endif
 INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
 INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }

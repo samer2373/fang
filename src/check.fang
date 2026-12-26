@@ -4,9 +4,9 @@
 // `scratch` escape rules.
 
 enum IN {
-    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
+    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, MulHigh, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
 }
-const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
+const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __mul_high sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
 
 fn Comp.clone(mut self, n: i64) -> i64 {
     if n == 0 { return 0 }
@@ -2416,6 +2416,10 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
             return ret
         }
         .Popcount, .Ctz, .Clz => { want = self.t_u64 }
+        .MulHigh => {
+            want = self.t_u64
+            ret = self.t_u64
+        }
         .F64Bits => {
             want = self.t_f64
             ret = self.t_u64

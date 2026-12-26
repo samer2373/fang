@@ -1737,6 +1737,14 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.rr(0x66, 0, if self.types[nd.ty].bits == 32 { 0x0F3A0A } else { 0x0F3A0B }, 0, 0)
             self.b(9)
         }
+        .MulHigh => {
+            let t = self.slot(8)
+            self.gen(nd.a)
+            self.store(mem(RBP, t), RAX)
+            self.gen(self.nodes[nd.a].next)
+            self.rm(0, 1, 0xF7, 4, mem(RBP, t), false)
+            self.mov(RAX, RDX)
+        }
         .Popcount => {
             self.gen(nd.a)
             self.rr(0xF3, 1, 0x0FB8, RAX, RAX)

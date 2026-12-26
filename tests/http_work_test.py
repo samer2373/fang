@@ -85,6 +85,7 @@ if copies and not lock:
         while time.time() < stop:
             try: s = socket.create_connection(("127.0.0.1", port), timeout=10); s.close()
             except ConnectionRefusedError: n += 1
+            except ConnectionResetError: pass   # over_tls.py: the keys were being agreed on at that moment
             time.sleep(.003)            # thousands of connections a second use up the ports of some systems
         return n
     hits = [pool.submit(hit, i) for i in range(4)]

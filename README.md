@@ -20,7 +20,7 @@ trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS
 `fang new myapp` copies `examples/tasks`: accounts, sessions, a JSON API, a page and storage in one 200-line file, with
 tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 100 KB.
 
-The compiler carries these modules, so there is nothing to download: `std/http` (server), `std/store` (storage that
+The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/store` (storage that
 survives crashes), `std/json`, `std/fetch` (calls to other servers over https), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
 `std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly
@@ -178,7 +178,7 @@ them older. They are fixed, with tests in `tests/third_wave.fang`.
   declarations written by hand. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
   outside experts yet. It does not ask whether a certificate was revoked.
-- The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS). Handlers run one after another; slow work goes into
+- The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
   `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. WebSockets are served, but there is no client for them. On Windows slow work still
   makes others wait, and a crash in a handler ends the program.
 - The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library; [examples/postgres](examples/postgres)

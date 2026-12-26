@@ -446,3 +446,8 @@ test "a mut element next to another array" {
     add_into(mut xs[1], ys)
     assert ys == [7, 6]
 }
+test "the upper half of a product" {
+    let big = 0xFFFFFFFFFFFFFFFF as u64
+    assert mul_high(big, big) == big - 1 and mul_high(big, 1) == 0 and mul_high(1 << 63, 6) == 3
+    assert mul_high(0x123456789ABCDEF0, 0xFEDCBA9876543210) == 0x121FA00AD77D7422
+}

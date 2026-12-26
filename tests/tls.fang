@@ -37,6 +37,36 @@ test "X25519 (RFC 7748)" {
     // the same after 100 rounds as python's cryptography package gives
     assert hex(k) == "b1a5a73158904c020866c13939dd7e1aa26852ee1d2609c92e5a8f1debe2150a"
 }
+test "signatures with new keys" {
+    for bits in [256, 384] {
+        let k = new_key(bits)
+        let again = must(read_key(key_text(k)))
+        assert again == k and k != new_key(bits)
+        for n in [0, 1, 1000] {
+            let data = random_bytes(n).str()
+            let s = sign(again, data)
+            assert check_signature(k.open, signs_as(k), data, s) and sign(k, data) != s
+            assert not check_signature(k.open, signs_as(k), "{data}.", s) and not check_signature(new_key(bits).open, signs_as(k), data, s)
+        }
+    }
+    assert match read_key("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        .Err(e) => e.contains("password")
+        .Ok(k) => false
+    }
+    // a key cut or changed anywhere is refused or is another key, never a crash
+    let d = pem_blocks(key_text(new_key(256)), "PRIVATE KEY")[0]
+    for i in 0..d.len {
+        var b = List<u8>{}
+        b.add(d)
+        b[i] = b[i] ^ 0x81
+        for x in [d[0..i], b.str()] {
+            match read_key(pem_text(x, "PRIVATE KEY")) {
+                .Ok(k) => { assert check_signature(k.open, signs_as(k), "x", sign(k, "x")) }
+                .Err(e) => {}
+            }
+        }
+    }
+}
 test "a sealed box" {
     let key = random_bytes(32).str()
     for n in [0, 1, 15, 16, 17, 63, 64, 65, 1000] {

@@ -1,0 +1,24 @@
+// The server that tests/https_test.py attacks.
+use "std/https"
+
+fn main() {
+    let a = args()
+    let srv = must(listen_tls(0, a[1], a[2]))
+    print("port {srv.port()}")
+    flush()
+    var n = 0
+    while true {
+        n += 1
+        scratch {
+            let req = srv.next()
+            match req.path {
+                "/big" => { req.text("0123456789abcdef".repeat(200000)) }
+                "/cookie" => {
+                    req.set_cookie("a", "b", 60)
+                    req.text("")
+                }
+                else => { req.text("{req.method} {req.path} {req.body.len}") }
+            }
+        }
+    }
+}

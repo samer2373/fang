@@ -855,28 +855,309 @@ fn __verify_rsa(k: PublicKey, bits: i64, pss: bool, data: str, signature: str) -
     return db[zeros] == 1 and __hash(bits, "{"\0".repeat(8)}{h}{db.str()[zeros + 1..db.len]}") == hash
 }
 
-// ---- long numbers: 32 bits in each word, the lowest first ----
-struct Modulus { m: [mut]u64, n: i64, inverse: u64, r2: [mut]u64, t: [mut]u64 }
+// ---- signing ----
+// A private key: `curve` 256 or 384, or 0 for RSA. `open` is the public key as a certificate has it.
+struct PrivateKey { curve: i64, secret: str, open: str, numbers: List<str> }
+// Reads the first private key of a PEM text: what `openssl`, certbot and others write, without a password.
+fn read_key(text: str) -> Result<PrivateKey, str> {
+    if text.contains("BEGIN ENCRYPTED PRIVATE KEY") or text.contains("Proc-Type: 4,ENCRYPTED") { return .Err("the key is protected by a password") }
+    var k: ?PrivateKey = none
+    if let d = pem_blocks(text, "PRIVATE KEY").first() { k = __key_in(d) } else if let d = pem_blocks(text, "EC PRIVATE KEY").first() { k = __curve_key(d, 0) } else if let d = pem_blocks(text, "RSA PRIVATE KEY").first() { k = __rsa_key(d) } else { return .Err("there is no private key in it") }
+    if let x = k { return .Ok(x) }
+    return .Err("not a key that Fang can use (P-256, P-384, or RSA from 2048 bits)")
+}
+fn __key_in(d: str) -> ?PrivateKey {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let p = try __inside(d, top[0], 0x30)
+    if p.len < 3 or p[2].kind != 4 { return none }
+    let how = try __inside(d, p[1], 0x30)
+    if how.len == 0 { return none }
+    let inner = d[p[2].at..p[2].to]
+    let kind = hex(d[how[0].at..how[0].to])
+    if kind == "2a864886f70d010101" { return __rsa_key(inner) }
+    if kind != "2a8648ce3d0201" or how.len != 2 { return none }
+    return __curve_key(inner, __curve_named(d[how[1].at..how[1].to]))
+}
+fn __curve_named(oid: str) -> i64 {
+    return match hex(oid) {
+        "2a8648ce3d030107" => 256
+        "2b81040022" => 384
+        else => 0
+    }
+}
+fn __curve_key(d: str, known: i64) -> ?PrivateKey {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let p = try __inside(d, top[0], 0x30)
+    if p.len < 2 or p[1].kind != 4 { return none }
+    var curve = known
+    for x in p[2..p.len] {
+        if x.kind == 0xA0 and curve == 0 {
+            let o = try __inside(d, x, 0xA0)
+            if o.len == 1 { curve = __curve_named(d[o[0].at..o[0].to]) }
+        }
+    }
+    if curve == 0 { return none }
+    let bare = __bare(d[p[1].at..p[1].to])
+    if bare == "" or bare.len > curve / 8 { return none }
+    return __curve_key_of(curve, "{"\0".repeat(curve / 8 - bare.len)}{bare}")
+}
+fn __curve_key_of(curve: i64, secret: str) -> ?PrivateKey {
+    let c = __tls_curve(curve)
+    if not __less(__limbs(secret, c.q.n), c.q.m) { return none }
+    let bits = "\0\x04{c.times(secret, c.g)}"
+    let name = from_hex(if curve == 256 { "06082a8648ce3d030107" } else { "06052b81040022" })!.str()
+    return PrivateKey{curve: curve, secret: secret, open: __der(0x30, "{__der(0x30, "{from_hex("06072a8648ce3d0201")!.str()}{name}")}{__der(3, bits)}")}
+}
+// A new key. Text for a file: `key_text`.
+fn new_key(curve: i64) -> PrivateKey {
+    if curve != 256 and curve != 384 { panic("new_key: 256 or 384") }
+    while true { if let k = __curve_key_of(curve, random_bytes(curve / 8).str()) { if __bare(k.secret) != "" { return k } } }
+    return PrivateKey{}
+}
+fn key_text(k: PrivateKey) -> str {
+    if k.curve == 0 { panic("key_text: only for keys of a curve") }
+    let name = from_hex(if k.curve == 256 { "301306072a8648ce3d020106082a8648ce3d030107" } else { "301006072a8648ce3d020106052b81040022" })!.str()
+    return pem_text(__der(0x30, "\x02\x01\0{name}{__der(4, __der(0x30, "\x02\x01\x01{__der(4, k.secret)}"))}"), "PRIVATE KEY")
+}
+// The opposite of `pem_blocks`.
+fn pem_text(data: str, what: str) -> str {
+    let b = base64(data)
+    var out = List<u8>{}
+    out.add("-----BEGIN {what}-----\n")
+    var i = 0
+    while i < b.len {
+        out.add("{b[i..min(i + 64, b.len)]}\n")
+        i += 64
+    }
+    out.add("-----END {what}-----\n")
+    return out.str()
+}
+fn __der(kind: i64, body: str) -> str {
+    let n = body.len
+    let size = if n < 128 { __one_byte(n) } else if n < 256 { "\x81{__one_byte(n)}" } else if n < 65536 { "\x82{__one_byte(n >> 8)}{__one_byte(n)}" } else { "\x83{__one_byte(n >> 16)}{__one_byte(n >> 8)}{__one_byte(n)}" }
+    return "{__one_byte(kind)}{size}{body}"
+}
+fn __der_number(s: str) -> str {
+    let b = __bare(s)
+    return __der(2, if b == "" or b[0] >= 128 { "\0{b}" } else { b })
+}
+fn __rsa_key(d: str) -> ?PrivateKey {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let p = try __inside(d, top[0], 0x30)
+    if p.len < 9 { return none }
+    var x = List<str>{}
+    for i in 1..9 {
+        if p[i].kind != 2 { return none }
+        x.push(__bare(d[p[i].at..p[i].to]))
+    }
+    // n e d p q dp dq q': as usual, both primes half as long as n
+    let half = x[3].len
+    if x[0].len < 256 or x[0].len > 1024 or x[0][0] < 128 or x[4].len != half or half * 2 != x[0].len or half % 8 != 0 or x[1].len == 0 or x[1].len > 4 { return none }
+    if (x[3][half - 1] & 1) == 0 or (x[4][half - 1] & 1) == 0 or x[5].len > half or x[6].len > half or x[7].len > half { return none }
+    let open = __der(0x30, "{from_hex("300d06092a864886f70d0101010500")!.str()}{__der(3, "\0{__der(0x30, "{__der_number(x[0])}{__der_number(x[1])}")}")}")
+    return PrivateKey{open: open, numbers: x}
+}
+// The kind of signature `sign` makes with this key, by its number in TLS.
+fn signs_as(k: PrivateKey) -> i64 { return if k.curve == 256 { 0x0403 } else if k.curve == 384 { 0x0503 } else { 0x0804 } }
+// A signature that `check_signature(k.open, signs_as(k), data, signature)` accepts.
+fn sign(k: PrivateKey, data: str) -> str { return __sign(k, data, 0) }
+fn __sign(k: PrivateKey, data: str, table: i64) -> str {
+    let room = [0 as u8; 1024]
+    var n = 0
+    scratch {
+        let s = if k.curve == 0 { __sign_rsa(k, data) } else { __sign_curve(k, __hash(k.curve, data), random_bytes(32).str(), table) }
+        for i in 0..s.len { room[i] = s[i] }
+        n = s.len
+    }
+    return __str_of(room[0..n])
+}
+// The number that must never repeat or be guessed comes from the key, the data and `more` (RFC 6979), so that bad random numbers alone
+// do no harm.
+fn __sign_curve(k: PrivateKey, hash: str, more: str, table: i64) -> str {
+    let c = __tls_curve(k.curve)
+    let q = c.q
+    let n = q.n * 8
+    let e = __limbs(hash[0..min(hash.len, n)], q.n)
+    if not __less(e, q.m) { __minus(e, e, q.m) }
+    let d = q.mul(__limbs(k.secret, q.n), q.r2)
+    let start = "{k.secret}{__to_bytes(e, n)}{more}"
+    var v = "\x01".repeat(32)
+    var key = hmac_sha256("\0".repeat(32), "{v}\0{start}").str()
+    v = hmac_sha256(key, v).str()
+    key = hmac_sha256(key, "{v}\x01{start}").str()
+    v = hmac_sha256(key, v).str()
+    while true {
+        var t = ""
+        while t.len < n {
+            v = hmac_sha256(key, v).str()
+            t = "{t}{v}"
+        }
+        let secret = t[0..n]
+        let once = __limbs(secret, q.n)
+        if __less(once, q.m) and not __nothing_there(once) {
+            let r = __limbs(if table == 0 { c.times(secret, c.g)[0..n] } else { c.quick(once, table) }, q.n)
+            if not __less(r, q.m) { __minus(r, r, q.m) }
+            // (e + r * d) / once
+            let sum = q.add(q.mul(e, q.r2), q.mul(q.mul(r, q.r2), d))
+            let s = q.plain(q.mul(sum, q.over(q.mul(once, q.r2))))
+            if not __nothing_there(r) and not __nothing_there(s) { return __der(0x30, "{__der_number(__to_bytes(r, n))}{__der_number(__to_bytes(s, n))}") }
+        }
+        key = hmac_sha256(key, "{v}\0").str()
+        v = hmac_sha256(key, v).str()
+    }
+    return ""
+}
+// For somebody who signs often: 1 to 16 times 16^i times the base point, for every i. Before that a point to start from and what
+// to take off for it, so that two equal points never meet.
+fn Curve.table(self) -> List<u64> {
+    let p = self.p
+    let q = self.q
+    let n = q.n
+    var out = List<u64>{}
+    var secret = random_bytes(n * 8).str()
+    while not __less(__limbs(secret, n), q.m) { secret = random_bytes(n * 8).str() }
+    let h = self.times(secret, self.g)
+    out.append(p.mul(__limbs(h[0..n * 8], n), p.r2))
+    out.append(p.mul(__limbs(h[n * 8..n * 16], n), p.r2))
+    var off = __limbs(secret, n)
+    var power = [0 as u64; n]
+    power[0] = 1
+    for i in 0..n * 16 {
+        off = q.add(off, power)
+        for k in 0..4 { power = q.add(power, power) }
+    }
+    out.append(off)
+    var base = self.g
+    for i in 0..n * 16 {
+        var s = base
+        for k in 0..16 {
+            let f = self.flat(s)
+            out.append(f.x)
+            out.append(f.y)
+            if k == 15 { base = s } else { s = p.sum(s, base) }
+        }
+    }
+    return out
+}
+// The first coordinate of `k` times the base point, with a table. Every entry that could be meant is read.
+fn Curve.quick(self, k: []u64, table: i64) -> str {
+    let p = self.p
+    let n = p.n
+    let words = [0 as u64; 3 * n]
+    for i in 0..3 * n { words[i] = __load(table + i * 8) as u64 }
+    var x = words[0..n]
+    var y = words[n..2 * n]
+    var z: []u64 = self.g.z
+    let d = self.q.sub(k, words[2 * n..3 * n])
+    let qx = [0 as u64; n]
+    let qy = [0 as u64; n]
+    for i in 0..n * 16 {
+        let digit = d[i / 16] >> (i % 16 * 4) as u64 & 15
+        var at = table + (3 + i * 32) * n * 8
+        for j in 0..16 {
+            let mask = __same(j as u64, digit)
+            for w in 0..n {
+                qx[w] = qx[w] ^ (qx[w] ^ __load(at + w * 8) as u64) & mask
+                qy[w] = qy[w] ^ (qy[w] ^ __load(at + (n + w) * 8) as u64) & mask
+            }
+            at += 16 * n
+        }
+        let zz = p.mul(z, z)
+        let h = p.sub(p.mul(qx, zz), x)
+        let r = p.sub(p.mul(p.mul(qy, z), zz), y)
+        let h2 = p.mul(h, h)
+        let h3 = p.mul(h, h2)
+        let v = p.mul(x, h2)
+        let nx = p.sub(p.sub(p.mul(r, r), h3), p.add(v, v))
+        y = p.sub(p.mul(r, p.sub(v, nx)), p.mul(y, h3))
+        x = nx
+        z = p.mul(z, h)
+    }
+    let zi = p.over(z)
+    return __to_bytes(p.plain(p.mul(x, p.mul(zi, zi))), n * 8)
+}
+// RSASSA-PSS with SHA-256, as TLS 1.3 wants it.
+fn __sign_rsa(k: PrivateKey, data: str) -> str {
+    let size = k.numbers[0].len
+    let salt = random_bytes(32).str()
+    let h = sha256("{"\0".repeat(8)}{sha256(data).str()}{salt}").str()
+    var db = List<u8>{}
+    db.add("{"\0".repeat(size - 66)}\x01{salt}")
+    for turn in 0..(db.len + 31) / 32 {
+        let part = sha256("{h}\0\0\0{__one_byte(turn)}")
+        for i in 0..min(32, db.len - turn * 32) { db[turn * 32 + i] = db[turn * 32 + i] ^ part[i] }
+    }
+    db[0] = db[0] & 127
+    let s = __rsa_secret(k, "{db.str()}{h}\xbc")
+    // a computer that miscalculated here would give the key away
+    if not __verify_rsa(PublicKey{a: k.numbers[0], b: k.numbers[1]}, 256, true, data, s) { panic("the numbers of this RSA key do not belong together") }
+    return s
+}
+// A number twice as long, modulo this one, in the form that `mul` works with.
+fn Modulus.reduced(self, s: str) -> [mut]u64 {
+    let n = self.n * 8
+    let high = self.mul(__limbs(s[0..s.len - n], self.n), self.r2)
+    return self.add(self.mul(high, self.r2), self.mul(__limbs(s[s.len - n..s.len], self.n), self.r2))
+}
+// m ^ d, one half for each prime.
+fn __rsa_secret(k: PrivateKey, m: str) -> str {
+    let x = k.numbers
+    let half = x[3].len
+    let p = __modulus(x[3])
+    let q = __modulus(x[4])
+    let one = p.power(p.reduced(m), __limbs(x[5], p.n))
+    let two = q.power(q.reduced(m), __limbs(x[6], q.n))
+    // one - two, modulo p; both primes may be the larger one
+    let b = q.plain(two)
+    let c = p.mul(p.sub(one, p.mul(b, p.r2)), p.mul(__limbs(x[7], p.n), p.r2))
+    let t = p.plain(c)
+    // two + t * q
+    let out = [0 as u64; 2 * p.n]
+    for i in 0..p.n { out[i] = b[i] }
+    for i in 0..p.n {
+        var carry: u64 = 0
+        for j in 0..p.n {
+            let low = t[i] *% q.m[j]
+            let u = out[i + j] +% low
+            let v = u +% carry
+            carry = __mul_high(t[i], q.m[j]) +% (u < low) as u64 +% (v < carry) as u64
+            out[i + j] = v
+        }
+        for j in i + p.n..2 * p.n {
+            let v = out[j] +% carry
+            carry = (v < carry) as u64
+            out[j] = v
+        }
+    }
+    return __to_bytes(out, 2 * half)
+}
+
+// ---- long numbers: 64 bits in each word, the lowest first ----
+// Nothing here goes another way because of what the numbers are, so that the time it takes tells nothing about a secret.
+struct Modulus { m: [mut]u64, n: i64, inverse: u64, r2: [mut]u64, t: [mut]u64, d: [mut]u64 }
 fn __limbs(s: str, n: i64) -> [mut]u64 {
     let out = [0 as u64; n]
-    for i in 0..min(s.len, n * 4) { out[i / 4] = out[i / 4] | (s[s.len - 1 - i] as u64) << (i % 4 * 8) as u64 }
+    for i in 0..min(s.len, n * 8) { out[i / 8] = out[i / 8] | (s[s.len - 1 - i] as u64) << (i % 8 * 8) as u64 }
     return out
 }
 fn __to_bytes(x: []u64, size: i64) -> str {
     var b = List<u8>{}
     for k in 0..size {
         let i = size - 1 - k
-        b.push(if i / 4 < x.len { (x[i / 4] >> (i % 4 * 8) as u64 & 255) as u8 } else { 0 })
+        b.push(if i / 8 < x.len { (x[i / 8] >> (i % 8 * 8) as u64 & 255) as u8 } else { 0 })
     }
     return b.str()
 }
 fn __less(a: []u64, b: []u64) -> bool {
-    var i = a.len - 1
-    while i >= 0 {
-        if a[i] != b[i] { return a[i] < b[i] }
-        i -= 1
+    var low: u64 = 0
+    for i in 0..a.len {
+        let v = a[i] -% b[i]
+        low = (a[i] < v) as u64 | (v < low) as u64
     }
-    return false
+    return low == 1
 }
 fn __nothing_there(a: []u64) -> bool {
     var d: u64 = 0
@@ -887,104 +1168,131 @@ fn __nothing_there(a: []u64) -> bool {
 fn __minus(out: [mut]u64, a: []u64, b: []u64) -> u64 {
     var low: u64 = 0
     for i in 0..a.len {
-        let v = a[i] -% b[i] -% low
-        out[i] = v & 0xFFFFFFFF
-        low = v >> 63
+        let v = a[i] -% b[i]
+        let next = (a[i] < v) as u64 | (v < low) as u64
+        out[i] = v -% low
+        low = next
     }
     return low
 }
+// `b` where every bit of `mask` is set, else what is in `out` already.
+fn __choose(out: [mut]u64, b: []u64, mask: u64) { for i in 0..out.len { out[i] = out[i] ^ (out[i] ^ b[i]) & mask } }
 fn __modulus(s: str) -> Modulus {
-    let n = (s.len + 3) / 4
+    let n = (s.len + 7) / 8
     let m = __limbs(s, n)
     var x: u64 = 1
-    for i in 0..5 { x = x *% (2 -% m[0] *% x) & 0xFFFFFFFF }
-    // 2^(64n) by doubling
-    let r = [0 as u64; n]
+    for i in 0..6 { x = x *% (2 -% m[0] *% x) }
+    let k = Modulus{m: m, n: n, inverse: 0 -% x, r2: [0 as u64; n], t: [0 as u64; n + 2], d: [0 as u64; n]}
+    // 2^(128n) by doubling
+    var r = [0 as u64; n]
     r[0] = 1
-    for i in 0..64 * n { __twice(r, m) }
-    return Modulus{m: m, n: n, inverse: (0 -% x) & 0xFFFFFFFF, r2: r, t: [0 as u64; n + 2]}
+    for i in 0..128 * n { r = k.add(r, r) }
+    for i in 0..n { k.r2[i] = r[i] }
+    return k
 }
-fn __twice(r: [mut]u64, m: []u64) {
-    var c: u64 = 0
-    for i in 0..r.len {
-        let v = r[i] << 1 | c
-        r[i] = v & 0xFFFFFFFF
-        c = v >> 32
-    }
-    if c != 0 or not __less(r, m) { __minus(r, r, m) }
-}
-// a * b / 2^(32n), the multiplication of Montgomery.
+// a * b / 2^(64n), the multiplication of Montgomery.
 fn Modulus.mul(self, a: []u64, b: []u64) -> [mut]u64 {
-    let M: u64 = 0xFFFFFFFF
     let n = self.n
     let t = self.t
     let m = self.m
+    let x = a[0..n]
     for i in 0..n + 2 { t[i] = 0 }
     for i in 0..n {
-        var c: u64 = 0
         let y = b[i]
+        var c: u64 = 0
         for j in 0..n {
-            let v = t[j] +% a[j] *% y +% c
-            t[j] = v & M
-            c = v >> 32
+            let low = x[j] *% y
+            let u = t[j] +% low
+            let v = u +% c
+            c = __mul_high(x[j], y) +% (u < low) as u64 +% (v < c) as u64
+            t[j] = v
         }
-        let v = t[n] +% c
-        t[n] = v & M
-        t[n + 1] = v >> 32
-        let q = t[0] *% self.inverse & M
-        c = t[0] +% q *% m[0] >> 32
+        let e = t[n] +% c
+        t[n + 1] = (e < c) as u64
+        t[n] = e
+        let q = t[0] *% self.inverse
+        c = __mul_high(q, m[0]) +% (t[0] != 0) as u64
         for j in 1..n {
-            let w = t[j] +% q *% m[j] +% c
-            t[j - 1] = w & M
-            c = w >> 32
+            let low = q *% m[j]
+            let u = t[j] +% low
+            let v = u +% c
+            c = __mul_high(q, m[j]) +% (u < low) as u64 +% (v < c) as u64
+            t[j - 1] = v
         }
-        let w = t[n] +% c
-        t[n - 1] = w & M
-        t[n] = t[n + 1] +% (w >> 32)
+        let f = t[n] +% c
+        t[n - 1] = f
+        t[n] = t[n + 1] +% (f < c) as u64
     }
     let out = [0 as u64; n]
-    if t[n] != 0 or not __less(t[0..n], m) { __minus(out, t[0..n], m) } else { for i in 0..n { out[i] = t[i] } }
+    let low = __minus(out, t[0..n], m)
+    __choose(out, t[0..n], 0 -% (low & (1 -% t[n])))
     return out
 }
 fn Modulus.add(self, a: []u64, b: []u64) -> [mut]u64 {
     let out = [0 as u64; self.n]
     var c: u64 = 0
     for i in 0..self.n {
-        let v = a[i] +% b[i] +% c
-        out[i] = v & 0xFFFFFFFF
-        c = v >> 32
+        let u = a[i] +% b[i]
+        let v = u +% c
+        c = (u < a[i]) as u64 | (v < c) as u64
+        out[i] = v
     }
-    if c != 0 or not __less(out, self.m) { __minus(out, out, self.m) }
+    let low = __minus(self.d, out, self.m)
+    __choose(out, self.d, 0 -% (c | (1 -% low)))
     return out
 }
 fn Modulus.sub(self, a: []u64, b: []u64) -> [mut]u64 {
     let out = [0 as u64; self.n]
-    if __minus(out, a, b) == 1 {
-        var c: u64 = 0
-        for i in 0..self.n {
-            let v = out[i] +% self.m[i] +% c
-            out[i] = v & 0xFFFFFFFF
-            c = v >> 32
-        }
+    let mask = 0 -% __minus(out, a, b)
+    var c: u64 = 0
+    for i in 0..self.n {
+        let u = out[i] +% (self.m[i] & mask)
+        let v = u +% c
+        c = (u < out[i]) as u64 | (v < c) as u64
+        out[i] = v
     }
     return out
 }
+fn Modulus.one(self) -> [mut]u64 {
+    let one = [0 as u64; self.n]
+    one[0] = 1
+    return self.mul(one, self.r2)
+}
+// Out of the form that `mul` works with.
+fn Modulus.plain(self, a: []u64) -> [mut]u64 {
+    let one = [0 as u64; self.n]
+    one[0] = 1
+    return self.mul(a, one)
+}
+// a ^ e, four bits of `e` at a time. Every entry of the table is read each time.
+fn Modulus.power(self, a: []u64, e: []u64) -> [mut]u64 {
+    let out = [0 as u64; self.n]
+    scratch {
+        var table: List<[mut]u64> = [self.one()]
+        for i in 0..15 { table.push(self.mul(table[i], a)) }
+        var x = self.one()
+        let pick = [0 as u64; self.n]
+        var i = e.len * 16 - 1
+        while i >= 0 {
+            for k in 0..4 { x = self.mul(x, x) }
+            let d = e[i / 16] >> (i % 16 * 4) as u64 & 15
+            for k in 0..16 { __choose(pick, table[k], __same(k as u64, d)) }
+            x = self.mul(x, pick)
+            i -= 1
+        }
+        for k in 0..self.n { out[k] = x[k] }
+    }
+    return out
+}
+// All bits if both are equal, else none. For numbers below 2^63.
+fn __same(a: u64, b: u64) -> u64 { return 0 -% ((a ^ b) -% 1 >> 63) }
 // 1 / a for a prime modulus: a ^ (m - 2).
 fn Modulus.over(self, a: []u64) -> [mut]u64 {
     let two = [0 as u64; self.n]
     two[0] = 2
     let e = [0 as u64; self.n]
     __minus(e, self.m, two)
-    let one = [0 as u64; self.n]
-    one[0] = 1
-    var x = self.mul(one, self.r2)
-    var i = self.n * 32 - 1
-    while i >= 0 {
-        x = self.mul(x, x)
-        if (e[i / 32] >> (i % 32) as u64 & 1) == 1 { x = self.mul(x, a) }
-        i -= 1
-    }
-    return x
+    return self.power(a, e)
 }
 
 // ---- P-256 and P-384 ----
@@ -1055,28 +1363,58 @@ fn Curve.spot(self, a: str, b: str) -> ?CurveSpot {
     let three = p.add(self.g.z, p.add(self.g.z, self.g.z))
     return if p.mul(y, y) == p.add(p.mul(x, p.sub(p.mul(x, x), three)), self.b) { CurveSpot{x: x, y: y, z: self.g.z} } else { none }
 }
-// `secret` times the point, as two coordinates one after the other. Every bit takes the same steps, and a secret is used for one
-// connection only.
+// `secret` times the point, as two coordinates one after the other. The steps are the same for every secret: a multiple of the
+// order is added that makes all of them equally long, and both halves of a step are always computed.
 fn Curve.times(self, secret: str, s: CurveSpot) -> str {
+    let k = self.even(__limbs(secret, self.p.n))
     let p = self.p
-    let k = __limbs(secret, p.n)
-    var a = self.nowhere()
-    var b = s
-    var i = p.n * 32 - 1
+    var a = s
+    var b = p.double(s)
+    var i = p.n * 64 - 1
     while i >= 0 {
+        let mask = 0 -% (k[i / 64] >> (i % 64) as u64 & 1)
+        let x = CurveSpot{x: __one_of(a.x, b.x, mask), y: __one_of(a.y, b.y, mask), z: __one_of(a.z, b.z, mask)}
         let both = p.sum(a, b)
-        if (k[i / 32] >> (i % 32) as u64 & 1) == 1 {
-            a = both
-            b = p.double(b)
-        } else {
-            a = p.double(a)
-            b = both
-        }
+        let twice = p.double(x)
+        a = CurveSpot{x: __one_of(twice.x, both.x, mask), y: __one_of(twice.y, both.y, mask), z: __one_of(twice.z, both.z, mask)}
+        b = CurveSpot{x: __one_of(both.x, twice.x, mask), y: __one_of(both.y, twice.y, mask), z: __one_of(both.z, twice.z, mask)}
         i -= 1
     }
-    let zi = p.over(a.z)
+    let f = self.flat(a)
+    return "{__to_bytes(p.plain(f.x), p.n * 8)}{__to_bytes(p.plain(f.y), p.n * 8)}"
+}
+fn __one_of(a: []u64, b: []u64, mask: u64) -> [mut]u64 {
+    let out = [0 as u64; a.len]
+    for i in 0..a.len { out[i] = a[i] ^ (a[i] ^ b[i]) & mask }
+    return out
+}
+// k plus once or twice the order, whichever has the bit above the words set. That bit is left out.
+fn Curve.even(self, k: []u64) -> [mut]u64 {
+    let n = self.q.n
+    let once = [0 as u64; n]
+    let c = __plus(once, k, self.q.m)
+    let twice = [0 as u64; n]
+    __plus(twice, once, self.q.m)
+    __choose(twice, once, 0 -% c)
+    return twice
+}
+// a + b into `out`; 1 if there is more than fits.
+fn __plus(out: [mut]u64, a: []u64, b: []u64) -> u64 {
+    var c: u64 = 0
+    for i in 0..a.len {
+        let u = a[i] +% b[i]
+        let v = u +% c
+        c = (u < b[i]) as u64 | (v < c) as u64
+        out[i] = v
+    }
+    return c
+}
+// The same point with z = 1.
+fn Curve.flat(self, s: CurveSpot) -> CurveSpot {
+    let p = self.p
+    let zi = p.over(s.z)
     let zz = p.mul(zi, zi)
-    return "{__to_bytes(p.mul(p.mul(a.x, zz), self.one), p.n * 4)}{__to_bytes(p.mul(p.mul(a.y, p.mul(zz, zi)), self.one), p.n * 4)}"
+    return CurveSpot{x: p.mul(s.x, zz), y: p.mul(s.y, p.mul(zz, zi)), z: self.g.z}
 }
 // ---- keys for one connection ----
 struct KeyPair { group: i64, secret: str, open: str }
@@ -1112,24 +1450,24 @@ fn __verify_curve(k: PublicKey, hash: str, signature: str) -> bool {
     if top.len != 1 { return false }
     let rs = __inside(signature, top[0], 0x30) ?? []
     if rs.len != 2 or rs[0].kind != 2 or rs[1].kind != 2 { return false }
-    for v in rs { if v.to == v.at or signature[v.at] >= 128 or __bare(signature[v.at..v.to]).len > p.n * 4 { return false } }
+    for v in rs { if v.to == v.at or signature[v.at] >= 128 or __bare(signature[v.at..v.to]).len > p.n * 8 { return false } }
     let r = __limbs(__bare(signature[rs[0].at..rs[0].to]), p.n)
     let s = __limbs(__bare(signature[rs[1].at..rs[1].to]), p.n)
     if __nothing_there(r) or __nothing_there(s) or not __less(r, q.m) or not __less(s, q.m) { return false }
     let key = v.spot(k.a, k.b) else { return false }
     let g = v.g
     let both = p.sum(key, g)
-    var e = __limbs(hash[0..min(hash.len, p.n * 4)], p.n)
+    var e = __limbs(hash[0..min(hash.len, p.n * 8)], p.n)
     if not __less(e, q.m) { __minus(e, e, q.m) }
     let w = q.over(q.mul(s, q.r2))
     let u = q.mul(e, w)
     let u2 = q.mul(r, w)
     var at = v.nowhere()
-    var i = p.n * 32 - 1
+    var i = p.n * 64 - 1
     while i >= 0 {
         at = p.double(at)
-        let a = u[i / 32] >> (i % 32) as u64 & 1
-        let b = u2[i / 32] >> (i % 32) as u64 & 1
+        let a = u[i / 64] >> (i % 64) as u64 & 1
+        let b = u2[i / 64] >> (i % 64) as u64 & 1
         if a == 1 and b == 1 { at = p.sum(at, both) } else if a == 1 { at = p.sum(at, g) } else if b == 1 { at = p.sum(at, key) }
         i -= 1
     }
@@ -1142,122 +1480,166 @@ fn __verify_curve(k: PublicKey, hash: str, signature: str) -> bool {
 
 // ---- X25519: a common secret from my secret and your public number ----
 // Every step is the same whatever the secret is. The public number of a secret is `x25519(secret, "\x09" and 31 zero bytes)`.
+// Numbers modulo 2^255 - 19 in five words of 51 bits, with a little room above.
+const __LOW51: u64 = 0x7FFFFFFFFFFFF
 fn x25519(secret: str, point: str) -> str {
     if secret.len != 32 or point.len != 32 { panic("x25519: both must have 32 bytes") }
-    var out = ""
-    let room = [0 as u8; 32]
-    scratch {
-        let z = [0; 32]
-        for i in 0..32 { z[i] = secret[i] as i64 }
-        z[31] = z[31] & 127 | 64
-        z[0] = z[0] & 248
-        let x = [0; 16]
-        for i in 0..16 { x[i] = point[2 * i] as i64 | (point[2 * i + 1] as i64) << 8 }
-        x[15] = x[15] & 0x7FFF
-        let a = [0; 16]
-        let b = [0; 16]
-        let c = [0; 16]
-        let d = [0; 16]
-        let e = [0; 16]
-        let f = [0; 16]
-        let k = [0; 16]
-        let t = [0; 31]
-        k[0] = 0xDB41
-        k[1] = 1
-        for i in 0..16 { b[i] = x[i] }
-        a[0] = 1
-        d[0] = 1
-        var i = 254
-        while i >= 0 {
-            let r = z[i >> 3] >> (i & 7) & 1
-            __swap_if(a, b, r)
-            __swap_if(c, d, r)
-            __fadd(e, a, c)
-            __fsub(a, a, c)
-            __fadd(c, b, d)
-            __fsub(b, b, d)
-            __fmul(d, e, e, t)
-            __fmul(f, a, a, t)
-            __fmul(a, c, a, t)
-            __fmul(c, b, e, t)
-            __fadd(e, a, c)
-            __fsub(a, a, c)
-            __fmul(b, a, a, t)
-            __fsub(c, d, f)
-            __fmul(a, c, k, t)
-            __fadd(a, a, d)
-            __fmul(c, c, a, t)
-            __fmul(a, d, f, t)
-            __fmul(d, b, x, t)
-            __fmul(b, e, e, t)
-            __swap_if(a, b, r)
-            __swap_if(c, d, r)
-            i -= 1
-        }
-        // a / c
-        for i in 0..16 { e[i] = c[i] }
-        i = 253
-        while i >= 0 {
-            __fmul(e, e, e, t)
-            if i != 2 and i != 4 { __fmul(e, e, c, t) }
-            i -= 1
-        }
-        __fmul(a, a, e, t)
-        for i in 0..3 { __carry(a) }
-        for turn in 0..2 {
-            b[0] = a[0] - 0xFFED
-            for i in 1..15 {
-                b[i] = a[i] - 0xFFFF - (b[i - 1] >> 16 & 1)
-                b[i - 1] = b[i - 1] & 0xFFFF
-            }
-            b[15] = a[15] - 0x7FFF - (b[14] >> 16 & 1)
-            let below = b[15] >> 16 & 1
-            b[14] = b[14] & 0xFFFF
-            __swap_if(a, b, 1 - below)
-        }
-        for i in 0..16 {
-            room[2 * i] = (a[i] & 255) as u8
-            room[2 * i + 1] = (a[i] >> 8 & 255) as u8
-        }
+    var k: [32]u8 = [0; 32]
+    for i in 0..32 { k[i] = secret[i] }
+    k[0] = k[0] & 248
+    k[31] = k[31] & 127 | 64
+    let u = __five(point)
+    var a: [5]u64 = [1, 0, 0, 0, 0]
+    var b = u
+    var c: [5]u64 = [0; 5]
+    var d: [5]u64 = [1, 0, 0, 0, 0]
+    var last: u64 = 0
+    var i = 254
+    while i >= 0 {
+        let bit = (k[i >> 3] >> (i & 7) as u8 & 1) as u64
+        __swap_if(mut a, mut b, bit ^ last)
+        __swap_if(mut c, mut d, bit ^ last)
+        last = bit
+        let e = __fadd(a, c)
+        let f = __fsub(a, c)
+        let g = __fmul(__fsub(b, d), e)
+        let h = __fmul(__fadd(b, d), f)
+        let ee = __fmul(e, e)
+        let ff = __fmul(f, f)
+        let s = __fadd(g, h)
+        let t = __fsub(g, h)
+        let w = __fsub(ee, ff)
+        b = __fmul(s, s)
+        d = __fmul(__fmul(t, t), u)
+        a = __fmul(ee, ff)
+        c = __fmul(w, __fadd(ff, __fmul(w, [121666, 0, 0, 0, 0])))
+        i -= 1
     }
-    out = __str_of(room)
-    return out
+    __swap_if(mut a, mut b, last)
+    __swap_if(mut c, mut d, last)
+    // a / c = a * c ^ (2^255 - 21)
+    var x = c
+    i = 253
+    while i >= 0 {
+        x = __fmul(x, x)
+        if i != 2 and i != 4 { x = __fmul(x, c) }
+        i -= 1
+    }
+    return __five_bytes(__fmul(a, x))
 }
-fn __str_of(b: []u8) -> str {
-    var l = List<u8>{}
-    l.append(b)
-    return l.str()
+fn __five(s: str) -> [5]u64 {
+    var w: [4]u64 = [0; 4]
+    for i in 0..32 { w[i / 8] = w[i / 8] | (s[i] as u64) << (i % 8 * 8) as u64 }
+    return [w[0] & __LOW51, (w[0] >> 51 | w[1] << 13) & __LOW51, (w[1] >> 38 | w[2] << 26) & __LOW51, (w[2] >> 25 | w[3] << 39) & __LOW51, w[3] >> 12 & __LOW51]
 }
-fn __fadd(o: [mut]i64, a: []i64, b: []i64) { for i in 0..16 { o[i] = a[i] +% b[i] } }
-fn __fsub(o: [mut]i64, a: []i64, b: []i64) { for i in 0..16 { o[i] = a[i] -% b[i] } }
-fn __swap_if(p: [mut]i64, q: [mut]i64, yes: i64) {
-    let mask = 0 - yes
-    for i in 0..16 {
-        let t = mask & (p[i] ^ q[i])
+fn __five_bytes(a: [5]u64) -> str {
+    var x = a
+    for turn in 0..2 {
+        for i in 0..4 {
+            x[i + 1] += x[i] >> 51
+            x[i] = x[i] & __LOW51
+        }
+        x[0] += (x[4] >> 51) * 19
+        x[4] = x[4] & __LOW51
+    }
+    // less than 2^255 now: take the modulus away once if it is still too large
+    var q = x[0] + 19 >> 51
+    for i in 1..5 { q = x[i] + q >> 51 }
+    x[0] += 19 * q
+    for i in 0..4 {
+        x[i + 1] += x[i] >> 51
+        x[i] = x[i] & __LOW51
+    }
+    x[4] = x[4] & __LOW51
+    let w = [x[0] | x[1] << 51, x[1] >> 13 | x[2] << 38, x[2] >> 26 | x[3] << 25, x[3] >> 39 | x[4] << 12]
+    var out = List<u8>{}
+    for i in 0..32 { out.push((w[i / 8] >> (i % 8 * 8) as u64 & 255) as u8) }
+    return out.str()
+}
+fn __fadd(a: [5]u64, b: [5]u64) -> [5]u64 { return [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]] }
+// Four times the modulus is added first, so that nothing goes below zero.
+fn __fsub(a: [5]u64, b: [5]u64) -> [5]u64 {
+    return [
+        a[0] +% 0x1FFFFFFFFFFFB4 -% b[0], a[1] +% 0x1FFFFFFFFFFFFC -% b[1], a[2] +% 0x1FFFFFFFFFFFFC -% b[2], a[3] +% 0x1FFFFFFFFFFFFC -% b[3],
+        a[4] +% 0x1FFFFFFFFFFFFC -% b[4],
+    ]
+}
+fn __swap_if(mut p: [5]u64, mut q: [5]u64, yes: u64) {
+    let mask = 0 -% yes
+    for i in 0..5 {
+        let t = (p[i] ^ q[i]) & mask
         p[i] = p[i] ^ t
         q[i] = q[i] ^ t
     }
 }
-fn __carry(o: [mut]i64) {
-    for i in 0..15 {
-        let c = o[i] >> 16
-        o[i + 1] = o[i + 1] +% c
-        o[i] = o[i] & 0xFFFF
-    }
-    let c = o[15] >> 16
-    o[0] = o[0] +% 38 *% c
-    o[15] = o[15] & 0xFFFF
+fn __fmul(a: [5]u64, b: [5]u64) -> [5]u64 {
+    // what is above 2^255 comes back 19 times
+    let b1 = b[1] *% 19
+    let b2 = b[2] *% 19
+    let b3 = b[3] *% 19
+    let b4 = b[4] *% 19
+    var out: [5]u64 = [0; 5]
+    var low: u64 = 0
+    var high: u64 = 0
+    __gather(mut low, mut high, a[0], b[0])
+    __gather(mut low, mut high, a[1], b4)
+    __gather(mut low, mut high, a[2], b3)
+    __gather(mut low, mut high, a[3], b2)
+    __gather(mut low, mut high, a[4], b1)
+    out[0] = low & __LOW51
+    let c1 = low >> 51 | high << 13
+    low = c1
+    high = 0
+    __gather(mut low, mut high, a[0], b[1])
+    __gather(mut low, mut high, a[1], b[0])
+    __gather(mut low, mut high, a[2], b4)
+    __gather(mut low, mut high, a[3], b3)
+    __gather(mut low, mut high, a[4], b2)
+    out[1] = low & __LOW51
+    let c2 = low >> 51 | high << 13
+    low = c2
+    high = 0
+    __gather(mut low, mut high, a[0], b[2])
+    __gather(mut low, mut high, a[1], b[1])
+    __gather(mut low, mut high, a[2], b[0])
+    __gather(mut low, mut high, a[3], b4)
+    __gather(mut low, mut high, a[4], b3)
+    out[2] = low & __LOW51
+    let c3 = low >> 51 | high << 13
+    low = c3
+    high = 0
+    __gather(mut low, mut high, a[0], b[3])
+    __gather(mut low, mut high, a[1], b[2])
+    __gather(mut low, mut high, a[2], b[1])
+    __gather(mut low, mut high, a[3], b[0])
+    __gather(mut low, mut high, a[4], b4)
+    out[3] = low & __LOW51
+    let c4 = low >> 51 | high << 13
+    low = c4
+    high = 0
+    __gather(mut low, mut high, a[0], b[4])
+    __gather(mut low, mut high, a[1], b[3])
+    __gather(mut low, mut high, a[2], b[2])
+    __gather(mut low, mut high, a[3], b[1])
+    __gather(mut low, mut high, a[4], b[0])
+    out[4] = low & __LOW51
+    // the last carry, 19 times, goes to the front
+    let c = low >> 51 | high << 13
+    let first = c *% 19 +% out[0]
+    out[1] = out[1] +% (first >> 51)
+    out[0] = first & __LOW51
+    return out
 }
-fn __fmul(o: [mut]i64, a: []i64, b: []i64, t: [mut]i64) {
-    for i in 0..31 { t[i] = 0 }
-    for i in 0..16 {
-        let x = a[i]
-        for j in 0..16 { t[i + j] = t[i + j] +% x *% b[j] }
-    }
-    for i in 0..15 { t[i] = t[i] +% 38 *% t[i + 16] }
-    for i in 0..16 { o[i] = t[i] }
-    __carry(o)
-    __carry(o)
+fn __gather(mut low: u64, mut high: u64, a: u64, b: u64) {
+    let p = a *% b
+    low = low +% p
+    high = high +% __mul_high(a, b) +% (low < p) as u64
+}
+
+fn __str_of(b: []u8) -> str {
+    var l = List<u8>{}
+    l.append(b)
+    return l.str()
 }
 
 // ---- AES-128-GCM ----

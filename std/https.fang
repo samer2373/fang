@@ -1,0 +1,457 @@
+// A web server that speaks https itself, without a proxy in front.
+//
+//     let srv = must(listen_tls(443, "cert.pem", "key.pem"))
+//
+// Everything else is as with `listen` from std/http, WebSockets included (`wss://`). The files are what certbot, acme.sh or
+// `openssl` write: the certificate with those that vouch for it behind it, and its key (P-256, P-384, or RSA from 2048 bits; P-256
+// is by far the fastest). They are looked at again every minute, so a renewed certificate is used without a restart.
+// TLS 1.3 only, which every browser since 2018 speaks. Keys are agreed on with X25519, P-256 or P-384, the encryption is
+// ChaCha20-Poly1305 or AES-128-GCM.
+use "std/http"
+use "std/tls"
+
+fn listen_tls(port: i64, certificate: str, key: str) -> Result<Server, str> { return listen_tls_on("127.0.0.1", port, certificate, key) }
+// `listen_tls_on("0.0.0.0", 443, ...)` accepts connections from other machines.
+fn listen_tls_on(address: str, port: i64, certificate: str, key: str) -> Result<Server, str> {
+    let g = __heap_get(__SHOP * 8)
+    __zero(g, __SHOP * 8)
+    __buf_add(g + 8, certificate)
+    __buf_add(g + 32, key)
+    let wrong = __stock(g)
+    if wrong != "" { return .Err(wrong) }
+    let srv = try listen_on(address, port)
+    let s = __handle(srv.__id, "server")
+    let f = [__tls_wire]
+    let h = __heap_get(8)
+    __store(h, __load(__load(__ptr(f))))
+    __store(s + 176, h)
+    __store(s + 184, g)
+    return .Ok(srv)
+}
+// Words of what a server needs: 0 when to look at the files again, 1-3 and 4-6 their names, 7-9 what was in them,
+// 10-12 the message with the certificates, 13 the curve of the key (0: RSA), 14-16 its secret numbers, 17-19 the table to sign with.
+const __SHOP = 20
+// Reads the files, if there is something new in them. Says what is wrong with them.
+fn __stock(g: i64) -> str {
+    __store(g, clock_ns() + 60000000000)
+    let cert_file = __keep(__buf_text(g + 8))
+    let key_file = __keep(__buf_text(g + 32))
+    let cert = read_file(cert_file) ?? ""
+    let key = read_file(key_file) ?? ""
+    if cert == "" or key == "" {
+        // said once, not every minute
+        let before = __load(g + 72)
+        __store(g + 72, 0)
+        return if before == 0 and __load(g + 96) > 0 { "" } else { "cannot read `{if cert == "" { cert_file } else { key_file }}`" }
+    }
+    let both = "{cert}\0{key}"
+    if both == __buf_text(g + 56) { return "" }
+    __zero(__load(g + 56), __load(g + 72))
+    __store(g + 72, 0)
+    __buf_add(g + 56, both)
+    let certs = pem_blocks(cert, "CERTIFICATE")
+    if certs.len == 0 { return "there is no certificate in `{cert_file}`" }
+    let k = match read_key(key) {
+        .Ok(k) => k
+        .Err(why) => return "`{key_file}`: {why}"
+    }
+    let leaf = read_certificate(certs[0]) else { return "`{cert_file}`: a certificate that cannot be read" }
+    if leaf.key != k.open { return "the key in `{key_file}` does not belong to the first certificate in `{cert_file}`" }
+    if not check_signature(k.open, signs_as(k), "a test", sign(k, "a test")) { return "`{key_file}`: this key does not work" }
+    var list = List<u8>{}
+    for c in certs { list.add("{__sized(3, c)}\0\0") }
+    if list.len > 60000 { return "`{cert_file}`: too many certificates" }
+    __store(g + 96, 0)
+    __buf_add(g + 80, "\0{__sized(3, list.str())}")
+    __store(g + 104, k.curve)
+    __zero(__load(g + 112), __load(g + 128))
+    __store(g + 128, 0)
+    if k.curve != 0 {
+        __buf_add(g + 112, k.secret)
+        let table = __tls_curve(k.curve).table()
+        __store(g + 152, 0)
+        __buf_room(g + 136, table.len * 8)
+        for i in 0..table.len { __store(__load(g + 136) + i * 8, table[i] as i64) }
+    } else { for x in k.numbers { __buf_add(g + 112, __sized(2, x)) } }
+    return ""
+}
+fn __shop_key(g: i64) -> PrivateKey {
+    let text = __buf_text(g + 112)
+    let curve = __load(g + 104)
+    if curve != 0 { return PrivateKey{curve: curve, secret: text} }
+    var k = PrivateKey{}
+    var at = 0
+    while let x = __next_part(text, mut at, 2) { k.numbers.push(x) }
+    return k
+}
+
+// Words of a connection: 0 how far it is: the first message is awaited (0), the first after a hint (1), the last of the handshake (2),
+// open (3); 1 suite, 2 records so far, 3 who said goodbye (we: 1, they: 2), 4-6 what arrived, 7 how much of it was read, 8-11 and 12-15 the keys of both
+// directions (std/tls), 16-18 a message that is not complete yet, 19-21 what goes out, 22 how much of that was sent, 23 the kind of
+// key hinted at, 24-26 the messages so far; then what the last one must be, and the secret for what comes after it.
+const __TALK = 27
+const __MOST = 16384
+// What std/http calls instead of the network.
+fn __tls_wire(s: i64, c: i64, what: i64, p: i64, n: i64) -> i64 {
+    if __load(c + 384) == 0 {
+        if what > 1 { return 0 }
+        let t = __heap_get(__TALK * 8)
+        __zero(t, __TALK * 8)
+        __store(c + 384, t)
+    }
+    let t = __load(c + 384)
+    var r = 0
+    scratch {
+        r = match what {
+            0 => __tls_in(s, c, t, p, n)
+            1 => __tls_out(c, t, p, n)
+            2 => __tls_bye(c, t)
+            else => __tls_forget(c, t)
+        }
+    }
+    return r
+}
+fn __tls_forget(c: i64, t: i64) -> i64 {
+    for b in [t + 72, t + 104, t + 192] { if __load(b + 16) > 0 { __zero(__load(b), __load(b + 16)) } }
+    for b in [t + 32, t + 72, t + 104, t + 128, t + 152, t + 192] { __buf_free(b) }
+    __heap_put(t, __TALK * 8)
+    __store(c + 384, 0)
+    __store(c + 392, 0)
+    return 0
+}
+fn __tls_bye(c: i64, t: i64) -> i64 {
+    if __load(t) == 3 and __load(t + 24) & 1 == 0 and __load(t + 168) == 0 {
+        __store(t + 24, __load(t + 24) | 1)
+        __seal_up(t, 21, "\x01\0")
+        __flush_out(c, t)
+    }
+    return 0
+}
+// Puts one record into the output, encrypted if there are keys.
+fn __seal_up(t: i64, kind: i64, data: str) {
+    if __load(t + 120) == 0 {
+        __buf_add(t + 152, "{__one_byte(kind)}\x03\x03{__sized(2, data)}")
+        return
+    }
+    scratch {
+        let l = __lane_at(t + 96)
+        __buf_add(t + 152, __wrap(__load(t + 8), l, kind, data))
+        __store(t + 96, l.count + 1)
+    }
+}
+// 0 when all is out, else what the system said.
+fn __flush_out(c: i64, t: i64) -> i64 {
+    while __load(t + 176) < __load(t + 168) {
+        let r = __syscall(44, __load(c), __load(t + 152) + __load(t + 176), __load(t + 168) - __load(t + 176), 0x4000, 0, 0)
+        if r == -4 { continue }
+        if r <= 0 {
+            __store(c + 392, __load(c + 392) | 1)
+            return if r == 0 { -1 } else { r }
+        }
+        __store(t + 176, __load(t + 176) + r)
+    }
+    __store(t + 168, 0)
+    __store(t + 176, 0)
+    if __load(t + 160) > 1 << 18 { __buf_free(t + 152) }
+    __store(c + 392, __load(c + 392) & 2)
+    return 0
+}
+// How many of the bytes were taken. The last of them may still wait for room: word 49 of the connection tells.
+fn __tls_out(c: i64, t: i64, p: i64, n: i64) -> i64 {
+    let r = __flush_out(c, t)
+    if r != 0 or n == 0 { return r }
+    if __load(t) != 3 { return -1 }
+    // new keys long before AES would need them
+    if __load(t + 96) > 1 << 23 { __new_keys_out(t) }
+    let m = min(n, 4 * __MOST)
+    var at = 0
+    while at < m {
+        let k = min(m - at, __MOST)
+        __seal_up(t, 23, __mem(p + at, k))
+        at += k
+    }
+    let e = __flush_out(c, t)
+    return if e != 0 and e != -11 { e } else { m }
+}
+fn __new_keys_out(t: i64) {
+    __seal_up(t, 22, "\x18\0\0\x01\0")
+    let l = __lane_at(t + 96)
+    __keep_lane(t + 96, __lane(__expand(l.secret, "traffic upd", "", 32), __load(t + 8)))
+}
+// The end, with a reason for the other side.
+fn __refuse_tls(c: i64, t: i64, code: i64) -> i64 {
+    __store(t + 24, 1)
+    __seal_up(t, 21, "\x02{__one_byte(code)}")
+    __flush_out(c, t)
+    return -1
+}
+// Up to `n` bytes (at least 16384) of what was said, once it is decrypted; 0 at the end, -11 if there is nothing yet.
+fn __tls_in(s: i64, c: i64, t: i64, p: i64, n: i64) -> i64 {
+    while __load(t + 24) & 2 == 0 {
+        let raw = __mem(__load(t + 32) + __load(t + 56), __load(t + 48) - __load(t + 56))
+        let size = if raw.len < 5 { 0 } else { __number(raw, 3, 2) }
+        if raw.len > 0 and __load(t) == 0 and raw[0] != 22 {
+            // somebody who forgot the s of https
+            if raw[0] >= 'A' and raw[0] <= 'Z' {
+                let m = "This port speaks https.\n"
+                __buf_add(t + 152, "HTTP/1.1 400 Bad Request\r\nContent-Length: {m.len}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{m}")
+                __flush_out(c, t)
+                return -1
+            }
+            return __refuse_tls(c, t, 10)
+        }
+        if raw.len >= 5 and (raw[0] < 20 or raw[0] > 23 or raw[1] != 3) { return __refuse_tls(c, t, 10) }
+        if size > __MOST + 256 { return __refuse_tls(c, t, 22) }
+        if raw.len < 5 or raw.len < 5 + size {
+            // what is left moves to the front
+            if __load(t + 56) > 0 and raw.len > 0 {
+                scratch {
+                    let rest = __keep(raw)
+                    __copy(__load(t + 32), __ptr(rest.bytes), rest.len)
+                }
+            }
+            __store(t + 48, raw.len)
+            __store(t + 56, 0)
+            __store(c + 392, __load(c + 392) & 1)
+            __buf_room(t + 32, 2 * __MOST)
+            let r = __syscall(0, __load(c), __load(t + 32) + __load(t + 48), __load(t + 40) - __load(t + 48), 0, 0, 0)
+            if r == -4 { continue }
+            if r <= 0 { return r }
+            __store(t + 48, __load(t + 48) + r)
+            continue
+        }
+        __store(t + 56, __load(t + 56) + 5 + size)
+        // is there another whole one behind it?
+        let next = raw[5 + size..raw.len]
+        __store(c + 392, __load(c + 392) & 1 | (if next.len >= 5 and next.len >= 5 + __number(next, 3, 2) { 2 } else { 0 }))
+        var got = 0
+        scratch { got = __tls_one(s, c, t, raw[0..5], raw[5..5 + size], p, n) }
+        if got != 0 { return got }
+    }
+    return 0
+}
+// One record: how many bytes of data came out, 0 if it was something else, or -1.
+fn __tls_one(s: i64, c: i64, t: i64, head: str, body: str, p: i64, n: i64) -> i64 {
+    let stage = __load(t)
+    if stage < 3 {
+        __store(t + 16, __load(t + 16) + 1)
+        if __load(t + 16) > 200 { return __refuse_tls(c, t, 10) }
+    }
+    var kind = head[0] as i64
+    var data = body
+    if kind == 20 { return if (stage == 1 or stage == 2) and body == "\x01" { 0 } else { __refuse_tls(c, t, 10) } }
+    if stage >= 2 {
+        // a client that does not like our certificate may say so without encryption
+        if kind == 21 and stage == 2 { return -1 }
+        if kind != 23 { return __refuse_tls(c, t, 10) }
+        let l = __lane_at(t + 64)
+        let all = __unwrap(__load(t + 8), l, head, body) else { return __refuse_tls(c, t, 20) }
+        __store(t + 64, l.count + 1)
+        kind = all[all.len - 1] as i64
+        data = all[0..all.len - 1]
+        if data.len > __MOST { return __refuse_tls(c, t, 22) }
+    }
+    if kind == 21 {
+        if data.len == 2 and data[1] == 0 and stage == 3 {
+            __store(t + 24, __load(t + 24) | 2)
+            return 0
+        }
+        return -1
+    }
+    if kind == 23 {
+        if stage != 3 or data.len > n { return __refuse_tls(c, t, 10) }
+        __copy(p, __ptr(data.bytes), data.len)
+        return data.len
+    }
+    if kind != 22 or data.len == 0 { return __refuse_tls(c, t, 10) }
+    if __load(t + 144) + data.len > 1 << 16 { return __refuse_tls(c, t, 80) }
+    __buf_add(t + 128, data)
+    while __load(t + 144) >= 4 {
+        let m = __buf_text(t + 128)
+        let size = 4 + __number(m, 1, 3)
+        if size > 1 << 16 { return __refuse_tls(c, t, 80) }
+        if m.len < size { return 0 }
+        let one = __keep(m[0..size])
+        let rest = __keep(m[size..m.len])
+        __store(t + 144, 0)
+        __buf_add(t + 128, rest)
+        let code = __tls_message(s, c, t, one, rest == "")
+        if code != 0 { return if code < 0 { -1 } else { __refuse_tls(c, t, code) } }
+    }
+    return 0
+}
+// 0 if all is well, else the number of the alert to refuse with. Nothing may follow a message after which the keys change.
+fn __tls_message(s: i64, c: i64, t: i64, m: str, last: bool) -> i64 {
+    let stage = __load(t)
+    let body = m[4..m.len]
+    if stage < 2 {
+        if m[0] != 1 or not last { return 10 }
+        return __meet(s, c, t, m, body)
+    }
+    if stage == 2 {
+        let due = __buf_text(t + 192)
+        if m[0] != 20 or not last { return 10 }
+        if not same_secret(body, due[0..32]) { return 51 }
+        __keep_lane(t + 64, __lane(__keep(due[32..64]), __load(t + 8)))
+        __zero(__load(t + 192), __load(t + 208))
+        __buf_free(t + 192)
+        __store(t, 3)
+        return 0
+    }
+    if m[0] != 24 or not last { return 10 }
+    if body != "\0" and body != "\x01" { return 47 }
+    __keep_lane(t + 64, __lane(__expand(__lane_at(t + 64).secret, "traffic upd", "", 32), __load(t + 8)))
+    if body == "\x01" {
+        // somebody who asks again and again without reading the answers
+        if __load(t + 168) > 1 << 18 { return -1 }
+        __new_keys_out(t)
+        let r = __flush_out(c, t)
+        if r != 0 and r != -11 { return -1 }
+    }
+    return 0
+}
+// The first message of a browser, and all that we say to it.
+fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
+    let g = __load(s + 184)
+    if clock_ns() > __load(g) {
+        let wrong = __stock(g)
+        if wrong != "" { eprint("fang: still using the certificate from before: {wrong}") }
+    }
+    if body.len < 35 or body[0] != 3 or body[1] != 3 { return 50 }
+    var at = 34
+    let session = __next_part(body, mut at, 1) else { return 50 }
+    let suites = __next_part(body, mut at, 2) else { return 50 }
+    let squeeze = __next_part(body, mut at, 1) else { return 50 }
+    if session.len > 32 or suites.len % 2 != 0 or squeeze.index(0) == none { return 50 }
+    // without what follows it speaks something older
+    if at == body.len { return 70 }
+    let extra = __next_part(body, mut at, 2) else { return 50 }
+    if at != body.len { return 50 }
+    var newest = false
+    var signs = ""
+    var groups = ""
+    var shares: ?str = none
+    var names = ""
+    var seen = List<i64>{}
+    var i = 0
+    while i < extra.len {
+        if i + 4 > extra.len { return 50 }
+        let kind = __number(extra, i, 2)
+        i += 2
+        let x = __next_part(extra, mut i, 2) else { return 50 }
+        if seen.len > 100 or seen.has(kind) { return 47 }
+        seen.push(kind)
+        var k = 0
+        if kind == 43 {
+            let v = __next_part(x, mut k, 1) else { return 50 }
+            if k != x.len or v.len % 2 != 0 { return 50 }
+            for j in 0..v.len / 2 { if v[2 * j] == 3 and v[2 * j + 1] == 4 { newest = true } }
+        } else if kind == 13 or kind == 10 or kind == 51 or kind == 16 {
+            let v = __next_part(x, mut k, 2) else { return 50 }
+            if k != x.len { return 50 }
+            if kind != 16 and kind != 51 and v.len % 2 != 0 { return 50 }
+            if kind == 13 { signs = v } else if kind == 10 { groups = v } else if kind == 51 { shares = v } else { names = v }
+        }
+    }
+    if not newest { return 70 }
+    if squeeze != "\0" { return 47 }
+    let suite = if __has_pair(suites, 0x1303) { 0x1303 } else if __has_pair(suites, 0x1301) { 0x1301 } else { 0 }
+    if suite == 0 { return 40 }
+    let curve = __load(g + 104)
+    let scheme = if curve == 256 { 0x0403 } else if curve == 384 { 0x0503 } else { 0x0804 }
+    if signs == "" or groups == "" or shares == none { return 109 }
+    if not __has_pair(signs, scheme) { return 40 }
+    // which application: only this one is spoken here
+    if names != "" {
+        var ours = false
+        var k = 0
+        while k < names.len {
+            let x = __next_part(names, mut k, 1) else { return 50 }
+            if x == "http/1.1" { ours = true }
+        }
+        if not ours { return 120 }
+    }
+    // a key of a kind that both know
+    let hinted = __load(t + 184)
+    var group = 0
+    var theirs = ""
+    let offered = shares!
+    var k = 0
+    while k < offered.len {
+        if k + 4 > offered.len { return 50 }
+        let kind = __number(offered, k, 2)
+        k += 2
+        let x = __next_part(offered, mut k, 2) else { return 50 }
+        if __width(kind) > 0 and __has_pair(groups, kind) and (group == 0 or kind == 0x1D and group != 0x1D) and (hinted == 0 or kind == hinted) {
+            group = kind
+            theirs = x
+        }
+    }
+    if __load(t) == 1 and (group == 0 or __load(t + 8) != suite) { return 47 }
+    __store(t + 8, suite)
+    let start = "{__sized(1, session)}{__one_byte(suite >> 8)}{__one_byte(suite)}\0"
+    if group == 0 {
+        for x in [0x1D, 0x17, 0x18] { if group == 0 and __has_pair(groups, x) { group = x } }
+        if group == 0 { return 40 }
+        let again = "\x03\x03{from_hex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")!.str()}{start}{__sized(2, "\0\x2b\0\x02\x03\x04{__part(51, "\0{__one_byte(group)}")}")}"
+        let hint = "\x02{__sized(3, again)}"
+        __buf_add(t + 192, "\xfe\0\0\x20{sha256(m).str()}{hint}")
+        __seal_up(t, 22, hint)
+        __seal_up(t, 20, "\x01")
+        __store(t + 184, group)
+        __store(t, 1)
+        let r = __flush_out(c, t)
+        return if r != 0 and r != -11 { -1 } else { 0 }
+    }
+    let mine = __key_pair(group)
+    let common = __common(mine, theirs) else { return 47 }
+    var log = List<u8>{}
+    log.add(__buf_text(t + 192))
+    log.add(m)
+    let hello = "\x03\x03{random_bytes(32).str()}{start}{__sized(2, "\0\x2b\0\x02\x03\x04{__part(51, "\0{__one_byte(group)}{__sized(2, mine.open)}")}")}"
+    let first = "\x02{__sized(3, hello)}"
+    log.add(first)
+    __seal_up(t, 22, first)
+    if __load(t) == 0 { __seal_up(t, 20, "\x01") }
+
+    let zeros = "\0".repeat(32)
+    let empty = sha256("").str()
+    let hands = hmac_sha256(__expand(hmac_sha256(zeros, zeros).str(), "derived", empty, 32), common).str()
+    let so_far = sha256(log.str()).str()
+    let from_them = __expand(hands, "c hs traffic", so_far, 32)
+    let from_us = __expand(hands, "s hs traffic", so_far, 32)
+    let master = hmac_sha256(__expand(hands, "derived", empty, 32), zeros).str()
+    __keep_lane(t + 64, __lane(from_them, suite))
+    __keep_lane(t + 96, __lane(from_us, suite))
+    var rest = List<u8>{}
+    let chosen = "\x08{__sized(3, __sized(2, if names == "" { "" } else { __part(16, __sized(2, __sized(1, "http/1.1"))) }))}"
+    log.add(chosen)
+    rest.add(chosen)
+    let certs = "\x0b{__sized(3, __buf_text(g + 80))}"
+    log.add(certs)
+    rest.add(certs)
+    let proof = __sign(__shop_key(g), "{" ".repeat(64)}TLS 1.3, server CertificateVerify\0{sha256(log.str()).str()}", if curve == 0 { 0 } else { __load(g + 136) })
+    let verify = "\x0f{__sized(3, "{__one_byte(scheme >> 8)}{__one_byte(scheme)}{__sized(2, proof)}")}"
+    log.add(verify)
+    rest.add(verify)
+    let done = "\x14{__sized(3, hmac_sha256(__expand(from_us, "finished", "", 32), sha256(log.str()).str()).str())}"
+    log.add(done)
+    rest.add(done)
+    var from = 0
+    while from < rest.len {
+        let to = min(from + __MOST, rest.len)
+        __seal_up(t, 22, rest.str()[from..to])
+        from = to
+    }
+    let all = sha256(log.str()).str()
+    __keep_lane(t + 96, __lane(__expand(master, "s ap traffic", all, 32), suite))
+    __buf_free(t + 192)
+    __buf_add(t + 192, "{hmac_sha256(__expand(from_them, "finished", "", 32), all).str()}{__expand(master, "c ap traffic", all, 32)}")
+    __store(t, 2)
+    let r = __flush_out(c, t)
+    return if r != 0 and r != -11 { -1 } else { 0 }
+}
+fn __has_pair(list: str, v: i64) -> bool {
+    for i in 0..list.len / 2 { if __number(list, 2 * i, 2) == v { return true } }
+    return false
+}
