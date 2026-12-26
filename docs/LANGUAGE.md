@@ -45,7 +45,8 @@ compared by content. Anything that can be compared can be a map key; the order o
 **Everything is a value.** After `var b = a`, changing `b` never changes `a`. That includes lists and maps, inside
 structs too. The compiler shares memory where nobody can notice and copies where somebody could. Only slices
 (`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list keeps
-showing the old elements once the list has grown.
+showing the old elements once the list has grown. A `for x in list` goes over the list as it was when the loop began, whatever the
+loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
 Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole
 page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
@@ -194,13 +195,16 @@ stop the program with a message and exit code 101. `--dev` also traps integer ov
 where a proof depends on the number not wrapping. A program whose output cannot be written ends with exit code 1.
 `+% -% *%` always wrap.
 
-A `--dev` build (Linux x64) also shows how the program got there; other builds name only the place:
+On Linux it also says how the program got there. Other systems name only the place:
 
 ```
 fang: trap at shop.fang:2:55: index 2 out of bounds (len 2)
     called from shop.fang:5 in total
     called from shop.fang:12 in main
 ```
+
+In a `--release` build this costs no time, but makes the program about a tenth larger; `FANG_TRACE=0 fang build --release ...` leaves it
+out, and then only the place is named.
 
 Recursion that never ends stops with `fang: stack overflow`, also with exit code 101 (a release build may turn a simple one into a loop, which then runs on). `panic(text)` and `must(result)` stop the
 program the same way.
@@ -616,7 +620,7 @@ $ fang bind cairo.h cairo -o cairo.fang         # names stay as in C, types begi
 $ fang bind mylib.h ./mylib.c -- -Iinclude      # what follows `--` is for the C compiler
 ```
 
-`use "cairo"`, and call it. The C compiler compares every struct with what was written. Look through the result: C does not say
+`use "cairo"`, and call it. The C compiler compares every struct and every constant with what was written. Look through the result: C does not say
 whether a pointer leads to one thing or many, so the names of the parameters decide, and you may know better.
 
 Numbers, `bool`, `str` (copied, with a zero at its end), plain structs, slices of plain data, and functions that take nothing along

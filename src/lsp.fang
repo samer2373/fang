@@ -7,7 +7,10 @@ use "std/fs"
 
 // ---- fang look PROGRAM FILE OFFSET WHAT: one answer, as JSON. Unsaved files come on standard input: path, length, text ----
 struct Place { file: str, from: i64, to: i64 }
-struct Found { name: str, text: str, doc: str, at: ?Place, uses: List<Place>, own: bool }
+struct Found { name: str, text: str, doc: str, at: ?Place, uses: List<Place>, own: bool, ext: ?Place }
+// One piece of text to be replaced.
+struct Change { file: str, from: i64, to: i64, text: str }
+struct Rename { old: str, name: str, changes: List<Change> }
 struct Choice { name: str, kind: i64, text: str, doc: str }
 struct Outline { name: str, kind: i64, from: i64, to: i64 }
 
@@ -37,6 +40,11 @@ fn look(root: str, file: str, at: i64, what: str) {
     c.noting = what != "check"
     c.here = c.intern(HERE)
     let broken = c.diags.len > 0
+    if what == "rename" {
+        c.check_all(true)
+        write_out(c.renamed(root, open))
+        exit(0)
+    }
     if what == "outline" {
         write_out(to_json(c.outline(file)))
         exit(0)
@@ -53,6 +61,86 @@ fn look(root: str, file: str, at: i64, what: str) {
         else => {}
     }
     exit(0)
+}
+// Would every name still mean the same after a renaming? The program is read once more as it would be then, and compared. "" or what is wrong.
+fn Comp.renamed(self, root: str, open: Map<str, str>) -> str {
+    let r = from_json<Rename>(open.get("?rename") ?? "") else { return "?" }
+    if self.diags.len > 0 { return "{self.locate(self.diags[0].pos)}: {self.diags[0].msg}. A program must be free of errors before something in it is renamed, or some places would be missed" }
+    // the changes in this program, by where they are in it
+    var at = List<Change>{}
+    var then = open
+    for f in self.files {
+        var mine: List<Change> = []
+        for c in r.changes { if c.file == f.name { mine.push(c) } }
+        if mine.len == 0 { continue }
+        sort_by(mine.view_mut(), |a, b| a.from < b.from)
+        var b = List<u8>{}
+        let text = self.src[f.start..f.start + f.len]
+        var done = 0
+        for c in mine {
+            b.add(text[done..c.from])
+            b.add(c.text)
+            done = c.to
+            at.push(Change{file: "", from: f.start + c.from, to: f.start + c.to, text: c.text})
+        }
+        b.add(text[done..])
+        then.set(f.name, b.str())
+    }
+    sort_by(at.view_mut(), |a, b| a.from < b.from)
+    // where a place of now will be: `starts` are those of the changes, `moved` how far everything behind one moves
+    var moved = List<i64>{}
+    var by = 0
+    for c in at {
+        by += c.text.len - (c.to - c.from)
+        moved.push(by)
+    }
+    var c = front_open(root, "", "", then)
+    c.noting = true
+    c.check_all(true)
+    if c.diags.len > 0 { return "with `{r.name}`, {c.locate(c.diags[0].pos)} would be wrong: {c.diags[0].msg}" }
+    var now = Map<i64, i64>{}
+    let end = c.written()
+    let mine = self.written()
+    for n in c.notes { if n.at < end and n.decl < end { now.set(n.at as i64 << 32 | n.decl as i64, 1) } }
+    var noted = Map<i64, bool>{}
+    var before = 0
+    var known = Map<i64, bool>{}
+    for n in self.notes {
+        noted.set(n.at, true)
+        if n.at >= mine or n.decl >= mine { continue }
+        let k = n.at as i64 << 32 | n.decl as i64
+        if known.has(k) { continue }
+        known.set(k, true)
+        before += 1
+        if not now.has(shifted(at, moved, n.at) << 32 | shifted(at, moved, n.decl)) { return "`{self.src[n.at..word_end(self.src, n.at)]}` at {self.locate(n.at)} would mean something else: there already is a `{r.name}`" }
+    }
+    if now.len() != before { return "there already is a `{r.name}`, and some places would mean something else" }
+    for c in at { noted.set(c.from, true) }
+    // the same name where nothing is known about it: in generic functions that nobody calls
+    for n in self.nodes {
+        if n.sym == 0 or self.syms[n.sym] != r.old { continue }
+        var p = n.pos as i64
+        if p < self.src.len and self.src[p] == '.' { p += 1 }
+        if noted.has(p) or p + r.old.len > self.src.len or self.src[p..word_end(self.src, p)] != r.old { continue }
+        if n.kind != NK.Name and n.kind != NK.Field and n.kind != NK.DotName and n.kind != NK.FieldInit and n.kind != NK.TName { continue }
+        for f in self.files { if not f.is_std and p >= f.start and p < f.start + f.len { return "`{r.old}` at {self.locate(p)} is in something generic that nobody uses, so it is not known whether it is the same" } }
+    }
+    return ""
+}
+// Up to here the text is that of files; behind it is what the compiler has added by itself.
+fn Comp.written(self) -> i64 {
+    var end = self.src.len
+    for f in self.files { if f.name == "generated" and f.start < end { end = f.start } }
+    return end
+}
+fn shifted(at: List<Change>, moved: List<i64>, p: i64) -> i64 {
+    var lo = 0
+    var hi = at.len
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if at[m].from < p { lo = m + 1 } else { hi = m }
+    }
+    return if lo == 0 { p } else { p + moved[lo - 1] }
 }
 fn Comp.start_of(self, file: str) -> i64 {
     for f in self.files { if f.name == file { return f.start } }
@@ -149,6 +237,20 @@ fn Comp.found(mut self, at: i64) -> Found {
     if decl == 0 { return f }
     f.name = self.src[decl..word_end(self.src, decl)]
     f.doc = self.words_about(decl)
+    // a C function keeps its name there, whatever it is called here
+    for d in self.fns[1..] {
+        if d.ext == 0 or d.pos != decl { continue }
+        var i = decl
+        var depth = 0
+        while i < self.src.len and (depth > 0 or self.src[i] != '\n') and not self.src[i..].starts_with("//") {
+            if self.src[i] == '(' { depth += 1 }
+            if self.src[i] == ')' { depth -= 1 }
+            i += 1
+        }
+        if self.src[decl..i].contains("=") { break }
+        while self.src[i - 1] == ' ' or self.src[i - 1] == '\r' { i -= 1 }
+        if let p = self.place(decl) { f.ext = Place{file: p.file, from: p.from + i - decl, to: p.from + i - decl} }
+    }
     f.at = self.place(decl)
     var seen = Map<i64, bool>{}
     seen.set(decl, true)
@@ -279,6 +381,22 @@ fn spot_of(s: str, line: i64, character: i64) -> i64 {
     }
     return i
 }
+// The same for many places in one text.
+fn line_starts(s: str) -> List<i64> {
+    var out: List<i64> = [0]
+    for i, c in s { if c == '\n' { out.push(i + 1) } }
+    return out
+}
+fn span_in(s: str, starts: List<i64>, from: i64, to: i64) -> Span { return Span{start: spot_in(s, starts, from), end: spot_in(s, starts, to)} }
+fn spot_in(s: str, starts: List<i64>, at: i64) -> Spot {
+    var lo = 0
+    var hi = starts.len
+    while hi - lo > 1 {
+        let m = (lo + hi) / 2
+        if starts[m] <= at { lo = m } else { hi = m }
+    }
+    return Spot{line: lo, character: spot(s[starts[lo]..], at - starts[lo]).character}
+}
 fn span(s: str, from: i64, to: i64) -> Span { return Span{start: spot(s, from), end: spot(s, to)} }
 fn path_of_uri(u: str) -> str {
     var b = List<u8>{}
@@ -301,6 +419,8 @@ fn path_of_uri(u: str) -> str {
     return if p.len > 2 and p[0] == '/' and p[2] == ':' { p[1..] } else { p }
 }
 fn uri_of(path: str) -> str {
+    // not saved anywhere yet
+    if path.starts_with("untitled:") { return path }
     var b = List<u8>{}
     b.add("file://")
     if path.len > 1 and path[1] == ':' { b.push('/') }
@@ -324,8 +444,10 @@ fn reply(id: Json, result: str) { say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)
 struct Desk { me: str, docs: Store, marked: Store, late: Store, roots: Store }
 // Paths go to `fang look` as the editor names them.
 fn Desk.ask(self, path: str, at: i64, what: str) -> Output { return self.ask_in(self.root(path), path, at, what) }
-fn Desk.ask_in(self, root: str, path: str, at: i64, what: str) -> Output {
+fn Desk.ask_in(self, root: str, path: str, at: i64, what: str) -> Output { return self.ask_with(root, path, at, what, "") }
+fn Desk.ask_with(self, root: str, path: str, at: i64, what: str, extra: str) -> Output {
     var b = List<u8>{}
+    b.add(extra)
     for p in self.docs.keys("") {
         let t = self.docs.get(p) ?? ""
         b.add("{p}\n{t.len}\n{t}")
@@ -354,8 +476,10 @@ fn Desk.find_roots(self, path: str) {
     // the project: up to where git or a list of packages is
     var top = dir_of(path)
     var up = top
-    for i in 0..5 {
-        if up.len < 2 { break }
+    let folder = self.roots.get("") ?? ""
+    if folder != "" and path.starts_with(folder) { top = folder }
+    for i in 0..40 {
+        if up.len < 2 or up.len < top.len { break }
         if exists("{up}.git") or exists("{up}fang.pkgs") {
             top = up
             break
@@ -367,8 +491,9 @@ fn Desk.find_roots(self, path: str) {
     var users = Map<str, List<str>>{}
     var mains = Map<str, bool>{}
     for f in files {
-        for l in self.text(f).lines() {
-            if l.starts_with("fn main(") { mains.set(f, true) }
+        for l0 in self.text(f).lines() {
+            let l = l0.trim()
+            if l.starts_with("fn ") and l[3..].trim().starts_with("main") and l[3..].trim()[4..].trim().starts_with("(") { mains.set(f, true) }
             if not l.starts_with("use \"") or l.starts_with("use \"std/") { continue }
             let to = tidy_path("{dir_of(f)}{l[5..5 + (l[5..].index('"') ?? 0)]}.fang")
             var list = users.get(to) ?? []
@@ -395,13 +520,14 @@ fn Desk.find_roots(self, path: str) {
     }
     for f in without { with_main.push(f) }
     if with_main.len == 0 { with_main.push(path) }
-    self.roots.put(path, with_main[0..min(with_main.len, 12)].join("\n"))
+    self.roots.put(path, with_main.join("\n"))
 }
+const PROJECT = 20000
 fn project_files(dir: str, depth: i64, mut out: List<str>) {
     for n in list_dir(if dir == "" { "." } else { dir }) ?? [] {
-        if out.len >= 1000 { return }
+        if out.len >= PROJECT { return }
         if n.starts_with(".") or n == "vendor" or n == "node_modules" { continue }
-        if n.ends_with(".fang") { out.push("{dir}{n}") } else if depth < 4 and not n.contains(".") { project_files("{dir}{n}/", depth + 1, mut out) }
+        if n.ends_with(".fang") { out.push("{dir}{n}") } else if depth < 40 and not is_link("{dir}{n}") { project_files("{dir}{n}/", depth + 1, mut out) }
     }
 }
 fn Desk.root(self, path: str) -> str { return (self.roots.get(path) ?? path).split('\n')[0] }
@@ -439,7 +565,7 @@ fn Desk.names(self, path: str, text: str, at: i64) -> str {
     var l = at
     while l > 0 and text[l - 1] != '\n' { l -= 1 }
     let line = text[l..at]
-    if line.starts_with("use \"") {
+    if line.trim().starts_with("use \"") {
         var out = List<str>{}
         for m in MODULES.split(' ') { out.push("\{\"label\":\"std/{m}\",\"kind\":9\}") }
         return "[{out.join(",")}]"
@@ -507,11 +633,20 @@ fn language_server(me: str) {
                 d.check(path)
             }
             var n = -1
+            var ended = true
             while let l = read_line() {
-                if l == "" { break }
+                if l.trim() == "" {
+                    // an empty line too many
+                    if n < 0 { continue }
+                    ended = false
+                    break
+                }
                 if l.lower().starts_with("content-length:") { n = l[15..].trim().parse_int() ?? -1 }
             }
-            if n < 0 { over = true } else if let b = read_bytes(n) { over = d.serve(b) } else { over = true }
+            if ended { over = true } else if n > 1 << 30 {
+                eprint("error: a message of {n} bytes is more than this can take")
+                exit(1)
+            } else if let b = read_bytes(n) { over = d.serve(b) } else { over = true }
         }
     }
     exit(0)
@@ -526,6 +661,8 @@ fn Desk.serve(self, body: str) -> bool {
     let what = js(m, "method")
     match what {
         "initialize" => {
+            let folder = path_of_uri(js(m, "params.rootUri"))
+            if folder.len > 1 { self.roots.put("", if folder.ends_with("/") { folder } else { "{folder}/" }) }
             reply(id, "\{\"capabilities\":\{\"textDocumentSync\":\{\"openClose\":true,\"change\":2,\"save\":true\},\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\"\\\"\",\"/\"]\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}\},\"serverInfo\":\{\"name\":\"fang\",\"version\":\"{VERSION}\"\}\}")
             return false
         }
@@ -584,8 +721,9 @@ fn Desk.serve(self, body: str) -> bool {
         }
         "textDocument/documentSymbol" => {
             var out = List<str>{}
+            let starts = line_starts(text)
             for o in from_json<List<Outline>>(self.ask(path, 0, "outline").out) ?? [] {
-                let s = to_json(span(text, o.from, max(o.to, o.from)))
+                let s = to_json(span_in(text, starts, o.from, max(o.to, o.from)))
                 out.push("\{\"name\":{to_json(o.name)},\"kind\":{o.kind},\"range\":{s},\"selectionRange\":{s}\}")
             }
             reply(id, "[{out.join(",")}]")
@@ -607,6 +745,7 @@ fn Desk.serve(self, body: str) -> bool {
                         had.set("{u.from} {u.file}", true)
                         f.uses.push(u)
                     }
+                    if f.ext == none { f.ext = more.ext }
                 }
             }
             if f.name == "" {
@@ -615,14 +754,31 @@ fn Desk.serve(self, body: str) -> bool {
             }
             if what.ends_with("hover") { reply(id, "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{to_json("```fang\n{f.text}\n```\n{f.doc}")}\}\}") } else if what.ends_with("definition") { reply(id, if f.at != none { self.where_(f.at!) } else { "null" }) } else if what.ends_with("rename") {
                 let name = js(m, "params.newName")
-                if not f.own or name == "" or word_end(name, 0) != name.len or name[0] >= '0' and name[0] <= '9' or f.uses.len == 0 {
-                    say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)},\"error\":\{\"code\":-32602,\"message\":{to_json(if f.own { "`{name}` is not a name" } else { "`{f.name}` belongs to a library" })}\}\}")
+                var no = ""
+                if not f.own { no = "`{f.name}` belongs to a library" } else if name == "" or word_end(name, 0) != name.len or name[0] >= '0' and name[0] <= '9' or name == "_" or name.starts_with("__") or f.uses.len == 0 { no = "`{name}` is not a name" } else if f.name == "main" or f.name == "self" or f.name == "show" and f.text.starts_with("fn ") { no = "`{f.name}` has a meaning of its own and cannot be called something else" } else if name == "show" and f.text.starts_with("fn ") or name == "main" { no = "`{name}` has a meaning of its own" }
+                var r = Rename{old: f.name, name: name}
+                for u in f.uses { r.changes.push(Change{file: u.file, from: u.from, to: u.to, text: name}) }
+                if let e = f.ext { r.changes.push(Change{file: e.file, from: e.from, to: e.to, text: " = \"{f.name}\""}) }
+                // every program in question must still mean the same
+                if no == "" {
+                    let home = (f.at ?? Place{}).file
+                    var extra = List<u8>{}
+                    let t = to_json(r)
+                    extra.add("?rename\n{t.len}\n{t}")
+                    for root in (self.roots.get(home) ?? home).split('\n') {
+                        let o = self.ask_with(root, home, 0, "rename", extra.str())
+                        no = if o.code != 0 { o.err.trim() } else { o.out }
+                        if no != "" { break }
+                    }
+                }
+                if no != "" {
+                    say("\{\"jsonrpc\":\"2.0\",\"id\":{to_json(id)},\"error\":\{\"code\":-32602,\"message\":{to_json(no)}\}\}")
                     return false
                 }
                 var by = Map<str, List<str>>{}
-                for u in f.uses {
+                for u in r.changes {
                     var list = by.get(u.file) ?? []
-                    list.push("\{\"range\":{to_json(span(self.text(u.file), u.from, u.to))},\"newText\":{to_json(name)}\}")
+                    list.push("\{\"range\":{to_json(span(self.text(u.file), u.from, u.to))},\"newText\":{to_json(u.text)}\}")
                     by.set(u.file, list)
                 }
                 var files = List<str>{}

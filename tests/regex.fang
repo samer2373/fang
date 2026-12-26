@@ -82,3 +82,26 @@ test "more expressions than are remembered, and in all threads" {
     par for i in 0..1000 { out[i] = first.find("abc n{i}")!.group(1)!.parse_int()! }
     for i in 0..1000 { assert out[i] == i }
 }
+
+test "odd and hostile expressions" {
+    for p in ["[[:]", "[[:alpha:]]+", "(((a*)*)*)*b", "(?:){1000}", "(?:(?:x?)?)?y"] {
+        match regex(p) {
+            .Ok(r) => { assert not r.has("") or p.contains("(?:){") }
+            .Err(e) => { assert e != "" }
+        }
+    }
+    match regex("a".repeat(70000)) {
+        .Ok(_) => panic("too long an expression was taken")
+        .Err(_) => {}
+    }
+    match regex("(a)".repeat(1100)) {
+        .Ok(_) => panic("too many groups were taken")
+        .Err(_) => {}
+    }
+    var deep = "a"
+    for _i in 0..200 { deep = "(?:{deep}?)?" }
+    match regex(deep) {
+        .Ok(r) => { assert r.has("a") }
+        .Err(e) => { assert e != "" }
+    }
+}

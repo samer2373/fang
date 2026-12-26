@@ -49,6 +49,8 @@ fn __keep_private(path: str, text: str) -> bool {
     var fd = 0
     scratch { fd = __syscall(2, __cstr(path), 65, 384, 0, 0, 0) }
     if fd < 0 { return false }
+    // also if it was there before and everybody could read it
+    __syscall(91, fd, 384, 0, 0, 0, 0)
     __syscall(3, fd, 0, 0, 0, 0, 0)
     return replace_file(path, text)
 }
@@ -109,7 +111,8 @@ fn __acme_tick(s: i64) -> i64 {
     __syscall(38, 0, __ptr(t), 0, 0, 0, 0)
     match __obtain(names, folder) {
         .Ok(until) => {
-            remove_file("{folder}/tries")
+            // one that has to be replaced at once would otherwise be ordered again and again
+            if not __too_old(g) { remove_file("{folder}/tries") }
             eprint("fang: got a certificate for {names.join(", ")}, good until {date_of(until)}")
         }
         .Err(why) => eprint("fang: no certificate for {names.join(", ")}: {why}")
@@ -246,6 +249,9 @@ fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
     if certs.len == 0 { return .Err("the authority sent no certificate") }
     let leaf = read_certificate(certs[0]) else { return .Err("the authority sent a certificate that cannot be read") }
     if leaf.key != k.open { return .Err("the authority sent a certificate for another key") }
+    for c in certs { if read_certificate(c) == none { return .Err("the authority sent a certificate that cannot be read") } }
+    if leaf.until <= now() { return .Err("the authority sent a certificate that is over since {date_of(leaf.until)}. Is the clock of this computer right?") }
+    for n in names { if not leaf.names.has(n) { return .Err("the authority sent a certificate that is not for {n}") } }
     var text = List<u8>{}
     text.add(key_text(k))
     for c in certs { text.add(pem_text(c, "CERTIFICATE")) }

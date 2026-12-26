@@ -45,6 +45,7 @@ def until(what, f, seconds=20):
     ok(what, False, f"after {seconds}s")
 def text(der): return subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-issuer", "-ext", "subjectAltName"], input=der, capture_output=True).stdout.decode()
 said = lambda: open(f"{tmp}/said").read()
+os.mkdir(f"{tmp}/a"); open(f"{tmp}/a/cert.pem", "w").write("old"); os.chmod(f"{tmp}/a/cert.pem", 0o644)   # must not stay readable for all
 ca = authority(PEBBLE_WFE_NONCEREJECT="25"); s = serve("a", "one.example", "two.example")
 first = shown("one.example"); ok("its own certificate first", "not trusted yet" in text(first), text(first))
 t = time.time(); until("a certificate", lambda: "Pebble" in text(shown("one.example"))); print(f"a certificate after {time.time() - t:.1f}s")

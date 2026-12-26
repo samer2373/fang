@@ -178,6 +178,12 @@ it: `fetch` could be held up for ever or fed until memory ran out, limits on wha
 critical, floods of empty messages kept others waiting, a damaged key or a bad certificate file could end the server, and a lying
 PostgreSQL server could crash the client. All are fixed and tested.
 
+The latest round took regular expressions, archives, the editor server, C bindings and certificates. Expressions and archives made to be
+slow could keep a program busy for seconds or minutes, `fang bind` mixed up two C types that differ only in capitals and got large
+unsigned constants wrong, a loop over a list that it also changed could depend on how much memory the list had to spare, and renaming in
+the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
+would point elsewhere. Constants and structs from 981 headers of a Linux system were compared with the C compiler.
+
 ## Limits
 
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or

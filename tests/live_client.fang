@@ -69,6 +69,15 @@ fn main() {
         "events" => { events(a[2]) }
         "lines" => { lines(a[2]) }
         "mixed" => { mixed(a[2]) }
+        "wait" => {
+            // the whole of a wait, whatever comes
+            var h = Map<str, str>{}
+            h.set("X-Who", "fang")
+            let ws = must(join_with(Call{url: a[2], headers: h}))
+            let t = clock_ns()
+            let m = ws.wait(500)
+            print("{m == none} {ws.open()} {(clock_ns() - t) / 1000000}")
+        }
         else => { talk(a[2]) }
     }
 }

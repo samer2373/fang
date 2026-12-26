@@ -222,6 +222,31 @@ with tempfile.TemporaryDirectory() as d:
         where = {"line": l, "character": len(MAIN[MAIN.rfind("\n", 0, i) + 1:i].encode("utf-16-le")) // 2}
         for method in ("completion", "hover", "signatureHelp"): e.ask("textDocument/" + method, textDocument=A, position=where)
     ok("half programs", e.p.poll() is None)
+    # a new name must leave every name with its meaning
+    def renames(name, src, new, want):
+        p = os.path.join(d, "ren", name.replace(" ", "_") + ".fang"); os.makedirs(os.path.dirname(p), exist_ok=True); i = src.index("@@"); s = src.replace("@@", ""); put(p, s); D = {"uri": uri(p)}
+        e.tell("textDocument/didOpen", textDocument={**D, "languageId": "fang", "version": 1, "text": s})
+        r = e.ask("textDocument/rename", whole=True, textDocument=D, position=pos(src.replace("@@", "\1"), "\1"), newName=new); e.tell("textDocument/didClose", textDocument=D); got = r.get("result")
+        if want is None: ok("rename refused: " + name, "error" in r, r); return
+        lines = s.split("\n")
+        for x in sorted(got["changes"][D["uri"]], key=lambda x: (x["range"]["start"]["line"], x["range"]["start"]["character"]), reverse=True) if got else []:
+            l = lines[x["range"]["start"]["line"]]; lines[x["range"]["start"]["line"]] = l[:x["range"]["start"]["character"]] + x["newText"] + l[x["range"]["end"]["character"]:]
+        ok("rename: " + name, "\n".join(lines) == want, r)
+    for name, src, new in (("a local in reach", "fn main() {\n    let @@a = 1\n    let b = 2\n    print(a + b)\n}\n", "b"), ("a constant", "const LIM = 5\nfn main() {\n    let @@a = 1\n    print(a + LIM)\n}\n", "LIM"),
+                           ("captured", "fn main() {\n    let k = 10\n    print([1, 2].map(|@@x| x * k))\n}\n", "k"), ("keyword", "fn main() {\n    let @@a = 1\n    print(a)\n}\n", "if"), ("a function", "fn @@f() -> i64 { return 1 }\nfn g() -> i64 { return 2 }\nfn main() { print(f() + g()) }\n", "g"),
+                           ("a field", "struct P { @@x: i64, y: i64 }\nfn main() { print(P{x: 1}.x) }\n", "y"), ("a type in small letters", "struct @@P { x: i64 }\nfn main() { print(P{x: 1}.x) }\n", "pt"), ("main", "fn @@main() { print(1) }\n", "start"),
+                           ("errors elsewhere", "fn main() {\n    let @@a = 1\n    print(zzz)\n    print(a)\n}\n", "b"), ("nobody calls it", "fn @@f(x: i64) -> i64 { return x }\nfn gen<T>(x: T) -> i64 { return f(4) }\nfn main() { print(f(2)) }\n", "g"),
+                           ("one of two", "struct P { @@x: i64 }\nstruct Q { x: i64 }\nfn g<T>(a: T) -> i64 { return a.x }\nfn main() { print(g(P{x: 1}) + g(Q{x: 2})) }\n", "z")): renames(name, src, new, None)
+    renames("a C function", 'extern "c" {\n    fn @@labs(x: i64) -> i64   // C has it\n}\nfn main() { print(labs(-3)) }\n', "size", 'extern "c" {\n    fn size(x: i64) -> i64 = "labs"   // C has it\n}\nfn main() { print(size(-3)) }\n')
+    renames("json", 'use "std/json"\nstruct @@P { x: i64 }\nfn main() { print(to_json(P{x: 1})) }\n', "Q", 'use "std/json"\nstruct Q { x: i64 }\nfn main() { print(to_json(Q{x: 1})) }\n')
+    # many programs, in deep folders and ones with dots, with an indented `use`
+    put(os.path.join(d, "ren", "lib.fang"), "fn helper(x: i64) -> i64 { return x + 1 }\n"); put(os.path.join(d, "ren", "fang.pkgs"), ""); L = {"uri": uri(os.path.join(d, "ren", "lib.fang"))}
+    for i in range(20): put(os.path.join(d, "ren", f"p{i}.fang"), 'use "lib"\nfn main() { print(helper(1)) }\n')
+    os.makedirs(os.path.join(d, "ren", "v1.0", "a", "b", "c", "d", "e")); put(os.path.join(d, "ren", "v1.0", "a", "b", "c", "d", "e", "m.fang"), '  use "../../../../../../lib"\nfn  main () { print(helper(1)) }\n')
+    e.tell("textDocument/didOpen", textDocument={**L, "languageId": "fang", "version": 1, "text": "fn helper(x: i64) -> i64 { return x + 1 }\n"}); r = e.ask("textDocument/rename", textDocument=L, position={"line": 0, "character": 4}, newName="assist"); ok("rename in 21 programs", r and len(r["changes"]) == 22, r)
+    N = {"uri": "untitled:Untitled-1"}; e.tell("textDocument/didOpen", textDocument={**N, "languageId": "fang", "version": 1, "text": "fn main() { print(nope) }\n"}); ok("a file without a name", e.until(N["uri"], len), e.marks)
+    many = "".join(f"fn f{i}() {{}}\n" for i in range(20000)); M = {"uri": uri(os.path.join(d, "ren", "many.fang"))}; e.tell("textDocument/didOpen", textDocument={**M, "languageId": "fang", "version": 1, "text": many}); t = time.time(); r = e.ask("textDocument/documentSymbol", textDocument=M); ok("a long outline", len(r) == 20000 and time.time() - t < 8, time.time() - t); e.tell("textDocument/didClose", textDocument=M)
+    e.p.stdin.write(b"\r\n\r\n"); ok("empty lines", e.ask("textDocument/hover", textDocument=A, position={"line": 0, "character": 0}) is None)
     # odd messages
     e.raw({"jsonrpc": "2.0", "id": 5555, "method": "workspace/whatever"})
     e.raw([1, 2]); e.raw({"id": "x"}); e.tell("$/cancelRequest", id=1)

@@ -96,17 +96,25 @@ fn main() {
 }
 test "adds up" { assert(total(Cart{items: [1]}, 2) == 1) }
 ''')
+import platform
+linux = sys.platform == "linux" and platform.machine() in ("x86_64", "aarch64")
 def crashed(what, *wants, no=(), **how):
     for m in ("--dev", "--release"):
         global n; n += 1
         r = subprocess.run([fang, "run", m, crash, what], capture_output=True, text=True, encoding="utf-8", timeout=120, **how)
-        t = r.stderr.replace(crash, "crash"); w = wants if m == "--dev" else wants[:1]
+        t = r.stderr.replace(crash, "crash"); w = wants if m == "--dev" else wants[:1] if not linux else wants[:3] if what == "deep" else wants
         if r.returncode != 101 or t.count("fang: ") != 1 or any(x not in t for x in w) or any(x in t for x in no): bad.append(f"crash {what} {m}: exit {r.returncode}\n{t[:1500]}")
 crashed("index", "crash:3:55: index 2 out of bounds", "\n    called from crash:6 in total\n    called from crash:14 in main\n")
 crashed("must", "fang: panic: ", "\n    called from crash:15 in main\n")
 crashed("sort", "crash:3:55: index 2 out of bounds", "\n    called from crash:18 in lambda\n", "\n    called from crash:18 in main\n")
 crashed("deep", "fang: stack overflow", "\n    called from crash:9 in deep\n", " more ...\n", "\n    called from crash:20 in main\n")
 crashed("full", "out of memory", "\n    called from crash:23 in main\n", env={**os.environ, "FANG_MEMORY": "100"})
+if linux:
+    # the same in a program that is linked with the system's C library, and from another thread
+    n += 1; open(f"{tmp}/crashc.fang", "w", encoding="utf-8").write('extern "c" { fn abs(x: i32) -> i32 }\n' + open(crash, encoding="utf-8").read().replace("fn main() {", "fn main() { print(abs(-4 as i32))"))
+    r = subprocess.run([fang, "run", "--release", f"{tmp}/crashc.fang", "index"], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    if "crashc.fang:7 in total\n    called from" not in r.stderr or "crashc.fang:15 in main" not in r.stderr: bad.append(f"crash with C: {r.stdout}{r.stderr}")
+    crashed("threads", "crash:3:55: index 2 out of bounds", "\n    called from crash:6 in total\n    called from crash:25 in main\n")
 if sys.platform == "linux":
     import resource
     def unlimited(): resource.setrlimit(resource.RLIMIT_STACK, (resource.getrlimit(resource.RLIMIT_STACK)[1],) * 2)

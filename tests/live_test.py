@@ -66,6 +66,9 @@ def answer(k):
         say(frame("one ", last=False) + frame("hi", 9) + frame("two", 0)); assert e.frame() == (0x8A, b"hi") and e.frame() == (0x81, b"one two"); say(frame("x", 10))
         for b in frame("slowly", last=False) + frame(" but whole", 0): say(bytes([b])); time.sleep(.003)
         assert e.frame() == (0x81, b"slowly but whole"); say(b"".join(frame(str(i)) for i in range(3000))); assert all(e.frame() == (0x81, str(i).encode()) for i in range(3000)); say(frame("bye")); assert e.frame() == (0x88, b"\x03\xe8")
+    elif what in ("pings", "trickle"):
+        if what == "trickle": say(frame("a", last=False))
+        while True: say(frame("p" * 125, 9) * 50 if what == "pings" else frame("", 0, last=False) * 500)   # and it never reads
     elif what == "reason": say(frame(struct.pack(">H", 4001) + "schluß".encode(), 8)); assert e.frame() == (0x88, struct.pack(">H", 4001))
     elif what == "gone": say(frame("a")); e.frame()
     elif what in BAD: say(BAD[what][0]); f = e.frame(); assert f == (0x88, struct.pack(">H", BAD[what][1])), f
@@ -107,6 +110,7 @@ def both(base, ws):
     p.wait(); ok("at once", max(late) < .15 + 1 * (os.name == "nt"), late)
     r = client("ws", f"{ws}/ws/echo"); ok("echo", r == "closed 3023\n" and not bad, (r, bad)); r = client("ws", f"{ws}/ws/early"); ok("sent with the answer", r == "over 1 [] false\n" and not bad, (r, bad))
     r = client("ws", f"{ws}/ws/reason"); ok("a reason", r == "over 0 [ended with code 4001: schluß] false\n", r); r = client("ws", f"{ws}/ws/gone"); ok("gone", r.startswith("over 1 [") and "[]" not in r, r)
+    for k in ("pings", "trickle"): r = client("wait", f"{ws}/ws/{k}").split(); ok(f"wait and {k}", r[:2] == ["true", "true"] and 400 < int(r[2]) < 4000, r)
     for k in ("refused", "ordinary", "wrongkey", "extension"): r = client("ws", f"{ws}/ws/{k}"); ok(k, r.startswith("no: no WebSocket there"), r)
     for k in BAD: r = client("ws", f"{ws}/ws/{k}"); ok(k, r.startswith("over 0 [") and "[]" not in r and not bad and (k == "many" or told(f"/ws/{k}")), (r, bad))   # with "many" the server is still sending when it is hung up on; said.clear()
 both(f"http://localhost:{serve(False)}", f"ws://localhost:{serve(False)}"); both(f"https://localhost:{serve(True)}", f"wss://localhost:{serve(True)}")

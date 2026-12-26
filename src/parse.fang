@@ -1052,6 +1052,7 @@ fn Comp.fn_decl(mut self, ext: i64) {
             self.want(P.Colon, "and a type after the parameter name")
             tn = self.parse_type()
         }
+        for q in ps { self.not_twice(ppos, pn, q.sym, "a parameter") }
         ps.push(Param{sym: pn as i32, tnode: tn as i32, mutable: m, pos: ppos as i32})
         if not self.eat(P.Comma) { break }
     }
@@ -1149,6 +1150,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
             self.want(P.Colon, "after field name")
             t = self.parse_type()
         }
+        for f in fs { self.not_twice(fpos, fname, f.sym, if is_enum { "a variant" } else { "a field" }) }
         fs.push(FieldT{pos: fpos as i32, sym: fname as i32, node: t as i32})
         let c = self.eat(P.Comma)
         self.skip_nl()
@@ -1163,6 +1165,9 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     self.tdecls.push(d)
 }
 
+fn Comp.not_twice(mut self, pos: i64, sym: i64, other: i64, what: str) {
+    if sym == other and sym != 0 and sym != self.s_wild { self.err(pos, "duplicate", "there already is {what} `{self.syms[sym]}`", "rename or remove one of them") }
+}
 // `extern` is only special in front of a string at the top of a file, so it stays free as a name.
 fn Comp.at_extern(self) -> bool {
     let t = self.toks[self.p]

@@ -451,3 +451,78 @@ test "the upper half of a product" {
     assert mul_high(big, big) == big - 1 and mul_high(big, 1) == 0 and mul_high(1 << 63, 6) == 3
     assert mul_high(0x123456789ABCDEF0, 0xFEDCBA9876543210) == 0x121FA00AD77D7422
 }
+
+struct Walked { v: List<i64> }
+fn first_even(mut w: Walked) -> bool {
+    for i, x in w.v {
+        if x % 2 == 0 {
+            w.v[i] = 0
+            w.v.push(x)
+            return true
+        }
+    }
+    return false
+}
+test "a loop goes over what the list was when it began" {
+    // whether there was room for one more must make no difference
+    for n in 2..18 {
+        var xs: List<i64> = []
+        for _i in 0..n { xs.push(1) }
+        var s = 0
+        for i, x in xs {
+            if i == 0 { xs.push(0) }
+            if i + 1 < n { xs[i + 1] = 10 }
+            s += x
+        }
+        assert s == n and xs.len == n + 1
+    }
+    var out = List<u8>{}
+    var names: List<str> = ["a", "b", "c"]
+    for n in names {
+        names.clear()
+        names.push("x")
+        out.add(n)
+    }
+    var w = Walked{v: [1, 2, 3]}
+    for x in w.v {
+        w.v[2] = 55
+        out.add_int(x)
+    }
+    var d: List<i64> = [1, 2, 3]
+    for x in d {
+        d = [9, 9]
+        out.add_int(x)
+    }
+    var deep: List<List<i64>> = [[1], [2]]
+    for x in deep {
+        deep[1] = [7, 7]
+        out.add_int(x.len)
+    }
+    assert out.str() == "abc12312311" and names.len == 1
+}
+test "a loop that ends with the change" {
+    var w = Walked{v: [1, 3, 4, 5]}
+    assert first_even(mut w) and w.v == [1, 3, 0, 5, 4]
+    var seen = 0
+    for x in w.v {
+        for y in w.v {
+            if y == 5 {
+                w.v.push(6)
+                break
+            }
+        }
+        seen += x
+    }
+    // the inner loop was left after the change, the outer one was not
+    assert seen == 13 and w.v.len == 10
+    var k = 0
+    for i, x in w.v {
+        if x == 3 {
+            w.v[i + 1] = 70
+            if k > 100 { break }
+            continue
+        }
+        k += x
+    }
+    assert k == 1 + 0 + 5 + 4 + 30
+}

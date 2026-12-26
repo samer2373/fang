@@ -698,7 +698,12 @@ fn __takes_gzip(said: str) -> bool {
     for part in said.lower().split(',') {
         let w = part.split(';')
         let name = w[0].trim()
-        if name == "gzip" or name == "*" { return w.len < 2 or (w[1].trim().after("q=") ?? "1").parse_float() ?? 1.0 > 0.0 }
+        if name != "gzip" and name != "*" { continue }
+        for x in w[1..w.len] {
+            let eq = x.index('=') ?? 0
+            if x[..eq].trim() == "q" { return x[eq + 1..].trim().parse_float() ?? 0.0 > 0.0 }
+        }
+        return true
     }
     return false
 }
@@ -707,7 +712,7 @@ fn __answer(s: i64, fd: i64, code: i64, kind: str, text: str) {
     var body = text
     var packed = ""
     // what has a coding or stands for a part of something stays as it is
-    if __load(s + 192) == 1 and text.len >= 1024 and text.len <= 1 << 20 and code >= 200 and code != 206 and __packs_well(kind) and not __buf_text(c + 88).lower().contains("content-encoding:") {
+    if __load(s + 192) == 1 and text.len >= 1024 and text.len <= 1 << 20 and (code >= 200 and code < 300 or code >= 400) and code != 204 and code != 206 and __packs_well(kind) and not __buf_text(c + 88).lower().contains("content-encoding:") {
         packed = "Vary: Accept-Encoding\r\n"
         if __load(c + 400) == 1 {
             body = __gzip(text, true)

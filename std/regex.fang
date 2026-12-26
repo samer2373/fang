@@ -201,6 +201,7 @@ fn __re_make(pattern: str, key: i64) {
     let said = __slot(31) + __RE_TABLE * 8
     __store(said + 16, 0)
     var p = RegexParser{s: pattern}
+    if pattern.len > 65536 { p.why = "the expression is too large: 64 KB at most" }
     let root = p.either(0)
     if p.why == "" and p.at < pattern.len { p.fail("a `)` without its `(`") }
     var code = RegexCode{}
@@ -273,6 +274,22 @@ fn __re_make(pattern: str, key: i64) {
     __store(m + __RE_WHOLE, if first != "" and p.is_text(root) { 1 } else { 0 })
     __store(m + __RE_ONCE, if p.at_start(root) { 1 } else { 0 })
     __store(m + __RE_ROOM - 8, size)
+    // what the machines have learned so far may take 64 MB together; then they begin anew
+    var learned = 0
+    for i in 0..__RE_TABLE {
+        let x = __load(__slot(31) + i * 8)
+        if x != 0 { learned += __re_learned(x + __RE_AUTO) + __re_learned(x + __RE_AUTO + 56) }
+    }
+    if learned > 1 << 26 {
+        for i in 0..__RE_TABLE {
+            let x = __load(__slot(31) + i * 8)
+            if x == 0 { continue }
+            for a in [x + __RE_AUTO, x + __RE_AUTO + 56] {
+                __auto_free(a)
+                __zero(a, 56)
+            }
+        }
+    }
     let place = __slot(31) + (key >> 8 & (__RE_TABLE - 1)) * 8
     let old = __load(place)
     if old != 0 {
@@ -282,6 +299,7 @@ fn __re_make(pattern: str, key: i64) {
     }
     __store(place, m)
 }
+fn __re_learned(a: i64) -> i64 { return __load(a + 8) + __load(a + 32) + (if __load(a + 48) != 0 { __RE_ROWS * 16 } else { 0 }) }
 fn __re_word(c: i64) -> bool { return c >= 'a' and c <= 'z' or c >= '0' and c <= '9' or c >= 'A' and c <= 'Z' or c == '_' }
 fn __re_hex(c: i64) -> i64 { return if c >= '0' and c <= '9' { c - '0' } else if c | 32 >= 'a' and c | 32 <= 'f' { (c | 32) - 'a' + 10 } else { -1 } }
 fn __re_width(s: str, at: i64) -> i64 {
@@ -311,6 +329,19 @@ fn RegexParser.many(mut self, part: RegexPart, xs: List<i64>) -> i64 {
     let from = self.kids.len
     self.kids.append(xs)
     return self.node(RegexNode{part: part, a: from, b: self.kids.len})
+}
+// Is this nothing at all, so that no instruction comes of it?
+fn RegexParser.hollow(self, n: i64) -> bool {
+    let d = self.nodes[n]
+    match d.part {
+        .Nothing => return true
+        .Row, .Either => {
+            for i in d.a..d.b { if not self.hollow(self.kids[i]) { return false } }
+            return true
+        }
+        .Repeat => return d.c == 0
+        else => return false
+    }
 }
 fn RegexParser.either(mut self, depth: i64) -> i64 {
     var ways = List<i64>{}
@@ -348,6 +379,11 @@ fn RegexParser.repeated(mut self, depth: i64) -> i64 {
         times += 1
         if times > 1 { self.fail("two repetitions after one another: put brackets around the first") }
         let lazy = self.eat('?')
+        // to repeat nothing costs time and does nothing
+        if self.hollow(n) {
+            self.nodes[n] = RegexNode{}
+            continue
+        }
         let inner = self.nodes[n]
         // `(a*)*` is `a*`
         if inner.part == RegexPart.Repeat and inner.c < 0 and high < 0 and max(low, inner.b) <= 1 and not lazy and not inner.lazy { self.nodes[n].b = low * inner.b } else { n = self.node(RegexNode{part: .Repeat, a: n, b: low, c: high, lazy: lazy}) }
@@ -534,7 +570,7 @@ fn RegexParser.set(mut self) -> i64 {
         first = false
         if self.s[self.at..].starts_with("[:") {
             let names = ["alpha", "digit", "alnum", "upper", "lower", "space", "punct", "xdigit", "word"]
-            let end = self.s[self.at..].find(":]") ?? 0
+            let end = (self.s[self.at + 2..min(self.at + 10, self.s.len)].find(":]") ?? -2) + 2
             var k = -1
             for i, name in names { if end > 0 and name == self.s[self.at + 2..self.at + end] { k = i } }
             if k >= 0 {
@@ -570,7 +606,7 @@ fn RegexParser.group(mut self, depth: i64) -> i64 {
             while self.at < self.s.len and __re_word(self.s[self.at]) { self.at += 1 }
             let name = self.s[from..self.at]
             if name == "" or name[0] <= '9' or not self.eat('>') { self.fail("a group's name consists of letters, digits and `_`, and ends with `>`") }
-            if self.names.has(name) { self.fail("two groups are called `{name}`") }
+            if self.names.len > 1000 { self.fail("more than 1000 groups") } else if self.names.has(name) { self.fail("two groups are called `{name}`") }
             self.names.push(name)
             number = self.names.len
         } else {
@@ -597,6 +633,7 @@ fn RegexParser.group(mut self, depth: i64) -> i64 {
             }
         }
     } else {
+        if self.names.len > 1000 { self.fail("more than 1000 groups") }
         self.names.push("")
         number = self.names.len
     }
@@ -731,6 +768,7 @@ fn RegexCode.part(mut self, p: RegexParser, n: i64, next: i64) -> i64 {
 fn RegexCode.two(mut self, p: RegexParser, n: i64, none_: i64, some: i64) -> i64 {
     let d = p.nodes[n]
     if self.ops.len > __RE_MOST * 3 { return 0 }
+    if none_ == some { return self.part(p, n, some) }
     match d.part {
         .Nothing => return none_
         .Chars => return self.chars(p, d, some)
@@ -767,6 +805,11 @@ fn RegexCode.two(mut self, p: RegexParser, n: i64, none_: i64, some: i64) -> i64
             }
             for i in d.b..d.c {
                 let x = self.two(p, d.a, none_, b)
+                if i == d.c - 1 and d.b == 0 {
+                    // the first round of all, before which nothing was taken
+                    a = if d.lazy { self.op(__FORK, none_, x) } else { self.op(__FORK, x, none_) }
+                    break
+                }
                 let y = self.two(p, d.a, some, b)
                 a = if d.lazy { self.op(__FORK, none_, x) } else { self.op(__FORK, x, none_) }
                 b = if d.lazy { self.op(__FORK, some, y) } else { self.op(__FORK, y, some) }
@@ -1130,77 +1173,100 @@ fn __re_follow(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
         }
     }
 }
+// The places of the groups on some way; several ways share them until one of them changes something. `uses`: how many do.
+struct RegexPlaces { n: i64, all: List<i64>, uses: List<i64>, free: List<i64> }
+fn RegexPlaces.drop(mut self, id: i64) {
+    self.uses[id] -= 1
+    if self.uses[id] == 0 { self.free.push(id) }
+}
+// The same places, for one way alone.
+fn RegexPlaces.own(mut self, id: i64) -> i64 {
+    if self.uses[id] == 1 { return id }
+    var to = self.uses.len
+    if let old = self.free.pop() { to = old } else {
+        self.uses.push(0)
+        for i in 0..self.n { self.all.push(0) }
+    }
+    self.uses[id] -= 1
+    self.uses[to] = 1
+    for i in 0..self.n { self.all[to * self.n + i] = self.all[id * self.n + i] }
+    return to
+}
 // All ways at once, byte by byte: slower, but its memory does not depend on the text.
 fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     let code = __load(m + __RE_CODE)
     let count = __load(m + __RE_CODE + 8)
     let n = ends.len
     let pcs = [[0; count], [0; count]]
-    let all = [[0; count * n], [0; count * n]]
+    let ids = [[0; count], [0; count]]
     let been = [-1; count]
+    var places = RegexPlaces{n: n}
+    for i in 0..n { places.all.push(-1) }
+    places.uses.push(1)
     var now = 0
     var have = 0
-    let mine = [-1; n]
+    var todo = List<i64>{}
     for at in from..to + 1 {
         // `have` ways wait for the byte before `at`; those that take it go on
         let next = 1 - now
         var got = 0
         for t in 0..(if at == from { 1 } else { have }) {
             var pc = __load(m + __RE_CODE + 16)
+            var id = 0
             if at > from {
                 let q = code + pcs[now][t] * 24
                 let more = __load(q + 16)
-                if s[at - 1] < more & 255 or s[at - 1] > more >> 8 { continue }
+                id = ids[now][t]
+                if s[at - 1] < more & 255 or s[at - 1] > more >> 8 {
+                    places.drop(id)
+                    continue
+                }
                 pc = __load(q + 8)
-                for i in 0..n { mine[i] = all[now][t * n + i] }
             }
-            scratch {
-                var todo = List<i64>{}
-                todo.push(pc)
-                todo.push(0)
-                while todo.len > 0 {
-                    let was = todo.pop()!
-                    let pc = todo.pop()!
-                    if pc < 0 {
-                        mine[-1 - pc] = was
-                        continue
+            todo.push(id)
+            todo.push(pc)
+            while todo.len > 0 {
+                let pc = todo.pop()!
+                let id = todo.pop()!
+                if been[pc] == at {
+                    places.drop(id)
+                    continue
+                }
+                been[pc] = at
+                let q = code + pc * 24
+                let more = __load(q + 16)
+                match __load(q) {
+                    __BYTE => {
+                        pcs[next][got] = pc
+                        ids[next][got] = id
+                        got += 1
                     }
-                    if been[pc] == at { continue }
-                    been[pc] = at
-                    let q = code + pc * 24
-                    let more = __load(q + 16)
-                    match __load(q) {
-                        __BYTE => {
-                            pcs[next][got] = pc
-                            for i in 0..n { all[next][got * n + i] = mine[i] }
-                            got += 1
-                        }
-                        __FORK => {
-                            todo.push(more)
-                            todo.push(0)
+                    __FORK => {
+                        places.uses[id] += 1
+                        todo.push(id)
+                        todo.push(more)
+                        todo.push(id)
+                        todo.push(__load(q + 8))
+                    }
+                    __SAVE => {
+                        let mine = places.own(id)
+                        places.all[mine * n + more] = at
+                        todo.push(mine)
+                        todo.push(__load(q + 8))
+                    }
+                    __LOOK => {
+                        if __re_place(s, at, more) {
+                            todo.push(id)
                             todo.push(__load(q + 8))
-                            todo.push(0)
+                        } else { places.drop(id) }
+                    }
+                    else => {
+                        if at == to and ends[0] != -2 {
+                            for i in 0..n { ends[i] = places.all[id * n + i] }
+                            // the best one is known
+                            ends[0] = -2
                         }
-                        __SAVE => {
-                            todo.push(-1 - more)
-                            todo.push(mine[more])
-                            mine[more] = at
-                            todo.push(__load(q + 8))
-                            todo.push(0)
-                        }
-                        __LOOK => {
-                            if __re_place(s, at, more) {
-                                todo.push(__load(q + 8))
-                                todo.push(0)
-                            }
-                        }
-                        else => {
-                            if at == to and ends[0] != -2 {
-                                for i in 0..n { ends[i] = mine[i] }
-                                // the best one is known
-                                ends[0] = -2
-                            }
-                        }
+                        places.drop(id)
                     }
                 }
             }

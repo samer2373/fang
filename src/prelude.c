@@ -238,7 +238,7 @@ INL i64 rt_get(i64 i) { return rt_me->slot[i]; }
 INL void rt_set(i64 i, i64 v) { rt_me->slot[i] = v; }
 #endif
 // slots: 0 arena cur, 1 arena end, 2 dirty high-water, 3 initial sp, 4.. stdout buffer, 10 worker id, 11 in-parallel, 20 seed of maps, 21 output closed,
-// 22 crash hook, 23 inside `work`, 25-26 trace, 27-28 the guard's stack (only here), 29 in a test, 30 std/net and hunt, 31 std/regex
+// 22 crash hook, 23 inside `work`, 25-26 trace, 27-28 the guard's stack (only here), 29 in a test, 30 std/net and hunt, 31 std/regex, 32 std/zip, 33-39 see rt_there
 #if RT_GROWS
 __attribute__((cold, noinline)) static void rt_oom(i64 e);
 #else
@@ -498,13 +498,34 @@ INL i64 rt_mark_get(void) { return rt_get(0); }
 #endif
 INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); }
 //GLUE
+// Where the program stands, for the list of calls after a trap: slot 33 address in the code, 34 stack, 35 frame pointer, 36 way back (arm), 39 whether the message says where, 37 the
+// table that src/trace.fang makes, 38 how far the program lies from where it was made for. The first one to come here counts.
+#if RT_LINUX && RT_CPU <= 1 && defined(FANG_TRACE)
+__asm__(".pushsection .note.fang,\"a\",%note\n.balign 4\n.long 5,4,1\n.asciz \"fang\"\n.balign 4\n.long 0\n.popsection\n");
+__attribute__((used)) static const volatile u8 rt_table[] __attribute__((aligned(8))) = "\x11" "FANG\x22\x33\x44" "TRACE\x55\x66\x77";
+static void rt_there(i64 pc, i64 sp, i64 fp, i64 back) {
+  const volatile i64 *t = (const volatile i64 *)rt_table;
+  if (rt_get(33) || rt_table[0] == 0x11 && rt_table[1] == 'F' && rt_table[2] == 'A') return;
+  rt_set(38, (i64)t - t[0]); rt_set(37, t[1] + (i64)t - t[0]); rt_set(33, pc); rt_set(34, sp); rt_set(35, fp); rt_set(36, back);
+}
+#if RT_CPU == 0
+#define rt_here() do { i64 a, b, c; __asm__ volatile("mov %%rbp,%2\n mov %%rsp,%1\n lea 0(%%rip),%0" : "=&r"(a), "=&r"(b), "=&r"(c)); rt_there(a, b, c, 0); } while (0)
+#define rt_there_from(more) rt_there(((i64 *)(more))[21] + 1, ((i64 *)(more))[20], ((i64 *)(more))[15], 0)
+#else
+#define rt_here() do { i64 a, b, c; __asm__ volatile("mov %2,x29\n mov %1,sp\n adr %0,." : "=&r"(a), "=&r"(b), "=&r"(c)); rt_there(a + 4, b, c, 0); } while (0)
+#define rt_there_from(more) rt_there(((i64 *)(more))[55] + 1, ((i64 *)(more))[54], ((i64 *)(more))[52], ((i64 *)(more))[53])
+#endif
+#else
+#define rt_here() (void)0
+#define rt_there_from(more) (void)(more)
+#endif
 __attribute__((cold, noinline, unused)) static void rt_fault(i64 addr, b8 deep) { F@2(deep ? rt_get(27) - 1 : addr, rt_get(27), rt_get(28)); }
 #ifdef _WIN32
 static void rt_guard(i64 size) { ULONG keep = 65536; SetThreadStackGuarantee(&keep); rt_set(27, (i64)&keep); rt_set(28, size); }
 #elif defined(__wasi__)
 static void rt_guard(i64 size) { (void)size; }
 #elif RT_LINUX
-static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; (void)more; rt_fault(info[2], 0); }
+static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; rt_there_from(more); rt_fault(info[2], 0); }
 static void rt_guard(i64 size) {
   i64 m = rt_syscall(9, 0, 65536, 3, 0x22, -1, 0), small[3] = {m, 0, 65536}; if (m < 0 && m > -4096) return;
   rt_set(27, (i64)small); rt_set(28, size);
@@ -528,14 +549,14 @@ static void rt_guard(i64 size) {
   struct sigaction act = {0}; act.sa_sigaction = rt_on_fault; act.sa_flags = SA_ONSTACK | SA_SIGINFO | SA_NODEFER | SA_RESETHAND; sigaction(SIGSEGV, &act, 0); sigaction(SIGBUS, &act, 0);
 }
 #endif
-COLD static void rt_oob(str at, i64 i, i64 n) { F@0(at, i, n); __builtin_unreachable(); }
-COLD static void rt_trap(str at, str m) { F@1(at, m); __builtin_unreachable(); }
+COLD static void rt_oob(str at, i64 i, i64 n) { rt_set(39, 1); rt_here(); F@0(at, i, n); __builtin_unreachable(); }
+COLD static void rt_trap(str at, str m) { rt_set(39, 1); rt_here(); F@1(at, m); __builtin_unreachable(); }
 #if RT_GROWS
 __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004, e, 0, 0, 0, 0, 0)) return; rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #else
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #endif
-COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
+COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
 INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ull << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
 INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
 INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }

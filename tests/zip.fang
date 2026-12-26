@@ -50,3 +50,27 @@ test "in all threads" {
     par for i in 0..200 { if must(gunzip(gzip("{i}{text}"), 100000)) == "{i}{text}" { out[i] = 1 } }
     assert sum(out) == 200
 }
+
+fn two(v: i64) -> str {
+    var b = List<u8>{}
+    b.push((v & 255) as u8)
+    b.push((v >> 8 & 255) as u8)
+    return b.str()
+}
+test "archives whose files share their bytes, and blocks of nothing" {
+    // the same entry named twice in the list at the end
+    let z = must(zip([ZipFile{name: "a", data: "hello ".repeat(100)}]))
+    let from = z.find("PK\x01\x02")!
+    let to = z.find("PK\x05\x06")!
+    let entry = z[from..to]
+    let twice = "{z[..from]}{entry}{entry}PK\x05\x06\0\0\0\0{two(2)}{two(2)}{two(2 * entry.len)}\0\0{two(from)}\0\0\0\0"
+    match unzip(twice, 10000) {
+        .Ok(_) => panic("files that overlap were taken")
+        .Err(e) => { assert e.contains("overlap") }
+    }
+    // four million blocks with nothing in them
+    let nothing = "{"\x02\x08\x20\x80\0".repeat(250000)}\x03\0"
+    let t = clock_ns()
+    assert must(inflate(nothing, 10)) == ""
+    assert clock_ns() - t < 5000000000
+}

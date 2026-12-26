@@ -69,3 +69,15 @@ test "a struct with everything" {
     assert back[0].corners[0].x == 1.25
     c_free(room)
 }
+test "numbers as C has them" {
+    assert ODD_FULL == 0xFFFFFFFF and ODD_WRAP == 0xFFFFFFFF and ODD_HALF == 0x7FFFFFFFFFFFFFFF and ODD_TOP == -2147483648 and ODD_ONE == 1
+    let all: u64 = ODD_WHOLE
+    assert all == 0xFFFFFFFFFFFFFFFF and ODD_ESCAPE == "\x1b[0mA"
+}
+test "types that differ only in capitals, arrays, sizes" {
+    assert odd_pair_sum([Odd_pair{x: 1.5, y: 2.0}]) == 3.5 and odd_pair_add([Odd_pair2{x: 1, y: 2}]) == 3
+    let two = [0 as i32; 3]
+    odd_two(two)
+    assert two[0] == 11 and two[1] == 22 and two[2] == 0
+    assert odd_quadruple(1 << 40) == 1 << 42 and odd_tiny_of(1) as i64 == ODD_TB and odd_tiny_of(5) as i64 == ODD_TC
+}

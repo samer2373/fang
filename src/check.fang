@@ -187,6 +187,10 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
             let r = self.origin(init)
             if r > 0 { self.locals[l].origin = r as i32 }
             let k = self.nodes[init].kind
+            // a loop over a list sees it as it was when the loop began
+            if r > 0 and k == NK.Slice and self.locals[l].name as i64 == self.s_it and self.is_list(self.nodes[self.nodes[init].a].ty) {
+                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32})
+            }
             if k == NK.ArrayLit or k == NK.ArrayRep { if self.locals[l].mutable { self.locals[l].fresh = true } else { self.locals[l].owned = true } }
         }
         return
@@ -205,10 +209,19 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
     self.locals[l].origin = r as i32
     self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a})
 }
+// Does the loop end right after change `i`?
+fn Comp.unseen(self, v: View, i: i64) -> bool {
+    if v.loop == 0 { return false }
+    for k in v.quits as i64..self.quits.len {
+        let q = self.quits[k]
+        if q.from <= i and i < q.to and q.depth <= v.loop { return true }
+    }
+    return false
+}
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
     var hit = false
-    for i in v.from as i64..self.changed.len { if self.changed[i] == v.root { hit = true } }
+    for i in v.from as i64..self.changed.len { if self.changed[i] == v.root and not self.unseen(v, i) { hit = true } }
     if not hit { return }
     let nd = self.nodes[v.node]
     if v.in_a { self.nodes[v.node].a = self.dup(nd.a) as i32 } else { self.nodes[v.node].b = self.dup(nd.b) as i32 }
@@ -1228,6 +1241,7 @@ fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
     var p = nd.a as i64
     var np = 0
     while p != 0 {
+        for i in d.params as i64..self.params.len { self.not_twice(self.nodes[p].pos, self.nodes[p].sym, self.params[i].sym, "a parameter") }
         self.params.push(Param{sym: self.nodes[p].sym, pos: self.nodes[p].pos})
         np += 1
         p = self.nodes[p].next
@@ -3027,6 +3041,9 @@ fn Comp.check_block(mut self, n: i64) {
     let base = self.locals.len
     var s = self.nodes[n].a as i64
     var dead = false
+    let from = self.changed.len
+    let continues = self.continues
+    var last = NK.Block
     while s != 0 {
         if dead {
             self.err(self.nodes[s].pos, "unreachable", "this code can never run", "remove it")
@@ -3035,8 +3052,10 @@ fn Comp.check_block(mut self, n: i64) {
         self.check_stmt(s)
         let nx = self.nodes[s].next as i64
         if self.nodes[s].kind == NK.Return or self.nodes[s].kind == NK.Break or self.nodes[s].kind == NK.Continue { dead = true }
+        last = self.nodes[s].kind
         s = nx
     }
+    if (last == NK.Return or last == NK.Break) and self.changed.len > from and self.continues == continues { self.quits.push(Quit{from: from as i32, to: self.changed.len as i32, depth: if last == NK.Break { self.loop_depth as i32 } else { 0 }}) }
     self.nodes[n].ty = self.t_void as i32
     self.pop_scope(base)
 }
@@ -3139,6 +3158,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
         .ParFor => { self.check_par(n, nd) }
         .Return => { self.check_return(n, nd) }
         .Break, .Continue => {
+            if nd.kind == NK.Continue { self.continues += 1 }
             if self.loop_depth == 0 { self.err(nd.pos, "not-in-loop", "`break`/`continue` outside a loop", "") } else if self.head_at == self.loop_depth + 1 { self.err(nd.pos, "not-in-loop", "`break`/`continue` in the head of a loop", "work the value out in a `let` before the loop") }
             var ri = self.cur_region as i64
             while ri != 0 and self.regions[ri].loops == self.loop_depth {
@@ -3628,6 +3648,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.cur_ret = fi.ret
     self.views.clear()
     self.changed.clear()
+    self.quits.clear()
     self.cur_region = 0
     self.loop_depth = 0
     self.head_at = 0
@@ -3872,7 +3893,7 @@ fn Comp.io_check(mut self) {
             let f = self.insts[i]
             let nm = self.syms[self.fns[f.decl].sym]
             if not f.io {
-                var io = nm == "__write_fd" or nm == "__read_fd" or nm == "read_line" or nm == "write_out" or nm == "flush" or nm == "exit"
+                var io = nm == "__write_fd" or nm == "__read_fd" or nm == "read_line" or nm == "write_out" or nm == "flush" or nm == "exit" or nm == "__handle"
                 if nm.starts_with("__trap") or nm.starts_with("__alloc") or nm == "__regrow" or nm == "panic" and self.files[self.fns[f.decl].file].is_std { continue }
                 for j in 0..f.ncalls { if self.call_io(self.calls[f.first_call + j]) { io = true } }
                 if io {
@@ -3898,7 +3919,7 @@ fn Comp.io_check(mut self) {
                     at = next
                     by = " (through `{self.syms[self.fns[self.insts[at].decl].sym]}`)"
                 }
-                self.err(s.pos, "par-io", "{nm} performs I/O{by} and cannot run inside `par for`", "collect results into a slice and print after the loop")
+                self.err(s.pos, "par-io", if by.contains("`__handle`") { "{nm} uses a store, connection, font or the like, which belongs to one thread, and cannot run inside `par for`" } else { "{nm} performs I/O{by} and cannot run inside `par for`" }, if by.contains("`__handle`") { "read what is needed into a list before the loop" } else { "collect results into a slice and print after the loop" })
                 break
             }
         }

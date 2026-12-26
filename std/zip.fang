@@ -439,8 +439,8 @@ const __ZIP_FAST = 10
 const __LENGTHS: [29]i64 = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 const __DISTANCES: [30]i64 = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
 // `fast`: by the next bits, symbol << 4 | length for codes that are short enough, else 0. `have`: how many codes there are of each length; `order`: symbols by code.
-struct ZipCodes { fast: [mut]i32, have: [mut]i64, order: [mut]i64 }
-struct ZipReader { s: str, at: i64, acc: u64, n: i64, over: i64, out: ZipBits, most: i64, why: str }
+struct ZipCodes { fast: [mut]i32, have: [mut]i64, order: [mut]i64, first: [mut]i64, place: [mut]i64 }
+struct ZipReader { s: str, at: i64, acc: u64, n: i64, over: i64, out: ZipBits, most: i64, until: i64, why: str }
 fn ZipReader.fail(mut self, why: str) { if self.why == "" { self.why = why } }
 // At least 56 bits, those behind the end being 0.
 fn ZipReader.fill(mut self) {
@@ -476,8 +476,8 @@ fn ZipCodes.make(self, lengths: []u8) -> bool {
     self.have[0] = 0
     var left = 1
     var count = 0
-    let first = [0; 17]
-    let place = [0; 17]
+    let first = self.first
+    let place = self.place
     var code = 0
     for i in 1..16 {
         left = left * 2 - self.have[i]
@@ -535,18 +535,27 @@ fn ZipReader.symbol(mut self, c: ZipCodes) -> i64 {
     self.fail("a code that does not exist")
     return -1
 }
-fn __zip_codes(n: i64) -> ZipCodes { return ZipCodes{fast: [0 as i32; 1 << __ZIP_FAST], have: [0; 16], order: [0; n]} }
+fn __zip_codes(n: i64) -> ZipCodes { return ZipCodes{fast: [0 as i32; 1 << __ZIP_FAST], have: [0; 16], order: [0; n], first: [0; 17], place: [0; 17]} }
+// Made once, however many streams and blocks there are: those may be tiny and come by the million.
+struct ZipTables { lit: ZipCodes, far: ZipCodes, ls: [mut]u8, ks: [mut]u8 }
+fn __zip_tables() -> ZipTables { return ZipTables{lit: __zip_codes(288), far: __zip_codes(32), ls: [0 as u8; 320], ks: [0 as u8; 19]} }
 // Reads one stream up to its end and leaves the place behind it in `at`.
-fn ZipReader.stream(mut self) {
-    let lit = __zip_codes(288)
-    let far = __zip_codes(32)
+fn ZipReader.stream(mut self, t: ZipTables) {
+    let lit = t.lit
+    let far = t.far
     let begin = self.out.len
     let lengths = __LENGTHS
     let distances = __DISTANCES
-    let ls = [0 as u8; 320]
-    let ks = [0 as u8; 19]
+    let ls = t.ls
+    let ks = t.ks
     var last = false
+    // the codes of the kind that is always the same are there already
+    var fixed = false
     while not last and self.why == "" {
+        if self.until != 0 and clock_ns() > self.until {
+            self.fail("it took too long")
+            break
+        }
         last = self.bits(1) == 1
         let kind = self.bits(2)
         if kind == 0 {
@@ -582,9 +591,11 @@ fn ZipReader.stream(mut self) {
         var nl = 288
         var nd = 30
         if kind == 1 {
-            for i in 0..288 { ls[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
-            for i in 288..320 { ls[i] = 5 }
             nd = 32
+            if not fixed {
+                for i in 0..288 { ls[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
+                for i in 288..320 { ls[i] = 5 }
+            }
         } else {
             nl = self.bits(5) + 257
             nd = self.bits(5) + 1
@@ -618,10 +629,11 @@ fn ZipReader.stream(mut self) {
                 i += n
             }
         }
-        if self.why == "" and not self.cut() {
+        if self.why == "" and not self.cut() and not (kind == 1 and fixed) {
             if ls[256] == 0 { self.fail("a block without an end") }
             if not lit.make(ls[0..nl]) or not far.make(ls[nl..nl + nd]) { self.fail("the lengths of the codes are wrong") }
         }
+        fixed = kind == 1
         while self.why == "" {
             // a length and a distance with all their bits take 48 at most
             if self.n < 48 {
@@ -704,7 +716,7 @@ fn ZipReader.result(self) -> Result<str, str> {
 // Unpacks what `deflate` made, if it is not more than `most` bytes.
 fn inflate(packed: str, most: i64) -> Result<str, str> {
     var r = ZipReader{s: packed, most: most}
-    r.stream()
+    r.stream(__zip_tables())
     if r.why == "" and r.at != packed.len { r.fail("there is something behind the end") }
     return r.result()
 }
@@ -712,7 +724,7 @@ fn unzlib(packed: str, most: i64) -> Result<str, str> {
     if packed.len < 6 or packed[0] & 15 != 8 or packed[0] >> 4 > 7 or (packed[0] as i64 << 8 | packed[1] as i64) % 31 != 0 { return .Err("cannot unpack: this is not in the format of zlib") }
     if packed[1] & 32 != 0 { return .Err("cannot unpack: it needs a dictionary") }
     var r = ZipReader{s: packed, at: 2, most: most}
-    r.stream()
+    r.stream(__zip_tables())
     if r.why == "" {
         if r.at + 4 != packed.len { r.fail(if r.at + 4 > packed.len { "the end is missing" } else { "there is something behind the end" }) } else {
             var sum = 0
@@ -728,8 +740,11 @@ fn __get(s: str, at: i64, n: i64) -> i64 {
     return v
 }
 // Unpacks a gzip file, also one that consists of several.
-fn gunzip(packed: str, most: i64) -> Result<str, str> {
-    var r = ZipReader{s: packed, most: most}
+fn gunzip(packed: str, most: i64) -> Result<str, str> { return __gunzip(packed, most, 0) }
+// `until`: when to give up, on the clock of `clock_ns`, or 0.
+fn __gunzip(packed: str, most: i64, until: i64) -> Result<str, str> {
+    var r = ZipReader{s: packed, most: most, until: until}
+    let tables = __zip_tables()
     while r.why == "" {
         let h = r.at
         if h + 18 > packed.len or packed[h] != 31 or packed[h + 1] != 139 or packed[h + 2] != 8 or packed[h + 3] & 0xE0 != 0 {
@@ -741,14 +756,17 @@ fn gunzip(packed: str, most: i64) -> Result<str, str> {
         if flags & 4 != 0 { at += 2 + __get(packed, at, 2) }
         // a name and a remark, each up to a 0
         for bit in [8 as u8, 16] { if flags & bit != 0 { at = if at > packed.len { at } else { (packed.index_from(0, at) ?? packed.len) + 1 } } }
-        if flags & 2 != 0 { at += 2 }
+        if flags & 2 != 0 {
+            if at + 2 <= packed.len and __get(packed, at, 2) != crc32(packed[h..at], 0) & 65535 { r.fail("the checksum is wrong") }
+            at += 2
+        }
         if at > packed.len {
             r.fail("the end is missing")
             break
         }
         let from = r.out.len
         r.at = at
-        r.stream()
+        r.stream(tables)
         if r.why != "" { break }
         if r.at + 8 > packed.len { r.fail("the end is missing") } else if __get(packed, r.at, 4) != crc32(r.out.text()[from..], 0) or __get(packed, r.at + 4, 4) != (r.out.len - from) & 0xFFFFFFFF { r.fail("the checksum is wrong") }
         r.at += 8
@@ -837,6 +855,8 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
     if at < 0 or size < 0 or at > end or size > end - at or count < 0 or count > size / 46 { return .Err("the archive is damaged") }
     var out = List<ZipFile>{}
     var left = most
+    // no byte belongs to two files: otherwise a small archive could ask for the same work again and again
+    var room = at
     for i in 0..count {
         if at + 46 > end or __get(s, at, 4) != 0x02014b50 { return .Err("the archive is damaged") }
         let flags = __get(s, at + 8, 2)
@@ -879,6 +899,8 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
         if from < 0 or from > s.len - 30 or packed < 0 or packed > s.len or full < 0 or __get(s, from, 4) != 0x04034b50 { return .Err("the archive is damaged") }
         let begin = from + 30 + __get(s, from + 26, 2) + __get(s, from + 28, 2)
         if begin > s.len - packed { return .Err("the archive is damaged") }
+        room -= 30 + nn + packed
+        if room < 0 { return .Err("files overlap in the archive") }
         if full > left { return .Err("the archive unpacks to more than {most} bytes") }
         left -= full
         let body = s[begin..begin + packed]

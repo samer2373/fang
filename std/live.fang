@@ -55,6 +55,7 @@ fn Live.wait(self, ms: i64) -> ?str {
     let w = __handle(self.__id, "WebSocket")
     let until = clock_ns() + min(max(ms, 0), 1 << 40) * 1000000
     let c = __handle(__load(w + 8), "connection")
+    var looked = false
     while __load(w + 56) == 0 {
         let r = __frame(w, c)
         if r == 1 {
@@ -66,6 +67,9 @@ fn Live.wait(self, ms: i64) -> ?str {
             return m
         }
         if r == 2 { continue }
+        // a server that always sends something must not take longer than was asked for
+        if looked and clock_ns() > until { return none }
+        looked = true
         if __fill_soon(c, min((until - clock_ns()) / 1000000, 1000)) {
             __store(w + 64, clock_ns())
             __store(w + 72, 0)
@@ -155,7 +159,8 @@ fn __frame(w: i64, c: i64) -> i64 {
     scratch {
         let data = __keep(raw[at..at + n])
         __take_away(c, at + n)
-        if kind == 9 { __say(w, 10, data) } else if kind == 8 {
+        // no answer when there is no room for one: who sends and never reads must not make us wait
+        if kind == 9 { if __ready(__load(c), 4, clock_ns() + 1000000) { __say(w, 10, data) } } else if kind == 8 {
             let code = if data.len < 2 { 1005 } else { data[0] as i64 << 8 | data[1] as i64 }
             __over(w, if code == 1005 { 1000 } else { code }, if code == 1000 or code == 1001 or code == 1005 { "" } else { "ended with code {code}{if data.len > 2 { ": {data[2..data.len]}" } else { "" }}" })
         } else if kind < 8 {

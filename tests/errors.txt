@@ -821,3 +821,17 @@ fn main() {
 }
 ### type-mismatch
 fn main() { print(must(read_file("x"))) }
+### duplicate
+struct P { x: i64, x: str }
+fn main() { print(P{}) }
+### duplicate
+enum E { A, B, A }
+fn main() { print(E.A) }
+### duplicate
+fn f(a: i64, a: i64) -> i64 { return a }
+fn main() { print(f(1, 2)) }
+### duplicate
+fn main() {
+    let f: fn(i64, i64) -> i64 = |a, a| a
+    print(f(1, 2))
+}

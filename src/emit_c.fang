@@ -423,12 +423,19 @@ fn Comp.is_zero(self, n: i64) -> bool {
 }
 
 fn Comp.ex(mut self, n: i64) {
-    self.in_expr += 1
+    let more = if self.notes_for_trace { 0 } else { 1 }
+    self.in_expr += more
     self.ex_in(n)
-    self.in_expr -= 1
+    self.in_expr -= more
 }
 // For debuggers: which line of which file the next statement comes from. Not inside expressions, where macros are in the way.
 fn Comp.line_c(mut self, pos: i64) {
+    if self.notes_for_trace {
+        // the function's number stands for the file; see src/trace.fang
+        let d = self.insts[self.cur_inst].decl as i64
+        self.w("\n#line {self.line_of(pos) - self.line_of(self.files[self.fns[d].file].start) + 1} \"f{d}\"\n")
+        return
+    }
     let at = self.locate(pos)
     let end = at.rfind(":") ?? 0
     let mid = at[..end].rfind(":") ?? 0
@@ -798,6 +805,7 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
             self.w("\{ ")
         }
         if ad.flag == 1 {
+            if self.notes_for_trace and self.in_expr == 0 { self.line_c(self.nodes[ad.b].pos) }
             if value { self.w("r{k}=") }
             self.ex(ad.b)
             self.w("; ")
@@ -949,7 +957,7 @@ fn Comp.assert_text(self, nd: Node) -> str {
 
 fn Comp.st(mut self, n: i64) {
     let nd = self.nodes[n]
-    if self.debug and self.in_expr == 0 and nd.pos > 0 and nd.kind != NK.Block { self.line_c(nd.pos) }
+    if (self.debug or self.notes_for_trace) and self.in_expr == 0 and nd.pos > 0 and nd.kind != NK.Block { self.line_c(nd.pos) }
     match nd.kind {
         .Block => {
             self.w("\{ ")
@@ -1086,7 +1094,10 @@ fn Comp.st(mut self, n: i64) {
                 return
             }
             self.w("if(UNLIKELY(!(")
+            // inside a macro
+            self.in_expr += 1
             self.ex(nd.a)
+            self.in_expr -= 1
             self.w(")))")
             self.trap_c(nd.pos, self.assert_text(nd))
             self.w(";\n")
@@ -1439,6 +1450,7 @@ fn Comp.extern_c(mut self, i: i64) {
 
 fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_par { self.w("#define FANG_PAR 1\n") }
+    if self.notes_for_trace { self.w("#define FANG_TRACE 1\n") }
     if self.uses_c() { self.w("#define FANG_C 1\n") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
@@ -1478,8 +1490,16 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.out = List<u8>{}
     for i in 1..self.insts.len {
         self.cur_ret = self.insts[i].ret
+        self.cur_inst = i
+        let title = self.syms[self.fns[self.insts[i].decl].sym]
+        let last_words = (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std
+        // the runtime notes where it was called from
+        if last_words { self.w("COLD ") }
         self.proto_c(i)
+        if last_words { self.w("\{ rt_here(); ") }
         if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.st(self.insts[i].body) }
+        if last_words { self.w(" __builtin_unreachable(); \}\n") }
+        if self.notes_for_trace { self.w("\n#line 1 \"-\"\n") }
     }
     self.w("static void fang_main(void) \{ ")
     if self.test_mode {

@@ -30,7 +30,7 @@ fn __fetch_place(url: str) -> Result<UrlParts, str> {
     // an IPv6 address stands in brackets
     let six = if name.starts_with("[") { name.index(']') ?? 0 } else { 0 }
     if name.starts_with("[") and (__ip_bytes(name[1..max(six, 1)]).len != 16 or six + 1 < name.len and name[six + 1] != ':') { return .Err("`{name}` is not a server") }
-    let colon = (name[six..].rfind(":") ?? name.len - six) + six
+    let colon = (name[six..].find(":") ?? name.len - six) + six
     let port = if colon + 1 >= name.len { if secure { 443 } else { 80 } } else { name[colon + 1..name.len].parse_int() ?? 0 }
     if colon == 0 or port < 1 or port > 65535 { return .Err("`{name}` is not a server") }
     let path = rest[end..rest.len]
@@ -82,7 +82,7 @@ fn fetch(call: Call) -> Result<Answer, str> {
     var why = s.failed()
     s.close()
     if packed and why == "" and a.body != "" and (a.headers.get("content-encoding") ?? "").lower().trim() == "gzip" {
-        match gunzip(a.body, __WHOLE) {
+        match __gunzip(a.body, __WHOLE, until) {
             .Ok(text) => {
                 a.body = text
                 a.headers.remove("content-encoding")
@@ -337,6 +337,8 @@ fn __head_of(c: Connection, live: bool) -> ?Stream {
         if first.len < 2 or not first[0].starts_with("HTTP/1.") or first[1].len != 3 { return none }
         a.status = try first[1].parse_int()
         a.headers = Map<str, str>{}
+        // as many as a browser takes; one name so often would also become one long value
+        if lines.len > 500 { return none }
         for l in lines[1..lines.len] {
             let colon = l.index(':') ?? 0
             if colon == 0 { return none }

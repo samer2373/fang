@@ -100,7 +100,11 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
         match m.kind {
             'T' => {
                 let n = p.read_short()
-                if n * 19 > m.body.len { return .Err("the server's answer makes no sense") }
+                if n * 19 > m.body.len {
+                    // the rest of the answer is still read, or it would pass for that of the next command
+                    wrong = NONSENSE
+                    continue
+                }
                 for i in 0..n {
                     out.columns.push(p.read_text())
                     p.at += 18
@@ -109,7 +113,10 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
             'D' => {
                 var row = List<?str>{}
                 let many = p.read_short()
-                if many * 4 > m.body.len { return .Err("the server's answer makes no sense") }
+                if many * 4 > m.body.len {
+                    wrong = NONSENSE
+                    continue
+                }
                 for i in 0..many {
                     let n = p.read_long()
                     row.push(if n < 0 { none } else { p.read(n) })
@@ -154,6 +161,7 @@ fn Postgres.together<T>(self, f: fn() -> Result<T, str>) -> Result<T, str> {
 }
 
 // ---- the conversation ----
+const NONSENSE = "the server's answer makes no sense"
 struct Message { kind: u8, body: str }
 struct Packet { b: List<u8>, all: str, at: i64 }
 fn Packet.short(mut self, v: i64) {
@@ -194,12 +202,13 @@ fn packet(kind: u8, body: str) -> str {
     return p.b.str()
 }
 fn Postgres.tell(self, kind: u8, body: str) { self.link.send(packet(kind, body)) }
-fn Postgres.hear(self) -> Result<Message, str> {
+fn Postgres.hear(self) -> Result<Message, str> { return self.hear_up_to(1 << 28) }
+fn Postgres.hear_up_to(self, most: i64) -> Result<Message, str> {
     let head = self.link.read_exact(5) ?? ""
     if head.len == 5 {
         var p = Packet{all: head, at: 1}
         let n = p.read_long() - 4
-        if n >= 0 and n <= 1 << 30 { if let body = self.link.read_exact(n) { return .Ok(Message{kind: head[0], body: body}) } }
+        if n >= 0 and n <= most { if let body = self.link.read_exact(n) { return .Ok(Message{kind: head[0], body: body}) } }
     }
     let why = self.link.failed()
     return .Err(if why.len > 0 { why } else { "the database ended the connection" })
@@ -227,7 +236,7 @@ fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str>
     var let_in = false
     var proof = ""        // what the server must show to prove that it knows the password too
     while true {
-        let m = try self.hear()
+        let m = try self.hear_up_to(1 << 16)
         var p = Packet{all: m.body}
         match m.kind {
             'E' => { return .Err(m.complaint()) }
@@ -251,7 +260,7 @@ fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str>
                         let r = scram_part(said, "r=")
                         let salt = from_base64(scram_part(said, "s=")) ?? ""
                         let rounds = scram_part(said, "i=").parse_int() ?? 0
-                        if not r.starts_with(nonce) or r.len == nonce.len or salt.len == 0 or rounds < 1 or rounds > 10000000 { return .Err("the server's answer to the login makes no sense") }
+                        if not r.starts_with(nonce) or r.len == nonce.len or salt.len == 0 or rounds < 1 or rounds > 1000000 { return .Err("the server's answer to the login makes no sense") }
                         let salted = pbkdf2(secret, salt, rounds).str()
                         let mine = "c=biws,r={r}"
                         let all = "{hello},{said},{mine}"

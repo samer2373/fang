@@ -11,6 +11,7 @@ use "emit_x86"
 use "hunt"
 use "derive"
 use "pkg"
+use "trace"
 use "bind"
 use "lsp"
 
@@ -148,7 +149,8 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
     buf.add(text)
     buf.push('\n')
     c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module, unit: c.unit_of(path, root)})
-    for line in text.lines() {
+    for l in text.lines() {
+        let line = l.trim()
         if line.starts_with("use \"") {
             let rest = line[5..line.len]
             let q = rest.index('"') ?? 0
@@ -666,6 +668,7 @@ fn target_names() -> str {
 
 // Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
 fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
+    c.notes_for_trace = not c.debug and (target == "linux-x64" or target == "linux-arm64") and (env("FANG_TRACE") ?? "") != "0"
     if not write_file(src, emit_text(mut c)) {
         eprint("error: cannot write `{src}`")
         return false
@@ -695,10 +698,16 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         if native { cc.push("-pthread") }
         if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
         if c.debug { cc.push("-g") }
+        if c.notes_for_trace {
+            cc.push("-gdwarf-4")
+            cc.push("-gline-tables-only")
+            // so that the rules for finding callers end up among the notes
+            if native { cc.push("-fno-asynchronous-unwind-tables") }
+        }
         if target == "linux-x64" { cc.push("-fstack-clash-protection") }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
         if wasm { cc.push("-Wl,-z,stack-size=8388608") }
-        if target != "macos-arm64" and target != "macos-x64" and not c.debug { cc.push("-s") }
+        if target != "macos-arm64" and target != "macos-x64" and not c.debug and not c.notes_for_trace { cc.push("-s") }
         if target == "web" { cc.push("-DFANG_WEB") }
         if strict { cc.push("-DFANG_STRICT") }
         cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
@@ -735,6 +744,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         eprint("error: the C compiler failed ({code})")
         return false
     }
+    if c.notes_for_trace { add_trace(c, out) }
     if target == "web" {
         let code = read_file(made) ?? ""
         remove_file(made)

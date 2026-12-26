@@ -1,0 +1,539 @@
+use "ast"
+use "hunt"
+
+// Release builds for Linux know the calls that led to a trap. The C compiler says in its notes for debuggers where every piece of code comes
+// from and how to find a function's caller; what is needed of that goes, much smaller, to the end of the program, and the notes themselves are
+// thrown away. Nothing of it is read or takes time before something goes wrong: see `__trap_unwind` in std/core.fang.
+
+struct ElfPart { from: i64, len: i64, at: i64, name: str }
+struct TraceRow { pc: i64, a: i64, b: i64, c: i64 }
+// Reads from `s`, never behind its end.
+struct NoteReader { s: str, at: i64, end: i64, bad: bool }
+fn NoteReader.num(mut self, n: i64) -> i64 {
+    if self.at + n > self.end or n < 0 {
+        self.bad = true
+        self.at = self.end
+        return 0
+    }
+    var v = 0
+    for i in 0..n { v = v | self.s[self.at + i] as i64 << (i * 8) }
+    self.at += n
+    return v
+}
+fn NoteReader.num_skip(mut self, n: i64) {
+    if n < 0 or self.at + n > self.end { self.bad = true } else { self.at += n }
+}
+fn NoteReader.leb(mut self, signed: bool) -> i64 {
+    var v = 0
+    var shift = 0
+    while true {
+        let b = self.num(1)
+        if shift < 64 { v = v | (b & 127) << shift }
+        shift += 7
+        if b & 128 == 0 {
+            if signed and b & 64 != 0 and shift < 64 { v = v | -1 << shift }
+            return v
+        }
+    }
+}
+fn NoteReader.text(mut self) -> str {
+    let from = self.at
+    while self.at < self.end and self.s[self.at] != 0 { self.at += 1 }
+    let t = self.s[from..self.at]
+    self.num(1)
+    return t
+}
+fn part_of(parts: List<ElfPart>, name: str) -> ElfPart {
+    for p in parts { if p.name == name { return p } }
+    return ElfPart{}
+}
+
+// The rows of every program in `.debug_line` (DWARF 4): address, function (its number + 1, 0 = none of ours), line.
+// `files` receives, for every program, where it begins and what its files stand for.
+fn line_rows(s: str, part: ElfPart, mut files_of: Map<i64, List<i64>>) -> List<TraceRow> {
+    var out = List<TraceRow>{}
+    var r = NoteReader{s: s, at: part.from, end: part.from + part.len}
+    while r.at < r.end and not r.bad {
+        let begin = r.at - part.from
+        let size = r.num(4)
+        let end = r.at + size
+        if size >= 0xFFFFFFF0 or end > r.end { break }
+        let version = r.num(2)
+        if version < 2 or version > 4 {
+            r.at = end
+            continue
+        }
+        let program = r.num(4) + r.at
+        let step = r.num(1)
+        if version >= 4 { r.num(1) }
+        r.num(1)
+        var base = r.num(1)
+        if base > 127 { base -= 256 }
+        let range = max(r.num(1), 1)
+        let first = r.num(1)
+        var sizes = List<i64>{}
+        for i in 1..first { sizes.push(r.num(1)) }
+        while r.at < end and r.text() != "" {}
+        // files are named `f` and the number of the function
+        var files: List<i64> = [0]
+        while r.at < end {
+            let name = r.text()
+            if name == "" { break }
+            r.leb(false)
+            r.leb(false)
+            r.leb(false)
+            files.push(if name.starts_with("f") { (name[1..].parse_int() ?? -1) + 1 } else { 0 })
+        }
+        files_of.set(begin, files)
+        r.at = program
+        var pc = 0
+        var file = 1
+        var line = 1
+        while r.at < end and not r.bad {
+            let op = r.num(1)
+            var row = false
+            if op >= first {
+                let x = op - first
+                pc += x / range * step
+                line += base + x % range
+                row = true
+            } else if op == 0 {
+                let n = r.leb(false)
+                let next = r.at + n
+                let what = r.num(1)
+                if what == 1 {
+                    out.push(TraceRow{pc: pc, a: -1})
+                    pc = 0
+                    file = 1
+                    line = 1
+                } else if what == 2 { pc = r.num(8) }
+                r.at = next
+            } else if op == 1 { row = true } else if op == 2 { pc += r.leb(false) * step } else if op == 3 { line += r.leb(true) } else if op == 4 { file = r.leb(false) } else if op == 8 { pc += (255 - first) / range * step } else if op == 9 { pc += r.num(2) } else if op != 5 and op != 6 and op != 7 and op != 10 and op != 11 {
+                for i in 0..sizes[op - 1] { r.leb(false) }
+            } else if op == 5 or op == 12 { r.leb(false) }
+            if row { out.push(TraceRow{pc: pc, a: if file > 0 and file < files.len { files[file] } else { 0 }, b: line}) }
+        }
+        r.at = end
+    }
+    return out
+}
+
+// What the C compiler put in the place of a call (`.debug_info`): from where to where, and where the call was: function + 1 and line.
+struct Inlined { from: i64, to: i64, who: i64, line: i64 }
+struct NoteKind { tag: i64, nested: bool, first: i64, n: i64 }
+// Ways of writing a value: how many bytes, or -1 for a number of its own length, -2 a text, -3 so many bytes as it says, -9 unknown.
+fn form_size(form: i64) -> i64 {
+    return match form {
+        1 => 8
+        5 => 2
+        6 => 4
+        7 => 8
+        8 => -2
+        9 => -3
+        10 => -4
+        11 => 1
+        12 => 1
+        13 => -1
+        14 => 4
+        15 => -1
+        16 => 4
+        17 => 1
+        18 => 2
+        19 => 4
+        20 => 8
+        21 => -1
+        23 => 4
+        24 => -3
+        25 => 0
+        else => -9
+    }
+}
+fn inlined_calls(s: str, parts: List<ElfPart>, files_of: Map<i64, List<i64>>) -> List<Inlined> {
+    var out = List<Inlined>{}
+    let part = part_of(parts, ".debug_info")
+    let words = part_of(parts, ".debug_abbrev")
+    let ranges = part_of(parts, ".debug_ranges")
+    var r = NoteReader{s: s, at: part.from, end: part.from + part.len}
+    while r.at < r.end and not r.bad {
+        let size = r.num(4)
+        let end = r.at + size
+        if size >= 0xFFFFFFF0 or end > r.end { break }
+        let version = r.num(2)
+        let vocabulary = r.num(4)
+        if version < 2 or version > 4 or r.num(1) != 8 {
+            r.at = end
+            continue
+        }
+        // pairs of what and how
+        var pairs = List<i64>{}
+        var kinds = Map<i64, NoteKind>{}
+        var w = NoteReader{s: s, at: words.from + vocabulary, end: words.from + words.len}
+        while not w.bad {
+            let code = w.leb(false)
+            if code == 0 { break }
+            var k = NoteKind{tag: w.leb(false), nested: w.num(1) != 0, first: pairs.len}
+            while not w.bad {
+                let what = w.leb(false)
+                let how = w.leb(false)
+                if what == 0 and how == 0 { break }
+                pairs.push(what)
+                pairs.push(how)
+            }
+            k.n = (pairs.len - k.first) / 2
+            kinds.set(code, k)
+        }
+        var files = List<i64>{}
+        var base = 0
+        while r.at < end and not r.bad {
+            let code = r.leb(false)
+            if code == 0 { continue }
+            let k = kinds.get(code) else { break }
+            var low = 0
+            var high = 0
+            var many = -1
+            var file = 0
+            var line = 0
+            for i in 0..k.n {
+                let what = pairs[k.first + i * 2]
+                let how = pairs[k.first + i * 2 + 1]
+                let n = form_size(how)
+                var v = 0
+                if n >= 0 { v = r.num(n) } else if n == -1 { v = r.leb(how == 13) } else if n == -2 { r.text() } else if n == -3 or n == -4 { r.num_skip(if n == -3 { r.leb(false) } else { r.num(1) }) } else { r.bad = true }
+                if what == 0x11 { low = v } else if what == 0x12 { high = if how == 1 { v } else { low + v } } else if what == 0x55 { many = v } else if what == 0x58 { file = v } else if what == 0x59 { line = v } else if what == 0x10 { files = files_of.get(v) ?? files }
+            }
+            if k.tag == 0x11 { base = low }
+            if k.tag != 0x1D or file <= 0 or file >= files.len { continue }
+            let who = files[file]
+            if many < 0 { out.push(Inlined{from: low, to: high, who: who, line: line}) } else {
+                var x = NoteReader{s: s, at: ranges.from + many, end: ranges.from + ranges.len}
+                var from = base
+                while not x.bad {
+                    let a = x.num(8)
+                    let b = x.num(8)
+                    if a == 0 and b == 0 { break }
+                    if a == -1 { from = b } else { out.push(Inlined{from: from + a, to: from + b, who: who, line: line}) }
+                }
+            }
+        }
+        r.at = end
+    }
+    return out
+}
+// The places behind every call in the code. A few that are none do no harm.
+fn call_ends(s: str, text: ElfPart, begins: Map<i64, bool>, arm: bool) -> List<i64> {
+    var out = List<i64>{}
+    var i = 0
+    if arm {
+        while i + 4 <= text.len {
+            let x = s[text.from + i] as i64 | s[text.from + i + 1] as i64 << 8 | s[text.from + i + 2] as i64 << 16 | s[text.from + i + 3] as i64 << 24
+            if x >> 26 == 37 or x & 0xFFFFFC1F == 0xD63F0000 { out.push(text.at + i + 4) }
+            i += 4
+        }
+        return out
+    }
+    while i + 5 <= text.len {
+        let p = text.from + i
+        if s[p] == 0xE8 {
+            let x = s[p + 1] as i64 | s[p + 2] as i64 << 8 | s[p + 3] as i64 << 16 | s[p + 4] as i64 << 24
+            if begins.has(text.at + i + 5 + (if x >= 1 << 31 { x - (1 << 32) } else { x })) { out.push(text.at + i + 5) }
+        } else if s[p] == 0xFF and s[p + 1] >> 3 & 7 == 2 {
+            let mod = s[p + 1] >> 6
+            let rm = s[p + 1] & 7
+            out.push(text.at + i + 2 + (if mod != 3 and rm == 4 { 1 } else { 0 }) + if mod == 1 { 1 } else if mod == 2 or mod == 0 and rm == 5 { 4 } else { 0 })
+        }
+        i += 1
+    }
+    return out
+}
+// The first of `n` things for which `past` holds, which then holds for all behind it.
+fn first_past(n: i64, past: fn(i64) -> bool) -> i64 {
+    var lo = 0
+    var hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if past(mid) { hi = mid } else { lo = mid + 1 }
+    }
+    return lo
+}
+
+// How to find the caller from every place (`.debug_frame`): a = what the frame is counted from (0 stack, 1 frame pointer, 2 unknown) and how far
+// above it the frame begins; b, c = how far below that beginning the caller's frame pointer and the way back are kept, 0 = they were not.
+fn frame_rows(s: str, part: ElfPart, arm: bool) -> List<TraceRow> {
+    var out = List<TraceRow>{}
+    let sp = if arm { 31 } else { 7 }
+    let fp = if arm { 29 } else { 6 }
+    let back = if arm { 30 } else { 16 }
+    var r = NoteReader{s: s, at: part.from, end: part.from + part.len}
+    while r.at < r.end and not r.bad {
+        let size = r.num(4)
+        let end = r.at + size
+        if size >= 0xFFFFFFF0 or end > r.end { break }
+        let cie = r.num(4)
+        if cie == 0xFFFFFFFF {
+            r.at = end
+            continue
+        }
+        // what holds for all functions
+        var h = NoteReader{s: s, at: part.from + cie, end: part.from + part.len}
+        let stop = h.num(4) + h.at
+        h.num(4)
+        let version = h.num(1)
+        let extra = h.text()
+        if version >= 4 { h.num(2) }
+        let step = h.leb(false)
+        let unit = h.leb(true)
+        h.leb(false)
+        if extra != "" or h.bad or stop > h.end {
+            r.at = end
+            continue
+        }
+        h.end = stop
+        let from = r.num(8)
+        let len = r.num(8)
+        r.end = end
+        var pc = from
+        var now = TraceRow{pc: from}
+        var saved = List<TraceRow>{}
+        var begin = now
+        for pass in 0..2 {
+            var x = if pass == 0 { h } else { r }
+            if pass == 1 { begin = now }
+            var reg = now.a & 3
+            var off = now.a >> 2
+            while x.at < x.end and not x.bad {
+                let op = x.num(1)
+                let low = op & 63
+                var next = pc
+                if op >> 6 == 1 { next = pc + low * step } else if op >> 6 == 2 or op == 5 {
+                    let which = if op == 5 { x.leb(false) } else { low }
+                    let at = 0 - x.leb(false) * unit
+                    if which == fp { now.b = at }
+                    if which == back { now.c = at }
+                } else if op >> 6 == 3 or op == 6 {
+                    let which = if op == 6 { x.leb(false) } else { low }
+                    if which == fp { now.b = begin.b }
+                    if which == back { now.c = begin.c }
+                } else if op == 2 { next = pc + x.num(1) * step } else if op == 3 { next = pc + x.num(2) * step } else if op == 4 { next = pc + x.num(4) * step } else if op == 7 or op == 8 {
+                    let which = x.leb(false)
+                    if which == fp { now.b = 0 }
+                    if which == back { now.c = 0 }
+                } else if op == 10 { saved.push(TraceRow{a: off << 2 | reg, b: now.b, c: now.c}) } else if op == 11 {
+                    if let was = saved.pop() {
+                        reg = was.a & 3
+                        off = was.a >> 2
+                        now.b = was.b
+                        now.c = was.c
+                    }
+                } else if op == 12 or op == 13 {
+                    let which = x.leb(false)
+                    reg = if which == sp { 0 } else if which == fp { 1 } else { 2 }
+                    if op == 12 { off = x.leb(false) }
+                } else if op == 14 { off = x.leb(false) } else if op == 15 {
+                    reg = 2
+                    x.at += x.leb(false)
+                } else if op == 16 or op == 22 {
+                    x.leb(false)
+                    x.at += x.leb(false)
+                } else if op == 0x2E { x.leb(false) } else if op != 0 and op != 0x2D {
+                    // something new: nothing is known about this function from here on
+                    reg = 2
+                    x.at = x.end
+                }
+                if next != pc {
+                    now.pc = pc
+                    now.a = off << 2 | reg
+                    out.push(now)
+                    pc = next
+                }
+            }
+            now.a = off << 2 | reg
+        }
+        now.pc = pc
+        out.push(now)
+        out.push(TraceRow{pc: from + len, a: 2})
+        r.end = part.from + part.len
+        r.at = end
+    }
+    return out
+}
+fn leb(mut b: List<u8>, v0: i64) {
+    var v = v0
+    while v >= 128 {
+        b.push((v & 127 | 128) as u8)
+        v = v >> 7
+    }
+    b.push(v as u8)
+}
+fn put8(mut b: List<u8>, at: i64, v: i64, n: i64) { for i in 0..n { b[at + i] = (v >> (i * 8) & 255) as u8 } }
+
+// Turns the notes in the program at `path` into the small table and removes them. Where something is not as expected the program stays as it is.
+fn add_trace(c: Comp, path: str) {
+    let s = read_file(path) ?? ""
+    if s.len < 64 or s[..4] != "\x7fELF" or s[4] != 2 or s[5] != 1 { return }
+    var h = NoteReader{s: s, at: 18, end: s.len}
+    let arm = h.num(2) == 183
+    h.at = 32
+    let heads = h.num(8)
+    let sections = h.num(8)
+    h.at = 56
+    let nheads = h.num(2)
+    h.num(2)
+    let nsections = h.num(2)
+    let names = h.num(2)
+    if heads != 64 or heads + nheads * 56 > s.len or sections <= 0 or sections + nsections * 64 > s.len or names >= nsections { return }
+    h.at = sections + names * 64 + 24
+    let namesat = h.num(8)
+    var parts = List<ElfPart>{}
+    for i in 0..nsections {
+        h.at = sections + i * 64
+        let name = h.num(4)
+        let kind = h.num(4)
+        let flags = h.num(8)
+        let at = h.num(8)
+        let from = h.num(8)
+        let len = h.num(8)
+        // nothing in the file, or packed
+        if kind == 8 or flags & 0x800 != 0 or from < 0 or len < 0 or from + len > s.len { continue }
+        h.at = namesat + name
+        parts.push(ElfPart{from: from, len: len, at: at, name: h.text()})
+    }
+    // what is loaded, in the file and in memory
+    var used = 64 + nheads * 56
+    var top = 0
+    var last = -1
+    var note = -1
+    for i in 0..nheads {
+        h.at = 64 + i * 56
+        let kind = h.num(4)
+        h.num(4)
+        let from = h.num(8)
+        let at = h.num(8)
+        h.num(8)
+        let len = h.num(8)
+        let room = h.num(8)
+        if from + len > s.len or from < 0 or len < 0 { return }
+        used = max(used, from + len)
+        if kind == 1 {
+            top = max(top, at + room)
+            last = i
+        }
+        if kind == 4 { note = i }
+    }
+    if h.bad or last < 0 { return }
+    let text = part_of(parts, ".text")
+    var files_of = Map<i64, List<i64>>{}
+    var rows = line_rows(s, part_of(parts, ".debug_line"), mut files_of)
+    var frames = frame_rows(s, part_of(parts, ".debug_frame"), arm)
+    var data = part_of(parts, ".rodata")
+    // the two words in src/prelude.c that will say where the table is
+    var hole = -1
+    for p in parts {
+        if hole < 0 and (p.name.starts_with(".rodata") or p.name.starts_with(".data")) {
+            if let k = s[p.from..p.from + p.len].find("\x11FANG\x22\x33\x44TRACE\x55\x66\x77") {
+                hole = p.from + k
+                data = p
+            }
+        }
+    }
+    var out = List<u8>{}
+    out.add(s[..used])
+    if rows.len > 0 and frames.len > 0 and hole >= 0 and note >= 0 and text.len > 0 {
+        sort_by(rows.view_mut(), |a, b| a.pc < b.pc or a.pc == b.pc and a.a == -1 and b.a != -1)
+        sort_by(frames.view_mut(), |a, b| a.pc < b.pc or a.pc == b.pc and a.a == 2 and b.a != 2)
+        while out.len & 7 != 0 { out.push(0) }
+        let begin = out.len
+        for i in 0..64 { out.push(0) }
+        put8(mut out, begin + 48, if arm { 0 } else { 1 }, 8)
+        put8(mut out, begin, text.at, 8)
+        put8(mut out, begin + 8, text.at + text.len, 8)
+        var pc = text.at
+        put8(mut out, begin + 16, out.len - begin, 8)
+        var was = TraceRow{a: 2}
+        for i in 0..frames.len {
+            let f = frames[i]
+            // of several for one place the last one holds, except that a function's end gives way to the next one's beginning
+            if i + 1 < frames.len and frames[i + 1].pc == f.pc { continue }
+            let same = f.a == was.a and f.b == was.b and f.c == was.c
+            if f.pc < pc or f.pc >= text.at + text.len or same { continue }
+            leb(mut out, f.pc - pc)
+            let odd = f.c != (if arm { 0 } else { 8 })
+            leb(mut out, (f.a >> 2) / 8 << 4 | (if odd { 8 } else { 0 }) | (if f.b != 0 { 4 } else { 0 }) | f.a & 3)
+            if f.b != 0 { leb(mut out, f.b / 8) }
+            if odd { leb(mut out, f.c / 8) }
+            pc = f.pc
+            was = f
+        }
+        put8(mut out, begin + 24, out.len - begin, 8)
+        // For the place behind every call the line it stands in; where a function was put into another, a place knows the one that it was called from.
+        var begins = Map<i64, bool>{}
+        for i in 0..frames.len { if i == 0 or frames[i].pc != frames[i - 1].pc { begins.set(frames[i].pc, true) } }
+        let ends = call_ends(s, text, begins, arm)
+        var chains = List<List<i64>>{}
+        for e in ends { chains.push(List<i64>{}) }
+        for x in inlined_calls(s, parts, files_of) {
+            var i = first_past(ends.len, |k| ends[k] > x.from)
+            while i < ends.len and ends[i] <= x.to {
+                chains[i].push(x.who)
+                chains[i].push(x.line)
+                i += 1
+            }
+        }
+        // the places: function, line, the place around it; each by its number, 0 = none
+        var places = Map<str, i64>{}
+        var number = Map<i64, i64>{}
+        var titles = List<u8>{}
+        var table = List<u8>{}
+        pc = text.at
+        for i in 0..ends.len {
+            let r = first_past(rows.len, |k| rows[k].pc >= ends[i])
+            if r == 0 { continue }
+            chains[i].push(rows[r - 1].a)
+            chains[i].push(rows[r - 1].b)
+            var around = 0
+            for k in 0..chains[i].len / 2 {
+                let f = chains[i][k * 2]
+                let line = chains[i][k * 2 + 1]
+                if f <= 0 or f > c.fns.len or line == 0 { continue }
+                if not number.has(f) {
+                    number.set(f, number.len() + 1)
+                    let d = c.fns[f - 1]
+                    titles.add("{c.files[d.file].name}\n{if d.is_test { "test \"{c.strs[c.nodes[d.name_str].x]}\"" } else { c.fn_title(d) }}\0")
+                }
+                let key = "{f} {line} {around}"
+                if let known = places.get(key) { around = known } else {
+                    leb(mut table, number.get(f)!)
+                    leb(mut table, line)
+                    leb(mut table, around)
+                    places.set(key, places.len() + 1)
+                    around = places.len()
+                }
+            }
+            if around == 0 { continue }
+            leb(mut out, ends[i] - pc)
+            leb(mut out, around)
+            pc = ends[i]
+        }
+        put8(mut out, begin + 32, out.len - begin, 8)
+        out.add(titles.str())
+        put8(mut out, begin + 40, out.len - begin, 8)
+        out.add(table.str())
+        put8(mut out, begin + 56, out.len - begin, 8)
+        // one more piece to load, in place of a note that nobody reads, behind all others
+        let at = (top + 65535 & -65536) + (begin & 65535)
+        let size = out.len - begin
+        for i in note..last { for k in 0..56 { out[64 + i * 56 + k] = out[64 + (i + 1) * 56 + k] } }
+        var i = note
+        while i > last + 1 {
+            for k in 0..56 { out[64 + i * 56 + k] = out[64 + (i - 1) * 56 + k] }
+            i -= 1
+        }
+        let place = 64 + (if note < last { last } else { last + 1 }) * 56
+        for k, v in [4 << 32 | 1, begin, at, at, size, size, 65536] { put8(mut out, place + k * 8, v, 8) }
+        put8(mut out, hole, data.at + hole - data.from, 8)
+        put8(mut out, hole + 8, at, 8)
+    }
+    // no sections any more
+    put8(mut out, 40, 0, 8)
+    put8(mut out, 58, 0, 6)
+    write_exe(path, out.str())
+}

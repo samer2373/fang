@@ -20,6 +20,13 @@ extern "C" {
 #define ODD_LETTER 'x'
 #define ODD_ALL ((uint32_t)-1)
 #define ODD_LOW (-0x7fffffff - 1)
+#define ODD_FULL (~0U)
+#define ODD_WRAP (-1U)
+#define ODD_HALF (UINT64_MAX / 2)
+#define ODD_TOP (1 << 31)
+#define ODD_WHOLE UINT64_MAX
+#define ODD_ONE (-1 > 0U)
+#define ODD_ESCAPE "\033[0m\x41"
 #define ODD_ELSEWHERE some_name_nobody_knows
 #define ODD_CALL(x) odd_add(x, 1)
 
@@ -65,6 +72,20 @@ ODD_API int odd_print(char *to, size_t size, const char *format, ...);
 ODD_API int odd_vprint(char *to, size_t size, const char *format, va_list args);
 ODD_API int odd_bits(struct odd_bits *b, struct odd_tight *t);
 ODD_API int (*odd_chooser(int which))(int, int);
+struct Odd_pair { double x, y; };
+struct odd_pair { int x, y; };
+typedef short odd_wide __attribute__((aligned(4)));
+struct odd_shifted { int i; char a; odd_wide b; short c; };
+struct odd_either { int64_t tag; union { double d; float f; } u; };
+typedef int odd_quad __attribute__((mode(DI)));
+enum __attribute__((packed)) odd_tiny { ODD_TA, ODD_TB, ODD_TC };
+ODD_API double odd_pair_sum(const struct Odd_pair *p);
+ODD_API int odd_pair_add(const struct odd_pair *p);
+ODD_API void odd_two(int out[2]);
+ODD_API int odd_shifted_c(struct odd_shifted *s);
+ODD_API double odd_either_d(struct odd_either e);
+ODD_API odd_quad odd_quadruple(odd_quad a);
+ODD_API enum odd_tiny odd_tiny_of(int x);
 ODD_API int8_t odd_small(int8_t a, uint16_t b, _Bool c);
 static inline int odd_twice(int x) { return x * 2; }
 #ifdef __cplusplus

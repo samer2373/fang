@@ -30,3 +30,11 @@ int odd_print(char *to, size_t n, const char *f, ...) { va_list a; va_start(a, f
 int odd_bits(struct odd_bits *b, struct odd_tight *t) { return (b ? b->a : 0) + (t ? t->b : 0); }
 int (*odd_chooser(int which))(int, int) { return which ? odd_add : 0; }
 int8_t odd_small(int8_t a, uint16_t b, _Bool c) { return (int8_t)(a + b + c); }
+
+double odd_pair_sum(const struct Odd_pair *p) { return p->x + p->y; }
+int odd_pair_add(const struct odd_pair *p) { return p->x + p->y; }
+void odd_two(int out[2]) { out[0] = 11; out[1] = 22; }
+int odd_shifted_c(struct odd_shifted *s) { return s->i == 1 && s->a == 2 && s->b == 3 && s->c == 4; }
+double odd_either_d(struct odd_either e) { return e.u.d; }
+odd_quad odd_quadruple(odd_quad a) { return a * 4; }
+enum odd_tiny odd_tiny_of(int x) { return x == 1 ? ODD_TB : ODD_TC; }

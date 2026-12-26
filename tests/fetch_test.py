@@ -90,7 +90,7 @@ start = b"HTTP/1.1 200 OK\r\n"
 def held(c): t = time.time(); return c[0], fetch(f"{c[1]}://localhost:{serve(c[2])}/", seconds=2), time.time() - t
 from concurrent.futures import ThreadPoolExecutor
 for what, a, t in ThreadPoolExecutor(8).map(held, (("100 without end", "http", interim), ("many 100", "http", interims), ("chunks without end", "http", dripping(start + b"Transfer-Encoding: chunked\r\n\r\n", b"1\r\na\r\n")), ("a slow body", "http", dripping(start + b"Content-Length: 100000\r\n\r\n", b"a")),
-                     ("a slow head", "http", dripping(b"", b"H")), ("a slow handshake", "https", dripping(b"\x16\3\3\0\1\2", b"\x16\3\3\0\1\0")), ("a handshake of nothing", "https", dripping(b"\x16\3\3\0\1\2", b"\x14\3\3\0\1\1")))): ok(what, isinstance(a, str) and t < 6, (a, t))
+                     ("a slow head", "http", dripping(b"", b"H")), ("headers without end", "http", dripping(start, b"a: b\r\n" * 9000)), ("slow and packed", "http", dripping(start + b"Content-Encoding: gzip\r\n\r\n" + zlib.compress(b"x" * 999, 9, 31)[:10], b"\x02\x08\x20\x80\0" * 99)), ("a slow handshake", "https", dripping(b"\x16\3\3\0\1\2", b"\x16\3\3\0\1\0")), ("a handshake of nothing", "https", dripping(b"\x16\3\3\0\1\2", b"\x14\3\3\0\1\1")))): ok(what, isinstance(a, str) and t < 6, (a, t))
 def endless(k, tls):
     k.recv(65536); k.sendall(start + b"\r\n"); m = bytes(1 << 20)
     while True: k.sendall(m)

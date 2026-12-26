@@ -108,6 +108,8 @@ fn __ip_bytes(s: str) -> str {
     // `::` stands for as many zeros as are missing
     let gap = s.find("::") ?? -1
     let head = __ip_groups(if gap < 0 { s } else { s[0..gap] }) else { return "" }
+    // the four numbers of an IPv4 address stand at the end only
+    if gap >= 0 and s[0..gap].contains(".") { return "" }
     var b = head
     if gap >= 0 {
         let tail = __ip_groups(s[gap + 2..]) else { return "" }
