@@ -5,7 +5,7 @@ FANG=${FANG:-fang}
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
 APP=
-trap '[ -z "$APP" ] || kill $APP 2>/dev/null; rm -rf "$T"' EXIT
+trap '[ -z "$APP" ] || kill $APP 2>/dev/null; wait; cd /; rm -rf "$T" || true' EXIT
 "$FANG" test "$HERE/main.fang"
 "$FANG" build "$HERE/main.fang" -o "$T/app"
 cd "$T"

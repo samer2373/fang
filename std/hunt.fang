@@ -169,11 +169,14 @@ fn __shared(n: i64, name: str) -> [mut]i64 {
     }
     let cur = __slot(0)
     let end = __slot(1)
+    let dirty = __slot(2)
     __set_slot(0, p)
     __set_slot(1, p + n * 8 + 64)
+    __set_slot(2, p)                                   // taken as empty: what another process wrote there must stay
     let s = [0; n]
     __set_slot(0, cur)
     __set_slot(1, end)
+    __set_slot(2, dirty)
     return s
 }
 fn __timer(ms: i64) {
