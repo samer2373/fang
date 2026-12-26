@@ -1,0 +1,100 @@
+use "std/http"
+use "std/store"
+use "std/time"
+use "std/fs"
+
+struct Result_ { n: i64, text: str, all: List<f64> }
+fn boom(xs: List<i64>, i: i64) -> i64 { return xs[i] }
+fn total(n: i64) -> i64 {
+    var t = 0
+    par for i in 0..n { t += i * i % 7 }
+    return t
+}
+fn main() {
+    let srv = must(listen(0))
+    print("port {srv.port()} {process_id()}")
+    flush()
+    let db = memory_store()
+    var turns = 0
+    while true {
+        scratch {
+            let req = srv.next()
+            turns += 1
+            handle(req, srv, db, turns)
+        }
+    }
+}
+fn handle(req: Request, srv: Server, db: Store, turns: i64) {
+    let n = (req.query.get("n") ?? "0").parse_int() ?? 0
+    match req.path {
+        "/again" => {
+            let first = not req.again()
+            if first { db.next_id("seen") }
+            let a = req.work(|| 1) else { return }
+            req.text("{a} {first} {db.get("next_id:seen") ?? ""}")
+        }
+        "/fast" => { req.text("fast {turns}") }
+        "/trap" => { req.text("{boom([1, 2, 3], n)}") }
+        "/half" => {
+            req.set_header("X-Secret", "1")
+            req.text("{boom([1, 2, 3], n)}")
+        }
+        "/par" => {
+            // a trap in another thread
+            let xs = [1, 2, 3]
+            var t = 0
+            par for i in 0..200000 { t += total(50) % (n + 1) + (if i > 199990 { boom([1, 2], i) } else { 0 }) }
+            req.text("{t}")
+        }
+        "/limit" => {
+            srv.limit_work(n, 1)
+            req.text("ok")
+        }
+        "/sleep" => {
+            let x = req.work(|| {
+                sleep_ms(n)
+                return process_id()
+            }) else { return }
+            req.text("{x != process_id()}")
+        }
+        "/two" => {
+            let a = req.work(|| Result_{n: n * 2, text: "café \"x\"", all: [0.1, 1e300, n as f64 / 3.0]}) else { return }
+            let b = req.work(|| "{a.text} {a.n + 1} {a.all[2]}") else { return }
+            let c = req.work(|| total(3000000)) else { return }
+            db.put("last", b)
+            req.text("{b} {c == total(3000000)} {db.get("last") ?? ""}")
+        }
+        "/bytes" => {
+            let got = req.work(|| {
+                var b = List<u8>{}
+                for i in 0..n { b.push((i * 7 + i / 256) as u8) }
+                return b.str()
+            }) else { return }
+            req.reply(200, "application/octet-stream", got)
+        }
+        "/echo" => {
+            let b = req.work(|| req.body) else { return }
+            req.reply(200, "application/octet-stream", b)
+        }
+        "/worktrap" => {
+            let x = req.work(|| boom([1, 2, 3], n)) else { return }
+            req.text("{x}")
+        }
+        "/store" => {
+            let x = req.work(|| db.put("a", "b")) else { return }
+            req.text("{x}")
+        }
+        "/inside" => {
+            let x = req.work(|| {
+                req.text("no")
+                return 1
+            }) else { return }
+            req.text("{x}")
+        }
+        "/both" => {
+            let x = req.work(|| 1) ?? 5
+            req.text("{x}")
+        }
+        else => { req.error(404, "not found") }
+    }
+}

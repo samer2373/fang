@@ -397,9 +397,12 @@ fn __record(key: str, val: str, v: i64) -> i64 {
     return r
 }
 
+// `Request.work` runs in a copy of the program: changes made there would be lost, and would damage the file.
+fn __only_read() { panic("a store cannot be changed inside `work`: return the value and save it afterwards") }
 // Sets a key. False if the disk is full or failing; the old value then stays.
 fn Store.put(self, key: str, val: str) -> bool { return __put(__handle(self.__id, "store"), key, val, false) }
 fn __put(s: i64, key: str, val: str, spare: bool) -> bool {
+    if __slot(23) == 1 { __only_read() }
     let r = __record(key, val, val.len)
     if not __fit(s, __rec_size(r), spare) or not __log(s, r, __rec_size(r)) {
         __heap_put(r, __rec_size(r))
@@ -420,6 +423,7 @@ fn Store.has(self, key: str) -> bool { return __seek(__handle(self.__id, "store"
 fn Store.len(self) -> i64 { return __load(__handle(self.__id, "store") + 16) }
 // True if the key was there and is now gone.
 fn Store.remove(self, key: str) -> bool {
+    if __slot(23) == 1 { __only_read() }
     let s = __handle(self.__id, "store")
     if __seek(s, key) < 0 { return false }
     let r = __record(key, "", -1)
@@ -492,6 +496,7 @@ fn Batch.save<T>(mut self, key: str, val: T) { self.put(key, to_json(val)) }
 fn Batch.remove(mut self, key: str) { __batch_add(mut self.__body, key, "", -1) }
 // True if all changes were made, false if none was. The batch is empty afterwards and can be used again.
 fn Batch.commit(mut self) -> bool {
+    if __slot(23) == 1 { __only_read() }
     let s = __handle(self.__id, "store")
     let n = self.__body.len
     if n == 0 { return true }

@@ -55,8 +55,9 @@ fn body_of<T>(req: Request) -> ?T {
     return none
 }
 
-// Checking a password is slow on purpose and nobody else is served meanwhile, so there is a limit: 20 in 10 seconds.
+// Checking a password is slow on purpose, so there is a limit: 20 in 10 seconds. It happens beside the server (`work`).
 fn too_many(req: Request, db: Store) -> bool {
+    if req.again() { return false }        // counted when it first came
     let key = "limit:{now() / 10}"
     let n = (db.get(key) ?? "0").parse_int() ?? 0
     if n == 0 { for k in db.keys("limit:") { db.remove(k) } }
@@ -82,7 +83,9 @@ fn sign_up(req: Request, db: Store) {
         return
     }
     if too_many(req, db) { return }
-    if not saved(req, db.save("user:{l.name}", User{name: l.name, password: hash_password(l.password)})) { return }
+    // the request comes again with the result, so the name is still free when it is saved
+    let password = req.work(|| hash_password(l.password)) else { return }
+    if not saved(req, db.save("user:{l.name}", User{name: l.name, password: password})) { return }
     start_session(req, db, l.name)
 }
 fn log_in(req: Request, db: Store) {
@@ -91,7 +94,8 @@ fn log_in(req: Request, db: Store) {
     if valid_name(l.name) and l.password.len <= 200 {
         // an unknown name takes just as long, so that nobody can find out which names exist
         let u = db.load<User>("user:{l.name}") ?? User{password: "pbkdf2:600000:none:none"}
-        if check_password(l.password, u.password) and u.name.len > 0 {
+        let right = req.work(|| check_password(l.password, u.password)) else { return }
+        if right and u.name.len > 0 {
             start_session(req, db, u.name)
             return
         }

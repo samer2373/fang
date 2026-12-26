@@ -887,6 +887,8 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
 fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
     let t = self.nodes[a].ty as i64
     if x == 0 { return self.nodes[a].flag == 1 or self.has_ptr(t, 1) }          // anything at all
+    // a list written out right here, with nothing inside that points elsewhere
+    if self.nodes[a].kind == NK.ArrayLit and not self.has_ptr(self.types[t].elem, 0) { return false }
     let writes = self.can_write(t, self.nodes[x].ty, 0) or self.types[t].kind == TyK.Slice and self.types[t].mutable
     if self.nodes[a].flag != 1 and not writes { return false }
     let o = self.origin(x)
@@ -1166,9 +1168,22 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
     let nc = self.calls.len
     self.quiet = true
     if self.nodes[n].flag == 1 {
-        // a block: the type of its first `return`, as far as that can be told without running through the statements
+        // a block: the type of its first `return` that has one
+        let was = self.guess
+        let region = self.cur_region
+        let depth = self.loop_depth
+        self.guess = -1
+        self.cur_region = 0
+        self.loop_depth = 0
+        self.check_block(self.clone(self.nodes[n].b))
+        let found = self.guess
+        self.guess = was
+        self.cur_region = region
+        self.loop_depth = depth
         self.quiet = q
+        self.calls.truncate(nc)
         self.pop_scope(base)
+        if found > 0 { self.unify(ft.b, found, d, bind) }
         return
     }
     let c = self.clone(self.nodes[n].b)
@@ -3135,6 +3150,14 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
 }
 
 fn Comp.check_return(mut self, n: i64, nd: Node) {
+    if self.guess != 0 {
+        // only the type is wanted, see lambda_ret
+        if self.guess < 0 and nd.a != 0 {
+            let t = self.check(nd.a, 0)
+            if t != self.t_err and t != 0 and t != self.t_void { self.guess = t }
+        }
+        return
+    }
     if self.cur_region != 0 {
         var ri = self.cur_region
         while ri != 0 {

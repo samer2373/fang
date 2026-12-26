@@ -334,6 +334,7 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
     }
     seen = e;
     __atomic_fetch_add(&rt_active, 1, __ATOMIC_SEQ_CST);
+    t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know
     if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) rt_drain();
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
   }

@@ -164,6 +164,7 @@ fn __json_text(mut b: List<u8>, s: str) {
 
 // The length of the character at `i` if it is valid UTF-8, else 0.
 fn __utf8(s: str, i: i64) -> i64 {
+    if __slot(24) == 1 { return 1 }                // between two processes of one program, where any bytes may pass
     let c = s[i]
     if c < 0x80 { return 1 }
     let n = if c >= 0xC2 and c < 0xE0 { 2 } else if c >= 0xE0 and c < 0xF0 { 3 } else if c >= 0xF0 and c < 0xF5 { 4 } else { 0 }

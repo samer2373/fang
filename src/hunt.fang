@@ -344,7 +344,10 @@ fn Comp.powers(mut self) -> List<Power> {
                         chain = "{self.fn_title(self.fns[self.insts[j].decl])} -> {chain}"
                         j = from[j]
                     }
-                    out.push(Power{name: a[1], chain: chain, pos: self.fns[self.insts[if from[q[i]] != 0 { from[q[i]] } else { q[i] }].decl].pos})
+                    // at the function of the program itself that leads there
+                    var own = if from[q[i]] != 0 { from[q[i]] } else { q[i] }
+                    while from[own] != 0 and self.files[self.fns[self.insts[own].decl].file].is_std { own = from[own] }
+                    out.push(Power{name: a[1], chain: chain, pos: self.fns[self.insts[own].decl].pos})
                 }
             }
         }

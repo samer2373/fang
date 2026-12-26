@@ -169,8 +169,9 @@ them older. They are fixed, with tests in `tests/third_wave.fang`.
 
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. C libraries can be called, but each needs its
   declarations written by hand. Windows are pixels, events and a clipboard: buttons and menus you draw yourself.
-- The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS), handles one request at a time, and stops if a
-  handler traps, so it needs something like systemd to restart it. Hashing a password takes about half a second, during which others wait.
+- The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS). Handlers run one after another; slow work goes into
+  `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work still
+  makes others wait, and a crash in a handler ends the program.
 - The store keeps all data in memory and belongs to one program at a time. There are no clients for SQL databases, and no WebSockets.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
   and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two

@@ -289,9 +289,26 @@ Answers: `req.reply(status, type, body)`, `html text json(value) error(status, m
 `serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
 `cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
 changes the largest body (10 MB). Text: `escape url_encode url_decode parse_query content_type`.
-One request is handled at a time while thousands of connections stay open, so a slow handler makes everybody wait.
-A trap in a handler ends the program: let systemd or similar restart it. `hash_password` and
-`check_password` take about half a second on purpose. HTTPS needs a proxy such as Caddy in front.
+HTTPS needs a proxy such as Caddy in front.
+
+Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
+long computations) belongs in `work`, which runs beside the server while others are served:
+
+```
+let hash = req.work(|| hash_password(form.password)) else { return }       // the first time: `none`, return without answering
+db.save("user:{form.name}", User{name: form.name, password: hash})         // the request comes again with the result
+```
+
+The handler runs from the top again for each `work` that finished, so what comes before it is checked again; `req.again()` tells the
+second time, for what must happen only once. Several calls in a row are fine, but make the same ones in the same order each time.
+The lambda runs in a copy of the program: it sees everything and gives back only its result, any value with a JSON form. It cannot answer the
+request or change a store. `srv.limit_work(jobs, seconds)`: how many at a time (64, more wait) and how long each (60 s, then the client gets 504).
+On Windows there are no such copies: `work` runs at once and the others wait.
+
+A trap in `work` gives that request 500 and nothing else happens. A trap in a handler itself also gives 500, and then the program
+starts again from `main` in the same process, with the port open all the time: variables and `memory_store` begin empty, a store on
+disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead, as it does after a stack
+overflow anywhere: let systemd or similar restart it.
 
 ### std/store
 

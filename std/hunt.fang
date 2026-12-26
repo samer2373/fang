@@ -115,6 +115,15 @@ fn __lock(may: i64) {
     p.push(__bpf(0x06, 0, 0, 0x80000000))
     p.push(__bpf(0x20, 0, 0, 0))                       // system call number
     __permit(mut p, [0, 1, 3, 7, 9, 10, 11, 28, 35, 38, 39, 60, 158, 202, 204, 228, 231, 318])
+    // a server works in copies of itself, which stay under this same lock
+    if (allow & 8) != 0 { __permit(mut p, if cpu == 0 { [57, 61, 293] } else { [61, 293] }) }
+    if (allow & 8) != 0 and cpu != 0 {
+        p.push(__bpf(0x15, 0, 4, __nr(56)))
+        p.push(__bpf(0x20, 0, 0, 16))
+        p.push(__bpf(0x15, 0, 1, 17))
+        p.push(__bpf(0x06, 0, 0, yes))
+        p.push(__bpf(0x20, 0, 0, 0))
+    }
     p.push(__bpf(0x15, 0, 4, __nr(56)))                      // clone: only threads of this program
     p.push(__bpf(0x20, 0, 0, 16))
     p.push(__bpf(0x45, 0, 1, 0x10000))

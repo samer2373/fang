@@ -400,6 +400,7 @@ fn audit(mut c: Comp, json: bool) {
 }
 
 fn refuse(mut c: Comp, allow: i64) {
+    c.cur_inst = 0
     if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
         let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else { 0 }

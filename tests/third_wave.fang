@@ -82,3 +82,29 @@ test "lambdas in contracts, and of values that refer to their own kind" {
     let f: fn() -> i64 = || n.v
     assert f() == 1
 }
+
+// a lambda with a block says what it gives by its first `return` with a value
+fn made<T>(f: fn(i64) -> T) -> T { return f(4) }
+test "result type of a block lambda" {
+    let k = 3
+    let a = made(|x| {
+        let y = x * k
+        if y > 100 { return "big" }
+        for i in 0..y { if i == 11 { return "eleven" } }
+        return "small"
+    })
+    assert a == "eleven"
+    let b = made(|x| {
+        let inner = made(|z| {
+            let w = z + 1
+            return [w, x]
+        })
+        return inner.len + inner[0]
+    })
+    assert b == 7
+    let c = [3, 1, 2].map(|x| {
+        let d = x as f64
+        return d / 2.0
+    })
+    assert c[0] == 1.5
+}

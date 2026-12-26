@@ -8,7 +8,7 @@
 #elif RT_LINUX
 // ---------------------------------------------------------------- Linux on other processors
 static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
-  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
+  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
   {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
 static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
@@ -732,7 +732,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 10: return RT_R(mprotect((void *)a, b, PROT_NONE));
   case 13: { void (*was)(int) = signal(SIGPIPE, b && *(i64 *)b == 1 ? SIG_IGN : b ? (void (*)(int))*(i64 *)b : SIG_DFL); if (c) *(i64 *)c = (i64)was; return 0; }
   case 33: return RT_R(dup2(a, b));
-  case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(ITIMER_VIRTUAL, &q, 0)); }
+  case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(a == 0 ? ITIMER_REAL : ITIMER_VIRTUAL, &q, 0)); }
   case 39: return getpid();
   case 41: { int k = socket(a == 1 ? AF_UNIX : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
   case 42: { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
@@ -748,8 +748,9 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 54: { int y = 1; return RT_R(b == 1 ? setsockopt(a, SOL_SOCKET, SO_REUSEADDR, &y, sizeof y) : setsockopt(a, IPPROTO_TCP, TCP_NODELAY, &y, sizeof y)); }
   case 57: return RT_R(fork());
   case 59: { static char me[4096]; if (a && !strcmp((char *)a, "/proc/self/exe") && rt_syscall(1007, (i64)me, 4096, 0, 0, 0, 0) > 0) a = (i64)me; return a ? RT_R(execve((char *)a, (char **)b, (char **)c)) : -14; }
-  case 61: { int st = 0; i64 r = waitpid(a, &st, 0); if (r < 0) return rt_no(); if ((st & 127) == SIGBUS) st = (st & ~127) | 11; *(i32 *)b = st; return r; } // a stack overflow may be a bus error here
-  case 72: return b == 1030 ? RT_R(fcntl(a, F_DUPFD_CLOEXEC, (int)c)) : b == 2 ? RT_R(fcntl(a, F_SETFD, (int)c)) : b == 4 ? RT_R(fcntl(a, F_SETFL, c & 2048 ? O_NONBLOCK : 0)) : -22;
+  case 61: { int st = 0; i64 r = waitpid(a, &st, (int)c); if (r < 0) return rt_no(); if ((st & 127) == SIGBUS) st = (st & ~127) | 11; *(i32 *)b = st; return r; } // a stack overflow may be a bus error here
+  case 62: return RT_R(kill((pid_t)a, (int)b));
+  case 72: return b == 1030 ? RT_R(fcntl(a, F_DUPFD_CLOEXEC, (int)c)) : b == 1 ? RT_R(fcntl(a, F_GETFD)) : b == 2 ? RT_R(fcntl(a, F_SETFD, (int)c)) : b == 4 ? RT_R(fcntl(a, F_SETFL, c & 2048 ? O_NONBLOCK : 0)) : -22;
   case 73: return RT_R(flock(a, b));
   case 89: {
 #ifdef F_GETPATH

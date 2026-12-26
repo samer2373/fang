@@ -651,8 +651,21 @@ fn __trap_bounds(at: str, i: i64, n: i64) { __trap("{at}: index {i} out of bound
 fn __trap_msg(at: str, msg: str) { __trap("{at}: {msg}") }
 fn __trap(s: str) {
     eprint("fang: trap at {s}")
+    __trap_hook()
     __syscall(231, 101, 0, 0, 0, 0, 0)
 }
+
+// A server answers the request it was working on and starts again: slot 22 holds what to call, and with what.
+fn __trap_hook() {
+    let h = __slot(22)
+    if h != 0 {
+        __set_slot(22, 0)
+        let last = [__nothing]
+        __store(__ptr(last), __load(h))
+        last[0](__load(h + 16))
+    }
+}
+fn __nothing(x: i64) {}
 
 // ---- memory ----
 // Address space is only reserved. Where that is limited (ulimit -v), take the largest power of two that fits.
@@ -725,6 +738,7 @@ fn must<T>(r: Result<T, str>) -> T {
 
 fn panic(msg: str) {
     eprint("fang: panic: {msg}")
+    __trap_hook()
     __syscall(231, 101, 0, 0, 0, 0, 0)
 }
 fn __print(s: str, nl: bool) {
