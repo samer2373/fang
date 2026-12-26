@@ -15,7 +15,7 @@ _, port, pid = srv.stdout.readline().split(); port = int(port); done = 0
 def errors(): err.seek(0); return err.read().decode(errors="replace")
 def ok(what, cond, info=""):
     global done
-    if not cond: print("FAILED", what, info, "\n", errors()[-900:], flush=True); os._exit(1)
+    if not cond: print("FAILED", what, info, "\n", errors()[-900:], flush=True); srv.kill(); os._exit(1)
     done += 1
 def get(p, body=None, wait=20):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=wait)
@@ -94,4 +94,4 @@ if copies and not lock:
     r = get("/two?n=5"); ok("work after a restart", r == (200, want), r); ok("alive", srv.poll() is None)
 else:
     s, d = get("/trap?n=3"); ok("trap", s == 500, d); ok("ends", srv.wait(10) == 101, srv.returncode)
-print(done, "checks passed", flush=True); os._exit(0)
+print(done, "checks passed", flush=True); srv.kill(); os.path.exists(exe) and copies and os.unlink(exe); os._exit(0)
