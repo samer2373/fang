@@ -46,6 +46,7 @@ script("connections out", [sys.executable, f"{here}/net_test.py", fang, "--relea
 script("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed")
 script("https server", [sys.executable, f"{here}/https_test.py", fang, "--release"], "checks passed")
 script("live connections over https", [sys.executable, f"{here}/over_tls.py", fang, "http_live_test.py", "--release"], "checks passed")
+script("the other end", [sys.executable, f"{here}/live_test.py", fang, "--release"], "checks passed")
 script("calls", [sys.executable, f"{here}/fetch_test.py", fang, "--release"], "checks passed")
 script("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed")
 script("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine")

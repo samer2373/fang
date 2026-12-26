@@ -1,0 +1,173 @@
+// The other end of a WebSocket: a program that talks to a live service, as a page does with `new WebSocket(...)`.
+//
+//     let ws = must(join("wss://example.org/chat"))
+//     ws.send("hello")
+//     while let m = ws.read() { print(m) }             // none: it is over, ws.failed() says why if something went wrong
+//     ws.close()
+//
+// The server's side is `accept` in std/http.
+use "std/fetch"
+use "std/http"
+
+struct Live { __id: i64 }
+// Words: 0 the stream it began as, 1 its connection, 2-4 the message so far, 5 its kind (1 text, 2 bytes), 6 the last one was bytes, 7 over,
+// 8 when something came last, 9 when it was asked for a sign of life, 10-12 what went wrong.
+const __LIVE = 13
+const __LONGEST = 1 << 24
+
+fn join(url: str) -> Result<Live, str> { return join_with(Call{url: url}) }
+// With headers, such as `Authorization` or `Sec-WebSocket-Protocol`; `seconds` is for getting there.
+fn join_with(call: Call) -> Result<Live, str> {
+    let secure = call.url.starts_with("wss://")
+    if not secure and not call.url.starts_with("ws://") { return .Err("the url must start with ws:// or wss://") }
+    let key = base64(random_bytes(16).str())
+    let q = Call{method: "GET", url: "{if secure { "https" } else { "http" }}{call.url[if secure { 3 } else { 2 }..call.url.len]}", headers: call.headers, seconds: call.seconds}
+    let s = try __call_as(q, clock_ns() + __seconds(call) * 1000000000, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n")
+    let good = (s.headers.get("upgrade") ?? "").lower() == "websocket" and (s.headers.get("connection") ?? "").lower().contains("upgrade") and s.headers.get("sec-websocket-accept") == __accept_key(key)
+    if s.status != 101 or not good or s.headers.has("sec-websocket-extensions") {
+        s.close()
+        return .Err(if s.status != 101 { "no WebSocket there: the answer was {s.status} {status_text(s.status)}" } else { "no WebSocket there: the answer makes no sense" })
+    }
+    let w = __heap_get(__LIVE * 8)
+    __zero(w, __LIVE * 8)
+    __store(w, s.__id)
+    __store(w + 8, __load(__handle(s.__id, "stream")))
+    __store(w + 64, clock_ns())
+    return .Ok(Live{__id: __handle_new(w)})
+}
+// Sends a message. False if the connection is gone.
+fn Live.send(self, text: str) -> bool { return __say(__handle(self.__id, "WebSocket"), 1, if __mend(text) == text { text } else { __mend(text) }) }
+fn Live.send_bytes(self, data: str) -> bool { return __say(__handle(self.__id, "WebSocket"), 2, data) }
+// The next message, however long it takes. `none` when the connection has ended. A server that says nothing for 30 seconds is asked
+// for a sign of life, and given up after 30 more.
+fn Live.read(self) -> ?str {
+    while true {
+        if let m = self.wait(1000) { return m }
+        if not self.open() { return none }
+    }
+    return none
+}
+// The next message, or `none` if there is none within `ms` milliseconds: `open` tells whether there may be more.
+fn Live.wait(self, ms: i64) -> ?str {
+    let w = __handle(self.__id, "WebSocket")
+    let until = clock_ns() + min(max(ms, 0), 1 << 40) * 1000000
+    let c = __handle(__load(w + 8), "connection")
+    while __load(w + 56) == 0 {
+        let r = __frame(w, c)
+        if r == 1 {
+            let m = __keep(__buf_text(w + 16))
+            __store(w + 32, 0)
+            if __load(w + 24) > 1 << 20 { __buf_free(w + 16) }
+            __store(w + 48, if __load(w + 40) == 2 { 1 } else { 0 })
+            __store(w + 40, 0)
+            return m
+        }
+        if r == 2 { continue }
+        if __fill_soon(c, min((until - clock_ns()) / 1000000, 1000)) {
+            __store(w + 64, clock_ns())
+            __store(w + 72, 0)
+        } else {
+            let link = Connection{__id: __load(w + 8)}
+            if not link.open() { return __over(w, 0, if link.failed() != "" { link.failed() } else { "the other side is gone" }) }
+            let t = clock_ns()
+            let asked = __load(w + 72)
+            if asked != 0 and t - asked > 30000000000 { return __over(w, 0, "no sign of life") }
+            if asked == 0 and t - __load(w + 64) > 30000000000 {
+                __store(w + 72, t)
+                __say(w, 9, "")
+            }
+            if t > until { return none }
+        }
+    }
+    return none
+}
+// Was the last message sent as bytes, not as text?
+fn Live.was_bytes(self) -> bool { return __load(__handle(self.__id, "WebSocket") + 48) == 1 }
+fn Live.open(self) -> bool { return __load(__handle(self.__id, "WebSocket") + 56) == 0 }
+// What went wrong, or "" if nothing did, also when the other side said goodbye in peace.
+fn Live.failed(self) -> str { return __keep(__buf_text(__handle(self.__id, "WebSocket") + 80)) }
+fn Live.close(self) {
+    let w = __handle(self.__id, "WebSocket")
+    if __load(w + 56) == 0 { __over(w, 1000, "") }
+    Stream{__id: __load(w)}.close()
+    __buf_free(w + 16)
+    __buf_free(w + 80)
+    __heap_put(w, __LIVE * 8)
+    __handle_end(self.__id)
+}
+// The end. `code` is what the other side is told, if anything.
+fn __over(w: i64, code: i64, why: str) -> ?str {
+    if __load(w + 56) != 0 { return none }
+    if code != 0 {
+        let two = [code >> 8 | (code & 255) << 8]
+        __say(w, 8, __mem(__ptr(two), 2))
+    }
+    __store(w + 56, 1)
+    __buf_add(w + 80, why)
+    return none
+}
+// One frame. What a client sends is mixed with four random bytes, so that nobody can make it look like something else on the way.
+fn __say(w: i64, kind: i64, data: str) -> bool {
+    if __load(w + 56) != 0 { return false }
+    var good = false
+    scratch {
+        let n = data.len
+        let more = if n < 126 { 0 } else if n < 65536 { 2 } else { 8 }
+        let mask = random_bytes(4)
+        let out = [0 as u8; 6 + more + n]
+        out[0] = (128 | kind) as u8
+        out[1] = (128 | (if more == 0 { n } else if more == 2 { 126 } else { 127 })) as u8
+        for i in 0..more { out[2 + i] = (n >> ((more - 1 - i) * 8) & 255) as u8 }
+        for i in 0..4 { out[2 + more + i] = mask[i] }
+        let at = 6 + more
+        for i in 0..n { out[at + i] = data[i] ^ mask[i & 3] }
+        good = Connection{__id: __load(w + 8)}.send(__mem(__ptr(out), out.len))
+        if not good { __over(w, 0, Connection{__id: __load(w + 8)}.failed()) }
+    }
+    return good
+}
+// Looks at what has arrived: 1 = a whole message is there, 2 = something else was dealt with, 0 = more must come.
+fn __frame(w: i64, c: i64) -> i64 {
+    let raw = __mem(__load(c + 8) + __load(c + 72), __here(c))
+    if raw.len < 2 { return 0 }
+    let last = raw[0] >= 128
+    let kind = (raw[0] & 15) as i64
+    var n = (raw[1] & 127) as i64
+    var at = 2
+    if (raw[0] & 0x70) != 0 or raw[1] >= 128 { return __wrong(w, 1002) }
+    if n >= 126 {
+        let size = if n == 126 { 2 } else { 8 }
+        if raw.len < 2 + size { return 0 }
+        n = 0
+        if size == 8 and raw[2] >= 128 { return __wrong(w, 1002) }
+        for i in 0..size { n = n << 8 | raw[2 + i] as i64 }
+        at = 2 + size
+    }
+    let going = __load(w + 40)
+    if kind >= 8 {
+        if not last or n > 125 or kind > 10 { return __wrong(w, 1002) }
+    } else if kind > 2 or (kind == 0) != (going != 0) { return __wrong(w, 1002) } else if n > __LONGEST or n + __load(w + 32) > __LONGEST { return __wrong(w, 1009) }
+    if raw.len < at + n { return 0 }
+    var r = 2
+    scratch {
+        let data = __keep(raw[at..at + n])
+        __take_away(c, at + n)
+        if kind == 9 { __say(w, 10, data) } else if kind == 8 {
+            let code = if data.len < 2 { 1005 } else { data[0] as i64 << 8 | data[1] as i64 }
+            __over(w, if code == 1005 { 1000 } else { code }, if code == 1000 or code == 1001 or code == 1005 { "" } else { "ended with code {code}{if data.len > 2 { ": {data[2..data.len]}" } else { "" }}" })
+        } else if kind < 8 {
+            if kind != 0 { __store(w + 40, kind) }
+            __buf_add(w + 16, data)
+            if last {
+                r = 1
+                let all = __buf_text(w + 16)
+                if __load(w + 40) == 1 and __mend(all) != all { r = __wrong(w, 1007) }
+            }
+        }
+    }
+    return r
+}
+fn __wrong(w: i64, code: i64) -> i64 {
+    __over(w, code, if code == 1009 { "a message of more than 16 MB" } else if code == 1007 { "a text that is not text" } else { "the other side does not speak WebSocket" })
+    return 2
+}

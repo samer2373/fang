@@ -62,8 +62,171 @@ fn __login(text: str) -> str {
 // Any answer from the server is `Ok`, also one like 404: look at `status`. `Err` means there was no whole answer.
 // `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
 fn fetch(call: Call) -> Result<Answer, str> {
+    let until = clock_ns() + __seconds(call) * 1000000000
+    let s = try __call(call, until)
+    let b = __handle(s.__id, "stream")
+    var a = Answer{status: s.status, kind: s.kind, headers: s.headers}
+    if a.status >= 300 and a.status < 400 { a.location = __whole_url(a.headers.get("location") ?? "", try __fetch_place(call.url)) }
+    var all = List<u8>{}
+    while let part = __body_part(b, until) { all.add(part) }
+    a.body = all.str()
+    let why = s.failed()
+    s.close()
+    return if why == "" { .Ok(a) } else { .Err("{(try __fetch_place(call.url)).host}: {why}") }
+}
+
+// ---- answers that come bit by bit ----
+// The same as `fetch`, but it returns as soon as the headers are there, and the body is read as it arrives:
+//
+//     let s = must(stream(Call{url: url, headers: h, body: question}))
+//     while let e = s.event() { write(e.data) }        // or s.line(), or s.read() for whatever there is
+//     if s.failed() != "" { ... }
+//     s.close()
+//
+// `seconds` is how long to wait each time.
+struct Stream { status: i64, kind: str, headers: Map<str, str>, __id: i64 }
+// One of the server-sent events (`text/event-stream`) that many services answer with. `kind` is "message" unless the server names another.
+struct ServerEvent { kind: str, data: str, id: str }
+fn stream(call: Call) -> Result<Stream, str> { return __call(call, clock_ns() + __seconds(call) * 1000000000) }
+// Words: 0 its connection, 1 how the body ends: with the connection (0), after so many bytes (1), in chunks (2); 2 bytes left (of the
+// chunk), 3 over: well (1) or not (2), 4 how long to wait each time, 5-7 what `line` has not handed out yet, 8 how much of that is
+// done, 9 how much was searched, 10 a chunk came before, 11-13 what went wrong.
+const __BODY = 14
+fn __seconds(call: Call) -> i64 { return if call.seconds > 0 { min(call.seconds, 1 << 30) } else { 30 } }
+// The next part of the body, as it arrives. `none` at the end or if it failed.
+fn Stream.read(self) -> ?str {
+    let b = __handle(self.__id, "stream")
+    if __load(b + 56) > __load(b + 64) {
+        let out = __keep(__mem(__load(b + 40) + __load(b + 64), __load(b + 56) - __load(b + 64)))
+        for w in [56, 64, 72] { __store(b + w, 0) }
+        return out
+    }
+    return __body_part(b, clock_ns() + __load(b + 32) * 1000000000)
+}
+// The next line without its end (`\n` or `\r\n`), up to 16 MB.
+fn Stream.line(self) -> ?str {
+    let b = __handle(self.__id, "stream")
+    while true {
+        let text = __mem(__load(b + 40) + __load(b + 64), __load(b + 56) - __load(b + 64))
+        if let at = text.index_from('\n', __load(b + 72)) {
+            let l = __keep(text[0..if at > 0 and text[at - 1] == '\r' { at - 1 } else { at }])
+            __store(b + 64, __load(b + 64) + at + 1)
+            __store(b + 72, 0)
+            return l
+        }
+        __store(b + 72, text.len)
+        if __load(b + 64) > 0 {
+            // what is left moves to the front
+            scratch {
+                let rest = __keep(text)
+                __copy(__load(b + 40), __ptr(rest.bytes), rest.len)
+                __store(b + 56, rest.len)
+                __store(b + 64, 0)
+            }
+        }
+        var more = false
+        if __load(b + 56) > 1 << 24 { __body_ends(b, "a line of more than 16 MB") }
+        scratch {
+            if let part = __body_part(b, clock_ns() + __load(b + 32) * 1000000000) {
+                __buf_add(b + 40, part)
+                more = true
+            }
+        }
+        if not more {
+            // the last one may have no end, if this is the end
+            if __load(b + 24) != 1 or __load(b + 56) == 0 { return none }
+            let l = __keep(__buf_text(b + 40))
+            __store(b + 56, 0)
+            __store(b + 72, 0)
+            return l
+        }
+    }
+    return none
+}
+fn Stream.event(self) -> ?ServerEvent {
+    var e = ServerEvent{kind: "message"}
+    var data = List<u8>{}
+    var any = false
+    while let l = self.line() {
+        if l == "" {
+            if any {
+                e.data = data.str()
+                return e
+            }
+            e.kind = "message"
+            continue
+        }
+        let colon = l.index(':') ?? l.len
+        var value = l[min(colon + 1, l.len)..l.len]
+        if value.starts_with(" ") { value = value[1..value.len] }
+        match l[0..colon] {
+            "data" => {
+                if any { data.push('\n') }
+                data.add(value)
+                any = true
+            }
+            "event" => { e.kind = if value == "" { "message" } else { value } }
+            "id" => { e.id = value }
+            else => {}
+        }
+        if data.len > 1 << 24 {
+            __body_ends(__handle(self.__id, "stream"), "an event of more than 16 MB")
+            return none
+        }
+    }
+    return none
+}
+// What went wrong, or "" if the answer ended as it should, or goes on.
+fn Stream.failed(self) -> str { return __keep(__buf_text(__handle(self.__id, "stream") + 88)) }
+fn Stream.close(self) {
+    let b = __handle(self.__id, "stream")
+    Connection{__id: __load(b)}.close()
+    __buf_free(b + 40)
+    __buf_free(b + 88)
+    __heap_put(b, __BODY * 8)
+    __handle_end(self.__id)
+}
+fn __body_ends(b: i64, why: str) -> ?str {
+    if __load(b + 24) == 0 {
+        __store(b + 24, if why == "" { 1 } else { 2 })
+        __buf_add(b + 88, why)
+    }
+    return none
+}
+fn __body_part(b: i64, until: i64) -> ?str {
+    if __load(b + 24) != 0 { return none }
+    let c = Connection{__id: __load(b)}
+    c.limit(__left(until))
+    let how = __load(b + 8)
+    if clock_ns() > until { return __body_ends(b, "the time is over") }
+    if how == 2 and __load(b + 16) == 0 {
+        if __load(b + 80) != 0 and (c.read_exact(2) ?? "\r\n") != "\r\n" { return __body_ends(b, "the answer makes no sense") }
+        __store(b + 80, 1)
+        let l = c.read_until("\r\n", 10000) else { return __body_ends(b, __why_not(c)) }
+        var n = 0
+        var digits = 0
+        for ch in l[0..l.index(';') ?? l.len].trim() {
+            let d = if ch >= '0' and ch <= '9' { ch - '0' } else if ch >= 'a' and ch <= 'f' { ch - 'a' + 10 } else if ch >= 'A' and ch <= 'F' { ch - 'A' + 10 } else { 99 }
+            digits += 1
+            if d == 99 or digits > 12 { return __body_ends(b, "the answer makes no sense") }
+            n = n * 16 + d as i64
+        }
+        if digits == 0 { return __body_ends(b, "the answer makes no sense") }
+        __store(b + 16, n)
+    }
+    if how != 0 and __load(b + 16) == 0 { return __body_ends(b, "") }
+    let part = c.read_most(if how == 0 { 1 << 40 } else { __load(b + 16) }) else { return __body_ends(b, if how == 0 { c.failed() } else { __why_not(c) }) }
+    if how != 0 { __store(b + 16, __load(b + 16) - part.len) }
+    return part
+}
+fn __why_not(c: Connection) -> str {
+    let why = c.failed()
+    return if why == "" { "the answer is not whole" } else { why }
+}
+// Sends the question and reads the headers of the answer.
+fn __call(call: Call, until: i64) -> Result<Stream, str> { return __call_as(call, until, "Connection: close\r\n") }
+fn __call_as(call: Call, until: i64, how_long: str) -> Result<Stream, str> {
     let p = try __fetch_place(call.url)
-    let until = clock_ns() + (if call.seconds > 0 { min(call.seconds, 1 << 30) } else { 30 }) * 1000000000
     let method = if call.method.len > 0 { call.method } else if call.body.len > 0 { "POST" } else { "GET" }
     for ch in method { if ch < 'A' or ch > 'Z' { return .Err("`{method}` is not a method") } }
     let where_ = if p.port == (if p.secure { 443 } else { 80 }) { p.host } else { "{p.host}:{p.port}" }
@@ -115,16 +278,38 @@ fn fetch(call: Call) -> Result<Answer, str> {
     }
     c.limit(__left(until))
     // what does not arrive because the server answers early is no failure yet
-    c.send("{method} {if proxy != "" and not p.secure { "http://{where_}" } else { "" }}{p.path} HTTP/1.1\r\n{b.str()}Connection: close\r\n\r\n{call.body}")
-    let r = __answer_from(c, method, call.url, p, until)
-    let failed = c.failed()
-    c.close()
-    if let a = r { return .Ok(a) }
-    return .Err("{p.host}: {if failed != "" { failed } else { "the answer makes no sense or is not whole" }}")
+    c.send("{method} {if proxy != "" and not p.secure { "http://{where_}" } else { "" }}{p.path} HTTP/1.1\r\n{b.str()}{how_long}\r\n{call.body}")
+    let s = __head_of(c, how_long.starts_with("U")) else {
+        let failed = c.failed()
+        c.close()
+        return .Err("{p.host}: {if failed != "" { failed } else { "the answer makes no sense" }}")
+    }
+    var a = s
+    let b = __heap_get(__BODY * 8)
+    __zero(b, __BODY * 8)
+    __store(b, c.__id)
+    __store(b + 32, __seconds(call))
+    a.__id = __handle_new(b)
+    a.kind = a.headers.get("content-type") ?? ""
+    if method == "HEAD" or a.status == 204 or a.status == 304 { __store(b + 24, 1) } else if let how = a.headers.get("transfer-encoding") {
+        __store(b + 8, 2)
+        if not how.lower().ends_with("chunked") { __body_ends(b, "the answer makes no sense") }
+    } else if let size = a.headers.get("content-length") {
+        let n = size.split(',')[0].trim().parse_int() ?? -1
+        __store(b + 8, 1)
+        __store(b + 16, n)
+        if n < 0 { __body_ends(b, "the answer makes no sense") }
+    }
+    let why = a.failed()
+    if why != "" {
+        a.close()
+        return .Err("{p.host}: {why}")
+    }
+    return .Ok(a)
 }
 fn __left(until: i64) -> i64 { return max((until - clock_ns() + 999999999) / 1000000000, 1) }
-fn __answer_from(c: Connection, method: str, url: str, p: UrlParts, until: i64) -> ?Answer {
-    var a = Answer{}
+fn __head_of(c: Connection, live: bool) -> ?Stream {
+    var a = Stream{}
     while true {
         let head = try c.read_until("\r\n\r\n", 1000000)
         let lines = head.split_on("\r\n")
@@ -140,50 +325,9 @@ fn __answer_from(c: Connection, method: str, url: str, p: UrlParts, until: i64) 
             a.headers.set(name, if a.headers.has(name) { "{a.headers.get(name)!}, {value}" } else { value })
         }
         // 100: go on, 103: something to load early; the real answer follows
-        if a.status >= 200 { break }
+        if a.status >= 200 or live and a.status == 101 { break }
         if a.status == 101 { return none }
     }
-    a.kind = a.headers.get("content-type") ?? ""
-    if a.status >= 300 and a.status < 400 { a.location = __whole_url(a.headers.get("location") ?? "", p) }
-    if method == "HEAD" or a.status == 204 or a.status == 304 { return a }
-    c.limit(__left(until))
-    var b = List<u8>{}
-    if let how = a.headers.get("transfer-encoding") {
-        if not how.lower().ends_with("chunked") { return none }
-        while true {
-            c.limit(__left(until))
-            let l = try c.read_until("\r\n", 10000)
-            var n = 0
-            var digits = 0
-            for ch in l[0..l.index(';') ?? l.len].trim() {
-                let d = if ch >= '0' and ch <= '9' { ch - '0' } else if ch >= 'a' and ch <= 'f' { ch - 'a' + 10 } else if ch >= 'A' and ch <= 'F' { ch - 'A' + 10 } else { 99 }
-                digits += 1
-                if d == 99 or digits > 12 { return none }
-                n = n * 16 + d as i64
-            }
-            if digits == 0 { return none }
-            if n == 0 { break }
-            b.add(try c.read_exact(n))
-            if (try c.read_exact(2)) != "\r\n" { return none }
-        }
-    } else if let size = a.headers.get("content-length") {
-        let n = size.split(',')[0].trim().parse_int() ?? -1
-        if n < 0 { return none }
-        while b.len < n {
-            c.limit(__left(until))
-            let part = try c.read()
-            b.add(part[0..min(part.len, n - b.len)])
-            if clock_ns() > until and b.len < n { return none }
-        }
-    } else {
-        while let part = c.read() {
-            b.add(part)
-            if clock_ns() > until { return none }
-            c.limit(__left(until))
-        }
-        if c.failed() != "" { return none }
-    }
-    a.body = b.str()
     return a
 }
 // Where a redirect points, in full.

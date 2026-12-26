@@ -558,7 +558,7 @@ fn __tls_open(c: i64, t: i64, head: str, sealed: str, until: i64) -> i64 {
         if m[0] == 24 and __load(t) < 0x2000 and n == 1 and m[4] < 2 and m.len == 5 {
             __keep_lane(t + 40, __lane(__expand(l.secret, "traffic upd", "", 32), __load(t)))
             if m[4] == 1 {
-                if not __tls_write(c, t, 22, "\x18\0\0\x01\0", until) { return 2 }
+                if not __tls_write(c, t, 22, "\x18\0\0\x01\0", max(until, clock_ns() + 10000000000)) { return 2 }
                 let w = __lane_at(t + 72)
                 __keep_lane(t + 72, __lane(__expand(w.secret, "traffic upd", "", 32), __load(t)))
             }

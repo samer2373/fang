@@ -401,6 +401,29 @@ Calls other servers over http or https; nothing needs to be installed. `method` 
 `kind`, `headers` (names in lower case), `location` of a redirect (not followed) and `body`. A proxy named in `https_proxy` or `http_proxy`
 is used.
 
+Answers that come bit by bit, as language models and other live services send them:
+
+```
+let s = must(stream(Call{url: url, headers: h, body: question}))      // returns as soon as the headers are there
+while let e = s.event() { write(e.data) }                             // server-sent events: kind, data, id
+if s.failed() != "" { ... }
+s.close()
+```
+
+`s.line()` gives line after line instead, `s.read()` whatever has arrived. `seconds` is then the limit for each wait.
+
+### std/live
+
+```
+let ws = must(join("wss://example.org/chat"))        // join_with(Call{...}) to send headers
+ws.send("hello")
+while let m = ws.read() { print(m) }                 // none: it is over; ws.failed() says why
+ws.close()
+```
+
+The client end of a WebSocket. `wait(ms)` gives up after a while (`open()` tells if there may be more), `send_bytes` and `was_bytes()` are for
+data that is not text. Signs of life are asked for and given while you wait. Messages up to 16 MB.
+
 ### std/crypto, std/random, std/time, std/fs, std/csv
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
@@ -422,7 +445,7 @@ if c.failed() != "" { eprint(c.failed()) }    // or this says what went wrong
 c.close()
 ```
 
-For any protocol: `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
+For any protocol: `wait(ms)`, `open()`, `read_most(n)`, `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
 (10), `lookup(name)`. IPv4 only. In a web server, talk to others inside `req.work`.
 
 ### std/tls

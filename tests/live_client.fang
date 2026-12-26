@@ -1,0 +1,74 @@
+// What tests/live_test.py runs: `stream` and the other end of a WebSocket.
+use "std/live"
+
+fn events(url: str) {
+    let s = must(stream(Call{url: url, seconds: 2}))
+    print("{s.status} {s.kind}")
+    flush()
+    while let e = s.event() {
+        print("{e.kind}|{e.data.replace("\n", "/")}|{e.id}")
+        flush()
+    }
+    print("end [{s.failed()}]")
+    s.close()
+}
+fn lines(url: str) {
+    let s = must(stream(Call{url: url, seconds: 2}))
+    var n = 0
+    var size = 0
+    scratch {
+        while let l = s.line() {
+            n += 1
+            size += l.len
+        }
+        // what is left after a line comes from `read`
+        while let p = s.read() { size += p.len }
+    }
+    print("{n} {size} [{s.failed()}]")
+    s.close()
+}
+fn mixed(url: str) {
+    let s = must(stream(Call{url: url, seconds: 2}))
+    let first = s.line() ?? "?"
+    var rest = List<u8>{}
+    while let p = s.read() { rest.add(p) }
+    print("{first} {rest.len} [{s.failed()}]")
+    s.close()
+}
+// Says everything back and tells how it ended.
+fn talk(url: str) {
+    var h = Map<str, str>{}
+    h.set("X-Who", "fang")
+    let ws = match join_with(Call{url: url, headers: h, seconds: 5}) {
+        .Ok(x) => x
+        .Err(why) => {
+            print("no: {why}")
+            return
+        }
+    }
+    var n = 0
+    while true {
+        scratch {
+            if let m = ws.wait(200) {
+                n += 1
+                if m == "bye" { ws.close() } else if ws.was_bytes() { ws.send_bytes(m) } else { ws.send(m) }
+                if m == "bye" {
+                    print("closed {n}")
+                    exit(0)
+                }
+            }
+        }
+        if not ws.open() { break }
+    }
+    print("over {n} [{ws.failed()}] {ws.send("x")}")
+    ws.close()
+}
+fn main() {
+    let a = args()
+    match a[1] {
+        "events" => { events(a[2]) }
+        "lines" => { lines(a[2]) }
+        "mixed" => { mixed(a[2]) }
+        else => { talk(a[2]) }
+    }
+}
