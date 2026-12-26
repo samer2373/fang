@@ -1,0 +1,427 @@
+use "program"
+
+struct OutputSet { names: List<str>, rows: List<Row> }
+struct Source { t: Table, alias: str, left: bool, on: i64 }
+struct SortKey { v: V, desc: bool }
+struct Hit { keys: List<SortKey>, row: Row, seq: i64 }
+
+fn earlier(a: Hit, b: Hit) -> bool {
+    for i, k in a.keys {
+        let d = cmp(k.v, b.keys[i].v)
+        if d != 0 { return if k.desc { d > 0 } else { d < 0 } }
+    }
+    return a.seq < b.seq
+}
+
+fn alias_of(p: &mut Parser, fallback: str) -> str {
+    if eat(p, "as") { return ident(p) }
+    let w = peek(p)
+    match w {
+        "from", "where", "join", "inner", "left", "right", "outer", "cross", "full", "on", "group", "having", "order", "limit", "offset", "union" => return fallback,
+        else => {}
+    }
+    if w != "" and alpha(w[0]) { return take(p) }
+    return fallback
+}
+
+struct Seek { rank: i64, index: i64, op: str, lo: V, hi: V }
+
+// Choose one necessary conjunct. Always evaluate the full predicate after
+// fetching rows. In particular, a predicate on the right of a LEFT JOIN
+// cannot be used to restrict the left input.
+fn choose_seek(p: &mut Parser, t: Table, id: i64) -> Seek {
+    let n = p.nodes[id]
+    if n.op == "and" {
+        let x = choose_seek(p, t, n.args[0])
+        let y = choose_seek(p, t, n.args[1])
+        return if x.rank >= y.rank { x } else { y }
+    }
+    match n.op {
+        "=", "==", ">", "<", ">=", "<=", "between" => {}
+        else => return Seek{},
+    }
+    let a = p.nodes[n.args[0]]
+    let b = p.nodes[n.args[1]]
+    let c = if n.op == "between" { p.nodes[n.args[2]] } else { b }
+    if a.op != "col" or b.op != "literal" or c.op != "literal" { return Seek{} }
+    for j, idx in t.indexes {
+        if idx.col == a.slot {
+            var rank = if n.op == "between" { 2 } else { 1 }
+            if n.op == "=" or n.op == "==" { rank = if t.cols[idx.col].unique { 4 } else { 3 } }
+            return Seek{rank: rank, index: j, op: n.op, lo: b.val, hi: c.val}
+        }
+    }
+    return Seek{}
+}
+
+fn ordinal(p: &mut Parser, id: i64, outputs: List<i64>, names: List<str>) -> i64 {
+    let n = p.nodes[id]
+    if n.op == "literal" and n.val.k == 1 {
+        if n.val.i > 0 and n.val.i <= outputs.len { return outputs[n.val.i - 1] }
+        fail(p, "invalid column position")
+    }
+    if n.op == "col" {
+        if let i = names.index_of(n.name) { return outputs[i] }
+    }
+    return id
+}
+
+fn natural(p: &mut Parser) -> i64 {
+    let n = take(p).parse_int() ?? -1
+    if n < 0 { fail(p, "expected nonnegative integer") }
+    return n
+}
+
+fn query(p: &mut Parser) -> OutputSet {
+    var out = OutputSet{}
+    let distinct = eat(p, "distinct")
+    var raw = List<i64>{}
+    var labels = List<str>{}
+    while p.error == "" {
+        let x = expr(p, 1)
+        raw.push(x)
+        let n = p.nodes[x]
+        labels.push(alias_of(p, if n.name != "" { n.name } else { "column{raw.len}" }))
+        if not eat(p, ",") { break }
+    }
+    var sources = List<Source>{}
+    var cols = List<Field>{}
+    if eat(p, "from") {
+        while p.error == "" {
+            var left = false
+            if sources.len > 0 {
+                left = eat(p, "left")
+                if left { eat(p, "outer") } else { eat(p, "inner") }
+                need(p, "join")
+            }
+            let t = table(p, ident(p))
+            let alias = alias_of(p, t.name)
+            for s in sources { if alias == s.alias { fail(p, "duplicate source {alias}") } }
+            for f in fields(t, alias) { cols.push(f) }
+            var on = 0
+            if sources.len > 0 {
+                need(p, "on")
+                on = expr(p, 1)
+                bind(p, on, cols, false)
+            }
+            sources.push(Source{t: t, alias: alias, left: left, on: on})
+            if peek(p) != "left" and peek(p) != "inner" and peek(p) != "join" { break }
+        }
+    }
+    var outputs = List<i64>{}
+    var agg = false
+    for i, id in raw {
+        let n = p.nodes[id]
+        if n.op == "star" {
+            let count = outputs.len
+            for k, c in cols {
+                if n.name == "" or n.name == c.source {
+                    outputs.push(add_node(p, Node{op: "col", slot: k, name: "{c.source}.{c.name}"}))
+                    out.names.push(c.name)
+                }
+            }
+            if outputs.len == count { fail(p, "no columns for *") }
+        } else {
+            outputs.push(id)
+            out.names.push(labels[i])
+            if bind(p, id, cols, true) { agg = true }
+        }
+    }
+    let filter_id = if eat(p, "where") { expr(p, 1) } else { 0 }
+    bind(p, filter_id, cols, false)
+    var by = List<i64>{}
+    if eat(p, "group") {
+        need(p, "by")
+        for id in exprs(p) {
+            let x = ordinal(p, id, outputs, out.names)
+            bind(p, x, cols, false)
+            by.push(x)
+        }
+    }
+    let having = if eat(p, "having") { expr(p, 1) } else { 0 }
+    if bind(p, having, cols, true) { agg = true }
+    var order = List<i64>{}
+    var desc = List<bool>{}
+    if eat(p, "order") {
+        need(p, "by")
+        while p.error == "" {
+            let x = ordinal(p, expr(p, 1), outputs, out.names)
+            if bind(p, x, cols, true) { agg = true }
+            order.push(x)
+            let reverse_order = eat(p, "desc")
+            desc.push(reverse_order)
+            if not reverse_order { eat(p, "asc") }
+            if not eat(p, ",") { break }
+        }
+    }
+    let limit = if eat(p, "limit") { natural(p) } else { 9223372036854775807 }
+    let offset = if eat(p, "offset") { natural(p) } else { 0 }
+    if p.error != "" { return out }
+    let op = new Pipeline{p: p, grouped: agg or by.len > 0, distinct: distinct, offset: offset, limit: limit,
+        desc: desc, filter: compile_expr(p, filter_id), has_filter: filter_id != 0}
+    for x in outputs { hoist(p, x, mut op.measures) }
+    hoist(p, having, mut op.measures)
+    for x in order { hoist(p, x, mut op.measures) }
+    if having != 0 { op.having = compile_expr(p, having) }
+    for x in outputs { op.outputs.push(compile_expr(p, x)) }
+    for x in by { op.by.push(compile_expr(p, x)) }
+    var seek = Seek{}
+    var reverse_order = false
+    var ordered = false
+    if sources.len == 0 { p.plan.push("CONSTANT") } else {
+        let t = sources[0].t
+        seek = choose_seek(p, t, filter_id)
+        if order.len == 1 and not op.grouped and not distinct and p.nodes[order[0]].op == "col" {
+            for i, idx in t.indexes {
+                if idx.col == p.nodes[order[0]].slot and (seek.rank == 0 or seek.index == i) {
+                    ordered = true
+                    reverse_order = desc[0]
+                    if seek.rank == 0 { seek = Seek{rank: 1, index: i} }
+                    break
+                }
+            }
+        }
+        if seek.rank == 0 { p.plan.push("SCAN {t.name}") } else {
+            p.plan.push("INDEX {t.indexes[seek.index].name} ON {t.name} ({seek.op})")
+            if ordered { p.plan.push(if reverse_order { "REVERSE" } else { "FORWARD" }) }
+        }
+    }
+    if not ordered { for x in order { op.order.push(compile_expr(p, x)) } }
+    let start = clock_ns()
+    var width = 0
+    for i, s in sources {
+        if i > 0 { prepare_join(op, s, width, sources[0].t) }
+        width += s.t.cols.len
+        for col in s.t.cols { op.frame.cells.push(V{}) }
+    }
+    if filter_id != 0 { p.plan.push("FILTER") }
+    if op.grouped { p.plan.push("HASH GROUP") }
+    if having != 0 { p.plan.push("HAVING") }
+    if distinct { p.plan.push("DISTINCT") }
+    if op.order.len > 0 { p.plan.push("SORT") }
+    if limit < HIGH { p.plan.push("LIMIT {limit}") }
+    if p.explain or limit == 0 { return out }
+    if op.grouped and op.by.len == 0 { new_group(op) }
+    let built = clock_ns()
+    if sources.len == 0 { consume(op) } else {
+        let rel = relation(p, sources[0].t)
+        let c = cursor(rel, seek, reverse_order)
+        if not reverse_order and c.tree.primary { stream_heap(op, c) } else {
+            while not op.done {
+                let e = advance(c) else { break }
+                fill_row(mut op.frame, 0, e.data)
+                probe(op, 0)
+            }
+        }
+    }
+    let scanned = clock_ns()
+    for g in op.groups {
+        var values = List<V>{}
+        for j, m in op.measures { values.push(finalize(g.acc[j], m.kind)) }
+        project(op, g.first, values)
+        if op.done { break }
+    }
+    if op.order.len > 0 {
+        sort_by(op.hits.view_mut(), earlier)
+        for i in offset..op.hits.len {
+            if out.rows.len >= limit { break }
+            out.rows.push(op.hits[i].row)
+        }
+    } else { out.rows = op.rows }
+    if p.db.profile {
+        eprint("ns build={built - start} scan/probe={scanned - built} finish={clock_ns() - scanned}")
+    }
+    return out
+}
+
+struct Build {
+    table_name: str, rhs: i64, heads: Map<V, i64>, links: List<i64>, payload: List<str>
+}
+struct Join {
+    build: &mut Build, lhs: i64, base: i64, width: i64, left: bool, on: Program
+}
+struct Pipeline {
+    p: &mut Parser, joins: List<Join>, frame: Row,
+    grouped: bool, distinct: bool, limit: i64, offset: i64, done: bool,
+    filter: Program, has_filter: bool, having: Program,
+    outputs: List<Program>, by: List<Program>, order: List<Program>, desc: List<bool>,
+    measures: List<Measure>, groups: List<&mut Group>, bucket: Map<Row, i64>,
+    single: Map<V, i64>, seen: Map<Row, bool>, hits: List<Hit>, rows: List<Row>
+}
+
+// Decoded cells share a single reusable frame. Text is a view into the
+// packed leaf. Only group representatives and projected results must persist.
+fn fill_row(mut r: Row, base: i64, data: str) {
+    var pos = 0
+    var i = base
+    while pos < data.len {
+        r.cells[i] = get_value(data, mut pos)
+        i += 1
+    }
+}
+
+fn prepare_join(op: &mut Pipeline, s: Source, width: i64, first: Table) {
+    let p = op.p
+    let n = p.nodes[s.on]
+    var lhs = -1
+    var rhs = -1
+    if n.op == "=" or n.op == "==" {
+        let a = p.nodes[n.args[0]]
+        let b = p.nodes[n.args[1]]
+        if a.op == "col" and b.op == "col" and min(a.slot, b.slot) < width and max(a.slot, b.slot) >= width {
+            lhs = min(a.slot, b.slot)
+            rhs = max(a.slot, b.slot) - width
+        }
+    }
+    let kind = if s.left { "LEFT" } else { "INNER" }
+    // On a unique non-null self key, the only match is the current row.
+    if first.name == s.t.name and lhs >= 0 and lhs == rhs and s.t.cols[rhs].unique and s.t.cols[rhs].required {
+        p.plan.push("IDENTITY {kind} JOIN {s.t.name}")
+        op.joins.push(Join{build: new Build{rhs: -2}, base: width, width: s.t.cols.len})
+        return
+    }
+    let method = if lhs >= 0 { "HASH" } else { "NESTED LOOP" }
+    p.plan.push("{method} {kind} JOIN {s.t.name}")
+    var b = new Build{table_name: s.t.name, rhs: rhs}
+    var reused = false
+    for old in op.joins {
+        if old.build.table_name == s.t.name and old.build.rhs == rhs {
+            b = old.build
+            reused = true
+            p.plan.push("REUSE BUILD")
+            break
+        }
+    }
+    if not p.explain and not reused {
+        // Reverse traversal and prepend preserve input order for duplicate keys.
+        let c = cursor(relation(p, s.t), Seek{}, true)
+        while true {
+            let e = advance(c) else { break }
+            let i = b.payload.len
+            if rhs >= 0 {
+                var pos = 0
+                for k in 0..rhs { get_value(e.data, mut pos) }
+                let v = key(get_value(e.data, mut pos))
+                if v.k == 0 { continue }
+                b.links.push(b.heads.get(v) ?? -1)
+                b.heads.set(v, i)
+            } else { b.links.push(i - 1) }
+            b.payload.push(e.data)
+        }
+    }
+    op.joins.push(Join{build: b, lhs: lhs, base: width, width: s.t.cols.len, left: s.left, on: compile_expr(p, s.on)})
+}
+
+fn probe(op: &mut Pipeline, depth: i64) {
+    if depth == op.joins.len {
+        consume(op)
+        return
+    }
+    let j = op.joins[depth]
+    let b = j.build
+    if b.rhs == -2 {
+        for k in 0..j.width { op.frame.cells[j.base + k] = op.frame.cells[k] }
+        probe(op, depth + 1)
+        return
+    }
+    var i = if j.lhs < 0 { b.payload.len - 1 } else { b.heads.get(key(op.frame.cells[j.lhs])) ?? -1 }
+    var found = false
+    while i >= 0 and not op.done {
+        fill_row(mut op.frame, j.base, b.payload[i])
+        if j.lhs >= 0 or truth(run_expr(op.p, j.on, op.frame, List<V>{})) {
+            found = true
+            probe(op, depth + 1)
+        }
+        i = b.links[i]
+    }
+    if not found and j.left {
+        for k in j.base..j.base + j.width { op.frame.cells[k] = V{} }
+        probe(op, depth + 1)
+    }
+}
+
+fn new_group(op: &mut Pipeline) {
+    let group = new Group{}
+    for m in op.measures { group.acc.push(Acc{}) }
+    op.groups.push(group)
+}
+
+fn consume(op: &mut Pipeline) {
+    let r = op.frame
+    let p = op.p
+    if op.has_filter and not truth(run_expr(p, op.filter, r, List<V>{})) { return }
+    if not op.grouped {
+        project(op, r, List<V>{})
+        return
+    }
+    var i = 0
+    if op.by.len == 1 {
+        let k = key(run_expr(p, op.by[0], r, List<V>{}))
+        i = op.single.get(k) ?? op.groups.len
+        if i == op.groups.len { op.single.set(k, i) }
+    } else if op.by.len > 1 {
+        var k = Row{}
+        for x in op.by { k.cells.push(key(run_expr(p, x, r, List<V>{}))) }
+        i = op.bucket.get(k) ?? op.groups.len
+        if i == op.groups.len { op.bucket.set(k, i) }
+    }
+    if i == op.groups.len { new_group(op) }
+    let group = op.groups[i]
+    if group.first.cells.len == 0 { group.first = r }
+    for j, m in op.measures {
+        if m.star { group.acc[j].count += 1 } else {
+            let v = run_expr(p, m.arg, r, List<V>{})
+            accumulate(mut group.acc[j], m, v)
+        }
+    }
+}
+
+fn project(op: &mut Pipeline, r: Row, values: List<V>) {
+    let p = op.p
+    if op.having.code.len != 0 and not truth(run_expr(p, op.having, r, values)) { return }
+    var h = Hit{seq: op.hits.len}
+    for x in op.outputs { h.row.cells.push(run_expr(p, x, r, values)) }
+    if op.distinct {
+        var k = Row{}
+        for v in h.row.cells { k.cells.push(key(v)) }
+        if op.seen.has(k) { return }
+        op.seen.set(k, true)
+    }
+    if op.order.len == 0 {
+        if op.offset > 0 { op.offset -= 1 } else { op.rows.push(h.row) }
+        op.done = op.rows.len == op.limit
+        return
+    }
+    for j, x in op.order { h.keys.push(SortKey{v: run_expr(p, x, r, values), desc: op.desc[j]}) }
+    op.hits.push(h)
+}
+
+// The initial descent decoded one leaf. On a forward heap scan, walk
+// subsequent leaf images directly without caching or allocating entries.
+fn stream_heap(op: &mut Pipeline, c: &mut Cursor) {
+    if c.id == 0 { return }
+    let q = page(c.tree, c.id)
+    for i in c.pos..q.items.len {
+        let e = q.items[i]
+        if c.strict_lo and cmp(e.v, c.lo) == 0 { continue }
+        if c.upper and cmp(e.v, c.hi) >= (if c.strict_hi { 0 } else { 1 }) { return }
+        fill_row(mut op.frame, 0, e.data)
+        probe(op, 0)
+        if op.done { return }
+    }
+    var next = q.next
+    while next != 0 {
+        let s = fetch_key(c.tree.db, "{c.tree.prefix}/{next}")
+        var pos = 1
+        get_int(s, mut pos)
+        next = get_int(s, mut pos)
+        while pos < s.len {
+            let rid = get_int(s, mut pos)
+            if c.upper and cmp(num(rid), c.hi) >= (if c.strict_hi { 0 } else { 1 }) { return }
+            let data = get_bytes(s, mut pos)
+            fill_row(mut op.frame, 0, data)
+            probe(op, 0)
+            if op.done { return }
+        }
+    }
+}

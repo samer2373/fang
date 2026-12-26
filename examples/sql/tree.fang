@@ -1,0 +1,387 @@
+use "parse"
+
+// Each branch entry is an exact inclusive high key and child page ID.
+// Leaf payloads are packed rows in the table, empty in secondary indexes.
+// Equal values are ordered by row ID. Zero links mean end of chain.
+const FAN = 32
+const LOW = -9223372036854775808
+const HIGH = 9223372036854775807
+struct Root { top: i64, last: i64 }
+struct Entry { v: V, rid: i64, child: i64, data: str }
+struct Page {
+    id: i64, leaf: bool, prev: i64, next: i64, items: List<Entry>,
+    dirty: bool, dead: bool
+}
+struct Tree {
+    db: &mut Session, prefix: str, root: Root, primary: bool,
+    cache: Map<i64, &mut Page>
+}
+
+// Zigzag varints keep small signed keys compact. Text and row payloads
+// are length-prefixed views into the page, including embedded NUL bytes.
+fn put_int(mut buf: List<u8>, x: i64) {
+    var n = ((x as u64) << 1) ^ ((x >> 63) as u64)
+    while n >= 128 {
+        buf.push((n as u8) | 128)
+        n = n >> 7
+    }
+    buf.push(n as u8)
+}
+
+fn get_int(s: str, mut pos: i64) -> i64 {
+    var n: u64 = 0
+    var shift = 0
+    while true {
+        let c = s[pos]
+        pos += 1
+        n = n | ((c as u64 & 127) << shift)
+        if c < 128 { break }
+        shift += 7
+    }
+    return ((n >> 1) as i64) ^ (0 - ((n & 1) as i64))
+}
+
+fn put_bytes(mut buf: List<u8>, text: str) {
+    put_int(mut buf, text.len)
+    buf.add(text)
+}
+fn get_bytes(s: str, mut pos: i64) -> str {
+    let n = get_int(s, mut pos)
+    pos += n
+    return s[pos - n..pos]
+}
+fn put_value(mut b: List<u8>, v: V) {
+    b.push(v.k as u8)
+    match v.k {
+        1 => put_int(mut b, v.i),
+        2 => put_bytes(mut b, "{v.f}"),
+        3 => put_bytes(mut b, v.s),
+        else => {}
+    }
+}
+fn get_value(s: str, mut pos: i64) -> V {
+    pos += 1
+    match s[pos - 1] {
+        1 => return num(get_int(s, mut pos)),
+        2 => return real(get_bytes(s, mut pos).parse_float()!),
+        3 => return txt(get_bytes(s, mut pos)),
+        else => return V{},
+    }
+}
+fn pack(r: Row) -> str {
+    var b = List<u8>{}
+    for v in r.cells { put_value(mut b, v) }
+    return b.str()
+}
+fn unpack(data: str) -> Row {
+    var r = Row{}
+    var pos = 0
+    while pos < data.len { r.cells.push(get_value(data, mut pos)) }
+    return r
+}
+
+fn encode_page(t: &mut Tree, q: &mut Page) -> str {
+    var b = List<u8>{}
+    b.push(if q.leaf { 1 } else { 0 })
+    put_int(mut b, q.prev)
+    put_int(mut b, q.next)
+    for e in q.items {
+        put_int(mut b, e.rid)
+        if not t.primary { put_value(mut b, e.v) }
+        if not q.leaf { put_int(mut b, e.child) } else if t.primary { put_bytes(mut b, e.data) }
+    }
+    return b.str()
+}
+
+fn page(t: &mut Tree, id: i64) -> &mut Page {
+    if let q = t.cache.get(id) { return q }
+    let s = fetch_key(t.db, "{t.prefix}/{id}")
+    var pos = 1
+    let q = new Page{id: id, leaf: s[0] == 1, prev: get_int(s, mut pos), next: get_int(s, mut pos)}
+    while pos < s.len {
+        let rid = get_int(s, mut pos)
+        let v = if t.primary { num(rid) } else { get_value(s, mut pos) }
+        var e = Entry{v: v, rid: rid}
+        if not q.leaf { e.child = get_int(s, mut pos) } else if t.primary { e.data = get_bytes(s, mut pos) }
+        q.items.push(e)
+    }
+    t.cache.set(id, q)
+    return q
+}
+
+fn fresh(t: &mut Tree, leaf: bool) -> &mut Page {
+    t.root.last += 1
+    let q = new Page{id: t.root.last, leaf: leaf, dirty: true}
+    t.cache.set(q.id, q)
+    return q
+}
+
+fn stage_tree(t: &mut Tree) {
+    for id, q in t.cache {
+        if q.dirty {
+            let s = if q.dead { "" } else { encode_page(t, q) }
+            t.db.pending.put("{t.prefix}/{id}", s)
+        }
+    }
+}
+
+fn less(a: Entry, b: Entry) -> bool {
+    let d = cmp(a.v, b.v)
+    return d < 0 or d == 0 and a.rid < b.rid
+}
+fn lower_bound(xs: []Entry, target: Entry) -> i64
+    ensures result >= 0 and result <= xs.len
+    ensures result == 0 or less(xs[result - 1], target)
+    ensures result == xs.len or not less(xs[result], target)
+{
+    var a = 0
+    var b = xs.len
+    while a < b {
+        let mid = a + (b - a) / 2
+        if less(xs[mid], target) { a = mid + 1 } else { b = mid }
+    }
+    return a
+}
+
+fn fence(q: &mut Page) -> Entry {
+    let e = q.items.last()!
+    return Entry{v: e.v, rid: e.rid, child: q.id}
+}
+fn descend(t: &mut Tree, target: Entry) -> &mut Page {
+    var q = page(t, t.root.top)
+    while not q.leaf {
+        let i = min(q.items.len - 1, lower_bound(q.items.view(), target))
+        q = page(t, q.items[i].child)
+    }
+    return q
+}
+fn find_entry(t: &mut Tree, target: Entry) -> ?Entry {
+    if t.root.top == 0 { return none }
+    let q = descend(t, target)
+    let i = lower_bound(q.items.view(), target)
+    if i == q.items.len or less(target, q.items[i]) { return none }
+    return q.items[i]
+}
+
+// Split on return. Only touch parent pages when a fence moves or splits.
+fn insert_at(t: &mut Tree, q: &mut Page, e: Entry, unique: bool, mut ok: bool) -> i64 {
+    let i = lower_bound(q.items.view(), e)
+    if q.leaf {
+        if i < q.items.len and not less(e, q.items[i]) { ok = false }
+        if unique and i > 0 and cmp(e.v, q.items[i - 1].v) == 0 { ok = false }
+        if unique and i < q.items.len and cmp(e.v, q.items[i].v) == 0 { ok = false }
+        if not ok { return 0 }
+        q.items.insert(i, e)
+    } else {
+        let slot = min(i, q.items.len - 1)
+        let child = page(t, q.items[slot].child)
+        let right = insert_at(t, child, e, unique, mut ok)
+        if not ok { return 0 }
+        if right == 0 and i < q.items.len { return 0 }
+        q.items[slot] = fence(child)
+        if right != 0 { q.items.insert(slot + 1, fence(page(t, right))) }
+    }
+    q.dirty = true
+    if q.items.len <= FAN { return 0 }
+    let r = fresh(t, q.leaf)
+    for k in FAN / 2..q.items.len { r.items.push(q.items[k]) }
+    q.items.truncate(FAN / 2)
+    if q.leaf {
+        r.next = q.next
+        r.prev = q.id
+        q.next = r.id
+        if r.next != 0 {
+            let neighbor = page(t, r.next)
+            neighbor.prev = r.id
+            neighbor.dirty = true
+        }
+    }
+    return r.id
+}
+
+fn tree_insert(t: &mut Tree, e: Entry, unique: bool) -> bool {
+    if t.root.top == 0 { t.root.top = fresh(t, true).id }
+    // A secondary key can straddle a leaf boundary. Probe its first RID.
+    if unique and not t.primary {
+        let probe = Entry{v: e.v, rid: LOW}
+        let leaf = descend(t, probe)
+        let at = lower_bound(leaf.items.view(), probe)
+        if at < leaf.items.len and cmp(leaf.items[at].v, e.v) == 0 { return false }
+    }
+    let root = page(t, t.root.top)
+    var ok = true
+    let right = insert_at(t, root, e, unique, mut ok)
+    if right != 0 {
+        let branch = fresh(t, false)
+        branch.items.push(fence(root))
+        branch.items.push(fence(page(t, right)))
+        t.root.top = branch.id
+    }
+    return ok
+}
+
+// Restore half occupancy by rotating one key or merging adjacent pages.
+fn balance(t: &mut Tree, parent: &mut Page, i: i64) {
+    let left = max(0, i - 1)
+    let a = page(t, parent.items[left].child)
+    let b = page(t, parent.items[left + 1].child)
+    a.dirty = true
+    b.dirty = true
+    if a.items.len + b.items.len <= FAN {
+        for e in b.items { a.items.push(e) }
+        b.dead = true
+        if a.leaf {
+            a.next = b.next
+            if b.next != 0 {
+                let neighbor = page(t, b.next)
+                neighbor.prev = a.id
+                neighbor.dirty = true
+            }
+        }
+        parent.items.remove(left + 1)
+    } else {
+        if i == left { a.items.push(b.items.remove(0)) } else { b.items.insert(0, a.items.pop()!) }
+        parent.items[left + 1] = fence(b)
+    }
+    parent.items[left] = fence(a)
+}
+
+fn erase_at(t: &mut Tree, q: &mut Page, e: Entry) -> bool {
+    let i = lower_bound(q.items.view(), e)
+    if i == q.items.len { return false }
+    if q.leaf {
+        if less(e, q.items[i]) { return false }
+        q.items.remove(i)
+    } else {
+        let child = page(t, q.items[i].child)
+        if not erase_at(t, child, e) { return false }
+        if child.items.len < FAN / 2 { balance(t, q, i) } else {
+            let high = fence(child)
+            if not less(high, q.items[i]) { return true }
+            q.items[i] = high
+        }
+    }
+    q.dirty = true
+    return true
+}
+
+fn tree_delete(t: &mut Tree, e: Entry) -> bool {
+    if t.root.top == 0 { return false }
+    let root = page(t, t.root.top)
+    if not erase_at(t, root, e) { return false }
+    if root.items.len == 0 or not root.leaf and root.items.len == 1 {
+        root.dead = true
+        t.root.top = if root.leaf { 0 } else { root.items[0].child }
+    }
+    return true
+}
+
+// Exercise the actual descent and split/merge code against set semantics.
+// Hunt cannot generate a store handle or a valid graph of pages. Build the
+// pre-state from an arbitrary sequence and keep the pages in the local cache.
+fn contains_int(xs: []i64, n: i64) -> bool {
+    for x in xs { if x == n { return true } }
+    return false
+}
+fn exercise_tree(xs: []i64, n: i64, mode: i64) -> bool {
+    let disk = memory_store()
+    let t = new Tree{db: new Session{disk: disk, pending: disk}, primary: true}
+    for x in xs { tree_insert(t, row_key(x), false) }
+    let e = row_key(n)
+    var answer = false
+    if mode == 1 {
+        answer = tree_insert(t, e, false)
+        assert find_entry(t, e) != none
+    } else if mode == 2 {
+        answer = tree_delete(t, e)
+        assert find_entry(t, e) == none
+    } else { answer = find_entry(t, e) != none }
+    disk.close()
+    return answer
+}
+fn check_insert(xs: []i64, n: i64) -> bool
+    ensures result != contains_int(xs, n)
+{ return exercise_tree(xs, n, 1) }
+fn check_delete(xs: []i64, n: i64) -> bool
+    ensures result == contains_int(xs, n)
+{ return exercise_tree(xs, n, 2) }
+fn check_lookup(xs: []i64, n: i64) -> bool
+    ensures result == contains_int(xs, n)
+{ return exercise_tree(xs, n, 0) }
+
+fn audit_node(t: &mut Tree, id: i64, root: bool) -> i64 {
+    let q = page(t, id)
+    assert not q.dead and q.items.len <= FAN
+    if not root { assert q.items.len >= FAN / 2 }
+    var height = 0
+    for i, e in q.items {
+        if i > 0 { assert less(q.items[i - 1], e) }
+        if not q.leaf {
+            assert e == fence(page(t, e.child))
+            let h = audit_node(t, e.child, false) + 1
+            if i > 0 { assert height == h }
+            height = h
+        }
+    }
+    return height
+}
+
+fn audit_order(t: &mut Tree, xs: []i64) {
+    if xs.len == 0 { assert t.root.top == 0
+        return }
+    audit_node(t, t.root.top, true)
+    let rel = new Relation{rows: t}
+    for rev in [false, true] {
+        let c = cursor(rel, Seek{}, rev)
+        for i in 0..xs.len {
+            let e = advance(c)!
+            assert e.rid == xs[if rev { xs.len - 1 - i } else { i }]
+        }
+        assert advance(c) == none
+    }
+}
+
+test "B+ tree versus sorted list, 30000 operations then drain" {
+    let disk = memory_store()
+    let t = new Tree{db: new Session{disk: disk, pending: disk}, primary: true}
+    var state = 12345
+    var xs = List<i64>{}
+    for i in 0..30000 {
+        state = state *% 6364136223846793005 +% 1
+        let x = ((state >> 16) & 4095) - 2048
+        var a = 0
+        var b = xs.len
+        while a < b {
+            let m = (a + b) / 2
+            if xs[m] < x { a = m + 1 } else { b = m }
+        }
+        let has = a < xs.len and xs[a] == x
+        let k = row_key(x)
+        if state & 3 == 0 {
+            assert tree_delete(t, k) == has
+            if has { xs.remove(a) }
+        } else if state & 3 == 1 {
+            assert (find_entry(t, k) != none) == has
+        } else {
+            assert tree_insert(t, k, false) != has
+            if not has { xs.insert(a, x) }
+        }
+        if i % 503 == 0 { audit_order(t, xs.view()) }
+    }
+    audit_order(t, xs.view())
+    while xs.len > 0 {
+        let x = xs.remove(xs.len / 2)
+        assert tree_delete(t, row_key(x))
+        if xs.len % 101 == 0 { audit_order(t, xs.view()) }
+    }
+    disk.close()
+}
+
+test "signed page integer codec" {
+    for x in [LOW, -100000, -1, 0, 63, 64, 100000, HIGH] {
+        var buf = List<u8>{}
+        put_int(mut buf, x)
+        var i = 0
+        assert get_int(buf.str(), mut i) == x and i == buf.len
+    }
+}

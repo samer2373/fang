@@ -1,0 +1,258 @@
+use "values"
+use "std/store"
+
+struct Token { word: str, pos: i64 }
+struct Node { op: str, name: str, val: V, args: List<i64>, distinct: bool, slot: i64, depth: i64 }
+struct Session { disk: Store, pending: Store, active: bool, json: bool, profile: bool }
+struct Parser {
+    nested: bool, outer_names: List<str>, params: Map<str, V>,
+    db: &mut Session, tokens: List<Token>, at: i64, error: str,
+    nodes: List<Node>, level: i64, explain: bool, plan: List<str>
+}
+
+fn digit(c: u8) -> bool = c >= '0' and c <= '9'
+fn alpha(c: u8) -> bool = c == '_' or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z'
+fn lex(p: &mut Parser, s: str) {
+    var i = 0
+    while i < s.len {
+        let start = i
+        let c = s[i]
+        i += 1
+        if c <= 32 { continue }
+        if c == '-' and i < s.len and s[i] == '-' {
+            while i < s.len and s[i] != '\n' { i += 1 }
+            continue
+        }
+        if alpha(c) {
+            while i < s.len and (alpha(s[i]) or digit(s[i])) { i += 1 }
+        } else if digit(c) or c == '.' and i < s.len and digit(s[i]) {
+            while i < s.len and digit(s[i]) { i += 1 }
+            if c != '.' and i < s.len and s[i] == '.' {
+                i += 1
+                while i < s.len and digit(s[i]) { i += 1 }
+            }
+            if i < s.len and (s[i] == 'e' or s[i] == 'E') {
+                i += 1
+                if i < s.len and (s[i] == '+' or s[i] == '-') { i += 1 }
+                while i < s.len and digit(s[i]) { i += 1 }
+            }
+        } else if c == 39 {
+            var closed = false
+            while i < s.len {
+                i += 1
+                if s[i - 1] == 39 {
+                    if i == s.len or s[i] != 39 {
+                        closed = true
+                        break
+                    }
+                    i += 1
+                }
+            }
+            if not closed {
+                p.error = "byte {start}: unterminated string"
+                break
+            }
+        } else if i < s.len {
+            match s[start..i + 1] {
+                "<=", ">=", "<>", "!=", "==", "||" => i += 1,
+                else => {}
+            }
+        }
+        let raw = s[start..i]
+        p.tokens.push(Token{word: if alpha(c) { raw.lower() } else { raw }, pos: start})
+    }
+    p.tokens.push(Token{pos: s.len})
+    p.nodes.push(Node{op: "literal", val: num(1)})
+}
+
+fn peek(p: &mut Parser) -> str = p.tokens[p.at].word
+fn fail(p: &mut Parser, why: str) {
+    if p.error == "" { p.error = "byte {p.tokens[p.at].pos}: {why} (near '{peek(p)}')" }
+}
+
+fn take(p: &mut Parser) -> str {
+    let w = peek(p)
+    if w != "" { p.at += 1 }
+    return w
+}
+
+fn eat(p: &mut Parser, w: str) -> bool {
+    if peek(p) != w { return false }
+    take(p)
+    return true
+}
+
+fn need(p: &mut Parser, w: str) {
+    if not eat(p, w) { fail(p, "expected {w}") }
+}
+
+fn ident(p: &mut Parser) -> str {
+    if peek(p) == "" or not alpha(peek(p)[0]) {
+        fail(p, "expected identifier")
+        return ""
+    }
+    return take(p)
+}
+
+fn add_node(p: &mut Parser, n: Node) -> i64 {
+    var depth = 1
+    for a in n.args { depth = max(depth, p.nodes[a].depth + 1) }
+    if depth > 80 {
+        fail(p, "expression too deep")
+        return 0
+    }
+    p.nodes.push(n)
+    let id = p.nodes.len - 1
+    p.nodes[id].depth = depth
+    return id
+}
+
+fn literal(p: &mut Parser, v: V) -> i64 = add_node(p, Node{op: "literal", val: v})
+fn priority(w: str) -> i64 {
+    match w {
+        "or" => return 1,
+        "and" => return 2,
+        "is", "in", "between", "like", "not", "=", "==", "!=", "<>" => return 3,
+        "<", "<=", ">", ">=" => return 4,
+        "+", "-" => return 5,
+        "*", "/", "%" => return 6,
+        "||" => return 7,
+        else => return 0,
+    }
+}
+
+fn exprs(p: &mut Parser) -> List<i64> {
+    var xs = List<i64>{}
+    while p.error == "" {
+        xs.push(expr(p, 1))
+        if not eat(p, ",") { break }
+    }
+    return xs
+}
+
+// A nested parser shares the token buffer. A qualified name outside its
+// scope becomes a parameter bound by the surrounding SELECT. Uncorrelated
+// SELECTs still run just once, including when their result is empty.
+fn subquery(p: &mut Parser, mode: str, lhs: i64) -> i64 {
+    let start = p.at
+    let sub = new Parser{db: p.db, tokens: p.tokens, at: start, nested: true, level: p.level, explain: p.explain}
+    sub.nodes.push(Node{op: "literal", val: num(1)})
+    let q = query(sub)
+    p.at = sub.at
+    if sub.error != "" { p.error = sub.error }
+    need(p, ")")
+    if mode != "exists" and q.names.len != 1 { fail(p, "expected one subquery column") }
+    if p.error != "" { return 0 }
+    if p.explain {
+        p.plan.push(if sub.outer_names.len > 0 { "CORRELATED SUBQUERY" } else { "SUBQUERY" })
+        for step in sub.plan { p.plan.push("  {step}") }
+    }
+    var args: List<i64> = [lhs]
+    if sub.outer_names.len > 0 {
+        for name in sub.outer_names { args.push(add_node(p, Node{op: "col", name: name})) }
+        return add_node(p, Node{op: "sub", name: mode, slot: start, args: args})
+    }
+    if mode == "exists" { return literal(p, flag(q.rows.len > 0)) }
+    if mode == "scalar" {
+        return literal(p, if q.rows.len > 0 { q.rows[0].cells[0] } else { V{} })
+    }
+    for r in q.rows { args.push(literal(p, r.cells[0])) }
+    return add_node(p, Node{op: "in", args: args})
+}
+
+fn atom(p: &mut Parser) -> i64 {
+    let w = take(p)
+    if w == "exists" {
+        need(p, "(")
+        need(p, "select")
+        if p.error != "" { return 0 }
+        return subquery(p, "exists", 0)
+    }
+    if w == "(" {
+        if eat(p, "select") { return subquery(p, "scalar", 0) }
+        let id = expr(p, 1)
+        need(p, ")")
+        return id
+    }
+    if w == "case" {
+        var xs = List<i64>{}
+        let base = if peek(p) == "when" { -1 } else { expr(p, 1) }
+        while eat(p, "when") and p.error == "" {
+            let cond = expr(p, 1)
+            xs.push(if base < 0 { cond } else { add_node(p, Node{op: "=", args: [base, cond]}) })
+            need(p, "then")
+            xs.push(expr(p, 1))
+        }
+        if xs.len == 0 { fail(p, "expected WHEN") }
+        xs.push(if eat(p, "else") { expr(p, 1) } else { literal(p, V{}) })
+        need(p, "end")
+        return add_node(p, Node{op: "case", args: xs})
+    }
+    if w == "not" or w == "-" or w == "+" {
+        if w == "-" and eat(p, "9223372036854775808") { return literal(p, num(-9223372036854775808)) }
+        let child = expr(p, if w == "not" { 3 } else { 8 })
+        if w == "-" and p.nodes[child].op == "literal" {
+            return literal(p, binary("-", num(0), p.nodes[child].val))
+        }
+        return add_node(p, Node{op: "unary", name: w, args: [child]})
+    }
+    if w == "null" { return literal(p, V{}) }
+    if w == "true" or w == "false" { return literal(p, flag(w=="true")) }
+    if w.starts_with("'") { return literal(p, txt(w[1..w.len - 1].replace("''", "'"))) }
+    if let i = w.parse_int() { return literal(p, num(i)) }
+    if w != "" and (digit(w[0]) or w[0] == '.') {
+        if let f = w.parse_float() { return literal(p, real(f)) }
+    }
+    if w == "*" { return add_node(p, Node{op: "star"}) }
+    if w == "" or not alpha(w[0]) {
+        fail(p, "expected expression, got '{w}'")
+        return 0
+    }
+    if eat(p, "(") {
+        let distinct = eat(p, "distinct")
+        let xs = if peek(p) == ")" { List<i64>{} } else { exprs(p) }
+        need(p, ")")
+        return add_node(p, Node{op: "call", name: w, args: xs, distinct: distinct})
+    }
+    if eat(p, ".") {
+        if eat(p, "*") { return add_node(p, Node{op: "star", name: w}) }
+        let col = ident(p)
+        return add_node(p, Node{op: "col", name: "{w}.{col}"})
+    }
+    return add_node(p, Node{op: "col", name: w})
+}
+
+fn expr(p: &mut Parser, floor_prec: i64) -> i64 {
+    if p.level >= 64 or p.error != "" {
+        fail(p, "nesting limit")
+        return 0
+    }
+    p.level += 1
+    var left = atom(p)
+    while p.error == "" and priority(peek(p)) >= floor_prec {
+        var invert = eat(p, "not")
+        let op = take(p)
+        if invert and op != "between" and op != "in" and op != "like" { fail(p, "expected BETWEEN, IN or LIKE") }
+        var xs: List<i64> = [left]
+        if op == "is" {
+            invert = eat(p, "not")
+            need(p, "null")
+        } else if op == "between" {
+            xs.push(expr(p, 4))
+            need(p, "and")
+            xs.push(expr(p, 4))
+        } else if op == "in" {
+            need(p, "(")
+            if eat(p, "select") {
+                left = subquery(p, "in", left)
+                if invert { left = add_node(p, Node{op: "unary", name: "not", args: [left]}) }
+                continue
+            } else if peek(p) != ")" { for x in exprs(p) { xs.push(x) } }
+            need(p, ")")
+        } else { xs.push(expr(p, priority(op) + 1)) }
+        left = add_node(p, Node{op: op, args: xs})
+        if invert { left = add_node(p, Node{op: "unary", name: "not", args: [left]}) }
+    }
+    p.level -= 1
+    return left
+}

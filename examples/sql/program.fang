@@ -1,0 +1,127 @@
+use "eval"
+
+// Expression programs are postfix instructions. Direct column loads skip
+// the interpreter. Complex scalar calls and lazy CASE use the bound tree.
+struct Op { tag: i64, arg: i64 }
+struct Program { code: List<Op> }
+struct Measure { kind: i64, arg: Program, star: bool, distinct: bool }
+struct Acc { count: i64, value: V, seen: Map<V, bool> }
+struct Group { first: Row, acc: List<Acc> }
+const LOAD = 1
+const CONST_VALUE = 2
+const FINISHED = 3
+const SCALAR = 4
+
+fn emit(p: &mut Parser, id: i64, mut code: List<Op>) {
+    let n = p.nodes[id]
+    var op = Op{arg: id}
+    match n.op {
+        "col" => op = Op{tag: LOAD, arg: n.slot},
+        "literal" => op.tag = CONST_VALUE,
+        "result" => op = Op{tag: FINISHED, arg: n.slot},
+        "+" => op.tag = 10,
+        "-" => op.tag = 11,
+        "*" => op.tag = 12,
+        "=","==" => op.tag = 13,
+        "<" => op.tag = 14,
+        ">" => op.tag = 15,
+        "<=" => op.tag = 16,
+        ">=" => op.tag = 17,
+        "!=","<>" => op.tag = 18,
+        "and","or","%","/","||","like" => op.tag = 19,
+        else => op.tag = SCALAR,
+    }
+    if op.tag >= 10 {
+        emit(p, n.args[0], mut code)
+        emit(p, n.args[1], mut code)
+    }
+    code.push(op)
+}
+fn compile_expr(p: &mut Parser, id: i64) -> Program {
+    var pr = Program{}
+    emit(p, id, mut pr.code)
+    return pr
+}
+
+// Hoist aggregates into registers, shared by projection and ordinal references.
+fn hoist(p: &mut Parser, id: i64, mut measures: List<Measure>) {
+    let n = p.nodes[id]
+    if n.op == "result" { return }
+    if n.op == "call" and aggregate(n.name) {
+        let arg = n.args[0]
+        let kind = match n.name {
+            "count" => 1, "sum" => 2, "avg" => 3, "min" => 4, else => 5,
+        }
+        p.nodes[id].op = "result"
+        p.nodes[id].slot = measures.len
+        measures.push(Measure{kind: kind, arg: compile_expr(p, arg), star: p.nodes[arg].op == "star", distinct: n.distinct})
+        return
+    }
+    for a in n.args { hoist(p, a, mut measures) }
+}
+
+fn compute(tag: i64, a: V, b: V) -> V {
+    if a.k == 0 or b.k == 0 { return V{} }
+    let ints = a.k == 1 and b.k == 1
+    match tag {
+        10 => return if ints { num(a.i +% b.i) } else { real(number(a) + number(b)) },
+        11 => return if ints { num(a.i -% b.i) } else { real(number(a) - number(b)) },
+        12 => return if ints { num(a.i *% b.i) } else { real(number(a) * number(b)) },
+        13 => return flag(cmp(a,b) == 0),
+        14 => return flag(cmp(a,b) < 0),
+        15 => return flag(cmp(a,b) > 0),
+        16 => return flag(cmp(a,b) <= 0),
+        17 => return flag(cmp(a,b) >= 0),
+        else => return flag(cmp(a,b) != 0),
+    }
+}
+fn run_expr(p: &mut Parser, pr: Program, row: Row, values: List<V>) -> V {
+    if pr.code.len == 1 and pr.code[0].tag == LOAD {
+        let k = pr.code[0].arg
+        return if k < row.cells.len { row.cells[k] } else { V{} }
+    }
+    if pr.code.len == 3 and pr.code[0].tag == LOAD and pr.code[1].tag == LOAD and pr.code[2].tag < 19 and row.cells.len > 0 {
+        return compute(pr.code[2].tag, row.cells[pr.code[0].arg], row.cells[pr.code[1].arg])
+    }
+    // Parser limits expression depth to 80.
+    var stack = [V{}; 81]
+    var i = 0
+    for op in pr.code {
+        let k = op.arg
+        match op.tag {
+            1 => stack[i] = if k < row.cells.len { row.cells[k] } else { V{} },
+            2 => stack[i] = p.nodes[k].val,
+            3 => stack[i] = values[k],
+            4 => stack[i] = eval(p, k, row, values),
+            else => {
+                i -= 2
+                let a = stack[i]
+                let b = stack[i + 1]
+                stack[i] = if op.tag == 19 { binary(p.nodes[k].op, a, b) } else { compute(op.tag, a, b) }
+            }
+        }
+        i += 1
+    }
+    return stack[0]
+}
+
+fn accumulate(mut a: Acc, m: Measure, v: V) {
+    if v.k == 0 { return }
+    if m.distinct {
+        if a.seen.has(key(v)) { return }
+        a.seen.set(key(v), true)
+    }
+    a.count += 1
+    if m.kind == 2 or m.kind == 3 {
+        a.value = compute(10, if a.count == 1 { num(0) } else { a.value }, v)
+    } else if m.kind >= 4 {
+        if a.count == 1 or m.kind == 4 and cmp(v, a.value) < 0 or m.kind == 5 and cmp(v, a.value) > 0 { a.value = v }
+    }
+}
+
+fn finalize(a: Acc, kind: i64) -> V {
+    if kind == 1 { return num(a.count) }
+    if a.count == 0 { return V{} }
+    if kind == 3 { return real(number(a.value) / (a.count as f64)) }
+    return a.value
+}
