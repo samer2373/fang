@@ -1,0 +1,1216 @@
+// A spreadsheet for the desktop, for Windows, macOS, Linux and the browser from one source.
+//   sheet [FILE.sheet | FILE.csv]        open a window
+//   sheet IN --to OUT.csv                compute without a window (.sheet and .csv, both ways)
+//   sheet FILE --shot OUT.png [CELLS]    a picture of the window, with a chart of these cells
+use "std/draw"
+use "book"
+use "chart"
+
+const INK = 0x171812
+const SOFT = 0x6E6F62
+const PAPER = 0xF6F6EE
+const LINE = 0xE4E4D8
+const EMBER = 0xFA5024
+const FILLS = [0xFFFFFF, 0xFFE3D6, 0xFFF1BF, 0xDDF3DC, 0xD9E8FF, 0xE9DFFB, 0xE6E6DE, 0xFFD9E4]
+const REFS = [0x2563EB, 0x0E9F6E, 0x7C3AED, 0xC2410C]
+
+// Sizes in units of the system; everything drawn is multiplied by the scale of the window.
+const BAR = 46                   // the buttons
+const LINE_H = 32                // the line that shows the formula
+const TOP = 26                   // names of the columns
+const SIDE = 52                  // numbers of the rows
+const ROW = 25
+const FOOT = 28
+const CHART = 420
+const KEY_F2 = 1022
+
+struct Field { text: str, caret: i64, mark: i64 }          // a line of text being typed; mark: the other end of what is selected
+struct Block { r0: i64, c0: i64, r1: i64, c1: i64 }
+struct Button { x: i64, w: i64, label: str, what: str, on: bool }
+struct Clip { text: str, at: Block, cells: List<List<Change>> }
+
+struct App {
+    book: Book, path: str, saved: i64, steps: i64,
+    row: i64, col: i64, row2: i64, col2: i64,             // the cell with the cursor, and the other corner of what is selected
+    top: i64, left: i64,                                  // the first row and column in view
+    edit: Field, editing: bool, point: i64,               // point: where in the formula a cell clicked with the mouse goes, or -1
+    ask: str, asked: Field,                               // a question in the bar at the bottom: open, save, find
+    note: str, note_until: f64,
+    chart: bool, clip: Clip,
+    drag: str, drag_at: i64, drag_was: i64, fill_to: i64, // what the mouse is pulling
+    width: i64, height: i64, k: f64, blink: bool,
+}
+
+fn px(k: f64, n: i64) -> i64 { return (n as f64 * k + 0.5) as i64 }
+fn App.px(self, n: i64) -> i64 { return px(self.k, n) }
+fn App.sel(self) -> Block { return Block{r0: min(self.row, self.row2), c0: min(self.col, self.col2), r1: max(self.row, self.row2), c1: max(self.col, self.col2)} }
+// The part of the selection that can hold anything: whole columns are a million rows.
+fn App.used(self) -> Block {
+    let s = self.sel()
+    return Block{r0: s.r0, c0: s.c0, r1: max(s.r0, min(s.r1, self.book.rows() - 1)), c1: max(s.c0, min(s.c1, self.book.where_.len - 1))}
+}
+fn App.grid_top(self) -> i64 { return self.px(BAR + LINE_H + TOP) }
+fn App.grid_right(self) -> i64 { return self.width - if self.chart { self.px(CHART) } else { 0 } }
+fn App.grid_bottom(self) -> i64 { return self.height - self.px(FOOT) }
+fn App.col_x(self, c: i64) -> i64 {
+    var x = self.px(SIDE)
+    if c >= self.left { for i in self.left..c { x += self.px(self.book.width(i)) } } else { for i in c..self.left { x -= self.px(self.book.width(i)) } }
+    return x
+}
+fn App.row_y(self, r: i64) -> i64 { return self.grid_top() + (r - self.top) * self.px(ROW) }
+fn App.col_at(self, x: i64) -> i64 {
+    var at = self.px(SIDE)
+    for c in self.left..COLS {
+        at += self.px(self.book.width(c))
+        if x < at { return c }
+    }
+    return COLS - 1
+}
+fn App.row_at(self, y: i64) -> i64 { return max(0, min(self.top + (max(y, self.grid_top()) - self.grid_top()) / self.px(ROW), ROWS - 1)) }
+
+// ---- typing in a line of text
+fn Field.set(mut self, text: str) {
+    self.text = text
+    self.caret = text.len
+    self.mark = text.len
+}
+fn Field.replace(mut self, with: str) {
+    let a = min(self.caret, self.mark)
+    let b = max(self.caret, self.mark)
+    self.text = "{self.text[0..a]}{with}{self.text[b..self.text.len]}"
+    self.caret = a + with.len
+    self.mark = self.caret
+}
+fn Field.step(self, by: i64) -> i64 {
+    var i = self.caret + by
+    while i > 0 and i < self.text.len and self.text[i] & 0xC0 == 0x80 { i += by }
+    return max(0, min(i, self.text.len))
+}
+// Gives true if the key was meant for the text.
+fn Field.key(mut self, k: i64, m: Mods) -> bool {
+    match k {
+        KEY_LEFT => self.caret = if self.caret != self.mark and not m.shift { min(self.caret, self.mark) } else { self.step(-1) },
+        KEY_RIGHT => self.caret = if self.caret != self.mark and not m.shift { max(self.caret, self.mark) } else { self.step(1) },
+        KEY_HOME => self.caret = 0,
+        KEY_END => self.caret = self.text.len,
+        KEY_BACKSPACE, KEY_DELETE => {
+            if self.caret == self.mark { self.caret = self.step(if k == KEY_DELETE { 1 } else { -1 }) }
+            self.replace("")
+            return true
+        }
+        'a' => {
+            if not m.ctrl { return false }
+            self.mark = 0
+            self.caret = self.text.len
+            return true
+        }
+        else => return false,
+    }
+    if not m.shift { self.mark = self.caret }
+    return true
+}
+// The place in the text nearest to `x` pixels from its start.
+fn Field.place(self, font: Font, size: f64, x: i64) -> i64 {
+    var best = 0
+    for i in 0..self.text.len + 1 {
+        if i < self.text.len and self.text[i] & 0xC0 == 0x80 { continue }
+        if abs(font.width(size, self.text[0..i]) - x) <= abs(font.width(size, self.text[0..best]) - x) { best = i }
+    }
+    return best
+}
+
+// ---- what the user can do
+fn App.say(mut self, text: str, now: f64) {
+    self.note = text
+    self.note_until = now + 5.0
+}
+fn App.show_cursor(mut self, r: i64, c: i64) {
+    let page = max(1, (self.grid_bottom() - self.grid_top()) / self.px(ROW))
+    if r < self.top { self.top = r }
+    if r >= self.top + page { self.top = r - page + 1 }
+    if c < self.left { self.left = c }
+    while self.left < c and self.col_x(c + 1) > self.grid_right() { self.left += 1 }
+}
+fn App.go(mut self, r: i64, c: i64, extend: bool) {
+    let nr = max(0, min(r, ROWS - 1))
+    let nc = max(0, min(c, COLS - 1))
+    if extend {
+        self.row2 = nr
+        self.col2 = nc
+    } else {
+        self.row = nr
+        self.col = nc
+        self.row2 = nr
+        self.col2 = nc
+    }
+    self.show_cursor(nr, nc)
+}
+fn App.begin(mut self, text: str) {
+    self.editing = true
+    self.point = -1
+    self.edit.set(text)
+}
+fn App.commit(mut self) {
+    if not self.editing { return }
+    self.editing = false
+    self.point = -1
+    var text = self.edit.text
+    // SUM(A1:A3 is closed for the user
+    if text.starts_with("=") {
+        var open = 0
+        var quoted = false
+        for c in text {
+            if c == '"' { quoted = not quoted }
+            if not quoted { open += if c == '(' { 1 } else if c == ')' { -1 } else { 0 } }
+        }
+        if open > 0 and not quoted { text = "{text}{")".repeat(open)}" }
+    }
+    if text == self.book.text(self.row, self.col) { return }
+    self.apply([Change{row: self.row, col: self.col, text: text, style: self.book.style(self.row, self.col)}])
+}
+fn App.apply(mut self, changes: List<Change>) {
+    if changes.len == 0 { return }
+    self.book.apply(changes)
+    self.steps += 1
+}
+fn App.changed(self) -> bool { return self.steps != self.saved }
+fn App.restyle(mut self, clear: i64, set: i64) {
+    let s = self.used()
+    var out: List<Change> = []
+    for r in s.r0..s.r1 + 1 { for c in s.c0..s.c1 + 1 { out.push(Change{row: r, col: c, text: self.book.text(r, c), style: self.book.style(r, c) & (clear ^ -1) | set}) } }
+    self.apply(out)
+}
+fn App.clear(mut self) {
+    let s = self.used()
+    var out: List<Change> = []
+    for r in s.r0..s.r1 + 1 { for c in s.c0..s.c1 + 1 { if self.book.text(r, c).len > 0 { out.push(Change{row: r, col: c, style: self.book.style(r, c)}) } } }
+    self.apply(out)
+}
+fn App.copy(mut self) -> str {
+    let s = self.used()
+    var b: List<u8> = []
+    var kept: List<List<Change>> = []
+    for r in s.r0..s.r1 + 1 {
+        var line: List<Change> = []
+        for c in s.c0..s.c1 + 1 {
+            if c > s.c0 { b.push('\t') }
+            b.add(shown(self.book.value(r, c), self.book.style(r, c)).replace("\t", " ").replace("\n", " "))
+            line.push(Change{row: r, col: c, text: self.book.text(r, c), style: self.book.style(r, c)})
+        }
+        if r < s.r1 { b.push('\n') }
+        kept.push(line)
+    }
+    self.clip = Clip{text: b.str(), at: s, cells: kept}
+    return self.clip.text
+}
+// `text` is what the system has: if it is what was copied here, the formulas come along.
+fn App.paste(mut self, text: str) {
+    let s = self.sel()
+    var out: List<Change> = []
+    if text.len == 0 { return }
+    if text.replace("\r", "") == self.clip.text and self.clip.cells.len > 0 {
+        let h = self.clip.cells.len
+        let w = self.clip.cells[0].len
+        // one block goes into a larger selection as often as it fits
+        let down = max(1, (s.r1 - s.r0 + 1) / h)
+        let right = max(1, (s.c1 - s.c0 + 1) / w)
+        if down * right * h * w > 2000000 { return }
+        for r in 0..down * h {
+            for c in 0..right * w {
+                let from = self.clip.cells[r % h][c % w]
+                let how = Shift{copy: true, dr: s.r0 + r - from.row, dc: s.c0 + c - from.col}
+                out.push(Change{row: s.r0 + r, col: s.c0 + c, text: shifted(from.text, how), style: from.style})
+            }
+        }
+        self.row2 = min(s.r0 + down * h, ROWS) - 1
+        self.col2 = min(s.c0 + right * w, COLS) - 1
+    } else {
+        for r, line in text.replace("\r", "").lines() {
+            for c, t in line.split('\t') {
+                out.push(Change{row: s.r0 + r, col: s.c0 + c, text: t, style: self.book.style(s.r0 + r, s.c0 + c)})
+                self.row2 = min(s.r0 + r, ROWS - 1)
+                self.col2 = max(min(s.c0 + c, COLS - 1), if r == 0 and c == 0 { 0 } else { self.col2 })
+            }
+        }
+    }
+    self.row = s.r0
+    self.col = s.c0
+    self.apply(out)
+}
+// Goes on with what stands in the selection, down (or to the right) as far as `to`: 1, 2 gives 3, 4; formulas move along.
+fn App.fill(mut self, to: i64, down: bool) {
+    let s = self.used()
+    let n = if down { s.r1 - s.r0 + 1 } else { s.c1 - s.c0 + 1 }
+    let first = if down { s.r1 + 1 } else { s.c1 + 1 }
+    var out: List<Change> = []
+    for lane in (if down { s.c0 } else { s.r0 })..(if down { s.c1 } else { s.r1 }) + 1 {
+        // evenly spaced numbers go on
+        var even = n >= 2
+        var last = 0.0
+        var by = 0.0
+        for i in 0..n {
+            let r = if down { s.r0 + i } else { lane }
+            let c = if down { lane } else { s.c0 + i }
+            match self.book.value(r, c) {
+                .Num(x) => {
+                    if self.book.text(r, c).starts_with("=") or i > 1 and abs(x - last - by) > 1e-9 * abs(x) { even = false }
+                    by = x - last
+                    last = x
+                }
+                else => even = false,
+            }
+        }
+        for k in first..to + 1 {
+            let from = (k - first) % n
+            let r = if down { s.r0 + from } else { lane }
+            let c = if down { lane } else { s.c0 + from }
+            let how = Shift{copy: true, dr: if down { k - r } else { 0 }, dc: if down { 0 } else { k - c }}
+            let text = if even { short(last + by * (k - first + 1) as f64) } else { shifted(self.book.text(r, c), how) }
+            out.push(Change{row: if down { k } else { r }, col: if down { c } else { k }, text: text, style: self.book.style(r, c)})
+        }
+    }
+    self.apply(out)
+}
+// Puts the selected rows in the order of the column with the cursor.
+fn App.sort(mut self, up: bool) {
+    var s = self.used()
+    if s.r0 == s.r1 {
+        // nothing selected: everything around the cursor, without the names at the top
+        s = self.around()
+        if s.r1 > s.r0 and self.titled(s) { s.r0 += 1 }
+    }
+    var order: List<i64> = []
+    for r in s.r0..s.r1 + 1 { order.push(r) }
+    let b = self.book
+    // merge sort, so that equal rows keep their order
+    var from = order
+    var width = 1
+    while width < order.len {
+        var next: List<i64> = []
+        var at = 0
+        while at < from.len {
+            var i = at
+            let mid = min(at + width, from.len)
+            var j = mid
+            let end = min(at + 2 * width, from.len)
+            while i < mid or j < end {
+                var left = j >= end
+                if i < mid and j < end {
+                    let x = b.value(from[i], self.col)
+                    let y = b.value(from[j], self.col)
+                    let o = compared(x, y)
+                    // empty cells stay at the end
+                    left = if x == Value.Empty or y == Value.Empty { x != Value.Empty or y == Value.Empty } else if up { o <= 0 } else { o >= 0 }
+                }
+                if left {
+                    next.push(from[i])
+                    i += 1
+                } else {
+                    next.push(from[j])
+                    j += 1
+                }
+            }
+            at = end
+        }
+        from = next
+        width *= 2
+    }
+    var out: List<Change> = []
+    for i, r in from {
+        let to = s.r0 + i
+        if r == to { continue }
+        for c in s.c0..s.c1 + 1 { out.push(Change{row: to, col: c, text: shifted(b.text(r, c), Shift{copy: true, dr: to - r}), style: b.style(r, c)}) }
+    }
+    self.apply(out)
+}
+fn App.around(self) -> Block {
+    var s = Block{r0: self.row, c0: self.col, r1: self.row, c1: self.col}
+    var grew = true
+    while grew {
+        grew = false
+        if s.r0 > 0 and self.any(s.r0 - 1, s.c0, s.r0 - 1, s.c1) {
+            s.r0 -= 1
+            grew = true
+        }
+        if self.any(s.r1 + 1, s.c0, s.r1 + 1, s.c1) {
+            s.r1 += 1
+            grew = true
+        }
+        if s.c0 > 0 and self.any(s.r0, s.c0 - 1, s.r1, s.c0 - 1) {
+            s.c0 -= 1
+            grew = true
+        }
+        if self.any(s.r0, s.c1 + 1, s.r1, s.c1 + 1) {
+            s.c1 += 1
+            grew = true
+        }
+    }
+    return s
+}
+fn App.any(self, r0: i64, c0: i64, r1: i64, c1: i64) -> bool {
+    for r in r0..r1 + 1 { for c in c0..c1 + 1 { if self.book.text(r, c).len > 0 { return true } } }
+    return false
+}
+// Is the first row made of names over a row with numbers?
+fn App.titled(self, s: Block) -> bool {
+    var numbers = false
+    for c in s.c0..s.c1 + 1 {
+        match self.book.value(s.r0, c) { .Num(x) => return false, else => {} }
+        match self.book.value(s.r0 + 1, c) { .Num(x) => numbers = true, else => {} }
+    }
+    return numbers
+}
+fn App.find(mut self, what: str) -> bool {
+    let w = what.lower()
+    let rows = self.book.rows()
+    let cols = self.book.where_.len
+    if w.len == 0 or rows == 0 { return false }
+    let from = min(self.row, rows - 1) * cols + min(self.col, cols - 1)
+    for i in 1..rows * cols + 1 {
+        let at = (from + i) % (rows * cols)
+        let n = self.book.number(at / cols, at % cols)
+        if n != 0 and self.book.cells[n].text.len > 0 {
+            if self.book.cells[n].text.lower().contains(w) or shown(self.book.cells[n].value, self.book.cells[n].style).lower().contains(w) {
+                self.go(at / cols, at % cols, false)
+                return true
+            }
+        }
+    }
+    return false
+}
+fn App.open(mut self, path: str, now: f64) {
+    if not exists(path) {
+        self.path = path
+        self.say("{path} is new and will be made when you save", now)
+        return
+    }
+    match load_book(path) {
+        .Ok(b) => {
+            self.book = b
+            self.path = path
+            self.steps = 0
+            self.saved = 0
+            self.top = 0
+            self.left = 0
+            self.go(0, 0, false)
+        }
+        .Err(why) => self.say(why, now),
+    }
+}
+fn App.save(mut self, now: f64) {
+    self.commit()
+    if self.path.len == 0 {
+        self.question("Save as", "untitled.sheet")
+        return
+    }
+    if self.book.save(self.path) {
+        self.saved = self.steps
+        self.say(if self.path.lower().ends_with(".csv") { "Saved the values to {self.path}. Formulas and colours need a .sheet file" } else { "Saved {self.path}" }, now)
+    } else { self.say("Could not write {self.path}", now) }
+}
+fn App.question(mut self, what: str, text: str) {
+    self.commit()
+    self.ask = what
+    self.asked.set(text)
+    self.asked.mark = 0
+}
+fn App.answer(mut self, now: f64) {
+    let what = self.ask
+    let text = self.asked.text.trim()
+    self.ask = ""
+    if text.len == 0 { return }
+    match what {
+        "Open" => self.open(text, now),
+        "Save as" => {
+            self.path = text
+            self.save(now)
+        }
+        "Find" => { if not self.find(text) { self.say("`{text}` is not in this sheet", now) } }
+        else => {
+            if let p = spot_at(text.upper(), 0) { self.go(p.row, p.col, false) } else { self.say("`{text}` is not a cell", now) }
+        }
+    }
+}
+fn App.back(mut self, forth: bool) {
+    let at = if forth { self.book.forth() } else { self.book.back() }
+    if let p = at {
+        self.steps += if forth { 1 } else { -1 }
+        self.go(p.row, p.col, false)
+    }
+}
+fn App.do(mut self, what: str, now: f64) {
+    if what != "chart" { self.commit() }
+    let s = self.sel()
+    let style = self.book.style(self.row, self.col)
+    match what {
+        "open" => self.question("Open", self.path),
+        "save" => self.save(now),
+        "undo" => self.back(false),
+        "redo" => self.back(true),
+        "bold" => self.restyle(BOLD, if style & BOLD == 0 { BOLD } else { 0 }),
+        "money" => self.restyle(0xF6, if style >> 1 & 3 == MONEY { 0 } else { MONEY << 1 }),
+        "percent" => self.restyle(0xF6, if style >> 1 & 3 == PERCENT { 0 } else { PERCENT << 1 }),
+        "commas" => self.restyle(0xF6, if style >> 1 & 3 == COMMAS { 0 } else { COMMAS << 1 }),
+        "more" => {
+            let d = style >> 4 & 15
+            self.restyle(0xF0, min((if d == 0 { if style >> 1 & 3 == MONEY { 3 } else { 1 } } else { d }) + 1, 11) << 4)
+        }
+        "less" => {
+            let d = style >> 4 & 15
+            self.restyle(0xF0, max((if d == 0 { if style >> 1 & 3 == MONEY { 3 } else { 2 } } else { d }) - 1, 1) << 4)
+        }
+        "color" => self.restyle(0xF00, ((style >> 8 & 15) + 1) % FILLS.len << 8),
+        "rows+" => {
+            self.book.reshape(true, s.r0, min(s.r1 - s.r0 + 1, 10000))
+            self.steps += 1
+        }
+        "rows-" => {
+            self.book.reshape(true, s.r0, s.r0 - s.r1 - 1)
+            self.steps += 1
+        }
+        "cols+" => {
+            self.book.reshape(false, s.c0, min(s.c1 - s.c0 + 1, 100))
+            self.steps += 1
+        }
+        "cols-" => {
+            self.book.reshape(false, s.c0, s.c0 - s.c1 - 1)
+            self.steps += 1
+        }
+        "up" => self.sort(true),
+        "down" => self.sort(false),
+        "chart" => {
+            self.chart = not self.chart
+            if self.chart and s.r0 == s.r1 and s.c0 == s.c1 {
+                var a = self.around()
+                // a last row in bold holds the totals, which would make everything else look small
+                if a.r1 > a.r0 + 2 and self.book.style(a.r1, a.c0) & BOLD != 0 { a.r1 -= 1 }
+                self.row = a.r0
+                self.col = a.c0
+                self.row2 = a.r1
+                self.col2 = a.c1
+            }
+        }
+        "sum" => {
+            // the numbers above, or else those to the left
+            var a = self.row
+            while a > 0 and self.book.value(a - 1, self.col).num() != none and self.book.text(a - 1, self.col).len > 0 { a -= 1 }
+            var b = self.col
+            while b > 0 and self.book.value(self.row, b - 1).num() != none and self.book.text(self.row, b - 1).len > 0 { b -= 1 }
+            self.begin(if a < self.row { "=SUM({cell_name(a, self.col)}:{cell_name(self.row - 1, self.col)})" } else if b < self.col { "=SUM({cell_name(self.row, b)}:{cell_name(self.row, self.col - 1)})" } else { "=SUM()" })
+        }
+        else => {}
+    }
+}
+
+// Ctrl and an arrow: to the end of what is filled, or to the next that is.
+fn App.jump(self, dr: i64, dc: i64, r: i64, c: i64) -> Block {
+    let rows = max(self.book.rows(), 1)
+    let cols = max(self.book.where_.len, 1)
+    var y = r
+    var x = c
+    let inside = self.book.text(y, x).len > 0 and self.book.text(y + dr, x + dc).len > 0
+    while true {
+        let ny = y + dr
+        let nx = x + dc
+        if ny < 0 or nx < 0 or ny >= max(rows, r + 1) or nx >= max(cols, c + 1) { break }
+        let full = self.book.text(ny, nx).len > 0
+        if inside and not full { break }
+        y = ny
+        x = nx
+        if not inside and full { break }
+    }
+    return Block{r0: y, c0: x}
+}
+
+fn App.key(mut self, k: i64, m: Mods, now: f64) {
+    if self.ask.len > 0 {
+        if k == KEY_ENTER { self.answer(now) } else if k == KEY_ESCAPE { self.ask = "" } else { self.asked.key(k, m) }
+        return
+    }
+    if m.ctrl {
+        match k {
+            's' => { if m.shift { self.question("Save as", self.path) } else { self.save(now) } }
+            'o' => self.do("open", now),
+            'f' => self.question("Find", self.asked.text),
+            'g' => self.question("Go to", ""),
+            'b' => self.do("bold", now),
+            'z' => self.do(if m.shift { "redo" } else { "undo" }, now),
+            'y' => self.do("redo", now),
+            'd' => {
+                let s = self.used()
+                let end = self.sel().r1
+                self.row2 = self.row
+                if s.r0 < end and end - s.r0 < 1000000 {
+                    self.row = s.r0
+                    self.row2 = s.r0
+                    self.fill(end, true)
+                    self.row2 = end
+                }
+            }
+            else => { if self.editing { self.edit.key(k, m) } else if k == 'a' {
+                self.row = 0
+                self.col = 0
+                self.row2 = max(self.book.rows() - 1, 0)
+                self.col2 = max(self.book.where_.len - 1, 0)
+            } else { self.move(k, m) } }
+        }
+        return
+    }
+    if self.editing {
+        if k == KEY_ESCAPE { self.editing = false } else if k == KEY_ENTER or k == KEY_TAB {
+            self.commit()
+            self.move(k, m)
+        } else if k == KEY_UP or k == KEY_DOWN {
+            self.commit()
+            self.move(k, m)
+        } else {
+            self.point = -1
+            self.edit.key(k, m)
+        }
+        return
+    }
+    match k {
+        KEY_F2 => self.begin(self.book.text(self.row, self.col)),
+        KEY_DELETE, KEY_BACKSPACE => self.clear(),
+        KEY_ESCAPE => {
+            self.row2 = self.row
+            self.col2 = self.col
+        }
+        else => self.move(k, m),
+    }
+}
+fn App.move(mut self, k: i64, m: Mods) {
+    let page = max(1, (self.grid_bottom() - self.grid_top()) / self.px(ROW) - 1)
+    let r = if m.shift and k != KEY_ENTER and k != KEY_TAB { self.row2 } else { self.row }
+    let c = if m.shift and k != KEY_ENTER and k != KEY_TAB { self.col2 } else { self.col }
+    let back = if m.shift { -1 } else { 1 }
+    var dr = 0
+    var dc = 0
+    match k {
+        KEY_UP => dr = -1,
+        KEY_DOWN => dr = 1,
+        KEY_LEFT => dc = -1,
+        KEY_RIGHT => dc = 1,
+        KEY_ENTER => {
+            self.go(r + back, c, false)
+            return
+        }
+        KEY_TAB => {
+            self.go(r, c + back, false)
+            return
+        }
+        KEY_PAGE_UP => {
+            self.go(r - page, c, m.shift)
+            return
+        }
+        KEY_PAGE_DOWN => {
+            self.go(r + page, c, m.shift)
+            return
+        }
+        KEY_HOME => {
+            self.go(if m.ctrl { 0 } else { r }, 0, m.shift)
+            return
+        }
+        KEY_END => {
+            self.go(if m.ctrl { self.book.rows() - 1 } else { r }, self.book.where_.len - 1, m.shift)
+            return
+        }
+        else => return,
+    }
+    if m.ctrl {
+        let to = self.jump(dr, dc, r, c)
+        self.go(to.r0, to.c0, m.shift)
+    } else { self.go(r + dr, c + dc, m.shift) }
+}
+fn App.typed_in(mut self, t: str) {
+    if self.ask.len > 0 {
+        self.asked.replace(t)
+        return
+    }
+    if not self.editing { self.begin("") }
+    self.point = -1
+    self.edit.replace(t)
+}
+
+// ---- the mouse
+// May a cell stand where the caret is in this formula?
+fn App.wants_cell(self) -> bool {
+    if not self.editing or not self.edit.text.starts_with("=") { return false }
+    if self.point >= 0 { return true }
+    let i = self.edit.caret
+    if i == 0 { return false }
+    return "=+-*/^&<>(,;:".contains(self.edit.text[i - 1..i])
+}
+fn App.point_to(mut self, r: i64, c: i64, first: bool) {
+    if first {
+        if self.point < 0 { self.point = self.edit.caret }
+        self.row2 = r
+        self.col2 = c
+        self.drag_at = r
+        self.drag_was = c
+    }
+    let a = cell_name(min(self.drag_at, r), min(self.drag_was, c))
+    let b = cell_name(max(self.drag_at, r), max(self.drag_was, c))
+    self.edit.mark = self.point
+    self.edit.replace(if a == b { a } else { "{a}:{b}" })
+    self.row2 = self.row
+    self.col2 = self.col
+}
+fn App.press(mut self, x: i64, y: i64, shift: bool, twice: bool, now: f64) {
+    let bar = self.px(BAR)
+    if y < bar {
+        for b in self.buttons() {
+            if x >= b.x and x < b.x + b.w {
+                self.do(b.what, now)
+                return
+            }
+        }
+        return
+    }
+    if y >= self.grid_bottom() or x >= self.grid_right() { return }
+    if y < bar + self.px(LINE_H) {
+        if not self.editing { self.begin(self.book.text(self.row, self.col)) }
+        self.edit.caret = self.edit.place(mono_font(), 13.0 * self.k, x - self.px(SIDE + 40))
+        self.edit.mark = self.edit.caret
+        self.drag = "text"
+        return
+    }
+    let r = self.row_at(y)
+    let c = self.col_at(x)
+    let side = x < self.px(SIDE)
+    if y < self.grid_top() {
+        self.commit()
+        for i in self.left..c + 1 {
+            if abs(x - self.col_x(i + 1)) < self.px(5) {
+                self.drag = "width"
+                self.drag_at = i
+                self.drag_was = x
+                if twice { self.fit(i) }
+                return
+            }
+        }
+        if side { return }
+        if not shift { self.col = c }
+        self.row = 0
+        self.row2 = ROWS - 1
+        self.col2 = c
+        self.drag = "cols"
+        return
+    }
+    if self.wants_cell() and not side {
+        self.point_to(r, c, true)
+        self.drag = "point"
+        return
+    }
+    self.commit()
+    let s = self.sel()
+    if s.r1 < ROWS - 1 and s.c1 < COLS - 1 and abs(x - self.col_x(s.c1 + 1)) < self.px(6) and abs(y - self.row_y(s.r1 + 1)) < self.px(6) {
+        self.drag = "fill"
+        self.fill_to = s.r1
+        return
+    }
+    if side {
+        if not shift { self.row = r }
+        self.col = 0
+        self.row2 = r
+        self.col2 = COLS - 1
+        self.drag = "rows"
+        return
+    }
+    self.drag = "cells"
+    if shift {
+        self.row2 = r
+        self.col2 = c
+    } else { self.go(r, c, false) }
+    if twice {
+        self.drag = ""
+        self.begin(self.book.text(r, c))
+    }
+}
+fn App.pull(mut self, x: i64, y: i64) {
+    let r = self.row_at(y)
+    let c = self.col_at(max(x, self.px(SIDE)))
+    match self.drag {
+        "cells" => {
+            self.row2 = r
+            self.col2 = c
+            if y > self.grid_bottom() { self.top += 1 } else if y < self.grid_top() and self.top > 0 { self.top -= 1 }
+        }
+        "rows" => self.row2 = r,
+        "cols" => self.col2 = c,
+        "point" => self.point_to(r, c, false),
+        "fill" => self.fill_to = max(r, self.sel().r1),
+        "text" => self.edit.caret = self.edit.place(mono_font(), 13.0 * self.k, x - self.px(SIDE + 40)),
+        "width" => {
+            self.set_width(self.drag_at, self.book.width(self.drag_at) + ((x - self.drag_was) as f64 / self.k) as i64)
+            self.drag_was = x
+        }
+        else => {}
+    }
+}
+fn App.set_width(mut self, c: i64, w: i64) {
+    while self.book.widths.len <= c { self.book.widths.push(0) }
+    self.book.widths[c] = max(24, min(w, 800))
+}
+fn App.fit(mut self, c: i64) {
+    var w = 40
+    for r in 0..min(self.book.rows(), 5000) { w = max(w, mono_font().width(12.5, shown(self.book.value(r, c), self.book.style(r, c))) + 18) }
+    self.set_width(c, min(w, 500))
+}
+fn App.release(mut self) {
+    if self.drag == "fill" and self.fill_to > self.sel().r1 {
+        self.fill(self.fill_to, true)
+        let s = self.sel()
+        self.row = s.r0
+        self.col = s.c0
+        self.row2 = self.fill_to
+        self.col2 = s.c1
+    }
+    self.drag = ""
+}
+
+// ---- drawing
+fn App.buttons(self) -> List<Button> {
+    let style = self.book.style(self.row, self.col)
+    let kind = style >> 1 & 3
+    let items = [["Open", "open"], ["Save", "save"], ["", ""], ["Undo", "undo"], ["Redo", "redo"], ["", ""], ["Bold", "bold"], ["$", "money"], ["%", "percent"], ["1,000", "commas"], [".0", "less"], [".000", "more"], ["Fill", "color"], ["", ""],
+        ["Sum", "sum"], ["A-Z", "up"], ["Z-A", "down"], ["Chart", "chart"], ["", ""], ["+Row", "rows+"], ["-Row", "rows-"], ["+Col", "cols+"], ["-Col", "cols-"]]
+    var out: List<Button> = []
+    var x = self.px(52)
+    for i in items {
+        if i[0].len == 0 {
+            x += self.px(12)
+            continue
+        }
+        let w = ui_font().width(13.0 * self.k, i[0]) + self.px(18)
+        out.push(Button{x: x, w: w, label: i[0], what: i[1], on: match i[1] { "bold" => style & BOLD != 0, "money" => kind == MONEY, "percent" => kind == PERCENT, "commas" => kind == COMMAS, "chart" => self.chart, else => false }})
+        x += w + self.px(2)
+    }
+    return out
+}
+// Text that is cut where the space ends; bold is the same letters twice, a little apart.
+fn put(c: Canvas, font: Font, size: f64, x: i64, y: i64, text: str, color: i64, bold: bool) {
+    c.text(font, size, x, y, text, color)
+    if bold { c.text(font, size, x + max(1, (size / 16.0) as i64), y, text, color) }
+}
+fn App.draw(self, all: Canvas) {
+    let k = self.k
+    let ui = ui_font()
+    let mono = mono_font()
+    let right = self.grid_right()
+    let bottom = self.grid_bottom()
+    let gt = self.grid_top()
+    let side = self.px(SIDE)
+    let thin = max(1, self.px(1))
+    all.fill(0xFFFFFF)
+    // buttons
+    all.rect(0, 0, self.width, self.px(BAR), INK)
+    logo(all, self.px(14), self.px(12), self.px(22))
+    for b in self.buttons() {
+        if b.on { all.round(b.x, self.px(9), b.w, self.px(28), 6.0 * k, EMBER) }
+        if b.what == "color" { all.round(b.x + self.px(9), self.px(31), b.w - self.px(18), self.px(3), 1.5 * k, FILLS[(self.book.style(self.row, self.col) >> 8 & 15) % FILLS.len]) }
+        all.text(ui, 13.0 * k, b.x + self.px(9), self.px(28), b.label, if b.on { INK } else { 0xF6F6EE })
+    }
+    let title = "{if self.path.len > 0 { self.path } else { "untitled" }}{if self.changed() { "  (not saved)" } else { "" }}"
+    let tw = ui.width(12.5 * k, title)
+    let last = self.buttons().last()!
+    if last.x + last.w + tw + self.px(30) < self.width { all.text(ui, 12.5 * k, self.width - tw - self.px(16), self.px(28), title, 0xB9BAA9) }
+
+    // the line with the formula
+    let ly = self.px(BAR)
+    let s = self.sel()
+    all.rect(0, ly, self.width, self.px(LINE_H), 0xFFFFFF)
+    let many = s.r0 != s.r1 or s.c0 != s.c1
+    let name = if many and self.drag == "cells" { "{s.r1 - s.r0 + 1} x {s.c1 - s.c0 + 1}" } else { cell_name(self.row, self.col) }
+    all.text(mono, 12.5 * k, self.px(12), ly + self.px(21), name, INK)
+    all.text(ui, 13.0 * k, self.px(SIDE + 22), ly + self.px(21), "=", 0xA8A998)
+    let line = all.clip(self.px(SIDE + 38), ly, self.width - self.px(SIDE + 44), self.px(LINE_H))
+    if self.editing { self.field(line, self.edit, self.px(SIDE + 40), ly + self.px(21), 13.0 * k, true) } else { line.text(mono, 13.0 * k, self.px(SIDE + 40), ly + self.px(21), self.book.text(self.row, self.col), INK) }
+
+    // names of columns and rows
+    all.rect(0, gt - self.px(TOP), right, self.px(TOP), PAPER)
+    all.rect(0, gt, side, bottom - gt, PAPER)
+    let heads = all.clip(side, gt - self.px(TOP), right - side, self.px(TOP))
+    var c = self.left
+    var x = side
+    while x < right and c < COLS {
+        let w = self.px(self.book.width(c))
+        let on = c >= s.c0 and c <= s.c1
+        if on { heads.rect(x, gt - self.px(TOP), w, self.px(TOP), 0xFFDCCF) }
+        let n = col_name(c)
+        heads.text(ui, 12.0 * k, x + (w - ui.width(12.0 * k, n)) / 2, gt - self.px(8), n, if on { 0x9A2A08 } else { SOFT })
+        heads.rect(x + w - thin, gt - self.px(TOP), thin, self.px(TOP), LINE)
+        x += w
+        c += 1
+    }
+    let rows = all.clip(0, gt, side, bottom - gt)
+    let rh = self.px(ROW)
+    var r = self.top
+    var y = gt
+    while y < bottom and r < ROWS {
+        let on = r >= s.r0 and r <= s.r1
+        if on { rows.rect(0, y, side, rh, 0xFFDCCF) }
+        let n = "{r + 1}"
+        rows.text(mono, 11.0 * k, side - mono.width(11.0 * k, n) - self.px(8), y + self.px(17), n, if on { 0x9A2A08 } else { SOFT })
+        rows.rect(0, y + rh - thin, side, thin, LINE)
+        y += rh
+        r += 1
+    }
+
+    // the cells
+    let grid = all.clip(side, gt, right - side, bottom - gt)
+    c = self.left
+    x = side
+    while x < right and c < COLS {
+        let w = self.px(self.book.width(c))
+        y = gt
+        r = self.top
+        while y < bottom and r < ROWS {
+            let i = self.book.number(r, c)
+            let fill = self.book.cells[i].style >> 8 & 15
+            grid.rect(x, y, w, rh, FILLS[fill % FILLS.len])
+            grid.rect(x + w - thin, y, thin, rh, LINE)
+            grid.rect(x, y + rh - thin, w, thin, LINE)
+            y += rh
+            r += 1
+        }
+        x += w
+        c += 1
+    }
+    c = self.left
+    x = side
+    while x < right and c < COLS {
+        let w = self.px(self.book.width(c))
+        y = gt
+        r = self.top
+        while y < bottom and r < ROWS {
+            let i = self.book.number(r, c)
+            if i != 0 and not (self.editing and r == self.row and c == self.col) { self.cell(grid, i, r, c, x, y, w, rh) }
+            y += rh
+            r += 1
+        }
+        x += w
+        c += 1
+    }
+
+    // cells that the formula being typed uses
+    if self.editing and self.edit.text.starts_with("=") {
+        var i = 0
+        var n = 0
+        while i < self.edit.text.len {
+            if let p = spot_at(self.edit.text, i) {
+                var q = p
+                if p.end < self.edit.text.len and self.edit.text[p.end] == ':' { if let z = spot_at(self.edit.text, p.end + 1) { q = z } }
+                self.box(grid, Block{r0: min(p.row, q.row), c0: min(p.col, q.col), r1: max(p.row, q.row), c1: max(p.col, q.col)}, REFS[n % REFS.len], 0.10, 2)
+                n += 1
+                i = q.end
+            } else { i += 1 }
+        }
+    }
+    // what is selected
+    self.box(grid, s, EMBER, if many { 0.10 } else { 0.0 }, 2)
+    if self.drag == "fill" and self.fill_to > s.r1 { self.box(grid, Block{r0: s.r1 + 1, c0: s.c0, r1: self.fill_to, c1: s.c1}, EMBER, 0.04, 1) }
+    if not self.editing and s.r1 < ROWS - 1 and s.c1 < COLS - 1 {
+        let hx = self.col_x(s.c1 + 1)
+        let hy = self.row_y(s.r1 + 1)
+        grid.rect(hx - self.px(5), hy - self.px(5), self.px(8), self.px(8), 0xFFFFFF)
+        grid.rect(hx - self.px(4), hy - self.px(4), self.px(6), self.px(6), EMBER)
+    }
+    if self.editing {
+        // the cell grows with its text
+        let ex = self.col_x(self.col)
+        let ey = self.row_y(self.row)
+        let w = max(self.px(self.book.width(self.col)), mono.width(12.5 * k, self.edit.text) + self.px(16))
+        grid.rect(ex, ey, w, rh, 0xFFFFFF)
+        grid.frame(ex - thin, ey - thin, w + thin, rh + thin, self.px(2), EMBER)
+        self.field(grid, self.edit, ex + self.px(6), ey + self.px(17), 12.5 * k, false)
+    }
+    all.rect(0, gt - thin, right, thin, 0xD2D2C4)
+    all.rect(side - thin, gt - self.px(TOP), thin, bottom - gt + self.px(TOP), 0xD2D2C4)
+
+    if self.chart { self.draw_chart(all, right, gt - self.px(TOP), self.width - right, bottom - gt + self.px(TOP)) }
+
+    // the foot
+    all.rect(0, bottom, self.width, self.px(FOOT), PAPER)
+    all.rect(0, bottom, self.width, thin, 0xD2D2C4)
+    let fy = bottom + self.px(19)
+    if self.ask.len > 0 {
+        let e = all.text(ui, 13.0 * k, self.px(14), fy, "{self.ask}:", 0x9A2A08)
+        self.field(all, self.asked, e + self.px(10), fy, 13.0 * k, true)
+        let hint = "Enter to go on, Escape to leave"
+        all.text(ui, 12.0 * k, self.width - ui.width(12.0 * k, hint) - self.px(14), fy, hint, SOFT)
+        return
+    }
+    all.clip(0, bottom, self.width / 2, self.px(FOOT)).text(ui, 12.5 * k, self.px(14), fy, self.hint(), if self.note.len > 0 { 0x9A2A08 } else { SOFT })
+    if many {
+        var t = new_tally(false)
+        self.book.tally_area(mut t, s.r0, s.c0, s.r1, s.c1)
+        if t.n > 0 {
+            // written like the first number, if all are written in the same way
+            var look = -1
+            for c in s.c0..min(s.c1 + 1, self.book.where_.len) { for r in s.r0..min(s.r1 + 1, s.r0 + 100) { match self.book.value(r, c) {
+                .Num(x) => {
+                    let one = self.book.style(r, c) & 0x6
+                    look = if look == -1 or look == one { one } else { 0 }
+                }
+                else => {}
+            } } }
+            look = max(look, 0)
+            let text = "Sum {shown(Value.Num(t.sum), look)}    Average {shown(Value.Num(t.sum / t.n as f64), look)}    Low {shown(Value.Num(t.low), look)}    High {shown(Value.Num(t.high), look)}    Count {t.n}"
+            all.text(ui, 12.5 * k, self.width - ui.width(12.5 * k, text) - self.px(14), fy, text, INK)
+        }
+    }
+}
+fn App.hint(self) -> str {
+    if self.note.len > 0 { return self.note }
+    match self.book.value(self.row, self.col) {
+        .Error(e) => return if e.starts_with("#ERROR! ") { e[8..e.len] } else {
+            match e {
+                "#CIRCLE!" => "This formula needs its own answer",
+                "#DIV/0!" => "Divided by zero",
+                "#REF!" => "A cell that this formula used is gone",
+                "#VALUE!" => "A text stands where a number is needed",
+                "#N/A" => "Nothing was found",
+                "#NUM!" => "This has no answer, or it is too large",
+                else => e,
+            }
+        },
+        else => return if self.editing and self.edit.text.starts_with("=") { "Click a cell to put it into the formula" } else { "" },
+    }
+}
+fn App.cell(self, grid: Canvas, i: i64, r: i64, c: i64, x: i64, y: i64, w: i64, h: i64) {
+    let k = self.k
+    let v = self.book.cells[i].value
+    let style = self.book.cells[i].style
+    let text = shown(v, style)
+    if text.len == 0 { return }
+    let base = y + self.px(17)
+    match v {
+        .Num(n) => {
+            let font = mono_font()
+            var t = text
+            let room = w - self.px(12)
+            if font.width(12.5 * k, t) > room {
+                // fewer digits, but never a wrong number
+                t = if style >> 1 & 3 == PLAIN and style >> 4 & 15 == 0 { fewer(n, room, font, 12.5 * k) } else { "" }
+                if t.len == 0 { t = "#".repeat(max(1, room / max(1, font.width(12.5 * k, "#")))) }
+            }
+            put(grid, font, 12.5 * k, x + w - font.width(12.5 * k, t) - self.px(7), base, t, if n < 0.0 { 0xB4232A } else { INK }, style & BOLD != 0)
+        }
+        .Text(t) => {
+            // a long text runs on over empty cells
+            var room = w
+            var next = c + 1
+            while room < grid.width and next < COLS and self.book.text(r, next).len == 0 and ui_font().width(13.0 * k, text) > room - self.px(10) {
+                room += self.px(self.book.width(next))
+                next += 1
+            }
+            put(grid.clip(x, y, room - self.px(3), h), ui_font(), 13.0 * k, x + self.px(7), base, text, INK, style & BOLD != 0)
+        }
+        else => {
+            let tw = ui_font().width(12.5 * k, text)
+            let bad = v.failed()
+            put(grid.clip(x, y, w, h), ui_font(), 12.5 * k, x + max(self.px(4), (w - tw) / 2), base, text, if bad { 0xB4232A } else { 0x2F5D3A }, false)
+        }
+    }
+}
+fn fewer(x: f64, room: i64, font: Font, size: f64) -> str {
+    for i in 0..9 {
+        let t = trimmed(decimals(x, 8 - i))
+        if font.width(size, t) <= room { return t }
+    }
+    return ""
+}
+fn App.box(self, grid: Canvas, s: Block, color: i64, inside: f64, thick: i64) {
+    let x = max(self.col_x(max(s.c0, self.left)) - if s.c0 < self.left { 10 } else { 0 }, -10)
+    let y = self.row_y(max(s.r0, self.top - 1))
+    // a million rows are far outside
+    var e = x
+    var c = max(s.c0, self.left)
+    while c <= s.c1 and e < self.width + 10 {
+        e += self.px(self.book.width(c))
+        c += 1
+    }
+    let f = min(self.row_y(min(s.r1, self.top + self.height) + 1), self.height + 10)
+    if s.c1 < self.left or f <= y { return }
+    if inside > 0.0 { grid.rect(x, y, e - x, f - y, fade(color, inside)) }
+    let t = self.px(thick)
+    grid.frame(x - 1, y - 1, e - x + 1, f - y + 1, t, color)
+}
+fn App.field(self, c: Canvas, f: Field, x: i64, y: i64, size: f64, large: bool) {
+    let font = mono_font()
+    let a = x + font.width(size, f.text[0..min(f.caret, f.mark)])
+    let b = x + font.width(size, f.text[0..max(f.caret, f.mark)])
+    if b > a { c.rect(a, y - self.px(14), b - a, self.px(19), 0xFFD3C2) }
+    // a formula shows its cells in the colours that they have in the sheet
+    var at = x
+    var i = 0
+    var from = 0
+    var n = 0
+    let formula = f.text.starts_with("=")
+    while formula and i < f.text.len {
+        let p = spot_at(f.text, i) else {
+            i += 1
+            continue
+        }
+        var end = p.end
+        if end < f.text.len and f.text[end] == ':' { if let z = spot_at(f.text, end + 1) { end = z.end } }
+        c.text(font, size, at, y, f.text[from..i], INK)
+        at = x + font.width(size, f.text[0..i])
+        c.text(font, size, at, y, f.text[i..end], REFS[n % REFS.len])
+        at = x + font.width(size, f.text[0..end])
+        n += 1
+        i = end
+        from = end
+    }
+    c.text(font, size, at, y, f.text[from..f.text.len], INK)
+    if self.blink { c.rect(x + font.width(size, f.text[0..f.caret]), y - self.px(14), max(1, self.px(2)), self.px(19), EMBER) }
+}
+fn App.draw_chart(self, all: Canvas, x: i64, y: i64, w: i64, h: i64) {
+    let s = self.used()
+    var names: List<str> = []
+    var series: List<Line> = []
+    let top = if s.r1 > s.r0 and self.titled(s) { 1 } else { 0 }
+    // texts in the first column are names
+    var first = s.c0
+    match self.book.value(s.r0 + top, s.c0) { .Text(t) => first += 1, else => {} }
+    let rows = min(s.r1 - s.r0 + 1 - top, 5000)
+    // or else those at the left end of the table
+    var from = s.c0
+    while first == s.c0 and from > 0 and self.book.text(s.r0 + top, from - 1).len > 0 { from -= 1 }
+    let named = match self.book.value(s.r0 + top, from) { .Text(t) => true, else => false }
+    for r in 0..rows { names.push(if named { shown(self.book.value(s.r0 + top + r, from), 0) } else { "{s.r0 + top + r + 1}" }) }
+    for c in first..s.c1 + 1 {
+        var l = Line{name: if top == 1 { self.book.value(s.r0, c).str() } else { col_name(c) }}
+        var any = false
+        for r in 0..rows {
+            match self.book.value(s.r0 + top + r, c) {
+                .Num(n) => {
+                    any = true
+                    l.points.push(n)
+                }
+                else => l.points.push(0.0),
+            }
+        }
+        if any { series.push(l) }
+    }
+    chart(all, x, y, w, h, self.k, names, series, self.book.style(s.r0 + top, first) & 0x6)
+}
+fn logo(c: Canvas, x: i64, y: i64, size: i64) {
+    // four cells, one of them glowing
+    let q = size * 9 / 20
+    c.round(x, y, q, q, 2.5, 0x55564A)
+    c.round(x + size - q, y, q, q, 2.5, 0x55564A)
+    c.round(x, y + size - q, q, q, 2.5, 0x55564A)
+    c.round(x + size - q, y + size - q, q, q, 2.5, EMBER)
+}
+
+fn main() {
+    let a = args()
+    var path = ""
+    var to = ""
+    var shot = ""
+    var area = ""
+    var i = 1
+    while i < a.len {
+        if (a[i] == "--to" or a[i] == "--shot") and i + 1 < a.len {
+            if a[i] == "--to" { to = a[i + 1] } else { shot = a[i + 1] }
+            i += 2
+            if shot.len > 0 and i < a.len {
+                area = a[i]
+                i += 1
+            }
+            continue
+        }
+        if a[i].starts_with("-") or path.len > 0 {
+            print("usage: sheet [FILE.sheet or FILE.csv] [--to OUT.csv or OUT.sheet] [--shot OUT.png]")
+            exit(2)
+        }
+        path = a[i]
+        i += 1
+    }
+    if to.len > 0 {
+        let b = must(load_book(path))
+        if not b.save(to) { panic("cannot write {to}") }
+        return
+    }
+    var app = App{book: new_book(), point: -1, k: 1.0, width: 1280, height: 800, blink: true}
+    if path.len > 0 { app.open(path, 0.0) }
+    if shot.len > 0 {
+        app.k = 1.5
+        app.width = 1920
+        app.height = 1200
+        app.note = ""
+        app.go(0, 0, false)
+        if let p = spot_at(area, 0) {
+            app.go(p.row, p.col, false)
+            if let q = spot_at(area, p.end + 1) { app.go(q.row, q.col, true) }
+        }
+        app.do("chart", 0.0)
+        let c = canvas(app.width, app.height)
+        app.draw(c)
+        if not write_file(shot, c.png()) { panic("cannot write {shot}") }
+        return
+    }
+    var w = must(open_window("Sheet, made in Fang", 1280, 800))
+    var again = 0.0
+    var where_ = 0
+    var seconds = 0.0
+    while w.wait(400) {
+        app.width = w.width
+        app.height = w.height
+        app.k = w.scale
+        for e in w.events {
+            seconds = w.seconds
+            match e {
+                .Text(t) => app.typed_in(t),
+                .KeyDown(k, m) => {
+                    if m.ctrl and (k == 'c' or k == 'x' or k == 'v') { clipboard(mut app, mut w, k) } else { app.key(k, m, seconds) }
+                }
+                .MouseDown(x, y, b) => {
+                    if b == 1 {
+                        let twice = seconds - again < 0.4 and abs(x * 100000 + y - where_) < 300004 and abs(y - where_ % 100000) < 4
+                        again = if twice { 0.0 } else { seconds }
+                        where_ = x * 100000 + y
+                        app.press(x, y, w.key(KEY_SHIFT), twice, seconds)
+                    }
+                }
+                .MouseMove(x, y) => { if app.drag.len > 0 { app.pull(x, y) } }
+                .MouseUp(x, y, b) => app.release(),
+                .Wheel(n) => {
+                    if w.key(KEY_SHIFT) { app.left = max(0, min(app.left - n as i64, COLS - 2)) } else { app.top = max(0, min(app.top - (n * 3.0) as i64, ROWS - 2)) }
+                }
+                else => {}
+            }
+        }
+        if app.note.len > 0 and w.seconds > app.note_until { app.note = "" }
+        app.blink = w.events.len > 0 or (w.seconds * 2.0) as i64 % 2 == 0
+        scratch {
+            app.draw(w.canvas())
+            w.show()
+        }
+    }
+    // closing the window never loses work
+    app.commit()
+    if app.changed() {
+        let to = if app.path.lower().ends_with(".sheet") { app.path } else { "{if app.path.len > 0 { app.path } else { "untitled" }}.recovered.sheet" }
+        if app.book.save(to) { print("saved to {to}") } else { panic("cannot write {to}") }
+    }
+}
+fn clipboard(mut app: App, mut w: Window, k: i64) {
+    if k == 'v' {
+        let text = app.clip.text
+        if app.ask.len > 0 { app.asked.replace(first_line(text)) } else if app.editing { app.edit.replace(first_line(text)) } else { app.paste(text) }
+        return
+    }
+    if app.editing or app.ask.len > 0 {
+        var f = if app.editing { app.edit } else { app.asked }
+        let part = f.text[min(f.caret, f.mark)..max(f.caret, f.mark)]
+        if part.len > 0 { app.clip = Clip{text: part} }
+        if k == 'x' { if app.editing { app.edit.replace("") } else { app.asked.replace("") } }
+        return
+    }
+    app.copy()
+    if k == 'x' { app.clear() }
+}
+fn first_line(s: str) -> str { return s[0..s.index('\n') ?? s.len] }

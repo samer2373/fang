@@ -127,6 +127,9 @@ let n = text.parse_int()!                    // trap if none
 let n = try text.parse_int()                 // return none (or Err) from this function
 ```
 
+A function that can fail with a reason returns a `Result`: `fn half(n: i64) -> Result<i64, str>` with `return .Ok(n / 2)` and
+`return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)` or a `match` on `.Ok(x)` and `.Err(why)`.
+
 ## Memory
 
 There is no garbage collector, no `free` and no lifetimes. Lists, strings and `new` take memory from a
@@ -230,7 +233,7 @@ Always there:
 - `sort sort_by reverse swap copy sum map filter hash`
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
-`pop last first index_of` give an optional. A `List<u8>` builds text: `add(str) add_char(code) str()`.
+`pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly.
 **str** `len split(u8) split_on(str) lines trim find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
 repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points.

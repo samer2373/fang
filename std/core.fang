@@ -915,6 +915,23 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
     if swapped { __copy_to(xs, tmp) }
 }
 fn __copy_to<T>(to: [mut]T, from: []T) { for i in 0..min(to.len, from.len) { to[i] = from[i] } }
+// `xs.has(x)`, `xs.index_of(x)` and `xs.join(sep)` for what is not a list
+fn __slice_has<T>(xs: []T, x: T) -> bool {
+    for i in 0..xs.len { if xs[i] == x { return true } }
+    return false
+}
+fn __slice_index_of<T>(xs: []T, x: T) -> ?i64 {
+    for i in 0..xs.len { if xs[i] == x { return i } }
+    return none
+}
+fn __slice_join<T>(xs: []T, sep: str) -> str {
+    var b = List<u8>{}
+    for i in 0..xs.len {
+        if i > 0 { b.add(sep) }
+        b.add("{xs[i]}")
+    }
+    return b.str()
+}
 fn swap<T>(xs: [mut]T, i: i64, j: i64) {
     let t = xs[i]
     xs[i] = xs[j]

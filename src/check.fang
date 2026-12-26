@@ -812,7 +812,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             if marked and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", "`{name}` does not modify this argument", "remove `mut`") }
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             if not self.in_std and self.listy(pt) {
-                if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry") { arg = self.own(arg) } else if self.clashes(args, arg, i, d) or self.altered(arg, args, i) { arg = self.dup(arg) }
+                if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry") { arg = self.own(arg) } else if self.altered(arg, args, i) {
+                    self.warn_copy(pos, arg, name)
+                    arg = self.dup(arg)
+                } else if self.clashes(args, arg, i, d) { arg = self.dup(arg) }
             }
         }
         args[i] = arg
@@ -829,6 +832,13 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
     self.nodes[n].ty = fi.ret
     if d.reqs != 0 or d.enss != 0 { self.contract_call(n, d, args) }
     return fi.ret
+}
+// `x.f(x.pop()!)`: x is read first and changed after, so the call gets a copy of all of it.
+fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
+    if self.quiet or self.in_library(pos) or self.warns.len >= 20 or not is_path(self.nodes[arg].kind) { return }
+    for w in self.warns { if w.pos == pos { return } }
+    let what = if self.nodes[arg].kind == NK.Local { "`{self.syms[self.locals[self.nodes[arg].x].name]}`" } else { "the first value" }
+    self.warns.push(Diag{code: "copies", msg: "this call of `{name}` copies all of {what}, because a later argument changes it", pos: pos, fix: "work out that argument in a `let` on the line before", warn: true})
 }
 // Will a later argument change the memory of `arg`, a list or map passed by value?
 fn Comp.altered(mut self, arg: i64, args: []i64, i: i64) -> bool {
@@ -851,6 +861,16 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
                 a = self.nodes[a].next
             }
             return false
+        }
+        .Seq => {
+            // text put together from pieces: changes nothing but its own buffer, unless a piece does
+            var s = nd.a as i64
+            while s != 0 {
+                let st = self.nodes[s]
+                if st.kind != NK.Let and st.kind != NK.ExprStmt or self.alters(if st.kind == NK.Let { st.b } else { st.a }, x, depth + 1) { return true }
+                s = st.next
+            }
+            return self.alters(nd.b, x, depth + 1)
         }
         else => { return true }
     }
@@ -1966,6 +1986,11 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.check_field(n, self.nodes[n], exp)
         }
         di = self.sym_fn[nd.sym]
+        let k = self.types[t].kind
+        if di == 0 and (k == TyK.Slice or k == TyK.Array) {
+            let mn = self.syms[nd.sym]
+            if mn == "has" or mn == "index_of" or mn == "join" { di = self.sym_fn[self.intern("__slice_{mn}")] }
+        }
     }
     if di == 0 or (m == 0 and self.fns[di].nparams == 0) {
         let tn = self.type_name(t)
@@ -2084,6 +2109,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             var fix = self.suggest(nm, 1)
             if nm == "println" or nm == "printf" { fix = "use `print(\"...\")`" }
             if nm == "len" { fix = "use `x.len`" }
+            if nm == "Ok" or nm == "Err" or nm == "Some" { fix = if nm == "Some" { "a value of an optional type is written as it is: `return x`, or `return none`" } else { "write `return .{nm}(...)` in a function that returns a `Result<T, E>`" } }
             if nm == "range" { fix = "use `for i in 0..n`" }
             if nm == "input" { fix = "use `read_line()`" }
             self.err(c.pos, "unknown-function", "unknown function `{nm}`", fix)

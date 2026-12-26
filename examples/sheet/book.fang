@@ -1,0 +1,849 @@
+// The cells of a sheet: what was typed, what it comes to, and the way back (undo).
+use "std/json"
+use "std/csv"
+use "std/fs"
+use "formula"
+
+// How a cell looks is one number: bit 0 bold, bits 1-2 the kind of number, bits 4-7 decimals + 1 (0: as needed), bits 8-11 the colour behind it.
+const BOLD = 1
+const PLAIN = 0
+const COMMAS = 1
+const PERCENT = 2
+const MONEY = 3
+
+struct Cell { row: i32, col: i32, text: str, value: Value, ops: List<Op>, style: i64, changed: i64, dirty: bool, circle: bool }
+struct Change { row: i64, col: i64, text: str, style: i64 }
+struct Book {
+    cells: List<Cell>,           // number 0 stands for every empty cell
+    where_: List<List<i32>>,     // for each column and row, the number of the cell
+    widths: List<i64>,
+    order: List<i32>,            // formulas, each after all that it uses
+    stale: bool,                 // the order must be found again
+    fresh: bool,                 // something changed since the last `settle`
+    round: i64,
+    stack: List<Value>, todo: List<i32>,
+    state: List<u8>,             // while looking for the order: 1 is being looked at, 2 is done
+    undo: List<List<Change>>, redo: List<List<Change>>,
+}
+
+fn new_book() -> Book {
+    var b = Book{}
+    b.cells.push(Cell{value: Value.Empty})
+    return b
+}
+fn Book.number(self, r: i64, c: i64) -> i64 {
+    if c < 0 or c >= self.where_.len or r < 0 or r >= self.where_[c].len { return 0 }
+    return self.where_[c][r] as i64
+}
+fn Book.value(self, r: i64, c: i64) -> Value { return self.cells[self.number(r, c)].value }
+fn Book.text(self, r: i64, c: i64) -> str { return self.cells[self.number(r, c)].text }
+fn Book.style(self, r: i64, c: i64) -> i64 { return self.cells[self.number(r, c)].style }
+fn Book.width(self, c: i64) -> i64 { return if c < self.widths.len and self.widths[c] > 0 { self.widths[c] } else { 100 } }
+fn Book.rows(self) -> i64 {
+    var n = 0
+    for c in self.where_ { n = max(n, c.len) }
+    return n
+}
+
+// ---- what was typed
+struct Typed { value: Value, style: i64 }
+fn typed(text: str) -> Typed {
+    let t = text.trim()
+    if t.len == 0 { return Typed{value: Value.Empty} }
+    if t[0] == '\'' { return Typed{value: Value.Text(t[1..t.len])} }
+    let c = t[t.len - 1]
+    if digit(t[0]) or t[0] == '-' or t[0] == '.' or t[0] == '$' or t[0] == '+' {
+        if digit(c) or c == '.' { if let x = t.parse_float() { return Typed{value: Value.Num(x)} } }
+        if c == '%' { if let x = t[0..t.len - 1].parse_float() { return Typed{value: Value.Num(x / 100.0), style: PERCENT << 1 | (if t.contains(".") { 3 } else { 1 }) << 4} } }
+        // 1,234.50 and $12
+        let money = t[0] == '$' or t.starts_with("-$")
+        let bare = t.replace("$", "")
+        let point = bare.index('.') ?? bare.len
+        var good = money or bare.contains(",")
+        for i, ch in bare { if ch == ',' and (i >= point or (point - i) % 4 != 0) { good = false } }
+        if good { if let x = bare.replace(",", "").parse_float() { return Typed{value: Value.Num(x), style: (if money { MONEY } else { COMMAS }) << 1 | (if point < bare.len { 3 } else { 1 }) << 4} } }
+    }
+    let up = t.upper()
+    if up == "TRUE" or up == "FALSE" { return Typed{value: Value.Bool(up == "TRUE")} }
+    return Typed{value: Value.Text(text)}
+}
+
+// Changes one cell. Nothing is computed before `settle`, and nothing is remembered for undo: see `apply`.
+fn Book.put(mut self, r: i64, c: i64, text: str, style: i64) {
+    if r < 0 or r >= ROWS or c < 0 or c >= COLS { return }
+    var i = self.number(r, c)
+    if i == 0 {
+        if text.len == 0 and style == 0 { return }
+        while self.where_.len <= c { self.where_.push(List<i32>{}) }
+        while self.where_[c].len <= r { self.where_[c].push(0) }
+        i = self.cells.len
+        self.where_[c][r] = i as i32
+        self.cells.push(Cell{row: r as i32, col: c as i32, value: Value.Empty})
+    }
+    self.fresh = true
+    self.cells[i].style = style
+    if self.cells[i].text == text { return }
+    if self.cells[i].ops.len > 0 { self.stale = true }
+    self.cells[i].text = text
+    self.cells[i].ops = List<Op>{}
+    self.cells[i].circle = false
+    self.cells[i].changed = self.round + 1
+    if text.len > 1 and text[0] == '=' {
+        self.stale = true
+        self.cells[i].dirty = true
+        match compile(text[1..text.len]) {
+            .Ok(ops) => self.cells[i].ops = ops,
+            .Err(why) => {
+                self.cells[i].dirty = false
+                self.cells[i].value = Value.Error("#ERROR! {why}")
+            }
+        }
+        return
+    }
+    let t = typed(text)
+    self.cells[i].value = t.value
+    if style == 0 { self.cells[i].style = t.style }
+}
+
+// Puts every formula after the cells that it uses. A formula that needs itself gets the error #CIRCLE!
+fn Book.arrange(mut self) {
+    self.stale = false
+    self.order.clear()
+    self.todo.clear()
+    self.state.clear()
+    let n = self.cells.len
+    for i in 0..n { self.state.push(0) }
+    for first in 1..n {
+        if self.cells[first].ops.len == 0 or self.state[first] != 0 { continue }
+        self.todo.push(first as i32)
+        while self.todo.len > 0 {
+            let i = self.todo[self.todo.len - 1] as i64
+            if self.state[i] != 0 {
+                if self.state[i] == 1 {
+                    self.state[i] = 2
+                    self.order.push(i as i32)
+                }
+                self.todo.truncate(self.todo.len - 1)
+                continue
+            }
+            self.state[i] = 1
+            var circle = false
+            for op in self.cells[i].ops {
+                match op {
+                    .Cell(r, c) => { if self.need(self.number(r, c)) { circle = true } }
+                    .Push(v) => {
+                        match v {
+                            .Area(r0, c0, r1, c1) => {
+                                for c in c0..min(c1 + 1, self.where_.len) {
+                                    for r in r0..min(r1 + 1, self.where_[c].len) { if self.need(self.where_[c][r] as i64) { circle = true } }
+                                }
+                            }
+                            else => {}
+                        }
+                    }
+                    else => {}
+                }
+            }
+            if circle != self.cells[i].circle {
+                self.cells[i].circle = circle
+                self.cells[i].dirty = true
+            }
+        }
+    }
+}
+fn Book.need(mut self, j: i64) -> bool {
+    if j == 0 or self.state[j] == 2 or self.cells[j].ops.len == 0 { return false }
+    if self.state[j] == 1 { return true }
+    self.todo.push(j as i32)
+    return false
+}
+
+// Computes again what depends on a change, and nothing else. Gives the number of formulas computed.
+fn Book.settle(mut self) -> i64 {
+    if not self.fresh { return 0 }
+    self.fresh = false
+    self.round += 1
+    if self.stale { self.arrange() }
+    var n = 0
+    for k in 0..self.order.len {
+        let i = self.order[k] as i64
+        if not self.cells[i].dirty and not self.touched(i) { continue }
+        self.cells[i].dirty = false
+        let v = if self.cells[i].circle { Value.Error("#CIRCLE!") } else { self.compute(i) }
+        n += 1
+        if v != self.cells[i].value {
+            self.cells[i].value = v
+            self.cells[i].changed = self.round
+        }
+    }
+    return n
+}
+fn Book.touched(self, i: i64) -> bool {
+    for op in self.cells[i].ops {
+        match op {
+            .Cell(r, c) => { if self.cells[self.number(r, c)].changed == self.round { return true } }
+            .Push(v) => {
+                match v {
+                    .Area(r0, c0, r1, c1) => {
+                        for c in c0..min(c1 + 1, self.where_.len) {
+                            for r in r0..min(r1 + 1, self.where_[c].len) { if self.cells[self.where_[c][r] as i64].changed == self.round { return true } }
+                        }
+                    }
+                    else => {}
+                }
+            }
+            else => {}
+        }
+    }
+    return false
+}
+
+// ---- computing
+fn Value.failed(self) -> bool { return match self { .Error(e) => true, else => false } }
+fn Value.str(self) -> str {
+    return match self {
+        .Num(x) => short(x),
+        .Text(s) => s,
+        .Bool(b) => if b { "TRUE" } else { "FALSE" },
+        .Error(e) => e,
+        else => "",
+    }
+}
+// As a number; none when it is a text that is not one.
+fn Value.num(self) -> ?f64 {
+    return match self {
+        .Num(x) => x,
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Text(s) => s.trim().parse_float(),
+        .Empty => 0.0,
+        else => none,
+    }
+}
+fn finite(x: f64) -> Value { return if x - x == 0.0 { Value.Num(x) } else { Value.Error("#NUM!") } }
+// Numbers before texts before yes and no; an empty cell is like 0 or "".
+fn compared(a: Value, b: Value) -> i64 {
+    let ka = kind_of(a, b)
+    let kb = kind_of(b, a)
+    if ka != kb { return if ka < kb { -1 } else { 1 } }
+    if ka == 1 {
+        let x = a.str().lower()
+        let y = b.str().lower()
+        return if x == y { 0 } else if x < y { -1 } else { 1 }
+    }
+    let x = a.num() ?? 0.0
+    let y = b.num() ?? 0.0
+    return if x == y { 0 } else if x < y { -1 } else { 1 }
+}
+fn kind_of(a: Value, other: Value) -> i64 {
+    return match a {
+        .Text(s) => 1,
+        .Bool(b) => 2,
+        .Empty => match other { .Text(s) => 1, .Bool(b) => 2, else => 0 },
+        else => 0,
+    }
+}
+fn holds(op: str, k: i64) -> bool {
+    return match op { "=" => k == 0, "<>" => k != 0, "<" => k < 0, ">" => k > 0, "<=" => k <= 0, else => k >= 0 }
+}
+fn two(op: str, a: Value, b: Value) -> Value {
+    if a.failed() { return a }
+    if b.failed() { return b }
+    match op {
+        "&" => return Value.Text("{a.str()}{b.str()}"),
+        "=", "<>", "<", ">", "<=", ">=" => return Value.Bool(holds(op, compared(a, b))),
+        else => {}
+    }
+    let x = a.num() else { return Value.Error("#VALUE!") }
+    let y = b.num() else { return Value.Error("#VALUE!") }
+    return match op {
+        "+" => finite(x + y),
+        "-" => finite(x - y),
+        "*" => finite(x * y),
+        "/" => if y == 0.0 { Value.Error("#DIV/0!") } else { finite(x / y) },
+        else => finite(pow(x, y)),
+    }
+}
+
+fn Book.compute(mut self, i: i64) -> Value {
+    self.stack.clear()
+    for op in self.cells[i].ops {
+        match op {
+            .Push(v) => self.stack.push(v),
+            .Cell(r, c) => self.stack.push(self.value(r, c)),
+            .Neg => {
+                let v = self.popped()
+                self.stack.push(two("*", v, Value.Num(-1.0)))
+            }
+            .Percent => {
+                let v = self.popped()
+                self.stack.push(two("/", v, Value.Num(100.0)))
+            }
+            .Two(o) => {
+                let b = self.popped()
+                let a = self.popped()
+                self.stack.push(two(o, a, b))
+            }
+            .Call(name, n) => {
+                let from = self.stack.len - n
+                let v = self.call(name, from, n, i)
+                self.stack.truncate(from)
+                self.stack.push(v)
+            }
+        }
+    }
+    let v = self.popped()
+    return match v { .Empty => Value.Num(0.0), else => v }
+}
+fn Book.popped(mut self) -> Value {
+    let v = self.stack.pop()!
+    return self.one(v)
+}
+// An area where one value belongs: right for a single cell only.
+fn Book.one(self, v: Value) -> Value {
+    return match v {
+        .Area(r0, c0, r1, c1) => if r0 == r1 and c0 == c1 { self.value(r0, c0) } else { Value.Error("#VALUE!") },
+        else => v,
+    }
+}
+
+struct Tally { n: i64, filled: i64, sum: f64, product: f64, low: f64, high: f64, all: List<f64>, keep: bool, bad: str }
+fn new_tally(keep: bool) -> Tally { return Tally{product: 1.0, low: 1e308 * 10.0, high: -1e308 * 10.0, keep: keep} }
+fn Tally.add(mut self, x: f64) {
+    self.n += 1
+    self.sum += x
+    self.product *= x
+    self.low = min(self.low, x)
+    self.high = max(self.high, x)
+    if self.keep { self.all.push(x) }
+}
+fn Book.tally_area(self, mut t: Tally, r0: i64, c0: i64, r1: i64, c1: i64) {
+    for c in c0..min(c1 + 1, self.where_.len) {
+        for r in r0..min(r1 + 1, self.where_[c].len) {
+            let i = self.where_[c][r] as i64
+            if i == 0 { continue }
+            match self.cells[i].value {
+                .Num(x) => {
+                    t.add(x)
+                    t.filled += 1
+                }
+                .Empty => {}
+                .Error(e) => {
+                    if t.bad.len == 0 { t.bad = e }
+                    t.filled += 1
+                }
+                else => t.filled += 1,
+            }
+        }
+    }
+}
+
+fn Book.call(mut self, name: str, from: i64, n: i64, me: i64) -> Value {
+    let wrong = Value.Error("#VALUE!")
+    match name {
+        "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "PRODUCT", "MEDIAN", "STDEV" => {
+            var t = new_tally(name == "MEDIAN" or name == "STDEV")
+            for k in from..from + n {
+                let v = self.stack[k]
+                match v {
+                    .Area(r0, c0, r1, c1) => self.tally_area(mut t, r0, c0, r1, c1),
+                    .Error(e) => { if t.bad.len == 0 { t.bad = e } }
+                    .Empty => {}
+                    else => {
+                        t.filled += 1
+                        if let x = v.num() { t.add(x) } else if t.bad.len == 0 { t.bad = "#VALUE!" }
+                    }
+                }
+            }
+            if name == "COUNT" { return Value.Num(t.n as f64) }
+            if name == "COUNTA" { return Value.Num(t.filled as f64) }
+            if t.bad.len > 0 { return Value.Error(t.bad) }
+            match name {
+                "SUM" => return finite(t.sum),
+                "MIN" => return Value.Num(if t.n == 0 { 0.0 } else { t.low }),
+                "MAX" => return Value.Num(if t.n == 0 { 0.0 } else { t.high }),
+                "PRODUCT" => return finite(if t.n == 0 { 0.0 } else { t.product }),
+                "AVERAGE" => return if t.n == 0 { Value.Error("#DIV/0!") } else { finite(t.sum / t.n as f64) },
+                "MEDIAN" => {
+                    if t.n == 0 { return Value.Error("#NUM!") }
+                    sort(t.all.view_mut())
+                    return finite((t.all[(t.n - 1) / 2] + t.all[t.n / 2]) / 2.0)
+                }
+                else => {
+                    if t.n < 2 { return Value.Error("#DIV/0!") }
+                    let mean = t.sum / t.n as f64
+                    var d = 0.0
+                    for x in t.all { d += (x - mean) * (x - mean) }
+                    return finite(sqrt(d / (t.n - 1) as f64))
+                }
+            }
+        }
+        "IF" => {
+            if n < 2 or n > 3 { return wrong }
+            let c = self.one(self.stack[from])
+            if c.failed() { return c }
+            let x = c.num() else { return wrong }
+            return if x != 0.0 { self.one(self.stack[from + 1]) } else if n == 3 { self.one(self.stack[from + 2]) } else { Value.Bool(false) }
+        }
+        "IFERROR" => {
+            if n != 2 { return wrong }
+            let v = self.one(self.stack[from])
+            return if v.failed() { self.one(self.stack[from + 1]) } else { v }
+        }
+        "AND", "OR" => {
+            var all = true
+            var any = false
+            for k in from..from + n {
+                match self.stack[k] {
+                    .Area(r0, c0, r1, c1) => {
+                        for r in r0..min(r1 + 1, self.rows()) {
+                            for c in c0..c1 + 1 {
+                                match self.value(r, c) {
+                                    .Num(x) => { if x != 0.0 { any = true } else { all = false } }
+                                    .Bool(b) => { if b { any = true } else { all = false } }
+                                    .Error(e) => return Value.Error(e),
+                                    else => {}
+                                }
+                            }
+                        }
+                    }
+                    else => {
+                        let v = self.stack[k]
+                        if v.failed() { return v }
+                        let x = v.num() else { return wrong }
+                        if x != 0.0 { any = true } else { all = false }
+                    }
+                }
+            }
+            return if n == 0 { wrong } else { Value.Bool(if name == "AND" { all } else { any }) }
+        }
+        "COUNTIF", "SUMIF" => return self.matching(name, from, n),
+        "VLOOKUP", "INDEX", "MATCH" => return self.lookup(name, from, n),
+        "ROW", "COLUMN" => {
+            var r = self.cells[me].row as i64
+            var c = self.cells[me].col as i64
+            if n == 1 { match self.stack[from] { .Area(r0, c0, r1, c1) => {
+                r = r0
+                c = c0
+            }, else => return wrong } }
+            return Value.Num((if name == "ROW" { r } else { c } + 1) as f64)
+        }
+        else => {}
+    }
+    // the rest take single values
+    for k in from..from + n {
+        self.stack[k] = self.one(self.stack[k])
+        if self.stack[k].failed() { return self.stack[k] }
+    }
+    let texts = name == "LEN" or name == "UPPER" or name == "LOWER" or name == "TRIM"
+    if texts or name == "CONCAT" or name == "LEFT" or name == "RIGHT" or name == "MID" or name == "REPT" or name == "FIND" { return self.words(name, from, n) }
+    var x = [0.0, 0.0]
+    if n > 2 or n == 0 and name != "PI" { return wrong }
+    for k in 0..n {
+        let v = self.stack[from + k].num() else { return wrong }
+        x[k] = v
+    }
+    let a = x[0]
+    let b = x[1]
+    if (name == "MOD" or name == "POWER") != (n == 2) and name != "ROUND" { return wrong }
+    return match name {
+        "ROUND" => rounded(a, b),
+        "ABS" => Value.Num(abs(a)),
+        "INT" => Value.Num(floor(a)),
+        "MOD" => if b == 0.0 { Value.Error("#DIV/0!") } else { finite(a - b * floor(a / b)) },
+        "SQRT" => if a < 0.0 { Value.Error("#NUM!") } else { Value.Num(sqrt(a)) },
+        "POWER" => finite(pow(a, b)),
+        "EXP" => finite(exp(a)),
+        "LN" => if a <= 0.0 { Value.Error("#NUM!") } else { finite(ln(a)) },
+        "LOG10" => if a <= 0.0 { Value.Error("#NUM!") } else { finite(log10(a)) },
+        "PI" => Value.Num(PI),
+        "SIN" => finite(sin(a)),
+        "COS" => finite(cos(a)),
+        "TAN" => finite(tan(a)),
+        "NOT" => Value.Bool(a == 0.0),
+        else => wrong,
+    }
+}
+fn rounded(a: f64, digits: f64) -> Value {
+    let k = pow(10.0, floor(max(-20.0, min(digits, 20.0))))
+    // the nearest number to 2.675 is a little less than it; people mean the one they typed
+    let y = abs(a) * k
+    let up = floor(y + 0.5 + y * 1e-15) / k
+    return finite(if a < 0.0 { 0.0 - up } else { up })
+}
+fn Book.words(self, name: str, from: i64, n: i64) -> Value {
+    let wrong = Value.Error("#VALUE!")
+    if name == "CONCAT" {
+        var b: List<u8> = []
+        for k in from..from + n { b.add(self.stack[k].str()) }
+        return Value.Text(b.str())
+    }
+    if n == 0 { return wrong }
+    let s = self.stack[from].str()
+    let second = if n > 1 { self.stack[from + 1].num() } else { 1.0 }
+    match name {
+        "UPPER" => return Value.Text(s.upper()),
+        "LOWER" => return Value.Text(s.lower()),
+        "TRIM" => {
+            var b: List<u8> = []
+            for c in s.trim() { if c != ' ' or b[b.len - 1] != ' ' { b.push(c) } }
+            return Value.Text(b.str())
+        }
+        "FIND" => {
+            if n != 2 { return wrong }
+            let at = self.stack[from + 1].str().find(s) else { return wrong }
+            return Value.Num((self.stack[from + 1].str()[0..at].chars().len + 1) as f64)
+        }
+        else => {}
+    }
+    let cs = s.chars()
+    if name == "LEN" { return Value.Num(cs.len as f64) }
+    let k = second else { return wrong }
+    if k < 0.0 or k > 1e6 { return wrong }
+    var a = 0
+    var e = cs.len
+    match name {
+        "LEFT" => e = min(k as i64, e),
+        "RIGHT" => a = max(0, e - k as i64),
+        "MID" => {
+            if n != 3 or k < 1.0 { return wrong }
+            let many = self.stack[from + 2].num() else { return wrong }
+            if many < 0.0 or many > 1e6 { return wrong }
+            a = min(k as i64 - 1, e)
+            e = min(a + many as i64, e)
+        }
+        else => {
+            if n != 2 or s.len * k as i64 > 100000 { return wrong }
+            return Value.Text(s.repeat(k as i64))
+        }
+    }
+    var b: List<u8> = []
+    for i in a..e { b.add_char(cs[i] as i64) }
+    return Value.Text(b.str())
+}
+// COUNTIF(area, ">5") and SUMIF(area, test, area to add up)
+fn Book.matching(self, name: str, from: i64, n: i64) -> Value {
+    if n < 2 or n > (if name == "SUMIF" { 3 } else { 2 }) { return Value.Error("#VALUE!") }
+    let rule = self.one(self.stack[from + 1])
+    if rule.failed() { return rule }
+    var op = "="
+    var want = rule
+    match rule {
+        .Text(s) => {
+            for o in ["<>", "<=", ">=", "=", "<", ">"] {
+                if s.starts_with(o) {
+                    op = o
+                    want = typed(s[o.len..s.len]).value
+                    break
+                }
+            }
+            if op == "=" and not s.starts_with("=") { want = typed(s).value }
+        }
+        else => {}
+    }
+    var count = 0
+    var sum = 0.0
+    match self.stack[from] {
+        .Area(r0, c0, r1, c1) => {
+            var dr = 0
+            var dc = 0
+            if n == 3 {
+                match self.stack[from + 2] {
+                    .Area(a, b, c, d) => {
+                        dr = a - r0
+                        dc = b - c0
+                    }
+                    else => return Value.Error("#VALUE!"),
+                }
+            }
+            for c in c0..min(c1 + 1, self.where_.len) {
+                for r in r0..min(r1 + 1, self.where_[c].len) {
+                    let v = self.value(r, c)
+                    if v == Value.Empty or v.failed() or kind_of(v, want) != kind_of(want, v) and op != "<>" { continue }
+                    if not holds(op, compared(v, want)) { continue }
+                    count += 1
+                    if name == "SUMIF" { match self.value(r + dr, c + dc) { .Num(x) => sum += x, .Error(e) => return Value.Error(e), else => {} } }
+                }
+            }
+        }
+        else => return Value.Error("#VALUE!"),
+    }
+    return Value.Num(if name == "SUMIF" { sum } else { count as f64 })
+}
+// VLOOKUP(what, area, column, FALSE for exact), INDEX(area, row, column), MATCH(what, area, 0 for exact)
+fn Book.lookup(self, name: str, from: i64, n: i64) -> Value {
+    if n < 2 { return Value.Error("#VALUE!") }
+    let k = if name == "INDEX" { 0 } else { 1 }
+    match self.stack[from + k] {
+        .Area(r0, c0, r1, c1) => {
+            if name == "INDEX" {
+                let a = (self.one(self.stack[from + 1]).num() ?? 0.0) as i64
+                let b = if n > 2 { (self.one(self.stack[from + 2]).num() ?? 0.0) as i64 } else { 1 }
+                let flat = n == 2 and r0 == r1
+                let r = if flat { r0 } else { r0 + a - 1 }
+                let c = if flat { c0 + a - 1 } else { c0 + b - 1 }
+                return if r < r0 or r > r1 or c < c0 or c > c1 { Value.Error("#REF!") } else { self.value(r, c) }
+            }
+            let want = self.one(self.stack[from])
+            if want.failed() { return want }
+            let need = if name == "MATCH" { 3 } else { 4 }
+            let exact = n >= need and (self.one(self.stack[from + need - 1]).num() ?? 1.0) == 0.0
+            let across = name == "MATCH" and r0 == r1
+            var found = -1
+            let many = if across { c1 - c0 + 1 } else { min(r1 + 1, self.rows()) - r0 }
+            for i in 0..many {
+                let v = if across { self.value(r0, c0 + i) } else { self.value(r0 + i, c0) }
+                if v == Value.Empty or kind_of(v, want) != kind_of(want, v) { continue }
+                let o = compared(v, want)
+                if exact and o == 0 {
+                    found = i
+                    break
+                }
+                // without "exact" the area is in order, and the last one that is not too large counts
+                if not exact {
+                    if o > 0 { break }
+                    found = i
+                }
+            }
+            if found < 0 { return Value.Error("#N/A") }
+            if name == "MATCH" { return Value.Num((found + 1) as f64) }
+            if n < 3 { return Value.Error("#VALUE!") }
+            let c = c0 + (self.one(self.stack[from + 2]).num() ?? 0.0) as i64 - 1
+            return if c < c0 or c > c1 { Value.Error("#REF!") } else { self.value(r0 + found, c) }
+        }
+        else => return Value.Error("#VALUE!"),
+    }
+}
+
+// ---- how values are shown
+// At most ten digits that matter, without the dust that binary fractions leave.
+fn short(x: f64) -> str {
+    let a = abs(x)
+    if a == 0.0 { return "0" }
+    if a >= 1e15 or a < 1e-6 {
+        var e = floor(log10(a)) as i64
+        var m = x / pow(10.0, e as f64)
+        if abs(m) >= 10.0 {
+            m /= 10.0
+            e += 1
+        }
+        return "{trimmed("{m:.5}")}E{if e < 0 { "-" } else { "+" }}{abs(e)}"
+    }
+    let before = max(1, floor(log10(a)) as i64 + 1)
+    return trimmed(decimals(x, max(0, min(10 - before, 10))))
+}
+fn trimmed(s: str) -> str {
+    if not s.contains(".") { return s }
+    var n = s.len
+    while s[n - 1] == '0' { n -= 1 }
+    if s[n - 1] == '.' { n -= 1 }
+    return if s[0..n] == "-0" { "0" } else { s[0..n] }
+}
+fn decimals(x: f64, n: i64) -> str {
+    return match n { 0 => "{x:.0}", 1 => "{x:.1}", 2 => "{x:.2}", 3 => "{x:.3}", 4 => "{x:.4}", 5 => "{x:.5}", 6 => "{x:.6}", 7 => "{x:.7}", 8 => "{x:.8}", 9 => "{x:.9}", else => "{x:.10}" }
+}
+fn commas(s: str) -> str {
+    var b: List<u8> = []
+    let whole = s.index('.') ?? s.len
+    for i, c in s {
+        if i > 0 and i < whole and (whole - i) % 3 == 0 and s[i - 1] != '-' { b.push(',') }
+        b.push(c)
+    }
+    return b.str()
+}
+fn shown(v: Value, style: i64) -> str {
+    match v {
+        .Num(x) => {
+            let kind = style >> 1 & 3
+            let digits = style >> 4 & 15
+            if kind == PLAIN and digits == 0 { return short(x) }
+            if kind == PERCENT { return "{if digits == 0 { short(x * 100.0) } else { decimals(x * 100.0, digits - 1) }}%" }
+            if abs(x) >= 1e15 { return short(x) }
+            let n = if digits == 0 { if kind == MONEY { 2 } else { 0 } } else { digits - 1 }
+            let t = if kind == COMMAS and digits == 0 { short(x) } else { decimals(x, n) }
+            if kind == PLAIN { return t }
+            let c = commas(t)
+            if kind != MONEY { return c }
+            return if c.starts_with("-") { "-${c[1..c.len]}" } else { "${c}" }
+        }
+        .Error(e) => return e.split(' ')[0],
+        else => return v.str(),
+    }
+}
+
+// ---- changes that can be taken back
+fn Book.apply(mut self, changes: List<Change>) {
+    if changes.len == 0 { return }
+    self.undo.push(self.swap_in(changes))
+    self.redo.clear()
+}
+// Makes the changes and gives those that lead back.
+fn Book.swap_in(mut self, changes: List<Change>) -> List<Change> {
+    var back: List<Change> = []
+    for x in changes {
+        back.push(Change{row: x.row, col: x.col, text: self.text(x.row, x.col), style: self.style(x.row, x.col)})
+        self.put(x.row, x.col, x.text, x.style)
+    }
+    self.settle()
+    return back
+}
+fn Book.back(mut self) -> ?Change {
+    let step = self.undo.pop() else { return none }
+    let first = step[0]
+    self.redo.push(self.swap_in(reversed(step)))
+    return first
+}
+fn Book.forth(mut self) -> ?Change {
+    let step = self.redo.pop() else { return none }
+    let first = step[0]
+    self.undo.push(self.swap_in(reversed(step)))
+    return first
+}
+fn reversed(xs: List<Change>) -> List<Change> {
+    var out: List<Change> = []
+    for i in 0..xs.len { out.push(xs[xs.len - 1 - i]) }
+    return out
+}
+// Rows (or columns) come in before `at` (n > 0) or go away from there (n < 0). Formulas everywhere follow.
+fn Book.reshape(mut self, rows: bool, at: i64, n: i64) {
+    let how = Shift{rows: rows, at: at, n: n}
+    var gone: List<Change> = []
+    var come: List<Change> = []
+    for i in 1..self.cells.len {
+        let c = self.cells[i]
+        if c.text.len == 0 and c.style == 0 { continue }
+        let r = c.row as i64
+        let k = c.col as i64
+        let text = shifted(c.text, how)
+        let p = if rows { r } else { k }
+        if p < at {
+            if text != c.text { come.push(Change{row: r, col: k, text: text, style: c.style}) }
+            continue
+        }
+        gone.push(Change{row: r, col: k})
+        if n > 0 or p >= at - n { come.push(Change{row: if rows { r + n } else { r }, col: if rows { k } else { k + n }, text: text, style: c.style}) }
+    }
+    gone.append(come.view())
+    self.apply(gone)
+}
+
+// ---- files: .csv holds values; the program's own kind holds everything
+struct Kept { at: str, text: str, style: ?i64 }
+struct File_ { fang_sheet: i64, widths: List<i64>, cells: List<Kept> }
+
+fn exact(x: f64) -> str {
+    let t = "{x}"
+    return if t.ends_with(".0") { t[0..t.len - 2] } else { t }
+}
+fn Book.csv(self) -> str {
+    var b: List<u8> = []
+    for r in 0..self.rows() {
+        var line: List<str> = []
+        var last = 0
+        for c in 0..max(1, self.where_.len) {
+            let v = self.value(r, c)
+            // every digit, not only those that are shown
+            line.push(match v { .Num(x) => exact(x), else => v.str() })
+            if line[c].len > 0 { last = c + 1 }
+        }
+        // an empty row is one empty field; without anything it would not count as a row
+        b.add(csv_row(line[0..max(1, last)]))
+    }
+    return b.str()
+}
+fn Book.pack(self) -> str {
+    var f = File_{fang_sheet: 1, widths: self.widths}
+    for i in 1..self.cells.len {
+        let c = self.cells[i]
+        if c.text.len > 0 or c.style != 0 { f.cells.push(Kept{at: cell_name(c.row as i64, c.col as i64), text: c.text, style: if c.style != 0 { c.style } else { none }}) }
+    }
+    return to_json(f)
+}
+fn Book.save(self, path: str) -> bool { return replace_file(path, if path.lower().ends_with(".csv") { self.csv() } else { self.pack() }) }
+fn load_book(path: str) -> Result<Book, str> {
+    let text = read_file(path) else { return .Err("cannot read {path}") }
+    var b = new_book()
+    if text.starts_with("\{\"fang_sheet\"") {
+        let f = try read_json<File_>(text)
+        b.widths = f.widths
+        for c in f.cells {
+            let p = spot_at(c.at, 0) else { return .Err("`{c.at}` in {path} is not a cell") }
+            b.put(p.row, p.col, c.text, c.style ?? 0)
+        }
+    } else {
+        for r, line in parse_csv(text) { for c, t in line { b.put(r, c, t, 0) } }
+    }
+    b.settle()
+    return .Ok(b)
+}
+
+// ---- tests
+fn Book.at(self, name: str) -> str {
+    let p = spot_at(name, 0)!
+    return shown(self.value(p.row, p.col), self.style(p.row, p.col))
+}
+fn Book.type_in(mut self, name: str, text: str) {
+    let p = spot_at(name, 0)!
+    self.apply([Change{row: p.row, col: p.col, text: text, style: self.style(p.row, p.col)}])
+}
+test "formulas follow their cells" {
+    var b = new_book()
+    b.type_in("A1", "2")
+    b.type_in("A2", "=A1*10")
+    b.type_in("A3", "=SUM(A1:A2)")
+    b.type_in("B1", "=IF(A3>20,\"big\",\"small\")&\"!\"")
+    assert b.at("A3") == "22" and b.at("B1") == "big!"
+    b.type_in("A1", "1")
+    assert b.at("A3") == "11" and b.at("B1") == "small!"
+    b.back()
+    assert b.at("A3") == "22" and b.at("B1") == "big!"
+    b.forth()
+    assert b.at("A3") == "11"
+}
+test "circles are found and forgiven" {
+    var b = new_book()
+    b.type_in("A1", "=B1+1")
+    b.type_in("B1", "=C1+1")
+    b.type_in("C1", "=A1+1")
+    b.type_in("D1", "=A1")
+    assert b.at("A1") == "#CIRCLE!" and b.at("B1") == "#CIRCLE!" and b.at("C1") == "#CIRCLE!" and b.at("D1") == "#CIRCLE!"
+    b.type_in("C1", "5")
+    assert b.at("A1") == "7" and b.at("D1") == "7"
+    b.type_in("A1", "=SUM(A1:A3)")
+    assert b.at("A1") == "#CIRCLE!"
+}
+test "what depends on 100,000 others" {
+    var b = new_book()
+    b.put(0, 0, "1", 0)
+    for r in 1..100000 { b.put(r, 0, "=A{r}+1", 0) }
+    assert b.settle() == 99999 and b.at("A100000") == "100000"
+    b.put(0, 0, "2", 0)
+    assert b.settle() == 99999 and b.at("A100000") == "100001"
+    b.put(99998, 0, "7", 0)
+    assert b.settle() == 1 and b.at("A100000") == "8"
+}
+test "numbers as people write them" {
+    var b = new_book()
+    for i, t in ["$1,234.50", "12.5%", "1,000", "1,00", "-3", "'5", "0.1", "=A7+0.2", "1e20", "=1/3", "=2^0.5*1000000", "=1e-9", "007"] { b.put(i, 0, t, 0) }
+    b.settle()
+    var got: List<str> = []
+    for i in 0..13 { got.push(b.at("A{i + 1}")) }
+    assert got.join(" ") == "$1,234.50 12.50% 1,000 1,00 -3 5 0.1 0.3 1E+20 0.333333333 1414213.562 1E-9 7"
+}
+test "rows come and go, and come back" {
+    var b = new_book()
+    for r in 0..10 { b.put(r, 0, "{r + 1}", 0) }
+    b.put(0, 1, "=SUM(A1:A10)", BOLD)
+    b.put(1, 1, "=A5", 0)
+    b.settle()
+    let before = b.pack()
+    b.reshape(true, 4, 2)
+    assert b.text(0, 1) == "=SUM(A1:A12)" and b.at("B1") == "55" and b.at("B2") == "5" and b.at("A5") == ""
+    b.reshape(true, 6, -1)
+    assert b.at("B1") == "50" and b.at("B2") == "#REF!"
+    b.reshape(false, 0, 1)
+    assert b.text(0, 2) == "=SUM(B1:B11)" and b.at("C1") == "50"
+    for i in 0..3 { b.back() }
+    assert b.at("B1") == "55" and b.at("B2") == "5" and b.text(0, 1) == "=SUM(A1:A10)"
+    let again = new_book()
+    assert before.contains("\"at\":\"B1\"") and again.rows() == 0
+}

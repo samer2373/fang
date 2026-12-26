@@ -1,0 +1,298 @@
+// Formulas: from text to a short program for a stack, and moving the cells they name.
+const COLS = 702                 // A to ZZ
+const ROWS = 1000000
+
+enum Value { Empty, Num(f64), Text(str), Bool(bool), Error(str), Area(i64, i64, i64, i64) }    // Area: first row, column; last row, column
+enum Op {
+    Push(Value),
+    Cell(i64, i64),
+    Neg, Percent,
+    Two(str),                    // + - * / ^ & = <> < > <= >=
+    Call(str, i64),              // name, how many arguments
+}
+
+const NAMES = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTIF", "SUMIF", "PRODUCT", "MEDIAN", "STDEV", "IF", "IFERROR", "AND", "OR", "NOT",
+    "ROUND", "ABS", "INT", "MOD", "SQRT", "POWER", "EXP", "LN", "LOG10", "PI", "SIN", "COS", "TAN",
+    "LEN", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "CONCAT", "REPT", "FIND", "VLOOKUP", "INDEX", "MATCH", "ROW", "COLUMN"]
+
+fn col_name(c: i64) -> str
+    requires c >= 0 and c < COLS
+    ensures col_number(result) == c
+{
+    var b: List<u8> = []
+    if c >= 26 { b.push('A' + (c / 26 - 1) as u8) }
+    b.push('A' + (c % 26) as u8)
+    return b.str()
+}
+fn col_number(s: str) -> i64 {
+    var n = 0
+    for i in 0..min(s.len, 3) {
+        let c = s[i] & 0xDF
+        if c < 'A' or c > 'Z' { return -1 }
+        n = n * 26 + (c - 'A') as i64 + 1
+    }
+    return if n > COLS { -1 } else { n - 1 }
+}
+fn cell_name(r: i64, c: i64) -> str { return "{col_name(c)}{r + 1}" }
+fn letter(c: u8) -> bool { return c >= 'A' and c <= 'Z' or c >= 'a' and c <= 'z' or c == '_' }
+fn digit(c: u8) -> bool { return c >= '0' and c <= '9' }
+
+// A cell as it is written: $B$12. `end` is the place after it.
+struct Spot { row: i64, col: i64, fixed_row: bool, fixed_col: bool, end: i64 }
+fn spot_at(s: str, from: i64) -> ?Spot {
+    var i = from
+    let fc = i < s.len and s[i] == '$'
+    if fc { i += 1 }
+    let a = i
+    while i < s.len and letter(s[i]) and s[i] != '_' { i += 1 }
+    if i == a or i - a > 2 { return none }
+    let col = col_number(s[a..i])
+    let fr = i < s.len and s[i] == '$'
+    if fr { i += 1 }
+    let b = i
+    while i < s.len and digit(s[i]) { i += 1 }
+    if i == b or i - b > 7 or col < 0 { return none }
+    let row = s[b..i].parse_int()! - 1
+    if row < 0 or row >= ROWS { return none }
+    if i < s.len and (letter(s[i]) or s[i] == '(') { return none }
+    return Spot{row: row, col: col, fixed_row: fr, fixed_col: fc, end: i}
+}
+fn Spot.text(self) -> str { return "{if self.fixed_col { "$" } else { "" }}{col_name(self.col)}{if self.fixed_row { "$" } else { "" }}{self.row + 1}" }
+
+// ---- reading. Weakest first: comparison, &, + -, * /, ^, sign, percent. As in Excel, -2^2 is 4 and 2^3^2 is 64.
+struct Reader { s: str, i: i64, ops: List<Op>, bad: str, depth: i64 }
+
+fn compile(text: str) -> Result<List<Op>, str> {
+    var p = Reader{s: text, i: 0}
+    p.compare()
+    p.space()
+    if p.bad.len == 0 and p.i < text.len { p.bad = "unexpected `{text[p.i..min(p.i + 12, text.len)]}`" }
+    return if p.bad.len > 0 { .Err(p.bad) } else { .Ok(p.ops) }
+}
+fn Reader.space(mut self) { while self.i < self.s.len and self.s[self.i] == ' ' { self.i += 1 } }
+fn Reader.peek(mut self) -> u8 {
+    self.space()
+    return if self.i < self.s.len and self.bad.len == 0 { self.s[self.i] } else { 0 }
+}
+fn Reader.fail(mut self, why: str) { if self.bad.len == 0 { self.bad = why } }
+fn Reader.compare(mut self) {
+    self.depth += 1
+    if self.depth > 60 {
+        self.fail("too many brackets inside each other")
+        return
+    }
+    self.join()
+    while true {
+        let c = self.peek()
+        if c != '=' and c != '<' and c != '>' { break }
+        var op = self.s[self.i..self.i + 1]
+        if self.i + 1 < self.s.len {
+            let two = self.s[self.i..self.i + 2]
+            if two == "<>" or two == "<=" or two == ">=" { op = two }
+        }
+        self.i += op.len
+        self.join()
+        self.ops.push(Op.Two(op))
+    }
+    self.depth -= 1
+}
+fn Reader.join(mut self) {
+    self.plus()
+    while self.peek() == '&' {
+        self.i += 1
+        self.plus()
+        self.ops.push(Op.Two("&"))
+    }
+}
+fn Reader.plus(mut self) {
+    self.times()
+    while self.peek() == '+' or self.peek() == '-' {
+        let op = self.s[self.i..self.i + 1]
+        self.i += 1
+        self.times()
+        self.ops.push(Op.Two(op))
+    }
+}
+fn Reader.times(mut self) {
+    self.power()
+    while self.peek() == '*' or self.peek() == '/' {
+        let op = self.s[self.i..self.i + 1]
+        self.i += 1
+        self.power()
+        self.ops.push(Op.Two(op))
+    }
+}
+fn Reader.power(mut self) {
+    self.sign()
+    while self.peek() == '^' {
+        self.i += 1
+        self.sign()
+        self.ops.push(Op.Two("^"))
+    }
+}
+fn Reader.sign(mut self) {
+    var minus = 0
+    while self.peek() == '-' or self.peek() == '+' {
+        if self.s[self.i] == '-' { minus += 1 }
+        self.i += 1
+    }
+    self.atom()
+    while self.peek() == '%' {
+        self.i += 1
+        self.ops.push(Op.Percent)
+    }
+    if minus % 2 == 1 { self.ops.push(Op.Neg) }
+}
+fn Reader.atom(mut self) {
+    let c = self.peek()
+    let s = self.s
+    if c == 0 {
+        self.fail("something is missing at the end")
+    } else if c == '(' {
+        self.i += 1
+        self.compare()
+        if self.peek() == ')' { self.i += 1 } else { self.fail("a `)` is missing") }
+    } else if c == '"' {
+        var b: List<u8> = []
+        self.i += 1
+        while true {
+            if self.i >= s.len {
+                self.fail("a `\"` is missing")
+                return
+            }
+            if s[self.i] == '"' {
+                self.i += 1
+                if self.i >= s.len or s[self.i] != '"' { break }
+            }
+            b.push(s[self.i])
+            self.i += 1
+        }
+        self.ops.push(Op.Push(Value.Text(b.str())))
+    } else if digit(c) or c == '.' {
+        let a = self.i
+        while self.i < s.len and (digit(s[self.i]) or s[self.i] == '.') { self.i += 1 }
+        if self.i + 1 < s.len and (s[self.i] | 32) == 'e' {
+            var j = self.i + 1
+            if s[j] == '-' or s[j] == '+' { j += 1 }
+            if j < s.len and digit(s[j]) {
+                while j < s.len and digit(s[j]) { j += 1 }
+                self.i = j
+            }
+        }
+        if let x = s[a..self.i].parse_float() { self.ops.push(Op.Push(Value.Num(x))) } else { self.fail("`{s[a..self.i]}` is not a number") }
+    } else if let one = spot_at(s, self.i) {
+        self.i = one.end
+        if self.i < s.len and s[self.i] == ':' {
+            if let two = spot_at(s, self.i + 1) {
+                self.i = two.end
+                self.ops.push(Op.Push(Value.Area(min(one.row, two.row), min(one.col, two.col), max(one.row, two.row), max(one.col, two.col))))
+            } else { self.fail("after `{one.text()}:` another cell must follow") }
+        } else { self.ops.push(Op.Cell(one.row, one.col)) }
+    } else if letter(c) {
+        let a = self.i
+        while self.i < s.len and (letter(s[self.i]) or digit(s[self.i])) { self.i += 1 }
+        let name = s[a..self.i].upper()
+        if self.peek() != '(' {
+            if name == "TRUE" or name == "FALSE" { self.ops.push(Op.Push(Value.Bool(name == "TRUE"))) } else { self.fail("`{s[a..self.i]}` is not a cell or a function") }
+            return
+        }
+        self.i += 1
+        if not NAMES.has(name) {
+            self.fail("there is no function `{name}`")
+            return
+        }
+        var n = 0
+        if self.peek() == ')' { self.i += 1 } else {
+            while self.bad.len == 0 {
+                self.compare()
+                n += 1
+                let e = self.peek()
+                self.i += 1
+                if e == ')' { break }
+                if e != ',' and e != ';' { self.fail("`{name}(` needs a `)`") }
+            }
+        }
+        self.ops.push(Op.Call(name, n))
+    } else if c == '#' {
+        // a formula that lost a cell it used
+        if s[self.i..s.len].starts_with("#REF!") { self.i += 5 } else { self.fail("unexpected `#`") }
+        self.ops.push(Op.Push(Value.Error("#REF!")))
+    } else { self.fail("unexpected `{s[self.i..self.i + 1]}`") }
+}
+
+// ---- changing the cells that a formula names, after it is copied or after rows and columns come or go
+// copy: by dr, dc, except where a $ stands. Otherwise: n rows (or columns) come in before `at`, or -n go away from there.
+struct Shift { copy: bool, dr: i64, dc: i64, rows: bool, at: i64, n: i64 }
+
+fn shifted(text: str, how: Shift) -> str {
+    if not text.starts_with("=") { return text }
+    var b: List<u8> = []
+    var i = 0
+    while i < text.len {
+        let c = text[i]
+        if c == '"' {
+            let a = i
+            i += 1
+            while i < text.len and text[i] != '"' { i += 1 }
+            i = min(i + 1, text.len)
+            b.add(text[a..i])
+            continue
+        }
+        let inside_word = i > 0 and (letter(text[i - 1]) or digit(text[i - 1]))
+        if (letter(c) or c == '$') and not inside_word {
+            if let one = spot_at(text, i) {
+                i = one.end
+                if i < text.len and text[i] == ':' {
+                    if let two = spot_at(text, i + 1) {
+                        i = two.end
+                        let x = how.move(one, false)
+                        let y = how.move(two, true)
+                        if x.row < 0 or y.row < 0 or not how.copy and (x.row > y.row or x.col > y.col) and one.row <= two.row and one.col <= two.col { b.add("#REF!") } else { b.add("{x.text()}:{y.text()}") }
+                        continue
+                    }
+                }
+                let x = how.move(one, false)
+                b.add(if x.row < 0 or how.gone(one) { "#REF!" } else { x.text() })
+                continue
+            }
+        }
+        b.push(c)
+        i += 1
+    }
+    return b.str()
+}
+fn Shift.gone(self, p: Spot) -> bool {
+    let k = if self.rows { p.row } else { p.col }
+    return not self.copy and self.n < 0 and k >= self.at and k < self.at - self.n
+}
+// row -1: outside the sheet. `last`: the end of an area, which moves up when it goes away.
+fn Shift.move(self, p: Spot, last: bool) -> Spot {
+    var r = p.row
+    var c = p.col
+    if self.copy {
+        if not p.fixed_row { r += self.dr }
+        if not p.fixed_col { c += self.dc }
+    } else {
+        var k = if self.rows { r } else { c }
+        if self.gone(p) { k = if last { self.at - 1 } else { self.at } } else if k >= self.at { k += self.n }
+        if self.rows { r = k } else { c = k }
+    }
+    if r < 0 or r >= ROWS or c < 0 or c >= COLS { return Spot{row: -1, col: 0} }
+    return Spot{row: r, col: c, fixed_row: p.fixed_row, fixed_col: p.fixed_col, end: p.end}
+}
+
+test "copied formulas" {
+    let s = Shift{copy: true, dr: 2, dc: 1}
+    assert shifted("=A1+$A1+A$1+$A$1&\"A1\"", s) == "=B3+$A3+B$1+$A$1&\"A1\""
+    assert shifted("=SUM(a1:b2)*LOG10(A1)", s) == "=SUM(B3:C4)*LOG10(B3)"
+    assert shifted("=A1", Shift{copy: true, dr: -1}) == "=#REF!"
+    assert shifted("A1", s) == "A1"
+}
+test "rows that come and go" {
+    let add = Shift{rows: true, at: 2, n: 3}
+    assert shifted("=A2+A3+SUM(A1:A9)", add) == "=A2+A6+SUM(A1:A12)"
+    let del = Shift{rows: true, at: 2, n: -2}
+    assert shifted("=A2+A3+A4+A5", del) == "=A2+#REF!+#REF!+A3"
+    assert shifted("=SUM(A1:A9)+SUM(A3:A4)+SUM(A4:A9)+SUM(A1:A3)", del) == "=SUM(A1:A7)+#REF!)+SUM(A3:A7)+SUM(A1:A2)".replace("#REF!)", "SUM(#REF!)")
+    assert shifted("=B1+D1", Shift{rows: false, at: 1, n: 1}) == "=C1+E1"
+}
