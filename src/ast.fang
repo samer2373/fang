@@ -34,6 +34,7 @@ struct Param { sym: i32, tnode: i32, mutable: bool, pos: i32 }
 struct FnDecl {
     sym: i32, recv: i32, pos: i32, tparams: i32, ntparams: i32, params: i32, nparams: i32,
     ret: i32, body: i32, reqs: i32, enss: i32, file: i32, is_test: bool, name_str: i32, insts: i32,
+    ext: i32,           // from C: 1 + its place in `externs`
 }
 struct TypeDecl { sym: i32, pos: i32, is_enum: bool, tparams: i32, ntparams: i32, fields: i32, nfields: i32 }
 // `lit`: 0 not looked at, 1 a plain number, 2 not; `known` is its value when `known_for` was the wanted type (+1)
@@ -67,7 +68,11 @@ struct ParSite { pos: i32, first: i32, last: i32 }
 struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool }
 struct Diag { code: str, msg: str, pos: i64, fix: str, warn: bool }
 
+// `extern "name" { ... }`: a C library, or a C file next to the source file that names it
+struct Extern { name: str, dir: str, pos: i32 }
+
 struct Comp {
+    externs: List<Extern>,
     src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>,
     toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,

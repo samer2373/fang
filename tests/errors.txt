@@ -742,3 +742,15 @@ fn main() {
         else => print(2),
     }
 }
+
+### extern-type
+extern "c" { fn puts(s: List<i64>) -> i32 }
+fn main() { print(puts([1])) }
+
+### extern
+extern "c" { fn abs2(x: i32) -> i32 ensures result >= 0 }
+fn main() { print(abs2(1)) }
+
+### par-io
+extern "c" { fn rand() -> i32 }
+fn main() { par for i in 0..10 { let x = rand() } }

@@ -716,7 +716,7 @@ fn Comp.match_expr(mut self) -> i64 {
         }
         self.want(P.FatArrow, "after match pattern")
         var body = 0
-        if self.at(P.LBrace) { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) {
+        if self.at(P.LBrace) { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) or self.at(P.Write) or self.at(P.Assert) or self.at(P.While) or self.at(P.For) or self.at(P.Scratch) {
             let s = self.stmt()
             body = self.node(NK.Block, apos, s, 0)
         } else {
@@ -981,10 +981,10 @@ fn Comp.tparams_decl(mut self) -> i64 {
     return n
 }
 
-fn Comp.fn_decl(mut self) {
+fn Comp.fn_decl(mut self, ext: i64) {
     let pos = self.pos()
     self.p += 1
-    var d = FnDecl{pos: pos as i32, file: self.cur_file as i32}
+    var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, ext: ext as i32}
     d.tparams = self.tpsyms.len as i32
     let npos = self.pos()
     var name = self.ident("a function name")
@@ -1055,8 +1055,19 @@ fn Comp.fn_decl(mut self) {
             break
         }
     }
-    self.skip_nl()
-    if self.eat(P.Assign) {
+    if ext == 0 { self.skip_nl() }
+    if ext != 0 {
+        d.body = self.node(NK.Block, pos, 0, 0) as i32
+        if d.enss != 0 { self.err(npos, "extern", "nothing can check an `ensures` of a C function", "use `assert` on the result") }
+        if ntp > 0 { self.err(npos, "extern", "a C function has no type parameters", "write a Fang function around it") }
+        if self.eat(P.Assign) {
+            let t = self.toks[self.p]
+            if t.kind != TK.Str { self.err(t.pos, "syntax", "expected the function's name in C, in quotes", "`fn close(db: Db) = \"sqlite3_close\"`") } else {
+                self.p += 1
+                d.name_str = self.str_node(t.pos, self.src[t.pos + 1..t.x - 1]) as i32
+            }
+        }
+    } else if self.eat(P.Assign) {
         self.skip_nl()
         let epos = self.pos()
         let e = self.expr()
@@ -1120,12 +1131,35 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     self.tdecls.push(d)
 }
 
+// `extern` is only special in front of a string at the top of a file, so it stays free as a name.
+fn Comp.at_extern(self) -> bool {
+    let t = self.toks[self.p]
+    return t.kind == TK.Ident and self.syms[t.sym] == "extern" and self.toks[self.p + 1].kind == TK.Str
+}
+fn Comp.extern_decl(mut self) {
+    self.p += 1
+    let t = self.toks[self.p]
+    self.p += 1
+    let from = self.files[self.cur_file].name
+    self.externs.push(Extern{name: self.src[t.pos + 1..t.x - 1], dir: from[0..(from.rfind("/") ?? -1) + 1], pos: t.pos})
+    let id = self.externs.len
+    self.want(P.LBrace, "to open the list of C functions")
+    self.skip_nl()
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        if self.at(P.Fn) { self.fn_decl(id) } else {
+            self.err(self.pos(), "syntax", "expected `fn name(...)` of a C function, found `{self.tok_text()}`", "structs and constants go outside `extern`")
+            self.p += 1
+        }
+        self.skip_nl()
+    }
+    self.want(P.RBrace, "to close `extern`")
+}
 fn Comp.parse_file(mut self) {
     self.skip_nl()
     while self.toks[self.p].kind != TK.Eof {
         let pos = self.pos()
         self.decl_from = pos
-        if self.at(P.Fn) { self.fn_decl() } else if self.at(P.Struct) { self.type_decl(false) } else if self.at(P.Enum) { self.type_decl(true) } else if self.eat(P.Const) {
+        if self.at(P.Fn) { self.fn_decl(0) } else if self.at(P.Struct) { self.type_decl(false) } else if self.at(P.Enum) { self.type_decl(true) } else if self.eat(P.Const) {
             let name = self.ident("a constant name")
             var t = 0
             if self.eat(P.Colon) { t = self.parse_type() }
@@ -1146,13 +1180,13 @@ fn Comp.parse_file(mut self) {
             var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, is_test: true, name_str: s as i32}
             d.body = self.block() as i32
             self.fns.push(d)
-        } else if self.eat(P.Use) {
+        } else if self.at_extern() { self.extern_decl() } else if self.eat(P.Use) {
             let t = self.toks[self.p]
             if t.kind != TK.Str { self.err(self.pos(), "syntax", "expected a file name in quotes after `use`", "write `use \"file\"`") } else { self.uses.set(self.src[t.pos + 1..t.x - 1], pos) }
             self.p += 1
         } else {
             let got = self.tok_text()
-            self.err(pos, "syntax", "expected `fn`, `struct`, `enum`, `const`, `test` or `use`, found `{got}`", self.habit(P.Zero))
+            self.err(pos, "syntax", "expected `fn`, `struct`, `enum`, `const`, `test`, `extern` or `use`, found `{got}`", self.habit(P.Zero))
             self.p += 1
             while self.toks[self.p].kind != TK.Eof and not (self.toks[self.p - 1].kind == TK.Newline and (self.at(P.Fn) or self.at(P.Struct) or self.at(P.Enum) or self.at(P.Const) or self.at(P.Test))) { self.p += 1 }
         }

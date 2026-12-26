@@ -1,10 +1,21 @@
 // Fang release runtime. On Linux it stands alone; elsewhere it uses the system's C library (see platform.c).
+// A Linux program that uses C libraries (FANG_C) has one too, but still talks to the kernel by itself.
 #ifdef __linux__
+#define RT_LINUX 1
+#else
+#define RT_LINUX 0
+#endif
+#if RT_LINUX && !defined(FANG_C)
 #define RT_FREE 1
 #else
 #define RT_FREE 0
 #endif
 #if RT_FREE
+#elif RT_LINUX
+#include <pthread.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -16,6 +27,7 @@
 #include <mmsystem.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
 #else
 #ifdef __APPLE__
@@ -68,7 +80,7 @@ typedef unsigned long rt_size;
 #else
 #define RT_CPU 0
 #endif
-#if RT_FREE
+#if RT_LINUX
 #define RT_HOST RT_CPU
 #elif defined(__APPLE__)
 #define RT_HOST (16 | RT_CPU)
@@ -157,24 +169,27 @@ __attribute__((used)) __int128 __modti3(__int128 a, __int128 b) { u128 r; rt_div
 #else
 #define RT_LOST
 #endif
-#if RT_FREE && RT_CPU == 0
+#if RT_LINUX && RT_CPU == 0
 INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+#ifdef FANG_C
+  if (n == 231) fflush(0); // what C code printed
+#endif
   register i64 r10 __asm__("r10") = d; register i64 r8 __asm__("r8") = e; register i64 r9 __asm__("r9") = f; i64 r;
   __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
   return r;
 }
-#elif RT_FREE && RT_CPU == 1
+#elif RT_LINUX && RT_CPU == 1
 INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
   __asm__ volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc" RT_LOST); return x0;
 }
-#elif RT_FREE && RT_CPU == 2
+#elif RT_LINUX && RT_CPU == 2
 INL i64 rt_raw(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   register i64 a7 __asm__("a7") = n, a0 __asm__("a0") = a, a1 __asm__("a1") = b, a2 __asm__("a2") = c, a3 __asm__("a3") = d, a4 __asm__("a4") = e, a5 __asm__("a5") = f;
   __asm__ volatile("ecall" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory" RT_LOST); return a0;
 }
 #endif
-#if !RT_FREE || RT_CPU != 0
+#if !RT_LINUX || RT_CPU != 0
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f);
 #endif
 // a pause while waiting for another thread, and a clock that is cheap to read and ticks about four times a nanosecond
@@ -289,7 +304,7 @@ static void rt_drain(void) {
   }
 }
 static i32 rt_active; // workers currently inside a job
-#if RT_FREE
+#if RT_LINUX
 #define rt_sleep(seen) rt_syscall(202, (i64)&rt_epoch, 128, seen, 0, 0, 0)
 #define rt_wake() rt_syscall(202, (i64)&rt_epoch, 129, 0x7fffffff, 0, 0, 0)
 #elif defined(_WIN32)
@@ -411,7 +426,7 @@ COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0
 static b8 rt_arena_init(rt_thread *t, i64 size) {
   i64 p = rt_syscall(9, 0, size, 3, 0x4022, -1, 0);
   if (p < 0 && p > -4096) return 0;
-  if (RT_FREE && size > (64ll << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4ll << 20)) & -(2ll << 20)), size - (6ll << 20), 14, 0, 0, 0); // huge pages past the first MBs
+  if (RT_LINUX && size > (64ll << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4ll << 20)) & -(2ll << 20)), size - (6ll << 20), 14, 0, 0, 0); // huge pages past the first MBs
   t->slot[0] = t->slot[2] = t->slot[6] = p + 64; i64 most = rt_env("FANG_MEMORY=", 0); // megabytes, for each thread
   t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
 #if RT_GROWS
@@ -492,6 +507,18 @@ INL f64 rt_bits_f64(u64 x) { f64 r; __builtin_memcpy(&r, &x, 8); return r; }
 INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r; }
 INL f32 rt_bits_f32(u32 x) { f32 r; __builtin_memcpy(&r, &x, 4); return r; }
 INL b8 rt_overlap(void *a, i64 an, void *b, i64 bn) { return an > 0 && bn > 0 && (u8 *)a < (u8 *)b + bn && (u8 *)b < (u8 *)a + an; }
+#ifdef FANG_C
+#ifdef __APPLE__
+#define RT_C_NAME "_"
+#else
+#define RT_C_NAME ""
+#endif
+static char *rt_to_c(str s, str at) { // C ends text with a zero, so there can be none inside
+  if (s.n && memchr(s.p, 0, s.n)) rt_trap(at, (str){(u8 *)"text for C has a zero byte in it", 32});
+  char *p = rt_new(s.n + 1); if (s.n) __builtin_memcpy(p, s.p, s.n); p[s.n] = 0; return p;
+}
+static str rt_from_c(char *s) { if (!s) return (str){(u8 *)"", 0}; i64 n = strlen(s); u8 *p = rt_new(n); __builtin_memcpy(p, s, n); return (str){p, n}; }
+#endif
 typedef struct { i64 cur;
 #ifdef FANG_PAR
   i64 n, w[RT_MAXT];

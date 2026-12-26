@@ -1,0 +1,42 @@
+// SQLite, called directly. Needs the library: `libsqlite3-dev` on Debian and Ubuntu, `sqlite` from Homebrew; macOS has it already.
+struct Db { ptr: i64 }
+struct Stmt { ptr: i64 }
+extern "sqlite3" {
+    fn sqlite3_open(path: str, mut out: Db) -> i32
+    fn Db.close(self) -> i32 = "sqlite3_close"
+    fn Db.error(self) -> str = "sqlite3_errmsg"
+    fn Db.changes(self) -> i32 = "sqlite3_changes"
+    fn sqlite3_prepare_v2(db: Db, sql: str, n: i32, mut out: Stmt, tail: i64) -> i32
+    fn sqlite3_bind_text(s: Stmt, i: i32, text: []u8, n: i32, free: i64) -> i32
+    fn Stmt.step(self) -> i32 = "sqlite3_step"
+    fn Stmt.width(self) -> i32 = "sqlite3_column_count"
+    fn Stmt.text(self, col: i32) -> ?str = "sqlite3_column_text"
+    fn Stmt.finish(self) -> i32 = "sqlite3_finalize"
+}
+
+fn open_db(path: str) -> Result<Db, str> {
+    var db = Db{}
+    if sqlite3_open(path, mut db) != 0 { return .Err(db.error()) }
+    return .Ok(db)
+}
+// Runs one statement; every `?` is replaced by the next argument. The rows come back as text, NULL as `none`.
+fn Db.run(self, sql: str, args: []str) -> Result<List<List<?str>>, str> {
+    var st = Stmt{}
+    if sqlite3_prepare_v2(self, sql, -1, mut st, 0) != 0 { return .Err(self.error()) }
+    for i, a in args { sqlite3_bind_text(st, (i + 1) as i32, a, a.len as i32, -1) }      // -1: SQLite keeps its own copy
+    var rows = List<List<?str>>{}
+    while true {
+        let r = st.step()
+        if r == 101 { break }                          // done
+        if r != 100 {                                  // not a row
+            let why = self.error()
+            st.finish()
+            return .Err(why)
+        }
+        var row = List<?str>{}
+        for c in 0..st.width() { row.push(st.text(c as i32)) }
+        rows.push(row)
+    }
+    st.finish()
+    return .Ok(rows)
+}

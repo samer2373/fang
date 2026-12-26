@@ -3,7 +3,9 @@
 // systems. Numbers from 1000 on exist only here: 1000 which system, 1001 a call's own number, 1002 start a program,
 // 1004 more memory for an arena, 1005 limit an arena, 1006 shared memory by name, 1007 path of this program.
 #define RT_BOOK(w) i64 *w = (i64 *)(b)
-#if RT_FREE
+#if RT_LINUX && RT_CPU == 0
+// the kernel answers by itself
+#elif RT_LINUX
 // ---------------------------------------------------------------- Linux on other processors
 static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
   {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{72,25},{73,32},{74,82},{75,83},
@@ -407,7 +409,11 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 228: { i64 *t = (i64 *)b;
     if (a == 1) { static i64 hz; LARGE_INTEGER q; if (!hz) { QueryPerformanceFrequency(&q); hz = q.QuadPart; } QueryPerformanceCounter(&q); t[0] = q.QuadPart / hz; t[1] = q.QuadPart % hz * 1000000000 / hz; return 0; }
     FILETIME u; GetSystemTimePreciseAsFileTime(&u); u64 q = (u64)u.dwHighDateTime << 32 | u.dwLowDateTime; t[0] = (i64)(q / 10000000) - 11644473600ll; t[1] = q % 10000000 * 100; return 0; }
-  case 231: TerminateProcess(GetCurrentProcess(), (UINT)a); for (;;) Sleep(INFINITE); // at once: other threads may be busy
+  case 231:
+#ifdef FANG_C
+    fflush(0);
+#endif
+    TerminateProcess(GetCurrentProcess(), (UINT)a); for (;;) Sleep(INFINITE); // at once: other threads may be busy
   case 232: return rt_wait_set(b, d);
   case 233: { i32 i = 0; while (i < rt_nset && rt_set_[i].fd != c) i++;
     if (b == 2) { if (i < rt_nset) rt_set_[i] = rt_set_[--rt_nset]; return 0; }
@@ -695,7 +701,11 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 87: return a ? RT_R(unlink((char *)a)) : -14;
   case 217: return rt_dents(a, b, c);
   case 228: { struct timespec q; i64 *t = (i64 *)b; if (clock_gettime(a == 1 ? CLOCK_MONOTONIC : CLOCK_REALTIME, &q)) return rt_no(); t[0] = q.tv_sec; t[1] = q.tv_nsec; return 0; }
-  case 231: _exit(a);
+  case 231:
+#ifdef FANG_C
+    fflush(0); // what C code printed
+#endif
+    _exit(a);
   case 318: return getentropy((void *)a, b) ? -5 : b;
   case 1000: return RT_HOST;
 #ifdef __APPLE__
@@ -809,6 +819,10 @@ static i64 *rt_begin(void) {
 int main(void) { rt_start(rt_begin()); }
 #else
 extern char **environ;
-int main(int n, char **a) { char **v = environ; i64 m = 0; while (v[m]) m++; rt_start(rt_block(n, a, m, v)); }
+int main(int n, char **a) {
+#ifdef FANG_C
+  setvbuf(stdout, 0, _IOLBF, 0); // so that what C prints keeps its place
+#endif
+  char **v = environ; i64 m = 0; while (v[m]) m++; rt_start(rt_block(n, a, m, v)); }
 #endif
 #endif

@@ -205,12 +205,12 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         var why = ""
         for p in 0..fi.nparams { if why.len == 0 { why = self.cannot_make(self.tylist[fi.ptys + p], 0) } }
         // only Linux can lock a hunted function in: elsewhere, one that touches the system is not run with random inputs
-        if why.len == 0 and not platform().starts_with("linux") {
+        if why.len == 0 and (self.externs.len > 0 or not platform().starts_with("linux")) {
             let main = self.main_inst
             let tests = self.tests
             self.main_inst = i
             self.tests = List<i32>{}
-            for p in self.powers() { if "read write run net window".contains(p.name) { why = "it can {if p.name == "window" { "open a window" } else { p.name }}, and only Linux can keep random inputs from doing harm there" } }
+            for p in self.powers() { if p.name == "c" { why = "it calls C code, which random inputs could make do anything" } else if not platform().starts_with("linux") and "read write run net window".contains(p.name) { why = "it can {if p.name == "window" { "open a window" } else { p.name }}, and only Linux can keep random inputs from doing harm there" } }
             self.main_inst = main
             self.tests = tests
         }
@@ -327,6 +327,12 @@ fn Comp.powers(mut self) -> List<Power> {
         let f = self.insts[q[i]]
         let nm = self.syms[self.fns[f.decl].sym]
         let lib = self.files[self.fns[f.decl].file].is_std
+        let ext = self.fns[f.decl].ext as i64
+        if ext != 0 {
+            var had = false
+            for p in out { if p.name == "c" and p.chain.ends_with("({self.externs[ext - 1].name})") { had = true } }
+            if not had { out.push(Power{name: "c", chain: "{if from[q[i]] != 0 { "{self.fn_title(self.fns[self.insts[from[q[i]]].decl])} -> " } else { "" }}{nm} ({self.externs[ext - 1].name})", pos: self.externs[ext - 1].pos}) }
+        }
         if lib and self.fns[f.decl].recv == 0 {
             for pw in POWERS.split(' ') {
                 let a = pw.split(':')

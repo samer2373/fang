@@ -371,6 +371,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
     if h.kind == TyK.Float and w.kind == TyK.Float and h.bits < w.bits { kind = NK.Cast }
     if h.kind == TyK.Slice and w.kind == TyK.Slice and h.elem == w.elem and h.mutable { kind = NK.Retype }
     if h.kind == TyK.Ref and w.kind == TyK.Ref and h.elem == w.elem and h.mutable { kind = NK.Retype }
+    if h.kind == TyK.Str and w.kind == TyK.Slice and w.elem == self.t_u8 and not w.mutable { kind = NK.Retype }     // its bytes
     if h.kind == TyK.Slice and h.mutable and self.is_list(want) and self.tylist[w.args] == h.elem and (self.nodes[n].kind == NK.ArrayLit or self.nodes[n].kind == NK.ArrayRep) {
         // a fresh `[...]` where a List is wanted
         let nx = self.nodes[n].next
@@ -3363,12 +3364,15 @@ fn Comp.check_inst(mut self, id: i64) {
             o.add(if eq { "return true\n\}" } else { "return h\n\}" })
             body = self.gen_body(o.str())
         } else if self.types[bt].kind == TyK.Struct and not self.is_list(bt) and not self.is_map(bt) { body = self.node(NK.Block, d.pos, self.fields_body(d.pos, base, self.syms[d.sym] == "__eq"), 0) } else { body = self.gen_body(if eq { self.eq_text(bt) } else { self.hash_text(bt) }) }
+    } else if d.ext != 0 {
+        self.extern_types(id)
+        body = d.body
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup" {
         body = self.node(NK.Block, d.pos, self.dup_body(d.pos, base), 0)
     } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else { body = self.clone(d.body) }
     self.check_block(body)
     if pre != 0 { self.nodes[body].a = self.link(pre, self.nodes[body].a) as i32 }
-    if fi.ret != self.t_void and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`") }
+    if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`") }
     self.pop_scope(base)
     self.insts[id].body = body as i32
     self.insts[id].nlocals = (self.locals.len - base) as i32
@@ -3377,6 +3381,44 @@ fn Comp.check_inst(mut self, id: i64) {
     self.bind_sym.truncate(top)
     self.bind_ty.truncate(top)
     self.bind_base = 0
+}
+// Structs of numbers look the same in C. One with a single i64 is a pointer that C hands out: a type for each kind of handle.
+fn Comp.is_handle(self, t: i64) -> bool {
+    let ty = self.types[t]
+    return ty.kind == TyK.Struct and ty.nfields == 1 and self.fields[ty.fields].ty == self.t_i64
+}
+fn Comp.plain_c(self, t: i64) -> bool {
+    let ty = self.types[t]
+    if ty.kind == TyK.Int or ty.kind == TyK.Float or ty.kind == TyK.Bool { return true }
+    if ty.kind == TyK.Array { return self.plain_c(ty.elem) }
+    if ty.kind != TyK.Struct or ty.nfields == 0 { return false }
+    for i in 0..ty.nfields { if not self.plain_c(self.fields[ty.fields + i].ty) { return false } }
+    return true
+}
+// Can a parameter (or with `out`, a result) of this type go to or come from C?
+fn Comp.passes_c(self, t: i64, out: bool, mutable: bool) -> bool {
+    let ty = self.types[t]
+    if self.plain_c(t) { return ty.kind != TyK.Array or mutable }
+    if mutable { return false }
+    if ty.kind == TyK.Str { return true }
+    if out { return t == self.t_void or t == self.t_err or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str }
+    if ty.kind == TyK.Enum { return ty.bits == 32 }
+    if ty.kind == TyK.Slice { return self.plain_c(ty.elem) }
+    if ty.kind == TyK.Fn {
+        for i in 0..ty.nargs { if not self.plain_c(self.tylist[ty.args + i]) { return false } }
+        return ty.elem == self.t_void or self.plain_c(ty.elem)
+    }
+    return t == self.t_err
+}
+fn Comp.extern_types(mut self, id: i64) {
+    let fi = self.insts[id]
+    let d = self.fns[fi.decl]
+    for i in 0..fi.nparams {
+        let p = self.params[d.params + i]
+        let t = self.tylist[fi.ptys + i] as i64
+        if not self.passes_c(t, false, p.mutable) { self.err(p.pos, "extern-type", "C has no `{if p.mutable { "mut " } else { "" }}{self.type_name(t)}`", "pass numbers, `str`, a slice of numbers, a struct of numbers, or a struct with one `i64` for a pointer; `mut` in front passes its address") }
+    }
+    if not self.passes_c(fi.ret, true, false) { self.err(d.pos, "extern-type", "C cannot return `{self.type_name(fi.ret)}`", "return a number, `str`, `?str`, a struct of numbers, or a struct with one `i64` for a pointer") }
 }
 // Parse generated statements into a block, as the body of a function of a standard module.
 fn Comp.gen_body(mut self, text: str) -> i64 {
@@ -3451,6 +3493,7 @@ fn Comp.io_check(mut self) {
     // looking at files leaves nothing behind that another thread could notice
     for i in 1..self.insts.len {
         let d = self.fns[self.insts[i].decl]
+        if d.ext != 0 { self.insts[i].io = true }       // nobody knows whether it can run twice at once
         if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
     }
     var changed = true

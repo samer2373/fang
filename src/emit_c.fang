@@ -1299,8 +1299,67 @@ fn Comp.proto_c(mut self, i: i64) {
     self.w(")")
 }
 
+// The body of a function that stands for one in C: turns text and slices into pointers and a returned pointer into text.
+fn Comp.extern_c(mut self, i: i64) {
+    let f = self.insts[i]
+    let d = self.fns[f.decl]
+    let rk = self.types[f.ret].kind
+    let text = rk == TyK.Str or rk == TyK.Opt
+    self.w(" \{ extern ")
+    if text { self.w("char *") } else if self.is_handle(f.ret) { self.w("i64") } else { self.cty(f.ret) }
+    self.w(" X{i}(")
+    var copies = false
+    for j in 0..f.nparams {
+        let l = self.locals[f.first_local + j]
+        let ty = self.types[l.ty]
+        if j > 0 { self.w(",") }
+        if ty.kind == TyK.Str {
+            self.w("char *")
+            copies = true
+        } else if ty.kind == TyK.Slice {
+            self.cty(ty.elem)
+            self.w("*")
+        } else {
+            if self.is_handle(l.ty) { self.w("i64") } else { self.cty(l.ty) }
+            if l.by_ref { self.w("*") }
+        }
+    }
+    if f.nparams == 0 { self.w("void") }
+    self.w(") __asm__(RT_C_NAME \"{if d.name_str != 0 { self.strs[self.nodes[d.name_str].x] } else { self.syms[d.sym] }}\"); ")
+    if copies { self.w("i64 m=rt_get(0); ") }
+    if text { self.w("char *r=") } else if f.ret != self.t_void {
+        self.cty(f.ret)
+        self.w(" r=")
+        if self.is_handle(f.ret) { self.w("\{") }
+    }
+    self.w("X{i}(")
+    for j in 0..f.nparams {
+        let n = f.first_local + j
+        let l = self.locals[n]
+        let ty = self.types[l.ty]
+        if j > 0 { self.w(",") }
+        if ty.kind == TyK.Str {
+            self.w("rt_to_c(l{n},")
+            self.loc(d.pos)
+            self.w(")")
+        } else if ty.kind == TyK.Slice and ty.elem == self.t_u8 { self.w("l{n}.p") } else if ty.kind == TyK.Slice { self.w("l{n}.p") } else if self.is_handle(l.ty) { self.w(if l.by_ref { "(i64*)l{n}" } else { "l{n}.f0" }) } else { self.w("l{n}") }
+    }
+    self.w(")")
+    if not text and self.is_handle(f.ret) { self.w("\}") }
+    self.w("; ")
+    // the copies are given back, but not before the answer, which may point into one, has been copied behind them
+    if copies and not text { self.w("rt_mark_put(m); ") }
+    if rk == TyK.Str { self.w("return rt_from_c(r);") } else if text {
+        self.w("return (")
+        self.cty(f.ret)
+        self.w(")\{r!=0,rt_from_c(r)\};")
+    } else if f.ret != self.t_void { self.w("return r;") }
+    self.w(" \}\n")
+}
+
 fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_par { self.w("#define FANG_PAR 1\n") }
+    if self.uses_c() { self.w("#define FANG_C 1\n") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
     self.tdone = List<i32>{}
@@ -1338,7 +1397,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     for i in 1..self.insts.len {
         self.cur_ret = self.insts[i].ret
         self.proto_c(i)
-        self.st(self.insts[i].body)
+        if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.st(self.insts[i].body) }
     }
     self.w("static void fang_main(void) \{ ")
     if self.test_mode {
@@ -1355,6 +1414,22 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.w(self.pre.str())
     self.w(body)
     return self.out.str()
+}
+fn Comp.uses_c(self) -> bool {
+    for i in 1..self.insts.len { if self.fns[self.insts[i].decl].ext != 0 { return true } }
+    return false
+}
+// What the C functions in use come from. A name with a `/` or an ending in `.c` is a file next to the Fang source.
+fn Comp.used_c(self) -> List<str> {
+    var out = List<str>{}
+    for i in 1..self.insts.len {
+        let e = self.fns[self.insts[i].decl].ext as i64
+        if e == 0 { continue }
+        let x = self.externs[e - 1]
+        let name = if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir == "" { "./" } else { x.dir }}{x.name}" } else { x.name }
+        if not out.has(name) { out.push(name) }
+    }
+    return out
 }
 fn slices_in(t: Ty, c: Comp) -> bool {
     for i in 0..t.nargs { if c.types[c.tylist[t.args + i]].kind == TyK.Slice { return true } }

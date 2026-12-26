@@ -1,0 +1,22 @@
+use "sqlite"
+
+fn main() {
+    let db = must(open_db(":memory:"))
+    must(db.run("create table book(title text, year int)", []))
+    for b in ["Dune|1965", "Neuromancer|1984", "It's|1986"] { must(db.run("insert into book values (?, ?)", b.split('|').view())) }
+    for row in must(db.run("select title, year from book where year > ? order by year", ["1970"])) { print("{row[0] ?? "-":12} {row[1] ?? "-"}") }
+    db.close()
+}
+
+test "sqlite" {
+    let db = must(open_db(":memory:"))
+    must(db.run("create table t(a, b)", []))
+    must(db.run("insert into t values (?, null)", ["x'; drop table t; --"]))
+    let rows = must(db.run("select a, b, 1 + 1 from t", []))
+    assert rows.len == 1 and rows[0][0]! == "x'; drop table t; --" and rows[0][1] == none and rows[0][2]! == "2"
+    match db.run("select nothing", []) {
+        .Ok(r) => assert false,
+        .Err(e) => assert e.contains("no such column"),
+    }
+    db.close()
+}

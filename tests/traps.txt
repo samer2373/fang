@@ -138,3 +138,6 @@ fn main() {
     print(r)
     print(xs[i])
 }
+### text for C has a zero byte in it
+extern "c" { fn strlen(s: str) -> i64 }
+fn main() { print(strlen("a\0b")) }
