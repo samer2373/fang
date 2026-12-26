@@ -4,6 +4,7 @@ import subprocess, sys, os, json, tempfile, concurrent.futures as cf
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix="fang-tests-")
+os.environ.pop("DISPLAY", None)  # no test opens a window on the screen of whoever runs this
 bad = []
 def cases(name):
     out = []

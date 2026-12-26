@@ -733,3 +733,12 @@ fn main() {
 struct A { a: A }
 struct B { list: List<A> }
 fn main() { print(B{}.list.len) }
+
+### bad-pattern
+fn main() {
+    let one = 1
+    match 2 {
+        one => print(1),
+        else => print(2),
+    }
+}

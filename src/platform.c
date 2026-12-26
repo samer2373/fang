@@ -280,6 +280,7 @@ static i64 rt_key(WPARAM k) {
   }
   UINT c = U(MapVirtualKeyW)((UINT)k, MAPVK_VK_TO_CHAR) & 0xFFFF; return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
+static b8 rt_held; static POINT rt_mid;
 static void rt_draw(HDC d) {
   if (!rt_pic) return; RECT r; U(GetClientRect)(rt_win, &r);
   BITMAPINFO i = {{sizeof(BITMAPINFOHEADER), rt_pw, -rt_ph, 1, 32, BI_RGB}}; G(StretchDIBits)(d, 0, 0, r.right, r.bottom, 0, 0, rt_pw, rt_ph, rt_pic, &i, DIB_RGB_COLORS, SRCCOPY);
@@ -294,7 +295,8 @@ static LRESULT CALLBACK rt_proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   case WM_KEYDOWN: case WM_SYSKEYDOWN: { i64 k = rt_key(a), s = (U(GetKeyState)(VK_SHIFT) < 0) | (U(GetKeyState)(VK_CONTROL) < 0) << 1 | (U(GetKeyState)(VK_MENU) < 0) << 2; if (k) rt_event(1, k, s, 0); if (m == WM_SYSKEYDOWN) break; return 0; }
   case WM_KEYUP: case WM_SYSKEYUP: { i64 k = rt_key(a); if (k) rt_event(2, k, 0, 0); if (m == WM_SYSKEYUP) break; return 0; }
   case WM_CHAR: if (a >= 0xD800 && a < 0xDC00) { rt_high = (WCHAR)a; return 0; } rt_event(3, a >= 0xDC00 && a < 0xE000 ? 0x10000 + ((rt_high & 0x3FF) << 10) + (a & 0x3FF) : a, 0, 0); return 0;
-  case WM_MOUSEMOVE: rt_event(4, x, y, 0); return 0;
+  case WM_MOUSEMOVE: if (!rt_held) { rt_event(4, x, y, 0); return 0; }
+    { POINT p; U(GetCursorPos)(&p); i64 dx = p.x - rt_mid.x, dy = p.y - rt_mid.y; if (dx || dy) { rt_event(11, dx * 1000, dy * 1000, 0); U(SetCursorPos)(rt_mid.x, rt_mid.y); } return 0; }
   case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: U(SetCapture)(w); rt_event(5, x, y, m == WM_LBUTTONDOWN ? 1 : m == WM_MBUTTONDOWN ? 2 : 3); return 0;
   case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: if (!(a & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) U(ReleaseCapture)(); rt_event(6, x, y, m == WM_LBUTTONUP ? 1 : m == WM_MBUTTONUP ? 2 : 3); return 0;
   case WM_MOUSEWHEEL: rt_event(7, (i64)(short)HIWORD(a) * 3000 / 120, 0, 0); return 0;
@@ -314,6 +316,10 @@ static i64 rt_window(i64 title, i64 w, i64 h, i64 *size) {
   i64 k = rt_scale(); if (k != 1000) U(SetWindowPos)(x, 0, 0, 0, (int)((r.right - r.left) * k / 1000), (int)((r.bottom - r.top) * k / 1000), SWP_NOMOVE | SWP_NOZORDER);
   U(ShowWindow)(x, SW_SHOW); U(SetForegroundWindow)(x); rt_pump(); U(GetClientRect)(x, &r); size[0] = r.right; size[1] = r.bottom; size[2] = k;
   LIB("winmm.dll", timeBeginPeriod)(1); return 0;
+}
+static void rt_capture(b8 on) {
+  if (!rt_win || on == rt_held) return; rt_held = on; if (!on) { U(ClipCursor)(0); U(ShowCursor)(1); return; }
+  RECT r; U(GetClientRect)(rt_win, &r); U(MapWindowPoints)(rt_win, 0, (POINT *)&r, 2); rt_mid.x = (r.left + r.right) / 2; rt_mid.y = (r.top + r.bottom) / 2; U(ClipCursor)(&r); U(ShowCursor)(0); U(SetCursorPos)(rt_mid.x, rt_mid.y);
 }
 static void rt_show(i64 p, i64 w, i64 h) {
   if (!rt_win) return; if (rt_copy_size < w * h) { if (rt_copy_of) HeapFree(GetProcessHeap(), 0, rt_copy_of); rt_copy_size = w * h; rt_copy_of = HeapAlloc(GetProcessHeap(), 0, w * h * 4); }
@@ -413,6 +419,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 1010: return rt_window(a, b, c, (i64 *)d);
   case 1011: rt_show(a, b, c); return 0;
   case 1012: return rt_happened(a, b, c);
+  case 1013: rt_capture(a != 0); return 0;
   case 1005: rt_me->slot[8] = rt_me->slot[0] + a; return 0;
   case 1006: { if (!rt_path(a, w)) return -2; for (WCHAR *s = w; *s; s++) if (*s == '\\' || *s == ':') *s = '_';
     h = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, (DWORD)b, w); void *p = h ? MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, b) : 0; return p ? (i64)p : -12; }
@@ -554,6 +561,11 @@ static void rt_show(i64 p, i64 w, i64 h) {
   SEND(void, tx, "begin"); SEND1(void, tx, "setDisableActions:", b8, 1); SEND1(void, SEND(id_, rt_view, "layer"), "setContents:", id_, image); SEND(void, tx, "commit"); SEND(void, tx, "flush");
   rt_cgfree(image); rt_cgfreedata(source); SEND(void, pool, "drain");
 }
+static b8 rt_held;
+static void rt_capture(b8 on) { // the mouse stays where it is; its events still say how far it moved
+  static int (*tie)(unsigned int); if (!tie) tie = dlsym(RTLD_DEFAULT, "CGAssociateMouseAndMouseCursorPosition"); if (!rt_win || !tie || on == rt_held) return;
+  rt_held = on; tie(!on); SEND(void, rt_class("NSCursor"), on ? "hide" : "unhide");
+}
 static i64 rt_mac_key(int k, id_ e) {
   switch (k) {
   case 36: case 76: return 13; case 53: return 27; case 51: return 8; case 48: return 9; case 123: return 1001; case 124: return 1002; case 126: return 1003; case 125: return 1004; case 115: return 1005; case 119: return 1006;
@@ -574,7 +586,8 @@ static void rt_mac_event(id_ e) {
     break; }
   case 1: case 2: case 3: case 4: case 25: case 26: case 5: case 6: case 7: case 27: { if (SEND(id_, e, "window") != rt_win) break;
     rt_pt p = SEND(rt_pt, e, "locationInWindow"); double s = rt_wk / 1000.0; i64 x = (i64)(p.x * s), y = rt_wh - 1 - (i64)(p.y * s); b8 in = x >= 0 && y >= 0 && x < rt_ww && y < rt_wh;
-    if (kind == 5 || kind == 6 || kind == 7 || kind == 27) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
+    b8 moved = kind == 5 || kind == 6 || kind == 7 || kind == 27;
+    if (moved && rt_held) { i64 dx = (i64)(SEND(double, e, "deltaX") * 1000), dy = (i64)(SEND(double, e, "deltaY") * 1000); if (dx || dy) rt_event(11, dx, dy, 0); } else if (moved) rt_event(4, x, y, 0); else if (in || kind == 2 || kind == 4 || kind == 26) rt_event(kind == 1 || kind == 3 || kind == 25 ? 5 : 6, x, y, kind < 3 ? 1 : kind < 5 ? 3 : 2); break; }
   case 22: { double y = SEND(double, e, "scrollingDeltaY"); if (SEND(b8, e, "hasPreciseScrollingDeltas")) y /= 12; else y *= 3; if (y) rt_event(7, (i64)(y * 1000), 0, 0); break; }
   }
 }
@@ -591,6 +604,7 @@ static i64 rt_happened(i64 out, i64 most, i64 ms) {
 #ifdef FANG_WEB
 __attribute__((import_module("fang"), import_name("window"))) int rt_web_window(const char *title, int w, int h, i32 *size);
 __attribute__((import_module("fang"), import_name("show"))) void rt_web_show(const void *p, int w, int h);
+__attribute__((import_module("fang"), import_name("capture"))) void rt_web_capture(int on);
 __attribute__((import_module("fang"), import_name("events"))) int rt_web_events(double *out, int most, int ms);
 #endif
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
@@ -639,9 +653,11 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 1010: return rt_window(a, b, c, (i64 *)d);
   case 1011: rt_show(a, b, c); return 0;
   case 1012: return rt_happened(a, b, c);
+  case 1013: rt_capture(a != 0); return 0;
 #endif
 #ifdef FANG_WEB
   case 1010: { i32 z[3]; int r = rt_web_window((char *)(rt_size)a, (int)b, (int)c, z); i64 *o = (i64 *)(rt_size)d; for (int i = 0; i < 3; i++) o[i] = z[i]; return r; }
+  case 1013: rt_web_capture((int)a); return 0;
   case 1011: rt_web_show((void *)(rt_size)a, (int)b, (int)c); return 0;
   case 1012: { static double q[1024]; int n = rt_web_events(q, b < 256 ? (int)b : 256, (int)c); for (int i = 0; i < n * 4; i++) ((i64 *)(rt_size)a)[i] = (i64)q[i]; return n; }
 #endif

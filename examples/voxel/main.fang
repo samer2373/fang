@@ -1,0 +1,364 @@
+// A world of blocks to walk through, dig in and build on, with every point of the picture found by following light.
+//   voxel [--world FILE] [--seed N]      play
+//   voxel --shot out.png [HOUR]          one picture, without a window
+//   voxel --bench                        how fast pictures are made, without a window
+use "std/draw"
+use "std/store"
+use "world"
+use "trace"
+
+const EYE = 1.62
+const WIDE = 0.3                 // half the width of the player
+const TALL = 1.8
+const TOOLBAR = [GRASS, STONE, PLANKS, BRICK, WOOD, GLASS, LAMP, SAND, WATER]
+const NAMES = ["Grass", "Stone", "Planks", "Bricks", "Wood", "Glass", "Lamp", "Sand", "Water"]
+
+struct Player { at: V, speed: V, yaw: f64, pitch: f64, ground: bool, fly: bool, tool: i64 }
+struct Wish { ahead: f64, side: f64, jump: bool, down: bool, fast: bool }
+
+// Is there room for the player with the feet at `p`?
+fn fits(w: World, p: V) -> bool {
+    for y in floor(p.y) as i64..floor(p.y + TALL) as i64 + 1 {
+        for z in floor(p.z - WIDE) as i64..floor(p.z + WIDE) as i64 + 1 {
+            for x in floor(p.x - WIDE) as i64..floor(p.x + WIDE) as i64 + 1 { if solid(w.at(x, y, z)) { return false } }
+        }
+    }
+    return p.y > 0.0
+}
+fn moved(p: V, axis: i64, by: f64) -> V { return V{x: p.x + if axis == 0 { by } else { 0.0 }, y: p.y + if axis == 1 { by } else { 0.0 }, z: p.z + if axis == 2 { by } else { 0.0 }} }
+
+fn Player.step(mut self, w: World, want: Wish, dt: f64) {
+    let wet = w.at(floor(self.at.x) as i64, floor(self.at.y + 0.9) as i64, floor(self.at.z) as i64) == WATER
+    let pace = if self.fly { 14.0 } else if wet { 2.6 } else { 4.6 } * if want.fast { 1.7 } else { 1.0 }
+    let n = sqrt(max(1.0, want.ahead * want.ahead + want.side * want.side))
+    let gx = (sin(self.yaw) * want.ahead + cos(self.yaw) * want.side) / n * pace
+    let gz = (cos(self.yaw) * want.ahead - sin(self.yaw) * want.side) / n * pace
+    let grip = 1.0 - exp(0.0 - dt * if self.ground or self.fly { 14.0 } else { 5.0 })
+    var vy = self.speed.y
+    if self.fly { vy += (if want.jump { 10.0 } else if want.down { -10.0 } else { 0.0 } - vy) * grip } else if wet {
+        vy = vy * exp(0.0 - dt * 3.0) - 5.0 * dt
+        if want.jump { vy = min(vy + 22.0 * dt, 3.2) }
+    } else {
+        vy = max(vy - 26.0 * dt, -50.0)
+        if want.jump and self.ground { vy = 8.2 }
+    }
+    self.speed = V{x: self.speed.x + (gx - self.speed.x) * grip, y: vy, z: self.speed.z + (gz - self.speed.z) * grip}
+    self.ground = false
+    // each direction by itself, in steps too small to pass through a block
+    let steps = 1 + (max(abs(self.speed.x), max(abs(self.speed.y), abs(self.speed.z))) * dt / 0.25) as i64
+    for i in 0..steps {
+        for axis in 0..3 {
+            let v = if axis == 0 { self.speed.x } else if axis == 1 { self.speed.y } else { self.speed.z }
+            let by = v * dt / steps as f64
+            let to = moved(self.at, axis, by)
+            if fits(w, to) { self.at = to } else {
+                if axis == 1 {
+                    if v < 0.0 {
+                        self.ground = true
+                        let flat = V{x: self.at.x, y: floor(self.at.y + 0.001), z: self.at.z}
+                        if fits(w, flat) { self.at = flat }
+                    }
+                    self.speed.y = 0.0
+                } else if axis == 0 { self.speed.x = 0.0 } else { self.speed.z = 0.0 }
+            }
+        }
+    }
+    self.at = V{x: max(2.0, min(self.at.x, W as f64 - 2.0)), y: min(self.at.y, 110.0), z: max(2.0, min(self.at.z, W as f64 - 2.0))}
+}
+fn Player.eye(self) -> V { return V{x: self.at.x, y: self.at.y + EYE, z: self.at.z} }
+fn Player.ahead(self) -> V { return V{x: sin(self.yaw) * cos(self.pitch), y: sin(self.pitch), z: cos(self.yaw) * cos(self.pitch)} }
+
+// A place on land, near the middle, with a view.
+fn start_place(w: World) -> V {
+    for i in 0..4000 {
+        let x = W / 2 + wrap(i * 7919, 200) - 100
+        let z = W / 2 + wrap(i * 104729, 200) - 100
+        var y = H - 1
+        while y > 0 and w.at(x, y, z) == AIR { y -= 1 }
+        let p = V{x: x as f64 + 0.5, y: y as f64 + 1.0, z: z as f64 + 0.5}
+        if w.at(x, y, z) == GRASS and y > SEA + 2 and y < SEA + 12 and fits(w, p) { return p }
+    }
+    return V{x: 256.0, y: 70.0, z: 256.0}
+}
+
+fn main() {
+    let a = args()
+    var seed = 7
+    var file = "world.db"
+    var shot = ""
+    var hour = 9.5
+    var bench = false
+    var i = 1
+    while i < a.len {
+        let next = if i + 1 < a.len { a[i + 1] } else { "" }
+        match a[i] {
+            "--seed" => seed = next.parse_int() ?? seed,
+            "--world" => file = next,
+            "--shot" => {
+                shot = next
+                if i + 2 < a.len {
+                    if let h = a[i + 2].parse_float() {
+                        hour = h
+                        i += 1
+                    }
+                }
+            }
+            "--bench" => {
+                bench = true
+                i -= 1
+            }
+            else => {
+                print("usage: voxel [--world FILE] [--seed N] | --shot FILE.png [HOUR] | --bench")
+                exit(2)
+            }
+        }
+        i += 2
+    }
+    if shot.len > 0 or bench {
+        still(seed, shot, hour)
+        return
+    }
+    play(file, seed)
+}
+
+fn still(seed: i64, path: str, hour: f64) {
+    let t = clock_ns()
+    let w = new_world(seed)
+    print("world of {W} x {H} x {W} blocks in {(clock_ns() - t) as f64 / 1e6:.0} ms")
+    let tex = paint_blocks()
+    let from = start_place(w)
+    let eye = V{x: from.x, y: from.y + 9.0, z: from.z}
+    if path.len > 0 {
+        let c = canvas(1600, 900)
+        render(scene_at(w.sight(), tex, hour, 3.0), c.pixels, 1600, 900, eye, 2.5, -0.22, 0.0)
+        if not write_file(path, c.png()) { panic("cannot write `{path}`") }
+        return
+    }
+    for size in [[480, 270], [960, 540], [1920, 1080]] {
+        let c = canvas(size[0], size[1])
+        var times: List<i64> = []
+        for i in 0..24 {
+            let s = clock_ns()
+            scratch { render(scene_at(w.sight(), tex, hour, i as f64), c.pixels, size[0], size[1], eye, i as f64 * 0.26, -0.2, 0.0) }
+            times.push(clock_ns() - s)
+        }
+        sort(times)
+        let ms = times[times.len / 2] as f64 / 1e6
+        print("{size[0]:4} x {size[1]:4}   {ms:.1} ms   {1000.0 / ms:.0} pictures a second   slowest {times[times.len - 1] as f64 / 1e6:.1} ms")
+    }
+}
+
+fn play(file: str, seed0: i64) {
+    let db = must(open_store(file))
+    let seed = (db.get("seed") ?? "").parse_int() ?? seed0
+    db.put("seed", "{seed}")
+    let world = new_world(seed)
+    for k in db.keys("b:") {
+        let i = k[2..k.len].parse_int() ?? -1
+        if i >= 0 and i < W * W * H { world.put(i % W, i / W % H, i / (W * H), (db.get(k) ?? "").parse_int() ?? 0) }
+    }
+    let tex = paint_blocks()
+    let from = start_place(world)
+    var me = Player{at: from, speed: V{x: 0.0, y: 0.0, z: 0.0}, yaw: 2.5, pitch: -0.1}
+    if let p = db.load<Player>("player") { if fits(world, p.at) { me = p } }
+    var w = must(open_window("Voxel, made in Fang", 1280, 720))
+    var hour = (db.get("hour") ?? "").parse_float() ?? 9.0
+    // the picture is made smaller than the window and stretched; how much smaller follows the speed of this machine
+    var part = 0.5
+    var room = [0 as u32; 0]
+    var last = w.seconds
+    var spent = 0.016
+    var frame = 0.016
+    var saved = 0.0
+    var lamp = false
+    var help = true
+    var info = false
+    var again = 0.0
+    while w.next() {
+        let dt = min(w.seconds - last, 0.1)
+        last = w.seconds
+        frame += (dt - frame) * 0.05
+        var dig = false
+        var build = false
+        for e in w.events {
+            match e {
+                .MouseTurn(x, y) => {
+                    me.yaw += x * 0.0024
+                    me.pitch = max(-1.55, min(me.pitch - y * 0.0024, 1.55))
+                }
+                .MouseDown(x, y, b) => {
+                    help = false
+                    if not w.captured { w.capture(true) } else {
+                        dig = b == 1
+                        build = b == 3
+                        again = w.seconds + 0.3
+                    }
+                }
+                .Wheel(n) => me.tool = wrap(me.tool - if n > 0.0 { 1 } else { -1 }, TOOLBAR.len),
+                .KeyDown(k, m) => {
+                    match k {
+                        KEY_ESCAPE => { if w.captured { w.capture(false) } else { help = not help } }
+                        'f' => me.fly = not me.fly,
+                        'l' => lamp = not lamp,
+                        'i' => info = not info,
+                        't' => hour = wrap((hour + 1.0) as i64, 24) as f64,
+                        'e' => dig = true,
+                        'q' => build = true,
+                        else => { if k >= '1' and k <= '9' { me.tool = k - '1' } }
+                    }
+                }
+                else => {}
+            }
+        }
+        if w.captured and w.seconds > again {
+            dig = dig or w.held(1)
+            build = build or w.held(3)
+            if dig or build { again = w.seconds + 0.18 }
+        }
+        // arrows turn too, for machines without a mouse
+        let turn = 1.9 * dt
+        if w.key(KEY_LEFT) { me.yaw -= turn }
+        if w.key(KEY_RIGHT) { me.yaw += turn }
+        if w.key(KEY_UP) { me.pitch = min(me.pitch + turn, 1.55) }
+        if w.key(KEY_DOWN) { me.pitch = max(me.pitch - turn, -1.55) }
+        let want = Wish{ahead: axis(w, 'w', 's'), side: axis(w, 'd', 'a'), jump: w.key(' '), down: w.key('c'), fast: w.key(KEY_SHIFT)}
+        me.step(world, want, dt)
+
+        let h = trace(world.sight(), me.eye(), me.ahead(), 6.0, false)
+        if h.kind != AIR and dig {
+            // water flows into the hole from the side or from above
+            var k = AIR
+            for d in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]] { if world.at(h.x + d[0], h.y + d[1], h.z + d[2]) == WATER { k = WATER } }
+            change(db, world, h.x, h.y, h.z, k)
+        } else if h.kind != AIR and build {
+            let x = h.x + if h.axis == 0 { h.side } else { 0 }
+            let y = h.y + if h.axis == 1 { h.side } else { 0 }
+            let z = h.z + if h.axis == 2 { h.side } else { 0 }
+            let was = world.at(x, y, z)
+            if inside(x, y, z) and not solid(was) {
+                world.put(x, y, z, TOOLBAR[me.tool])
+                // not where the player stands
+                if fits(world, me.at) { change(db, world, x, y, z, TOOLBAR[me.tool]) } else { world.put(x, y, z, was) }
+            }
+        }
+        hour += dt / 40.0
+        if hour >= 24.0 { hour -= 24.0 }
+        if w.seconds - saved > 5.0 {
+            saved = w.seconds
+            keep(db, me, hour)
+        }
+
+        let pw = max(160, (w.width as f64 * part) as i64)
+        let ph = max(90, pw * w.height / max(w.width, 1))
+        if room.len < pw * ph { room = [0 as u32; pw * ph * 2] }
+        let start = clock_ns()
+        scratch {
+            render(scene_at(world.sight(), tex, hour, w.seconds), room, pw, ph, me.eye(), me.yaw, me.pitch, if lamp { 1.0 } else { 0.0 })
+            stretch(room, pw, ph, w.pixels, w.width, w.height)
+            overlay(w, me, hour, h, help and not w.captured, if info { "{1.0 / max(frame, 0.001):.0} fps   {spent * 1000.0:.1} ms   {pw} x {ph}   {me.at.x:.1} {me.at.y:.1} {me.at.z:.1}" } else { "" })
+            w.show()
+        }
+        spent += ((clock_ns() - start) as f64 / 1e9 - spent) * 0.1
+        if spent > 0.0150 and part > 0.15 { part *= 0.985 } else if spent < 0.0110 and part < 1.0 { part = min(part * 1.01, 1.0) }
+    }
+    keep(db, me, hour)
+    db.close()
+}
+fn axis(w: Window, more: i64, less: i64) -> f64 { return if w.key(more) { 1.0 } else { 0.0 } - if w.key(less) { 1.0 } else { 0.0 } }
+fn change(db: Store, w: World, x: i64, y: i64, z: i64, kind: i64) {
+    if y < 1 { return }
+    w.put(x, y, z, kind)
+    db.put("b:{cell(x, y, z)}", "{kind}")
+}
+fn keep(db: Store, me: Player, hour: f64) {
+    db.save("player", me)
+    db.put("hour", "{hour}")
+}
+
+// Stretches the picture smoothly to the size of the window.
+fn stretch(from: []u32, fw: i64, fh: i64, to: [mut]u32, w: i64, h: i64) {
+    let kx = fw * 65536 / w
+    let ky = fh * 65536 / h
+    par for y, row in rows(to, w) {
+        let sy = max(0, y * ky + ky / 2 - 32768)
+        let a = min(sy >> 16, fh - 1)
+        let b = min(a + 1, fh - 1)
+        let v = sy >> 8 & 255
+        for x in 0..w {
+            let sx = max(0, x * kx + kx / 2 - 32768)
+            let c = min(sx >> 16, fw - 1)
+            let d = min(c + 1, fw - 1)
+            let u = sx >> 8 & 255
+            row[x] = half(half(from[a * fw + c], from[a * fw + d], u), half(from[b * fw + c], from[b * fw + d], u), v)
+        }
+    }
+}
+fn half(a: u32, b: u32, k: i64) -> u32 {
+    let p = a as i64
+    let q = b as i64
+    return (((p & 0xFF00FF) * (256 - k) + (q & 0xFF00FF) * k >> 8 & 0xFF00FF) | ((p & 0xFF00) * (256 - k) + (q & 0xFF00) * k >> 8 & 0xFF00)) as u32
+}
+
+fn overlay(w: Window, me: Player, hour: f64, h: Hit, help: bool, info: str) {
+    let c = w.canvas()
+    let k = w.scale
+    let ui = ui_font()
+    let mx = w.width / 2
+    let my = w.height / 2
+    let arm = (9.0 * k) as i64
+    let thick = max(2, (2.0 * k) as i64)
+    let tint = if h.kind != AIR { 0xFFFFFF } else { fade(0xFFFFFF, 0.5) }
+    c.rect(mx - arm, my - thick / 2, arm * 2, thick, tint)
+    c.rect(mx - thick / 2, my - arm, thick, arm * 2, tint)
+    // the blocks to build with
+    let size = (46.0 * k) as i64
+    let gap = (6.0 * k) as i64
+    let left = mx - (size + gap) * TOOLBAR.len / 2
+    let top = w.height - size - (18.0 * k) as i64
+    for i, kind in TOOLBAR {
+        let x = left + i * (size + gap)
+        let on = i == me.tool
+        c.round(x, top, size, size, 8.0 * k, if on { 0xFA5024 } else { fade(0x171812, 0.6) })
+        let q = size * 5 / 7
+        c.round(x + (size - q) / 2, top + (size - q) / 2, q, q, 4.0 * k, block_color(kind))
+        c.text(ui, 11.0 * k, x + (6.0 * k) as i64, top + (14.0 * k) as i64, "{i + 1}", if on { 0x171812 } else { 0xFFFFFF })
+    }
+    let name = NAMES[me.tool]
+    c.text(ui, 15.0 * k, mx - ui.width(15.0 * k, name) / 2, top - (10.0 * k) as i64, name, 0xFFFFFF)
+    if info.len > 0 {
+        c.round((12.0 * k) as i64, (12.0 * k) as i64, mono_font().width(13.0 * k, info) + (24.0 * k) as i64, (30.0 * k) as i64, 6.0 * k, fade(0x171812, 0.7))
+        c.text(mono_font(), 13.0 * k, (24.0 * k) as i64, (32.0 * k) as i64, info, 0xFFFFFF)
+    }
+    if help {
+        let lines = ["Click to play", "W A S D  walk      Space  jump      Shift  run      F  fly", "Left click  dig      Right click  build      1 to 9  choose a block", "L  lamp      T  time of day      I  numbers      Escape  free the mouse"]
+        let bw = min((560.0 * k) as i64, w.width - 20)
+        let bh = (170.0 * k) as i64
+        let x = mx - bw / 2
+        let y = my - bh - (40.0 * k) as i64
+        c.round(x, y, bw, bh, 14.0 * k, fade(0x171812, 0.82))
+        for i, l in lines {
+            let z = if i == 0 { 28.0 } else { 15.0 } * k
+            c.text(ui, z, mx - ui.width(z, l) / 2, y + ((46.0 + if i > 0 { 10.0 } else { 0.0 } + i as f64 * 30.0) * k) as i64, l, if i == 0 { 0xFF946F } else { 0xF6F6EE })
+        }
+    }
+}
+fn block_color(kind: i64) -> i64 {
+    return match kind {
+        GRASS => 0x5E9A3A, STONE => 0x8A8C90, PLANKS => 0xB98A55, BRICK => 0xA9503C, WOOD => 0x6B4C2C, GLASS => 0xB4D6DC, LAMP => 0xFFD27A, SAND => 0xDCC98A, WATER => 0x3A7FA8,
+        else => 0xFFFFFF,
+    }
+}
+
+test "a player falls, stands, and does not walk through walls" {
+    let w = empty_world()
+    for z in 90..111 { for x in 90..111 { w.put(x, 10, z, STONE) } }
+    for y in 11..14 { for x in 90..111 { w.put(x, y, 105, BRICK) } }
+    var p = Player{at: V{x: 100.5, y: 20.0, z: 100.5}, speed: V{x: 0.0, y: 0.0, z: 0.0}}
+    let still = Wish{ahead: 0.0, side: 0.0}
+    for i in 0..200 { p.step(w, still, 0.016) }
+    assert p.ground and abs(p.at.y - 11.0) < 0.01
+    for i in 0..300 { p.step(w, Wish{ahead: 1.0, side: 0.0}, 0.016) }     // yaw 0 looks along z
+    assert p.at.z < 104.71 and p.at.z > 104.5 and abs(p.at.y - 11.0) < 0.01
+    for i in 0..30 { p.step(w, Wish{ahead: 1.0, side: 0.0, jump: true, fast: true}, 0.1) }
+    assert p.at.z < 104.71                                                // the wall is too high to jump over, also with slow frames
+}

@@ -35,7 +35,7 @@ def one(seed):
         kind = "test" if re.search(r"(?m)^test ", text) else "run"; got = {}
         for m in ("--dev", "--release"):
             x = f"{p[:-5]}{m}"
-            try: q = subprocess.run(["timeout", "-s", "KILL", "6", fang, kind, m, p], capture_output=True, timeout=60, cwd=tmp, env={**os.environ, "FANG_THREADS": "2", "TMPDIR": tmp})
+            try: q = subprocess.run(["timeout", "-s", "KILL", "6", fang, kind, m, "--strict-fp", p], capture_output=True, timeout=60, cwd=tmp, env={**os.environ, "DISPLAY": "", "FANG_THREADS": "2", "TMPDIR": tmp})
             except subprocess.TimeoutExpired: return seed, "hangs in the backend", p, m
             e = q.stderr.decode("latin1"); got[m] = (q.returncode, q.stdout + q.stderr)
             if "C compiler failed" in e or "trap at src/" in e or "Stack dump" in e: return seed, f"backend {m} exit {q.returncode}", p, e[-300:]

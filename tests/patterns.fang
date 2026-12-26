@@ -1,0 +1,29 @@
+// `match` on numbers and texts by the names of constants
+const ONE = 1
+const MINUS = -5
+const LETTER = 'q'
+const BIG: i64 = 1 << 40
+const SUM = ONE + 41
+const NAME = "fang"
+fn which(n: i64) -> str {
+    return match n {
+        ONE => "one",
+        MINUS, SUM => "two of them",
+        LETTER => "letter",
+        BIG => "big",
+        7 => "seven",
+        else => "other",
+    }
+}
+fn small(b: u8) -> i64 { return match b { LETTER => 1, ONE => 2, else => 3 } }
+fn text(s: str) -> i64 {
+    match s {
+        NAME => { return 1 }
+        "x" => { return 2 }
+        else => { return 3 }
+    }
+}
+test "constants as patterns" {
+    assert which(1) == "one" and which(-5) == "two of them" and which(42) == "two of them" and which(113) == "letter" and which(1 << 40) == "big" and which(7) == "seven" and which(0) == "other"
+    assert small('q') == 1 and small(1) == 2 and small(0) == 3 and text("fang") == 1 and text("x") == 2 and text("") == 3
+}

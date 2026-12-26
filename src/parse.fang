@@ -58,6 +58,7 @@ fn Comp.habit(self, want: P) -> str {
         if self.toks[self.p + 1].sym == P.Assign as i32 { return "declare a variable with `let x = ...`, or `var x = ...` if it changes" }
     }
     if self.at(P.Plus) and was == P.Plus as i64 or self.at(P.Minus) and was == P.Minus as i64 { return "use `x += 1` or `x -= 1`" }
+    if self.tok_text() == "~" { return "to flip every bit write `x ^ -1` (for a u64, `x ^ 0xFFFFFFFFFFFFFFFF`); to clear the low bits of a number write `x & -8`" }
     if self.at(P.Fn) { return "functions are declared at the top level of the file, not inside other functions" }
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
     if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }

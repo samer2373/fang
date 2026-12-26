@@ -38,6 +38,7 @@ enum Event {
     KeyUp(i64),
     Text(str),                    // what was typed, with the keyboard layout of the user
     MouseMove(i64, i64),
+    MouseTurn(f64, f64),          // how far the mouse moved, while it is captured
     MouseDown(i64, i64, i64),     // x, y, button: 1 left, 2 middle, 3 right
     MouseUp(i64, i64, i64),
     Wheel(f64),                   // lines, up is positive
@@ -51,6 +52,7 @@ struct Window {
     events: List<Event>,          // since the last `next`
     mouse_x: i64, mouse_y: i64,
     seconds: f64,                 // since the window was opened
+    captured: bool,               // see `capture`
     __room: [mut]u32, __raw: [mut]i64, __down: Map<i64, bool>, __buttons: i64, __at: i64, __start: i64, __open: bool, __x: X11_,
 }
 
@@ -112,6 +114,14 @@ fn Window.close(mut self) { self.__open = false }
 // Is this key (or mouse button, with `held`) down now?
 fn Window.key(self, key: i64) -> bool { return self.__down.has(key) }
 fn Window.held(self, button: i64) -> bool { return (self.__buttons >> button & 1) != 0 }
+
+// For games: hides the mouse and keeps it inside, and gives `MouseTurn` instead of `MouseMove`. It ends by itself when the
+// window loses the focus. In a web page the browser allows it only just after a click, and Escape always ends it.
+fn Window.capture(mut self, on: bool) {
+    if on == self.captured { return }
+    self.captured = on
+    if self.__x.fd > 0 { self.__x.capture(on) } else { __syscall(1013, if on { 1 } else { 0 }, 0, 0, 0, 0, 0) }
+}
 
 // Puts the pixels on the screen.
 fn Window.show(self) {
@@ -182,16 +192,19 @@ fn Window.__take(mut self, ms: i64) {
                 if a == 0 {
                     self.__down.clear()
                     self.__buttons = 0
+                    self.capture(false)
                 }
                 self.events.push(.Focus(a != 0))
             }
+            11 => { self.events.push(.MouseTurn(a as f64 / 1000.0, b as f64 / 1000.0)) }
+            12 => { self.captured = false }
             else => {}
         }
     }
 }
 
 // ---- X11, for Linux and FreeBSD: the protocol itself, over its socket ----
-struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64 }
+struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64, held: bool, back: bool, px: i64, py: i64 }
 
 fn __put16(mut b: List<u8>, v: i64) {
     b.push((v & 255) as u8)
@@ -418,6 +431,68 @@ fn X11_.answer(mut self) -> str {
     }
     return ""
 }
+// Holds the mouse inside the window, without a picture for it.
+fn X11_.capture(mut self, on: bool) {
+    self.held = on
+    self.back = on
+    self.px = self.w / 2
+    self.py = self.h / 2
+    scratch {
+        var b: List<u8> = []
+        if on {
+            b.push(53)                          // an empty picture
+            b.push(1)
+            __put16(mut b, 4)
+            __put32(mut b, self.base + 2)
+            __put32(mut b, self.win)
+            __put16(mut b, 1)
+            __put16(mut b, 1)
+            b.push(93)                          // the pointer made of it
+            b.push(0)
+            __put16(mut b, 8)
+            __put32(mut b, self.base + 3)
+            __put32(mut b, self.base + 2)
+            __put32(mut b, self.base + 2)
+            for i in 0..4 { __put32(mut b, 0) }
+            b.push(26)                          // grab it, inside the window
+            b.push(1)
+            __put16(mut b, 6)
+            __put32(mut b, self.win)
+            __put16(mut b, 0x4C)
+            b.push(1)
+            b.push(1)
+            __put32(mut b, self.win)
+            __put32(mut b, self.base + 3)
+            __put32(mut b, 0)
+            __warp(mut b, self.win, self.px, self.py)
+            b.push(95)
+            b.push(0)
+            __put16(mut b, 2)
+            __put32(mut b, self.base + 3)
+            b.push(54)
+            b.push(0)
+            __put16(mut b, 2)
+            __put32(mut b, self.base + 2)
+        } else {
+            b.push(27)
+            b.push(0)
+            __put16(mut b, 2)
+            __put32(mut b, 0)
+        }
+        __write_fd(self.fd, b.str())
+    }
+}
+fn __warp(mut b: List<u8>, win: i64, x: i64, y: i64) {
+    b.push(41)
+    b.push(0)
+    __put16(mut b, 6)
+    __put32(mut b, 0)
+    __put32(mut b, win)
+    __put32(mut b, 0)
+    __put32(mut b, 0)
+    __put16(mut b, x)
+    __put16(mut b, y)
+}
 fn X11_.put(self, pixels: []u32, w: i64, h: i64) {
     // the picture in strips: one message holds at most 256 KB
     let rows = max(1, 65000 / w)
@@ -532,7 +607,16 @@ fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
                     out[at] = 4
                     out[at + 1] = x
                     out[at + 2] = y
-                    n += 1
+                    if self.held {
+                        let mid = x == self.w / 2 and y == self.h / 2
+                        out[at] = 11
+                        out[at + 1] = (x - self.px) * 1000
+                        out[at + 2] = (y - self.py) * 1000
+                        self.px = x
+                        self.py = y
+                        // the move that putting the mouse back in the middle makes is no move of the user
+                        if mid and self.back { self.back = false } else { n += 1 }
+                    } else { n += 1 }
                 }
                 9, 10 => {
                     out[at] = 10
@@ -560,5 +644,13 @@ fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
         }
     }
     self.skip(from)
+    if self.held and not self.back and abs(self.px - self.w / 2) + abs(self.py - self.h / 2) > min(self.w, self.h) / 4 {
+        self.back = true
+        scratch {
+            var b: List<u8> = []
+            __warp(mut b, self.win, self.w / 2, self.h / 2)
+            __write_fd(self.fd, b.str())
+        }
+    }
     return n
 }

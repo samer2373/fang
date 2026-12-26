@@ -75,7 +75,7 @@ match shape {                     // must cover every case
 }
 ```
 
-`match` works on enums, integers and strings, and can be used as an expression.
+`match` works on enums, integers and strings, and can be used as an expression. Integers and strings may also be the names of constants.
 
 ## Functions
 

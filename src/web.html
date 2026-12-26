@@ -83,6 +83,7 @@ onmessage = async ({ data }) => {
   const fang = {
     window: async (title, w, h, size) => { let e = title; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title)), w, h } });
       const { opened: got, canvas } = await reply; paper = canvas.getContext('2d', { alpha: false }); new Int32Array(mem.buffer, size, 3).set(got); return 0; },
+    capture: on => postMessage({ capture: !!on }),
     show: (p, w, h) => { if (!image || image.width != w || image.height != h) { image = new ImageData(w, h); words = new Uint32Array(image.data.buffer); paper.canvas.width = w; paper.canvas.height = h; }
       const from = new Uint32Array(mem.buffer, p, w * h); for (let i = 0; i < from.length; i++) { const v = from[i]; words[i] = 0xff000000 | (v & 255) << 16 | v & 0xff00 | v >> 16 & 255; } paper.putImageData(image, 0, 0); },
     events: async (out, most, ms) => { if (ms > 0 && !happened.length) await new Promise(r => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }); else await new Promise(r => { tick.port1.onmessage = r; tick.port2.postMessage(0); });
@@ -92,7 +93,7 @@ onmessage = async ({ data }) => {
   try {
     const m = await WebAssembly.compile(Uint8Array.from(atob(code), c => c.charCodeAt(0))), use = {};
     if (WebAssembly.Module.imports(m).some(i => i.module == 'fang') && !WebAssembly.Suspending) throw 'This program opens a window. That needs a newer browser (WebAssembly promise integration: Chrome or Edge 137 and later).';
-    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = i.module == 'fang' ? i.name == 'show' ? fang.show : new WebAssembly.Suspending(fang[i.name]) : other[i.name];
+    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = i.module == 'fang' ? i.name == 'show' || i.name == 'capture' ? fang[i.name] : new WebAssembly.Suspending(fang[i.name]) : other[i.name];
     const i = await WebAssembly.instantiate(m, use); mem = i.exports.memory; await (use.fang ? WebAssembly.promising(i.exports._start) : i.exports._start)(); postMessage({ exit: 0 });
   } catch (e) { if (e && e.exit !== undefined) postMessage({ exit: e.exit }); else { postMessage({ fd: 2, data: enc.encode(`${e}\n`) }); postMessage({ exit: 1 }); } }
 };
@@ -104,6 +105,7 @@ function run() {
   w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }))); const dec = [, new TextDecoder, new TextDecoder];
   w.onmessage = ({ data }) => {
     if (data.open) return show(w, data.open);
+    if ('capture' in data) return void (data.capture ? document.querySelector('canvas')?.requestPointerLock()?.catch?.(() => w.postMessage({ event: [12, 0, 0, 0] })) : document.exitPointerLock());
     if (data.exit !== undefined) { document.querySelector('canvas')?.remove(); $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
     const s = document.createElement('span'); if (data.fd == 2) s.className = 'err'; s.textContent = dec[data.fd].decode(data.data, { stream: true }).replace(/\x1b\[[0-9;]*m/g, ''); $('out').append(s);
   };
@@ -120,8 +122,8 @@ function show(w, { title }) {
   if (show.old) show.old.abort(); const signal = (show.old = new AbortController).signal, on = (t, k, f) => t.addEventListener(k, f, { signal, passive: false });
   on(window, 'resize', () => tell(8, ...size())); on(c, 'focus', () => tell(10, 1)); on(c, 'blur', () => tell(10, 0)); on(c, 'contextmenu', e => e.preventDefault());
   on(c, 'keydown', e => { const k = key(e), ctrl = e.ctrlKey || e.metaKey; if (k) tell(1, k, e.shiftKey | ctrl << 1 | e.altKey << 2); if (!ctrl && [...e.key].length == 1) tell(3, e.key.codePointAt(0)); if (!(k > 1020 || ctrl && 'rtwnlj'.includes(e.key.toLowerCase()))) e.preventDefault(); });
-  on(c, 'keyup', e => { const k = key(e); if (k) tell(2, k); }); on(c, 'pointermove', e => tell(4, ...at(e))); on(c, 'wheel', e => { e.preventDefault(); tell(7, Math.round(-e.deltaY * (e.deltaMode ? 1000 : 30))); });
-  on(c, 'pointerdown', e => { c.focus(); c.setPointerCapture(e.pointerId); tell(5, ...at(e), button(e)); }); on(c, 'pointerup', e => tell(6, ...at(e), button(e)));
+  on(c, 'keyup', e => { const k = key(e); if (k) tell(2, k); }); on(c, 'pointermove', e => document.pointerLockElement == c ? tell(11, Math.round(e.movementX * 1000), Math.round(e.movementY * 1000)) : tell(4, ...at(e))); on(document, 'pointerlockchange', () => document.pointerLockElement || tell(12)); on(c, 'wheel', e => { e.preventDefault(); tell(7, Math.round(-e.deltaY * (e.deltaMode ? 1000 : 30))); });
+  on(c, 'pointerdown', e => { c.focus(); document.pointerLockElement || c.setPointerCapture(e.pointerId); tell(5, ...at(e), button(e)); }); on(c, 'pointerup', e => tell(6, ...at(e), button(e)));
 }
 $('go').onclick = run; run();
 </script>

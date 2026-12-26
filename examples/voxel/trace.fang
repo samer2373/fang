@@ -1,0 +1,344 @@
+// Seeing: one ray for each point of the picture, one more to the sun, and one back up from water.
+use "world"
+
+struct V { x: f64, y: f64, z: f64 }
+fn V.add(a: V, b: V) -> V { return V{x: a.x + b.x, y: a.y + b.y, z: a.z + b.z} }
+fn V.mul(a: V, b: V) -> V { return V{x: a.x * b.x, y: a.y * b.y, z: a.z * b.z} }
+fn V.scale(a: V, k: f64) -> V { return V{x: a.x * k, y: a.y * k, z: a.z * k} }
+fn V.dot(a: V, b: V) -> f64 { return a.x * b.x + a.y * b.y + a.z * b.z }
+fn V.unit(a: V) -> V { return a.scale(1.0 / sqrt(max(a.dot(a), 1e-12))) }
+fn V.toward(a: V, b: V, t: f64) -> V { return V{x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t} }
+
+// What a ray meets. axis: 0 x, 1 y, 2 z; side: -1 or 1, where the face looks.
+struct Hit { kind: i64, t: f64, x: i64, y: i64, z: i64, axis: i64, side: i64 }
+
+fn slope(d: f64) -> f64 { return if abs(d) > 1e-9 { 1.0 / d } else if d < 0.0 { -1e9 } else { 1e9 } }
+
+// Walks from cell to cell, and over empty bricks, or empty eighths of them, at once. `water`: does water stop it?
+fn trace(w: Sight, o: V, d: V, far: f64, water: bool) -> Hit {
+    let sx = if d.x < 0.0 { 0 } else { 1 }
+    let sy = if d.y < 0.0 { 0 } else { 1 }
+    let sz = if d.z < 0.0 { 0 } else { 1 }
+    let ix = slope(d.x)
+    let iy = slope(d.y)
+    let iz = slope(d.z)
+    let gx = abs(ix)
+    let gy = abs(iy)
+    let gz = abs(iz)
+    let dx = sx * 2 - 1
+    let dy = sy * 2 - 1
+    let dz = sz * 2 - 1
+    let none_ = Hit{kind: AIR, t: far, x: 0, y: 0, z: 0, axis: 1, side: 1}
+    var t = 0.0
+    var axis = 1
+    var x = floor(o.x) as i64
+    var y = floor(o.y) as i64
+    var z = floor(o.z) as i64
+    if y >= H {
+        // from above the world: go to its top first
+        if sy == 1 { return none_ }
+        t = (H as f64 - o.y) * iy
+        x = floor(o.x + d.x * t) as i64
+        z = floor(o.z + d.z * t) as i64
+        y = H - 1
+    }
+    while t < far and x >= 0 and x < W and y >= 0 and y < H and z >= 0 and z < W {
+        let bits = w.bits[part(x, y, z)]
+        if bits == 0 {
+            // nothing in this eighth of the brick: cross it, or the whole brick when that is empty too
+            let size = if w.bricks[brick(x, y, z)] == 0 { 8 } else { 4 }
+            let bx = x & (0 - size)
+            let by = y & (0 - size)
+            let bz = z & (0 - size)
+            let tx = ((bx + sx * size) as f64 - o.x) * ix
+            let ty = ((by + sy * size) as f64 - o.y) * iy
+            let tz = ((bz + sz * size) as f64 - o.z) * iz
+            t = min(tx, min(ty, tz))
+            // the two other coordinates stay inside the brick, whatever rounding says
+            if t == tx {
+                axis = 0
+                x = bx + if sx == 1 { size } else { -1 }
+                y = max(by, min(floor(o.y + d.y * t) as i64, by + size - 1))
+                z = max(bz, min(floor(o.z + d.z * t) as i64, bz + size - 1))
+            } else if t == ty {
+                axis = 1
+                y = by + if sy == 1 { size } else { -1 }
+                x = max(bx, min(floor(o.x + d.x * t) as i64, bx + size - 1))
+                z = max(bz, min(floor(o.z + d.z * t) as i64, bz + size - 1))
+            } else {
+                axis = 2
+                z = bz + if sz == 1 { size } else { -1 }
+                x = max(bx, min(floor(o.x + d.x * t) as i64, bx + size - 1))
+                y = max(by, min(floor(o.y + d.y * t) as i64, by + size - 1))
+            }
+            continue
+        }
+        // cell by cell to the end of this eighth, whose 64 cells are all in `bits`
+        let px = x >> 2
+        let py = y >> 2
+        let pz = z >> 2
+        var tx = ((x + sx) as f64 - o.x) * ix
+        var ty = ((y + sy) as f64 - o.y) * iy
+        var tz = ((z + sz) as f64 - o.z) * iz
+        while true {
+            if bits >> bit(x, y, z) & 1 == 1 {
+                if t >= far { return none_ }
+                let k = w.cells[cell(x, y, z)] as i64
+                if water or k != WATER {
+                    let side = if axis == 0 { 1 - 2 * sx } else if axis == 1 { 1 - 2 * sy } else { 1 - 2 * sz }
+                    return Hit{kind: k, t: t, x: x, y: y, z: z, axis: axis, side: side}
+                }
+            }
+            // which side is nearest is as good as chance, so no branch hangs on it
+            let first = tx <= ty and tx <= tz
+            let second = not first and ty <= tz
+            t = min(tx, min(ty, tz))
+            axis = if first { 0 } else if second { 1 } else { 2 }
+            tx += if first { gx } else { 0.0 }
+            ty += if second { gy } else { 0.0 }
+            tz += if axis == 2 { gz } else { 0.0 }
+            x += if first { dx } else { 0 }
+            y += if second { dy } else { 0 }
+            z += if axis == 2 { dz } else { 0 }
+            if (x >> 2 ^ px) | (y >> 2 ^ py) | (z >> 2 ^ pz) != 0 { break }
+        }
+    }
+    return none_
+}
+
+// ---- how blocks look: 16 x 16 points for each side, painted by the program itself ----
+const TEX = 16
+// Light and time of one picture. `bright`: how much light the sun or the moon gives.
+struct Scene { world: Sight, tex: []f32, sun: V, light: V, ambient: V, sky: V, horizon: V, night: f64, time: f64, far: f64 }
+
+fn paint_blocks() -> [mut]f32 {
+    let tex = [0.0 as f32; KINDS * 3 * TEX * TEX * 3]
+    for k in 0..KINDS { for face in 0..3 { for v in 0..TEX { for u in 0..TEX {      // face: 0 side, 1 top, 2 bottom
+        let n = mixed(u + k * 100, v + face * 100, 7)
+        let m = mixed(u / 2 + k * 100, v / 2 + face * 100, 9)
+        let grain = 0.82 + 0.18 * n + 0.08 * m
+        var c = V{x: 0.5, y: 0.5, z: 0.5}
+        match k {
+            GRASS => {
+                let earth = V{x: 0.42, y: 0.28, z: 0.17}
+                let green = V{x: 0.36, y: 0.49, z: 0.23}
+                c = if face == 1 { green } else if face == 0 and v < 3 + (n * 3.0) as i64 { green.scale(0.9) } else { earth }
+            }
+            DIRT => c = V{x: 0.42, y: 0.28, z: 0.17},
+            STONE => c = V{x: 0.45, y: 0.46, z: 0.48}.scale(if m > 0.8 { 0.8 } else { 1.0 }),
+            SAND => c = V{x: 0.82, y: 0.74, z: 0.50},
+            WATER => c = V{x: 0.10, y: 0.30, z: 0.42},
+            WOOD => {
+                let ring = (u - 8) * (u - 8) + (v - 8) * (v - 8)
+                c = if face == 0 { V{x: 0.36, y: 0.25, z: 0.14}.scale(if u % 4 == 0 { 0.7 } else { 1.0 }) } else { V{x: 0.62, y: 0.47, z: 0.28}.scale(if ring / 12 % 2 == 0 { 0.8 } else { 1.0 }) }
+            }
+            LEAVES => c = V{x: 0.22, y: 0.36, z: 0.16}.scale(if n > 0.7 { 0.55 } else { 1.0 }),
+            PLANKS => c = V{x: 0.66, y: 0.48, z: 0.27}.scale(if v % 4 == 3 or (u + v / 4 * 5) % 16 == 0 { 0.6 } else { 1.0 }),
+            BRICK => c = if v % 4 == 3 or (u + v / 4 % 2 * 4) % 8 == 7 { V{x: 0.62, y: 0.60, z: 0.56} } else { V{x: 0.60, y: 0.24, z: 0.17} },
+            LAMP => c = V{x: 1.0, y: 0.80, z: 0.45}.scale(if u == 0 or v == 0 or u == 15 or v == 15 { 0.55 } else { 1.0 }),
+            SNOW => c = V{x: 0.90, y: 0.93, z: 0.97},
+            GLASS => c = if u == 0 or v == 0 or u == 15 or v == 15 { V{x: 0.75, y: 0.86, z: 0.88} } else { V{x: 0.42, y: 0.60, z: 0.66} },
+            else => {}
+        }
+        let q = c.scale(grain)
+        let i = (((k * 3 + face) * TEX + v) * TEX + u) * 3
+        // light adds up only when it is kept as amounts of light, not as what a screen is told
+        tex[i] = (q.x * q.x) as f32
+        tex[i + 1] = (q.y * q.y) as f32
+        tex[i + 2] = (q.z * q.z) as f32
+    } } } }
+    return tex
+}
+
+// `hour` 0 to 24
+fn scene_at(world: Sight, tex: []f32, hour: f64, time: f64) -> Scene {
+    let a = (hour - 6.0) / 24.0 * TAU
+    var sun = V{x: cos(a), y: sin(a), z: 0.35}.unit()
+    let day = max(0.0, min(sun.y * 4.0 + 0.35, 1.0))
+    let low = max(0.0, 1.0 - abs(sun.y) * 4.0) * min(day * 2.0, 1.0)
+    var light = V{x: 2.3, y: 2.1, z: 1.8}.toward(V{x: 2.3, y: 1.05, z: 0.38}, low).scale(max(0.0, min(sun.y * 8.0, 1.0)))
+    if sun.y < 0.0 {
+        sun = V{x: 0.0 - sun.x, y: 0.0 - sun.y, z: sun.z}          // the moon
+        light = V{x: 0.05, y: 0.07, z: 0.12}.scale(min(sun.y * 8.0, 1.0))
+    }
+    let sky = V{x: 0.004, y: 0.006, z: 0.018}.toward(V{x: 0.10, y: 0.26, z: 0.68}, day).toward(V{x: 0.10, y: 0.12, z: 0.30}, low * 0.7)
+    let horizon = V{x: 0.012, y: 0.016, z: 0.035}.toward(V{x: 0.46, y: 0.62, z: 0.82}, day).toward(V{x: 0.72, y: 0.24, z: 0.07}, low * 0.85)
+    return Scene{world: world, tex: tex, sun: sun, light: light, ambient: V{x: 0.012, y: 0.015, z: 0.028}.toward(V{x: 0.32, y: 0.39, z: 0.50}, day).toward(V{x: 0.24, y: 0.19, z: 0.24}, low * 0.8), sky: sky, horizon: horizon, night: 1.0 - day, time: time, far: 170.0}
+}
+
+fn sky_color(s: Scene, o: V, d: V, clouds: bool) -> V {
+    let up = max(d.y, 0.0)
+    var c = s.horizon.toward(s.sky, min(sqrt(up) * 1.25, 1.0))
+    let near = max(0.0, d.dot(s.sun))
+    if s.light.x > 0.3 {
+        c = c.add(s.light.scale(0.09 * pow(near, 12.0)))
+        if near > 0.9993 { c = c.add(s.light.scale(6.0)) }
+    } else if near > 0.9994 { c = c.add(V{x: 0.7, y: 0.75, z: 0.85}) }
+    if s.night > 0.3 and d.y > 0.0 {
+        // stars: some of the cells of a grid around the head
+        let n = mixed(floor(d.x * 160.0) as i64, floor(d.y * 160.0) as i64, floor(d.z * 160.0) as i64)
+        if n > 0.9975 { c = c.add(V{x: 0.5, y: 0.5, z: 0.55}.scale((s.night - 0.3) * (n - 0.9975) * 400.0)) }
+    }
+    if clouds and d.y > 0.03 {
+        let t = (110.0 - o.y) / d.y
+        if t > 0.0 {
+            let x = (o.x + d.x * t) / 60.0 + s.time * 0.01
+            let z = (o.z + d.z * t) / 60.0
+            let n = noise(x, z, 500) * 0.55 + noise(x * 2.1, z * 2.1, 501) * 0.3 + noise(x * 4.3, z * 4.3, 502) * 0.15
+            let thick = max(0.0, min((n - 0.5) * 5.0, 1.0)) * min((d.y - 0.03) * 6.0, 1.0)
+            c = c.toward(s.light.scale(0.30).add(s.ambient.scale(0.8)), thick * 0.85)
+        }
+    }
+    return c
+}
+
+// Light that a point of a block sends to the eye.
+fn shade(s: Scene, o: V, d: V, h: Hit, fine: bool) -> V {
+    let p = o.add(d.scale(h.t))
+    let nx = if h.axis == 0 { h.side } else { 0 }
+    let ny = if h.axis == 1 { h.side } else { 0 }
+    let nz = if h.axis == 2 { h.side } else { 0 }
+    let fx = p.x - floor(p.x)
+    let fy = p.y - floor(p.y)
+    let fz = p.z - floor(p.z)
+    let u = if h.axis == 0 { fz } else { fx }
+    let v = if h.axis == 1 { fz } else { 1.0 - fy }
+    let face = if h.axis == 1 { if h.side > 0 { 1 } else { 2 } } else { 0 }
+    let i = (((h.kind * 3 + face) * TEX + ((v * 16.0) as i64 & 15)) * TEX + ((u * 16.0) as i64 & 15)) * 3
+    let own = V{x: s.tex[i] as f64, y: s.tex[i + 1] as f64, z: s.tex[i + 2] as f64}
+    if h.kind == LAMP { return own.scale(1.6) }
+    // corners and edges get less of the light of the sky
+    var open = 1.0
+    if fine {
+        let x = h.x + nx
+        let y = h.y + ny
+        let z = h.z + nz
+        // two directions along the face
+        let ax = if h.axis == 0 { 0 } else { 1 }
+        let az = 1 - ax
+        let by = if h.axis == 1 { 0 } else { 1 }
+        let bz = 1 - by
+        let u0 = if ax == 1 { fx } else { fz }
+        let v0 = if by == 1 { fy } else { fz }
+        var sum = 0.0
+        for q in 0..4 {
+            let i = q % 2 * 2 - 1
+            let j = q / 2 * 2 - 1
+            let one = solid(s.world.at(x + ax * i, y, z + az * i))
+            let two = solid(s.world.at(x, y + by * j, z + bz * j))
+            let both = solid(s.world.at(x + ax * i, y + by * j, z + az * i + bz * j))
+            let shut = if one and two { 3.0 } else { if one { 1.0 } else { 0.0 } + if two { 1.0 } else { 0.0 } + if both { 1.0 } else { 0.0 } }
+            sum += (1.0 - shut * 0.24) * (if i > 0 { u0 } else { 1.0 - u0 }) * if j > 0 { v0 } else { 1.0 - v0 }
+        }
+        open = sum
+    }
+    let face_sun = nx as f64 * s.sun.x + ny as f64 * s.sun.y + nz as f64 * s.sun.z
+    let from_sky = 0.62 + 0.38 * ny as f64 + if h.axis == 0 { 0.08 } else { 0.0 }
+    var light = s.ambient.scale(open * from_sky)
+    if face_sun > 0.0 and s.light.x > 0.001 {
+        let start = V{x: p.x + nx as f64 * 0.002, y: p.y + ny as f64 * 0.002, z: p.z + nz as f64 * 0.002}
+        if trace(s.world, start, s.sun, 90.0, false).kind == AIR { light = light.add(s.light.scale(face_sun)) }
+    }
+    return own.mul(light)
+}
+
+fn in_fog(s: Scene, d: V, c: V, t: f64) -> V {
+    let k = max(0.0, (t - s.far * 0.45) / (s.far * 0.55))
+    if k <= 0.0 { return c }
+    return c.toward(s.horizon.toward(s.sky, min(sqrt(max(d.y, 0.0)) * 1.25, 1.0)), min(k * k, 1.0))
+}
+
+// The colour seen from `o` toward `d`.
+fn look(s: Scene, o: V, d: V, lamp: f64) -> V {
+    let h = trace(s.world, o, d, s.far, true)
+    if h.kind == AIR { return sky_color(s, o, d, true) }
+    if h.kind != WATER {
+        var c = shade(s, o, d, h, true)
+        // a lamp in the hand, for the night and for caves
+        if lamp > 0.0 { c = c.add(c.scale(0.0).add(V{x: 0.9, y: 0.7, z: 0.45}.scale(lamp / (1.0 + h.t * h.t * 0.12))).mul(own_color(s, h))) }
+        return in_fog(s, d, c, h.t)
+    }
+    if h.t < 0.0001 {
+        // the eye is under water
+        let g = trace(s.world, o, d, 40.0, false)
+        let deep = V{x: 0.02, y: 0.12, z: 0.18}.mul(s.ambient.add(s.light.scale(0.2))).scale(2.0)
+        if g.kind == AIR { return deep }
+        return shade(s, o, d, g, true).mul(V{x: 0.5, y: 0.85, z: 0.95}).toward(deep, 1.0 - exp(0.0 - g.t * 0.10))
+    }
+    let p = o.add(d.scale(h.t))
+    // waves tilt the surface a little
+    let calm = 1.0 / (1.0 + h.t * 0.03)
+    let wx = (sin(p.x * 1.7 + s.time * 1.3) + sin(p.z * 2.3 + p.x * 0.7 - s.time * 1.7)) * 0.022 * calm
+    let wz = (sin(p.z * 1.9 - s.time * 1.1) + sin(p.x * 2.1 - p.z * 0.6 + s.time * 1.5)) * 0.022 * calm
+    let n = V{x: wx, y: 1.0, z: wz}.unit()
+    let facing = max(0.0, 0.0 - d.dot(n))
+    let mirror = 0.03 + 0.97 * pow(1.0 - facing, 5.0)
+    // what is below, weaker with every step through the water
+    let start = p.add(d.scale(0.001))
+    let g = trace(s.world, start, d, 30.0, false)
+    let deep = V{x: 0.010, y: 0.075, z: 0.11}.mul(s.ambient.scale(1.5).add(s.light.scale(0.35)))
+    var c = deep
+    if g.kind != AIR { c = shade(s, start, d, g, false).mul(V{x: 0.55, y: 0.85, z: 0.9}).toward(deep, 1.0 - exp(0.0 - g.t * 0.22)) }
+    // and what it mirrors
+    if h.axis == 1 {
+        var r = d.add(n.scale(2.0 * facing))
+        r = V{x: r.x, y: max(r.y, 0.01), z: r.z}.unit()
+        let up = p.add(V{x: 0.0, y: 0.002, z: 0.0})
+        let m = trace(s.world, up, r, 110.0, false)
+        let seen = if m.kind == AIR { sky_color(s, up, r, true) } else { in_fog(s, r, shade(s, up, r, m, false), m.t) }
+        c = c.toward(seen, mirror)
+    }
+    return in_fog(s, d, c, h.t)
+}
+fn own_color(s: Scene, h: Hit) -> V {
+    let i = (h.kind * 3 + if h.axis == 1 { 1 } else { 0 }) * TEX * TEX * 3 + 408
+    return V{x: s.tex[i] as f64, y: s.tex[i + 1] as f64, z: s.tex[i + 2] as f64}
+}
+
+// From amounts of light to what a screen is told: bright parts are pressed together, like film does.
+fn tone(x: f64) -> i64 {
+    let a = max(0.0, x) * 1.15
+    let b = a * (2.51 * a + 0.03) / (a * (2.43 * a + 0.59) + 0.14)
+    return (sqrt(min(b, 1.0)) * 255.0 + 0.5) as i64
+}
+// The whole picture, from `eye` looking along `yaw` and `pitch`.
+fn render(s: Scene, pixels: [mut]u32, w: i64, h: i64, eye: V, yaw: f64, pitch: f64, lamp: f64) {
+    let ahead = V{x: sin(yaw) * cos(pitch), y: sin(pitch), z: cos(yaw) * cos(pitch)}
+    let right = V{x: cos(yaw), y: 0.0, z: 0.0 - sin(yaw)}
+    let up = V{x: 0.0 - sin(yaw) * sin(pitch), y: cos(pitch), z: 0.0 - cos(yaw) * sin(pitch)}
+    let k = 1.5 / w as f64
+    par for y, row in rows(pixels, w) {
+        for x in 0..w {
+            let a = (x as f64 + 0.5 - w as f64 / 2.0) * k
+            let b = (h as f64 / 2.0 - y as f64 - 0.5) * k
+            let c = look(s, eye, ahead.add(right.scale(a)).add(up.scale(b)).unit(), lamp)
+            row[x] = (tone(c.x) << 16 | tone(c.y) << 8 | tone(c.z)) as u32
+        }
+    }
+}
+
+test "a ray stops where a slow walk stops" {
+    let w = new_world(5)
+    var hits = 0
+    for i in 0..3000 {
+        let o = V{x: 60.0 + mixed(i, 1, 1) * 390.0, y: 2.0 + mixed(i, 2, 1) * 70.0, z: 60.0 + mixed(i, 3, 1) * 390.0}
+        let d = V{x: mixed(i, 4, 1) - 0.5, y: mixed(i, 5, 1) - 0.6, z: mixed(i, 6, 1) - 0.5}.unit()
+        let h = trace(w.sight(), o, d, 60.0, true)
+        // tiny steps must meet the same block first, unless they jump over a corner
+        var t = 0.0
+        while t < h.t - 0.01 {
+            let p = o.add(d.scale(t))
+            let x = floor(p.x) as i64
+            let y = floor(p.y) as i64
+            let z = floor(p.z) as i64
+            assert w.at(x, y, z) == AIR
+            t += 0.05
+        }
+        if h.kind != AIR {
+            hits += 1
+            let p = o.add(d.scale(h.t + 0.0001))
+            assert w.at(h.x, h.y, h.z) == h.kind and abs(p.x - h.x as f64 - 0.5) < 0.502 and abs(p.y - h.y as f64 - 0.5) < 0.502 and abs(p.z - h.z as f64 - 0.5) < 0.502
+        }
+    }
+    assert hits > 1500
+}

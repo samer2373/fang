@@ -1,0 +1,164 @@
+// The world: a block for each cell, made from noise, and what makes looking through it fast.
+use "std/random"
+
+const W = 512                    // along x and z
+const H = 64                     // up
+const B = 8                      // empty bricks of 8 x 8 x 8 are crossed in one step
+
+const AIR = 0
+const GRASS = 1
+const DIRT = 2
+const STONE = 3
+const SAND = 4
+const WATER = 5
+const WOOD = 6
+const LEAVES = 7
+const PLANKS = 8
+const BRICK = 9
+const LAMP = 10
+const SNOW = 11
+const GLASS = 12
+const KINDS = 13
+const SEA = 22
+
+// cells: the kinds. bricks: how many cells of each brick are not air. bits: the same cells, one bit each, in eighths
+// of a brick of 4 x 4 x 4, so that a ray reads one 64-byte line of memory for a whole brick.
+struct World { cells: [mut]u8, bricks: [mut]i32, bits: [mut]u64 }
+struct Sight { cells: []u8, bricks: []i32, bits: []u64 }   // the same, only to look at: this may be shared between threads
+fn World.sight(self) -> Sight { return Sight{cells: self.cells, bricks: self.bricks, bits: self.bits} }
+fn empty_world() -> World {
+    let n = (W / B) * (W / B) * (H / B)
+    return World{cells: [0 as u8; W * W * H], bricks: [0 as i32; n], bits: [0 as u64; n * 8]}
+}
+
+fn cell(x: i64, y: i64, z: i64) -> i64 = (z * H + y) * W + x
+fn brick(x: i64, y: i64, z: i64) -> i64 = ((z / B) * (H / B) + y / B) * (W / B) + x / B
+fn part(x: i64, y: i64, z: i64) -> i64 = brick(x, y, z) * 8 + ((z & 4) | (y & 4) >> 1 | (x & 4) >> 2)
+fn bit(x: i64, y: i64, z: i64) -> i64 = (z & 3) << 4 | (y & 3) << 2 | (x & 3)
+fn inside(x: i64, y: i64, z: i64) -> bool { return x >= 0 and x < W and y >= 0 and y < H and z >= 0 and z < W }
+
+fn World.at(self, x: i64, y: i64, z: i64) -> i64 { return if inside(x, y, z) { self.cells[cell(x, y, z)] as i64 } else { AIR } }
+fn Sight.at(self, x: i64, y: i64, z: i64) -> i64 { return if inside(x, y, z) { self.cells[cell(x, y, z)] as i64 } else { AIR } }
+fn World.put(self, x: i64, y: i64, z: i64, kind: i64) {
+    if not inside(x, y, z) or kind < 0 or kind >= KINDS { return }
+    let i = cell(x, y, z)
+    let was = self.cells[i] as i64
+    self.cells[i] = kind as u8
+    self.bricks[brick(x, y, z)] += (if kind != AIR { 1 } else { 0 } - if was != AIR { 1 } else { 0 }) as i32
+    let one = 1 as u64 << bit(x, y, z)
+    let p = part(x, y, z)
+    self.bits[p] = if kind != AIR { self.bits[p] | one } else { self.bits[p] & (one ^ 0xFFFFFFFFFFFFFFFF) }
+}
+fn solid(kind: i64) -> bool { return kind != AIR and kind != WATER }
+
+// ---- noise ----
+fn mixed(x: i64, y: i64, z: i64) -> f64 {
+    var h = (x *% 0x27D4EB2F165667C5 +% y *% 0x165667B19E3779F9 +% z *% 0x1B873593CC9E2D51) as u64
+    h = (h ^ h >> 29) *% 0xBF58476D1CE4E5B9
+    h = (h ^ h >> 32) *% 0x94D049BB133111EB
+    return (h >> 40) as f64 / 16777216.0
+}
+fn smooth(t: f64) -> f64 = t * t * (3.0 - 2.0 * t)
+fn mix(a: f64, b: f64, t: f64) -> f64 = a + (b - a) * t
+fn noise(x: f64, z: f64, seed: i64) -> f64 {
+    let ix = floor(x) as i64
+    let iz = floor(z) as i64
+    let u = smooth(x - ix as f64)
+    let v = smooth(z - iz as f64)
+    return mix(mix(mixed(ix, seed, iz), mixed(ix + 1, seed, iz), u), mix(mixed(ix, seed, iz + 1), mixed(ix + 1, seed, iz + 1), u), v)
+}
+fn noise3(x: f64, y: f64, z: f64, seed: i64) -> f64 {
+    let iy = floor(y) as i64
+    return mix(noise(x, z, seed + iy * 131), noise(x, z, seed + (iy + 1) * 131), smooth(y - iy as f64))
+}
+fn hills(x: f64, z: f64, seed: i64) -> f64 {
+    var sum = 0.0
+    var size = 1.0
+    var f = 1.0 / 96.0
+    for i in 0..5 {
+        sum += size * noise(x * f, z * f, seed + i)
+        size *= 0.5
+        f *= 2.0
+    }
+    return sum / 1.9375
+}
+fn height(x: i64, z: i64, seed: i64) -> i64 {
+    let h = hills(x as f64, z as f64, seed)
+    let steep = noise(x as f64 / 140.0, z as f64 / 140.0, seed + 50)
+    return max(3, min((12.0 + h * 22.0 + max(0.0, h - 0.48) * steep * 90.0) as i64, H - 10))
+}
+
+fn new_world(seed: i64) -> World {
+    let w = empty_world()
+    let cells = w.cells
+    par for z, slab in rows(cells, W * H) {
+        for x in 0..W {
+            let top = height(x, z, seed)
+            for y in 0..max(top, SEA) + 1 {
+                var k = STONE
+                if y > top { k = WATER } else if y >= top - 3 {
+                    k = if top <= SEA + 1 { SAND } else if top > 43 { if y == top { SNOW } else { STONE } } else if y == top { GRASS } else { DIRT }
+                }
+                // caves, but not under water
+                if y > 1 and y <= top and top > SEA + 2 {
+                    let a = noise3(x as f64 / 14.0, y as f64 / 9.0, z as f64 / 14.0, seed + 90)
+                    let b = noise3(x as f64 / 14.0, y as f64 / 9.0, z as f64 / 14.0, seed + 95)
+                    if abs(a - 0.5) < 0.06 and abs(b - 0.5) < 0.06 { k = AIR }
+                }
+                slab[y * W + x] = k as u8
+            }
+        }
+    }
+    var r = rng(seed)
+    for i in 0..W * W / 90 { tree(w, r.range(4, W - 4), r.range(4, W - 4), r.range(4, 7)) }
+    let bricks = w.bricks
+    par for z, slab in rows(bricks, W / B * (H / B)) {
+        for i in 0..slab.len {
+            let x0 = i % (W / B) * B
+            let y0 = i / (W / B) * B
+            var n = 0
+            for dz in 0..B { for dy in 0..B { for dx in 0..B { if cells[cell(x0 + dx, y0 + dy, z * B + dz)] != 0 { n += 1 } } } }
+            slab[i] = n as i32
+        }
+    }
+    let bits = w.bits
+    par for z, slab in rows(bits, W / B * (H / B) * 8) {
+        for dz in 0..B { for y in 0..H { for x in 0..W { if cells[cell(x, y, z * B + dz)] != 0 { slab[part(x, y, dz)] |= 1 as u64 << bit(x, y, dz) } } } }
+    }
+    return w
+}
+fn tree(w: World, x: i64, z: i64, tall: i64) {
+    var y = H - 12
+    while y > 0 and w.cells[cell(x, y, z)] == 0 { y -= 1 }
+    if w.cells[cell(x, y, z)] != GRASS as u8 { return }
+    for i in 1..tall + 1 { w.cells[cell(x, y + i, z)] = WOOD as u8 }
+    for dy in -2..3 { for dz in -2..3 { for dx in -2..3 {
+        let far = dx * dx + dz * dz + dy * dy * 2
+        if far <= 6 and w.at(x + dx, y + tall + dy, z + dz) == AIR { w.cells[cell(x + dx, y + tall + dy, z + dz)] = LEAVES as u8 }
+    } } }
+}
+
+// Stepping through cells is where a mistake hides. `fang hunt` attacks these.
+fn wrap(a: i64, n: i64) -> i64
+    requires n > 0 and n < 1000000 and a > -1000000000 and a < 1000000000
+    ensures result >= 0 and result < n
+    ensures (a - result) % n == 0
+{ return ((a % n) + n) % n }
+
+test "a world is what its bricks say" {
+    let w = new_world(3)
+    w.put(100, 60, 100, BRICK)
+    w.put(100, 60, 100, LAMP)
+    w.put(101, 60, 100, BRICK)
+    w.put(101, 60, 100, AIR)
+    w.put(-1, 5, 5, BRICK)
+    w.put(5, H, 5, BRICK)
+    assert w.at(100, 60, 100) == LAMP and w.at(101, 60, 100) == AIR and w.at(-1, 0, 0) == AIR
+    let sums = [0; w.bricks.len]
+    for z in 0..W { for y in 0..H { for x in 0..W { 
+        let full = w.cells[cell(x, y, z)] != 0
+        if full { sums[brick(x, y, z)] += 1 }
+        assert (w.bits[part(x, y, z)] >> bit(x, y, z) & 1 == 1) == full
+    } } }
+    for i, n in sums { assert n == w.bricks[i] as i64 }
+}

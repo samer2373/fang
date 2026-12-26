@@ -2315,8 +2315,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                     self.nodes[p].a = 0
                 }
             } else {
-                if pd.b == 0 { self.err(pd.pos, "bad-pattern", "expected a constant or `else`", "") } else {
-                    self.nodes[p].b = self.check_to(pd.b, st, "pattern") as i32
+                var value = pd.b as i64
+                if value == 0 and pd.sym != 0 and pd.a == 0 and self.sym_const[pd.sym] != 0 {
+                    value = self.name_node(pd.pos, pd.sym)          // a constant by its name
+                    self.nodes[p].sym = 0
+                }
+                if value == 0 { self.err(pd.pos, "bad-pattern", "expected a constant or `else`", "a name here must be that of a `const`") } else {
+                    self.nodes[p].b = self.check_to(value, st, "pattern") as i32
                     let pk = self.nodes[self.nodes[p].b].kind
                     if pk != NK.Int and pk != NK.Str { self.err(pd.pos, "bad-pattern", "patterns must be constants", "") }
                 }
