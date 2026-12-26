@@ -7,7 +7,7 @@ use "std/fs"
 use "std/time"
 
 struct Note { title: str, text: str, changed: i64, pinned: bool }
-struct App { db: Store, keys: List<str>, notes: List<Note>, open: i64, search: str, order: i64, dark: bool, asking: bool }
+struct App { db: Store, keys: List<str>, notes: List<Note>, open: i64, search: str, order: i64, dark: bool, asking: bool, files: FileChoice }
 
 fn App.load(mut self) {
     for k in self.db.keys("note/") {
@@ -75,8 +75,9 @@ fn page(ui: Ui, mut a: App, now: i64) {
     for k in v.from..v.to { if ui.item("{if a.notes[list[k]].pinned { "• " } else { "" }}{name(a.notes[list[k]])}", list[k] == a.open) { a.open = list[k] } }
 
     ui.bottom(48)
-    ui.row([0, 80])
+    ui.row([0, 90, 80])
     ui.note(if a.open < 0 { "" } else { "{words(a.notes[a.open].text)}, changed {date_of(a.notes[a.open].changed).show()[0..10]}" })
+    if ui.button("Save as") and a.open >= 0 { a.files.save("{name(a.notes[a.open])}.txt") }
     if ui.check("Dark", mut a.dark) { a.db.put("dark", if a.dark { "yes" } else { "no" }) }
     ui.rest()
     if a.open < 0 { return }
@@ -101,9 +102,10 @@ fn page(ui: Ui, mut a: App, now: i64) {
             a.asking = false
         }
     }
+    if let path = ui.file(mut a.files) { if not replace_file(path, a.notes[a.open].text) { eprint("{path} could not be written") } }
 }
 fn main() {
-    let file = if args().len > 1 { args()[1] } else { "notes.db" }
+    let file = if args().len > 1 { args()[1] } else { "{data_dir("fang-notes") ?? "."}/notes.db" }
     var a = App{db: must(open_store(file))}
     a.load()
     var ui = must(open_ui("Notes", 900, 600))
@@ -143,6 +145,15 @@ test "writing, finding and deleting notes" {
     draw(mut ui, mut a, 2000)
     assert ui.page().contains("item Ideas\n") and not ui.page().contains("item Holidays")
     ui.press("Ideas")
+    draw(mut ui, mut a, 2000)
+    // as a file
+    let dir = private_dir()
+    a.files.folder = dir
+    ui.press("Save as")
+    draw(mut ui, mut a, 2000)
+    ui.press("Save")
+    draw(mut ui, mut a, 2000)
+    assert read_file("{dir}/Ideas.txt") == "about ideas"
     draw(mut ui, mut a, 2000)
     ui.press("Delete")
     draw(mut ui, mut a, 2000)

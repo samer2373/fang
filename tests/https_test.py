@@ -44,7 +44,7 @@ for g in ("X25519", "prime256v1", "secp384r1"): ok(g, talk(port, ctx=context(set
 s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"GET / HTTP/1.1\r\n" + H); ok("without the s", b"This port speaks https" in s.recv(999))
 # files that go bad while it runs: it keeps the pair it has, also when it has to start anew after a crash
 p2, port2 = start(put("cert2", parts["ok-p384-p256"])); ok("before", talk(port2).endswith(b"GET /x 0")); put("cert2", "garbage")
-for _ in range(3 if not allow and os.name != "nt" else 0):     # there it ends instead, see docs/LANGUAGE.md
+for _ in range(3 if not allow else 0):
     try: talk(port2, b"GET /trap HTTP/1.1\r\n" + H)
     except (ssl.SSLError, OSError): pass
     ok("after a crash, with bad files", talk(port2).endswith(b"GET /x 0") and p2.poll() is None)

@@ -89,3 +89,36 @@ fn replace_file(path: str, data: str) -> bool {
     remove_file(tmp)
     return false
 }
+
+// The whole way to a file or folder, from the top, with `/` and without `.` and `..`. It need not exist.
+fn full_path(path: str) -> str {
+    let p = if platform().starts_with("windows") { path.replace("\\", "/") } else { path }
+    var all = p
+    if not p.starts_with("/") and not (p.len > 1 and p[1] == ':' and platform().starts_with("windows")) {
+        let b = [0 as u8; 32768]
+        let n = __syscall(79, __ptr(b), b.len, 0, 0, 0, 0)
+        if n > 1 { all = "{__mem(__ptr(b), n - 1)}/{p}" }
+    }
+    // `C:` or `//server/share` stays in front
+    var top = ""
+    if platform().starts_with("windows") {
+        if all.len > 1 and all[1] == ':' { top = all[0..2] } else if all.starts_with("//") {
+            let a = (all[2..].index('/') ?? all.len - 2) + 2
+            top = if a < all.len { all[0..a + 1 + (all[a + 1..].index('/') ?? all.len - a - 1)] } else { all }
+        }
+    }
+    var parts = List<str>{}
+    for x in all[top.len..].split('/') { if x == ".." { if parts.len > 0 { parts.pop() } } else if x != "" and x != "." { parts.push(x) } }
+    return "{top}/{parts.join("/")}"
+}
+// The folder where a program keeps what belongs to its user, made if it is not there: `~/.local/share/NAME`, on a Mac
+// `~/Library/Application Support/NAME`, on Windows `%APPDATA%/NAME`. `none` if that cannot be.
+fn data_dir(name: str) -> ?str {
+    let os = platform()
+    let home = env("HOME") ?? ""
+    let base = if os.starts_with("windows") { env("APPDATA") ?? "" } else if os.starts_with("macos") { if home == "" { "" } else { "{home}/Library/Application Support" } } else if (env("XDG_DATA_HOME") ?? "").starts_with("/") { env("XDG_DATA_HOME") ?? "" } else if home == "" { "" } else { "{home}/.local/share" }
+    if base == "" or name == "" { return none }
+    let dir = full_path("{base}/{name}")
+    if not make_dir(dir) { return none }
+    return dir
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WebSockets, spoken by hand. usage: http_live_test.py FANG --dev|--release [ALLOW]"""
 import atexit, faulthandler, os, random, socket, struct, subprocess, sys, tempfile, threading, time
-fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; lock = len(sys.argv) > 3; copies = os.name != "nt"
+fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; lock = len(sys.argv) > 3
 here = os.path.dirname(os.path.abspath(__file__)); err = tempfile.TemporaryFile(); done = 0
 srv = subprocess.Popen([fang, "run", mode, *(["--allow", sys.argv[3]] if lock else []), f"{here}/http_live.fang"], stdout=subprocess.PIPE, stderr=err, text=True)
 _, port, pid = srv.stdout.readline().split(); port = int(port)
@@ -63,9 +63,9 @@ p[3].s.close(); ok("who left", all(q.frame() == (0x81, b"p3 left 3 3 199") for q
 o = WS("/odd"); ok("kept for later", http("/kept").endswith("1 true")); ok("late", o.frame() == (0x81, b"late")); o.s.close(); time.sleep(.2); ok("gone", http("/kept").endswith("1 false"))
 # work, and a slow one that does not hold up the others
 x = WS("/work"); y = WS("/work"); t = time.time(); x.send("500"); time.sleep(.05); y.send("1"); y.send("2"); x.send("3")
-ok("work", y.frame() == (0x81, b"2 true" if copies and not lock else b"2 " + (b"true" if copies else b"false")) and y.frame()[1].startswith(b"4 ")); quick = time.time() - t
-ok("beside", quick < .45 or not copies, quick); ok("in order", x.frame()[1].startswith(b"1000 ") and x.frame()[1].startswith(b"6 "))
-if copies: x.send("7"); ok("work that fails", code(x.frame()) == 1011 and x.end()); ok("said", "seven" in errors())
+ok("work", y.frame() == (0x81, b"2 true") and y.frame()[1].startswith(b"4 ")); quick = time.time() - t
+ok("beside", quick < .45, quick); ok("in order", x.frame()[1].startswith(b"1000 ") and x.frame()[1].startswith(b"6 "))
+x.send("7"); ok("work that fails", code(x.frame()) == 1011 and x.end()); ok("said", "seven" in errors())
 z = WS("/work"); z.send("300"); time.sleep(.1); z.s.close(); ok("left during work", http("/x").endswith("plain"))
 # one that does not read is dropped and does not hold up the others
 z = WS("/flood"); z.send("go"); t = time.time(); ok("the others go on", http("/x").endswith("plain") and time.time() - t < 5)
@@ -88,7 +88,7 @@ ok("too many headers", shake("Connection: close, Upgrade\r\n" + KEY + "".join(f"
 for body, want in ((b"\3", 1002), (struct.pack(">H", 1005), 1002), (struct.pack(">H", 1000) + b"\xff", 1007), (struct.pack(">H", 3000) + b"ok", 3000)): bad("goodbye", frame(body, 8), want)
 # much on the way while work goes on
 x = WS("/bigwork"); x.send("a"); time.sleep(.3); ok("sent beside work", len(x.frame()[1]) == 8000000 and x.frame() == (0x81, b"5"))
-x = WS("/work"); x.send("300"); time.sleep(.1); ok("pushed", http("/push?to=/work&n=8000000").split()[-1].isdigit()); ok("sent during work", {len(x.frame()[1]), len(x.frame()[1])} == {8000000, 8 if copies else 9})
+x = WS("/work"); x.send("300"); time.sleep(.1); ok("pushed", http("/push?to=/work&n=8000000").split()[-1].isdigit()); ok("sent during work", {len(x.frame()[1]), len(x.frame()[1])} == {8000000, 8})
 # several connections with more than one message each: nobody is forgotten
 q = [WS("/work") for _ in range(6)]
 for x in q: x.s.sendall(frame("30") + frame("31") + frame("32"))
@@ -106,7 +106,7 @@ for data in (frame("") * 5000, frame("p" * 125, 10) * 500):
 x = WS("/quiet"); x.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536); behind = 0
 for i in range(40): http("/push?to=/quiet&n=1000000"); behind += 1; ok("keeps up", behind < 8 or (behind := behind - 1) and len(x.frame()[1]) == 1000000, i)
 x.s.close()
-if copies: before = int(http("/closed").split()[-1]); x = WS("/last"); x.s.close(); time.sleep(.2); ok("work at the end", int(http("/closed").split()[-1]) == before + 100)
+before = int(http("/closed").split()[-1]); x = WS("/last"); x.s.close(); time.sleep(.2); ok("work at the end", int(http("/closed").split()[-1]) == before + 100)
 # damaged input must never stop the server
 rnd = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 5)
 for i in range(300):
@@ -115,7 +115,7 @@ for i in range(300):
     x.s.sendall(d[:rnd.randint(1, len(d))]); x.s.close()
 ok("still there", http("/x").endswith("plain") and srv.poll() is None)
 # a trap ends all of them, and the server starts again
-if copies and not lock:
+if not lock:
     e = WS("/echo"); x = WS("/reply"); x.send("a"); f = x.frame(); ok("a message has no answer", code(f) == 1011, f); ok("all ended", e.end())
     ok("started again", http("/closed").endswith("\r\n\r\n0")); ok("says why", "has no answer" in errors() and "a message to /reply failed" in errors())
     # also when it had answered already; numbers do not come twice

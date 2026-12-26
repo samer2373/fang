@@ -17,6 +17,7 @@
 // The program says what is on the page each time it is drawn. What was scrolled, chosen or half typed is remembered here, by the name of each
 // thing. `test_ui` is the same without a window, so that `fang test` can press the buttons.
 use "std/draw"
+use "std/fs"
 
 // Colours and sizes: `var l = dark_look()`, change what you like, `ui.look(l)`.
 struct Look {
@@ -112,7 +113,7 @@ fn Ui.next(mut self) -> bool {
             .MouseDown(_, _, _) => { if typed { break } }
             .MouseUp(_, _, _) => { stop = true }
             .KeyDown(k, m) => {
-                if k == KEY_TAB and typed { break }
+                if (k == KEY_TAB or k == KEY_ENTER) and typed { break }
                 stop = k == KEY_TAB or k == KEY_ENTER or k == KEY_ESCAPE or k >= KEY_F1 or m.ctrl and k < 1000
             }
             else => {}
@@ -1112,6 +1113,139 @@ fn Ui.dialog(self, title: str, width: i64) {
     c.round(x, y, w, h, (l.radius + 5.0) * s.k, l.paper)
     self.__open_area(x, y, w, h, self.__px(20))
     self.title(title)
+}
+
+// ---- choosing a file ----
+// A program keeps one of these and describes it at the end of its page. It asks from `open` or `save` on, until there is an answer:
+//
+//     var files = FileChoice{}
+//     ...
+//     if ui.button("Open") { files.open("") }                  // begins in this folder; "": where the program was started, or where it was last
+//     if ui.button("Save as") { files.save("letter.txt") }     // proposes this name
+//     if let path = ui.file(mut files) { ... }
+//
+// An existing file is only given back by `save` after asking. To be called outside of `scratch` blocks.
+struct FileChoice { asking: bool, saving: bool, name: str, folder: str, __typed: str, __list: List<str>, __from: i64, __sure: str, __said: str, __fresh: bool }
+fn FileChoice.open(mut self, folder: str) {
+    self.__start(folder)
+    self.saving = false
+    self.name = ""
+}
+fn FileChoice.save(mut self, path: str) {
+    let p = if platform().starts_with("windows") { path.replace("\\", "/") } else { path }
+    var cut = 0
+    for i, c in p { if c == '/' { cut = i + 1 } }
+    self.__start(if cut > 0 { p[0..cut] } else { "" })
+    self.saving = true
+    self.name = p[cut..]
+}
+fn FileChoice.__start(mut self, folder: str) {
+    self.asking = true
+    self.__fresh = true
+    self.__sure = ""
+    self.__go(if folder != "" or self.folder == "" { full_path(folder) } else { self.folder })
+}
+fn FileChoice.__go(mut self, folder: str) {
+    let names = list_dir(folder) else {
+        self.__said = "This folder cannot be read."
+        return
+    }
+    self.folder = folder
+    self.__typed = folder
+    self.__said = ""
+    self.__from = 0
+    // folders first, nothing hidden
+    var dirs = List<str>{}
+    var rest = List<str>{}
+    for n in names {
+        if n.starts_with(".") { continue }
+        let i = file_info("{folder}/{n}") else { continue }
+        if i.is_dir { dirs.push("{n}/") } else { rest.push(n) }
+    }
+    dirs.append(rest)
+    self.__list = dirs
+}
+fn Ui.file(self, mut f: FileChoice) -> ?str {
+    if not f.asking { return none }
+    let s = self.__s
+    self.dialog(if f.saving { "Save as" } else { "Open" }, 560)
+    if self.key(KEY_ESCAPE, false) {
+        f.asking = false
+        return none
+    }
+    self.row([0, 60])
+    if self.field("Folder", mut f.__typed) and file_info(f.__typed) != none and full_path(f.__typed) != f.folder {
+        let typed = f.__typed
+        f.__go(full_path(typed))
+        f.__typed = typed
+    }
+    if self.button("Up") { f.__go(full_path("{f.folder}/..")) }
+    // while a name is typed for opening, only what contains it is shown
+    let want = if f.saving { "" } else { f.name.lower() }
+    var shown = List<str>{}
+    for n in f.__list { if want == "" or n.lower().contains(want) { shown.push(n) } }
+    let rows = max(3, min(10, self.window.height / self.__px(31) - 9))
+    f.__from = max(0, min(f.__from - (s.wheel * 3.0) as i64, shown.len - rows))
+    if s.wheel != 0.0 { s.wheel = 0.0 }
+    var go = ""
+    var answer = false
+    for i in f.__from..f.__from + rows {
+        if i >= shown.len {
+            // the box keeps its height
+            self.space(21)
+            continue
+        }
+        let n = shown[i]
+        if self.item(n, n == f.name) {
+            if n.ends_with("/") { go = n } else {
+                answer = s.double and n == f.name
+                f.name = n
+            }
+        }
+    }
+    if go != "" {
+        f.__go(full_path("{f.folder}/{go}"))
+        if not f.saving { f.name = "" }
+    }
+    self.row([0, 34, 34])
+    self.note(if f.__said != "" { f.__said } else if shown.len == 0 { "Nothing here" } else if shown.len > rows { "{f.__from + 1} to {f.__from + rows} of {shown.len}" } else { "" })
+    if self.button("<") { f.__from -= rows }
+    if self.button(">") { f.__from += rows }
+    if f.__fresh {
+        f.__fresh = false
+        self.focus("Name")
+    }
+    if self.field("Name", mut f.name) {
+        f.__sure = ""
+        f.__said = ""
+        f.__from = 0
+    }
+    self.row([0, 100, 120])
+    self.note("")
+    if self.button("Cancel") { f.asking = false }
+    if self.main_button(if f.__sure != "" { "Replace it" } else if f.saving { "Save" } else { "Open" }) or self.key(KEY_ENTER, false) and s.last_key == KEY_ENTER { answer = true }
+    if not answer or not f.asking { return none }
+    // the only one that is left will do
+    let name = if not f.saving and shown.len == 1 and want != "" { shown[0] } else { f.name }
+    if name == "" { return none }
+    let path = full_path(if name.starts_with("/") or name.contains(":") and platform().starts_with("windows") { name } else { "{f.folder}/{name}" })
+    if let i = file_info(path) {
+        if i.is_dir {
+            f.__go(path)
+            f.name = ""
+            return none
+        }
+        if f.saving and f.__sure != path {
+            f.__sure = path
+            f.__said = "There is a file with this name already."
+            return none
+        }
+    } else if not f.saving {
+        f.__said = "There is no such file."
+        return none
+    }
+    f.asking = false
+    return path
 }
 
 // ---- fields ----

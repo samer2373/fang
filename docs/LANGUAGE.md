@@ -351,7 +351,8 @@ The handler runs from the top again for each `work` that finished, so what comes
 second time, for what must happen only once. Several calls in a row are fine, but make the same ones in the same order each time.
 The lambda runs in a copy of the program: it sees everything and gives back only its result, any value with a JSON form. It cannot answer the
 request or change a store. `srv.limit_work(jobs, seconds)`: how many at a time (64, more wait) and how long each (60 s, then the client gets 504).
-On Windows there are no such copies: `work` runs at once and the others wait.
+On Windows such a copy can compute and use files, but neither the network nor other programs: at the first try it gives up, and `f` runs again
+in the server while the others wait.
 
 Live pages: `req.accept()` turns the request of `new WebSocket("/chat")` into a lasting connection. What the page sends then comes from
 `next` like any request, with the same path, query, headers and cookies, and needs no answer:
@@ -372,7 +373,8 @@ for messages too. Sending never waits: a page more than 16 MB behind is dropped.
 
 A trap in `work` gives that request 500 (a WebSocket is closed) and nothing else happens. A trap in a handler itself also gives 500, and then the program
 starts again from `main` in the same process, with the port open all the time: variables and `memory_store` begin empty, a store on
-disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead: let systemd or similar
+disk is as it was, other open connections are cut. On Windows the program starts again as a second process,
+which the first one waits for. With `--allow` it ends instead: let systemd or similar
 restart it.
 
 ### std/https
@@ -481,7 +483,8 @@ data that is not text. Signs of life are asked for and given while you wait. Mes
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
-- fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
+- fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`, and
+  `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
 - csv: `parse_csv(text)`, `csv_row(fields)`
 
 ### std/net
@@ -550,7 +553,7 @@ later). Nothing has to be installed. The window is a rectangle of pixels in memo
 - Text: `c.text(font, size, x, y, text, color)` stands on `y` and gives the x where it ends. `font.width(size, text)`, `font.above(size)`,
   `font.below(size)`. `ui_font()` and `mono_font()` come along; `open_font(embed("my.ttf"))` reads any TrueType font. Letters are placed one
   after the other: no right-to-left scripts and no joined letters.
-- There is no menu, no file dialog, no sound and one window for each program.
+- There is no menu, no sound and one window for each program.
 
 ### std/image
 
@@ -599,6 +602,8 @@ fn main() {
 - Places: `left(w) right(w) top(h) bottom(h)` take a strip of the window, `rest()` is what remains. Each scrolls if it holds too much. `row([0, 80])`
   puts the next things side by side. Sizes are units of 1/96 inch or so, whatever the screen.
 - `dialog(title, width)`: what follows stands in front, and the rest is quiet until the page is described without it.
+- Files: keep a `var files = FileChoice{}`; `files.open("")` or `files.save("letter.txt")` when a button was pressed, and at the end of the page
+  `if let path = ui.file(mut files) { ... }`. It asks before it gives back a file that exists already.
 - Long lists: `let v = ui.visible(count)`, then only `item`s `v.from..v.to`. A million lines cost no more than thirty.
 - `paint(height)` gives a canvas and a place in it to draw into yourself; `over clicked clicked_right` ask about the thing before.
 - `key('s', true)` is Ctrl+S, on a Mac also Command+S. `again(ms)` asks for a new picture even if nothing happens, `close()` ends the loop.
@@ -608,7 +613,7 @@ fn main() {
 Tests need no window: `test_ui(w, h)`, then `press("Add")`, `enter("What is to do?", "Sleep")` and `page()`, which is the page as text
 (`field What is to do?: Sleep`, `button Add`). [examples/notes](../examples/notes) is an application with such a test.
 
-Screen readers see nothing of it, there are no right-to-left scripts, and no native menus or file dialogs.
+Screen readers see nothing of it, there are no right-to-left scripts, and no native menus; the file dialog is its own.
 
 ## Tests
 

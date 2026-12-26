@@ -90,7 +90,7 @@ for i in range(rounds):
         if mode == "L" and R.random() < .3: k["transparency"] = im.getpixel((0, 0))
         if mode == "I;16": im = Image.frombytes("I;16", (w, h), R.randbytes(w * h * 2))
         im.save(o, "PNG", compress_level=R.randrange(10), **k); d = o.getvalue(); want = Image.open(io.BytesIO(d)); s, got = ask("raw", d)
-        if mode == "I;16": g = bytes(want.tobytes()[1::2]); wish = b"".join(bytes([x, x, x, 0]) for x in g)
+        if mode == "I;16": g = bytes(im.tobytes()[1::2]); wish = b"".join(bytes([x, x, x, 0]) for x in g)
         else: wish = shape(want)
         if s != f"{w} {h} true" or seen(got) != seen(wish): fail(f"png {mode} {w}x{h} {k}: {s}", d)
     elif what == 5:

@@ -136,7 +136,7 @@ fn __lock(may: i64) {
     p.push(__bpf(0x45, 0, 1, 0x10000))
     p.push(__bpf(0x06, 0, 0, yes))
     p.push(__bpf(0x06, 0, 0, 0x50001))
-    if (allow & 3) != 0 { __permit(mut p, [4, 5, 8]) }
+    if (allow & 3) != 0 { __permit(mut p, [4, 5, 8, 79]) }
     if (allow & 1) != 0 { __permit(mut p, [217]) }
     if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
     if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 52, 54, 232, 233, 288, 291]) }

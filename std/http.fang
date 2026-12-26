@@ -148,7 +148,7 @@ fn __restart(s: i64) {
     let exe = __cstr("/proc/self/exe")
     eprint(if late == 0 { "fang: this was after the answer; the server starts again" } else if live { "fang: {line} failed" } else { "fang: `{line}` was answered with 500" })
     __syscall(72, __load(s + 8), 2, 0, 0, 0, 0)
-    // only fails where programs cannot do this (Windows, --allow): then the program ends
+    // only fails where a program may not do this (--allow): then it ends
     __syscall(59, exe, __ptr(argv.view()), __ptr(envp.view()), 0, 0, 0)
 }
 fn __first_line(c: i64) -> str {
@@ -772,8 +772,9 @@ fn Request.__open(self) -> i64 {
 //
 // So whatever comes before `work` runs again. A request may do several, one after the other. `f` runs in a copy of the
 // program: it sees everything as it was at the start and gives back only its result, which must have a JSON form.
-// If it traps, this request is answered with 500 and nothing else happens. Where a program cannot be copied (Windows),
-// and for a "CLOSE", which nobody waits for, `f` runs at once and the others wait.
+// If it traps, this request is answered with 500 and nothing else happens. For a "CLOSE", which nobody waits for, `f` runs
+// at once and the others wait. On Windows the copy cannot use the network or start programs: at the first try it gives up,
+// and `f` runs again, at once, in the server.
 fn Request.work<T>(self, f: fn() -> T) -> ?T {
     if self.__turn == -1 and __slot(23) == 0 { return f() }
     let s = self.__open()
@@ -788,6 +789,7 @@ fn Request.work<T>(self, f: fn() -> T) -> ?T {
     for i in 0..nth { if at < all.len { at += 8 + __load(__ptr(all.bytes) + at) } }
     if at < all.len {
         let n = __load(__ptr(all.bytes) + at)
+        if n == 0 { return f() }                       // the copy could not do it, see `__hear`
         __set_slot(24, 1)
         let r = read_json<T>(__keep(all[at + 8..at + 8 + n]))
         __set_slot(24, 0)
@@ -835,6 +837,7 @@ fn Request.work<T>(self, f: fn() -> T) -> ?T {
         __syscall(3, from, 0, 0, 0, 0, 0)
         return f()
     }
+    __syscall(1042, pid, __load(s + 104) * 1000, 0, 0, 0, 0)       // where the copy has no clock of its own (Windows)
     __syscall(72, from, 4, 2048, 0, 0, 0)
     let j = __heap_get(__JOB * 8)
     __zero(j, __JOB * 8)
@@ -878,13 +881,15 @@ fn __hear(id: i64, s: i64, j: i64) -> ?Request {
     let ended = __load(__load(s + 80)) & 127
     let fd = __load(j + 40) - 1
     let said = __load(j + 32)
-    let whole = said >= 8 and __load(__load(j + 16)) == said - 8
+    // on Windows a copy cannot use the network: what needs it is done here after all, while the others wait
+    let here = __load(__load(s + 80)) >> 8 & 255 == 153 and said == 0 and platform().starts_with("windows")
+    let whole = here or said >= 8 and __load(__load(j + 16)) == said - 8
     var out: ?Request = none
     if fd >= 0 {
         let c = __load(__load(s + 16) + fd * 8)
         __store(c + 216, 0)
         if whole {
-            __buf_add(c + 224, __buf_text(j + 16))
+            __buf_add(c + 224, if here { "\0\0\0\0\0\0\0\0" } else { __buf_text(j + 16) })
             out = __resume(id, s, fd)
         } else {
             __store(c + 64, clock_ns())

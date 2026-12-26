@@ -35,7 +35,7 @@ static i64 rt_addresses(struct addrinfo *r, i64 *out, i64 most) {
 // ---------------------------------------------------------------- Linux on other processors
 static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
   {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{52,205},{54,208},{55,209},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
-  {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
+  {77,46},{79,17},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
 static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
 static i64 rt_flags(i64 f) { // O_DIRECTORY has another bit on arm64
@@ -163,7 +163,7 @@ static i64 rt_read(rt_file *x, i64 p, i64 n) {
     if (got && w[0] == 26) return 0;
     return WideCharToMultiByte(CP_UTF8, 0, w, got, (char *)p, (int)n, 0, 0);
   }
-  if (!ReadFile(x->h, (void *)p, (DWORD)n, &got, 0)) { DWORD e = GetLastError(); return e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF ? 0 : rt_err(e); }
+  if (!ReadFile(x->h, (void *)p, (DWORD)n, &got, 0)) { DWORD e = GetLastError(); return e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF ? 0 : e == ERROR_NO_DATA && x->how ? -11 : rt_err(e); }
   return got;
 }
 static i64 rt_write(rt_file *x, i64 p, i64 n) {
@@ -212,8 +212,13 @@ static i64 rt_poll(i64 p, i64 n, i64 ms) {
 static i64 rt_wait_set(i64 b, i64 ms) {
   static WSAPOLLFD *q; static i32 cap; if (cap < rt_cset) { if (q) VirtualFree(q, 0, MEM_RELEASE); cap = rt_cset; q = VirtualAlloc(0, cap * sizeof *q, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
   if (!rt_nset) { Sleep((DWORD)ms); return 0; }
-  for (i32 i = 0; i < rt_nset; i++) { q[i].fd = (SOCKET)rt_f[rt_set_[i].fd].h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
-  int r = NET(WSAPoll)(q, rt_nset, (int)ms); if (r <= 0) return r < 0 ? rt_net_err() : 0;
+  static b8 turn; i32 pipes = 0; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); int r;
+  for (i32 i = 0; i < rt_nset; i++) { rt_file *x = &rt_f[rt_set_[i].fd]; pipes += x->kind == 5; q[i].fd = x->kind == 5 ? INVALID_SOCKET : (SOCKET)x->h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
+  for (;;) { // what copies of this process say comes through pipes, which cannot be waited for together with sockets: look at them every now and then
+    turn = !turn; if (pipes && turn) for (i32 i = 0; i < rt_nset; i++) { DWORD k = 0; rt_file *x = &rt_f[rt_set_[i].fd]; if (x->kind == 5 && (!PeekNamedPipe(x->h, 0, 0, 0, &k, 0) || k)) { *(u32 *)b = 1; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1; } }
+    r = NET(WSAPoll)(q, rt_nset, pipes ? 1 : (int)ms); if (r < 0) return rt_net_err(); if (r) break;
+    if (!pipes || ms >= 0 && GetTickCount64() >= end) return 0;
+  }
   for (i32 k = 0; k < rt_nset; k++) { // go around, so that nobody waits behind a busy connection
     i32 i = (rt_last + 1 + k) % rt_nset; short g = q[i].revents; if (!g) continue;
     rt_last = i; u32 what = (g & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (g & POLLWRNORM ? 4 : 0); if (!(rt_set_[i].what & 1) && what == 1) what = 4;
@@ -262,6 +267,7 @@ static i64 rt_start_program(i64 argv, i64 files) {
   if (!ok) { rt_child[slot].code = 128; return e == ERROR_NOT_ENOUGH_MEMORY ? -12 : slot + 1; }
   CloseHandle(pi.hThread); rt_child[slot].h = pi.hProcess; return slot + 1;
 }
+#define RT_LATE 0xC00000B5u
 static i64 rt_wait_program(i64 pid, i64 st) {
   i64 i = pid - 1; DWORD code = 0;
   if (pid < 0) {
@@ -273,7 +279,85 @@ static i64 rt_wait_program(i64 pid, i64 st) {
   if (i < 0 || i >= 1024) return -10;
   if (rt_child[i].h) { WaitForSingleObject(rt_child[i].h, INFINITE); GetExitCodeProcess(rt_child[i].h, &code); CloseHandle(rt_child[i].h); } else if (rt_child[i].code) code = 127; else return -10;
   rt_child[i].h = 0; rt_child[i].code = 0;
-  *(i32 *)st = code >= 0xC0000000u ? 11 : (code & 255) << 8; return i + 1; // a crash reads like a segmentation fault
+  *(i32 *)st = code == RT_LATE ? 14 : code >= 0xC0000000u ? 11 : (code & 255) << 8; return i + 1; // a crash reads like a segmentation fault
+}
+// ---- after a trap in a server the program starts again (`__restart` in std/http). A program cannot turn into another one here, so the first process stays, lets go of
+// everything and starts a second one, which gets the listening socket. When that one traps, it hands the first what it knows through a pipe and ends.
+static HANDLE rt_boss;
+static void rt_numbers(char *t, i64 *v, int n) { for (int i = 0; i < n; i++) { char d[24]; int k = 0; u64 x = v[i] < 0 ? -(u64)v[i] : (u64)v[i]; if (v[i] < 0) *t++ = '-'; do d[k++] = '0' + x % 10; while (x /= 10); while (k) *t++ = d[--k]; *t++ = i < n - 1 ? ':' : 0; } }
+static void rt_alone(void) { // the other threads stand still: what they work with is about to go
+  HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 t = {.dwSize = sizeof t}; if (all == INVALID_HANDLE_VALUE) return;
+  for (BOOL y = Thread32First(all, &t); y; y = Thread32Next(all, &t)) if (t.th32OwnerProcessID == GetCurrentProcessId() && t.th32ThreadID != GetCurrentThreadId()) { HANDLE h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, t.th32ThreadID); if (h) { SuspendThread(h); CloseHandle(h); } }
+  CloseHandle(all);
+}
+// A copy of this process, as `fork` makes it elsewhere: Windows can do it, but offers it only at its lowest level. The copy computes, reads and writes files and speaks
+// through pipes. What needs the rest of the system (network, windows, other programs) it leaves to the server: it ends with 153 and the work is done there.
+static b8 rt_is_copy; static HANDLE rt_copies;
+static void rt_inherit(b8 on) { for (i32 i = 0; i < RT_FILES; i++) if (rt_f[i].kind == 1 || rt_f[i].kind == 5) SetHandleInformation(rt_f[i].h, HANDLE_FLAG_INHERIT, on ? HANDLE_FLAG_INHERIT : 0); }
+static i64 rt_copy_program(void) {
+  struct { ULONG size; HANDLE process, thread; void *id[2]; u64 more[16]; } i = {0}; i64 slot = 0; i.size = sizeof i;
+  LONG (NTAPI *copy)(ULONG, void *, void *, HANDLE, void *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlCloneUserProcess");
+  while (slot < 1024 && (rt_child[slot].h || rt_child[slot].code)) slot++;
+  if (!copy || slot == 1024 || rt_is_copy) return -11;
+  if (!rt_copies) { JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = {0}; lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; rt_copies = CreateJobObjectW(0, 0); SetInformationJobObject(rt_copies, JobObjectExtendedLimitInformation, &lim, sizeof lim); }
+  rt_inherit(1); LONG r = copy(2, 0, 0, 0, &i); if (r == 0x129) { rt_is_copy = 1; return 0; }
+  rt_inherit(0); if (r) return -11;
+  AssignProcessToJobObject(rt_copies, i.process); CloseHandle(i.thread); rt_child[slot].h = i.process; return slot + 1; // they end with the server
+}
+static struct { HANDLE h; DWORD ms; } rt_limit[1024];
+static DWORD WINAPI rt_stop_late(void *x) { i64 k = (i64)x; HANDLE h = rt_limit[k].h; if (WaitForSingleObject(h, rt_limit[k].ms) == WAIT_TIMEOUT) TerminateProcess(h, RT_LATE); CloseHandle(h); __atomic_store_n(&rt_limit[k].h, 0, __ATOMIC_RELEASE); return 0; }
+static i64 rt_stop_after(i64 pid, i64 ms) { // the copy cannot look at the clock itself: that needs a thread
+  HANDLE h; i64 k = 0; if (pid < 1 || pid > 1024 || !rt_child[pid - 1].h) return -10;
+  while (k < 1024 && __atomic_load_n(&rt_limit[k].h, __ATOMIC_ACQUIRE)) k++;
+  if (k == 1024 || !DuplicateHandle(GetCurrentProcess(), rt_child[pid - 1].h, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS)) return -11;
+  rt_limit[k].h = h; rt_limit[k].ms = (DWORD)ms; HANDLE t = CreateThread(0, 65536, rt_stop_late, (void *)k, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (!t) { CloseHandle(h); rt_limit[k].h = 0; return -11; } CloseHandle(t); return 0;
+}
+static HANDLE rt_heir(HANDLE h) { HANDLE r = 0; return h && DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &r, 0, TRUE, DUPLICATE_SAME_ACCESS) ? r : 0; }
+static i64 rt_become_new(char **env) {
+  static struct { i64 turn, n; char more[65536]; } a; i64 fd = -1, more = -1; char *p = 0;
+  for (; *env; env++) if (!strncmp(*env, "FANG_LISTEN=", 12)) p = *env + 12;
+  if (!p) return -13;
+  strtoll(p, &p, 10); if (*p == ':') fd = strtoll(p + 1, &p, 10); if (*p == ':') a.turn = strtoll(p + 1, &p, 10); if (*p == ':') more = strtoll(p + 1, &p, 10);
+  if (fd < 3 || fd >= RT_FILES || rt_f[fd].kind != 2) return -13;
+  a.n = 0; if (more >= 3 && more < RT_FILES && rt_f[more].kind == 5) { DWORD k = 0; if (PeekNamedPipe(rt_f[more].h, 0, 0, 0, &k, 0) && k && ReadFile(rt_f[more].h, a.more, sizeof a.more, &k, 0)) a.n = k; }
+  DWORD k; if (rt_boss) { WriteFile(rt_boss, &a, (DWORD)(16 + a.n), &k, 0); TerminateProcess(GetCurrentProcess(), 101); Sleep(INFINITE); }
+  static WCHAR exe[33000], line[33000], say[200]; if (!GetModuleFileNameW(0, exe, 32000) || lstrlenW(GetCommandLineW()) > 32700) return -13;
+  rt_alone();
+  for (i64 i = 3; i < RT_FILES; i++) if (rt_f[i].kind && i != fd) rt_close(i);
+  MEMORY_BASIC_INFORMATION m; if (VirtualQuery((void *)rt_get(0), &m, sizeof m) && m.Type == MEM_PRIVATE) VirtualFree(m.AllocationBase, 0, MEM_DECOMMIT);
+  HANDLE job = CreateJobObjectW(0, 0); JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = {0}; lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+  if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim); // if this process is ended, so is the other
+  for (i64 quick = 0;;) {
+    HANDLE h[5] = {rt_heir(rt_f[0].h), rt_heir(rt_f[1].h), rt_heir(rt_f[2].h), 0, 0}, list[5], hear = 0, give = 0; int nl = 0; SECURITY_ATTRIBUTES all = {sizeof all, 0, TRUE};
+    if (!CreatePipe(&hear, &h[3], &all, 1 << 17) || !CreatePipe(&h[4], &give, &all, 1 << 17)) return -12;
+    SetHandleInformation(hear, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(give, HANDLE_FLAG_INHERIT, 0);
+    for (int i = 0; i < 5; i++) if (h[i]) list[nl++] = h[i];
+    i64 v[] = {fd, (i64)h[3], (i64)h[4], a.n, a.turn}; char t[200]; rt_numbers(t, v, 5); for (int i = 0; i < 200; i++) say[i] = t[i]; SetEnvironmentVariableW(L"FANG_KEPT", say);
+    static _Alignas(16) char mem[512]; SIZE_T room = sizeof mem; STARTUPINFOEXW si = {0}; PROCESS_INFORMATION pi; si.StartupInfo.cb = sizeof si; si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = h[0]; si.StartupInfo.hStdOutput = h[1]; si.StartupInfo.hStdError = h[2]; si.lpAttributeList = (void *)mem;
+    InitializeProcThreadAttributeList((void *)mem, 1, 0, &room); UpdateProcThreadAttribute((void *)mem, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, nl * sizeof *list, 0, 0);
+    lstrcpyW(line, GetCommandLineW()); u64 began = GetTickCount64();
+    b8 ok = CreateProcessW(exe, line, 0, 0, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, 0, 0, &si.StartupInfo, &pi);
+    for (int i = 0; i < nl; i++) CloseHandle(list[i]);
+    WSAPROTOCOL_INFOW way; if (!ok) { CloseHandle(hear); CloseHandle(give); return -12; }
+    if (NET(WSADuplicateSocketW)((SOCKET)rt_f[fd].h, pi.dwProcessId, &way)) __builtin_memset(&way, 0, sizeof way);
+    WriteFile(give, &way, sizeof way, &k, 0); if (a.n) WriteFile(give, a.more, (DWORD)a.n, &k, 0); CloseHandle(give);
+    if (job) AssignProcessToJobObject(job, pi.hProcess); ResumeThread(pi.hThread); CloseHandle(pi.hThread);
+    i64 got = 0; while (got < (i64)sizeof a && ReadFile(hear, (char *)&a + got, (DWORD)(sizeof a - got), &k, 0) && k) got += k;
+    WaitForSingleObject(pi.hProcess, INFINITE); DWORD code = 101; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess); CloseHandle(hear);
+    if (got < 16) ExitProcess(code); // it came to its own end
+    a.n = got - 16; quick = GetTickCount64() - began < 100 ? quick + 1 : 0; if (quick > 20) Sleep(100); // one that always traps at once
+  }
+}
+static i64 rt_net(void);
+static char *rt_take_over(void) { // in the new process: what the first one left for it
+  static char t[200]; WCHAR w[200]; DWORD n = GetEnvironmentVariableW(L"FANG_KEPT", w, 200); if (!n || n >= 200) return 0; SetEnvironmentVariableW(L"FANG_KEPT", 0);
+  char d[200]; for (DWORD i = 0; i <= n; i++) d[i] = (char)w[i]; char *p = d; i64 v[5] = {0}; for (int i = 0; i < 5; i++) { v[i] = strtoll(p, &p, 10); if (*p == ':') p++; }
+  WSAPROTOCOL_INFOW way; if (v[0] < 3 || v[0] >= RT_FILES - 1 || !rt_net() || GetFileType((HANDLE)v[1]) != FILE_TYPE_PIPE || GetFileType((HANDLE)v[2]) != FILE_TYPE_PIPE || !ReadFile((HANDLE)v[2], &way, sizeof way, &n, 0) || n != sizeof way) return 0;
+  SOCKET x = NET(WSASocketW)(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &way, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (x == INVALID_SOCKET) return 0;
+  for (int i = 1; i < 3; i++) SetHandleInformation((HANDLE)v[i], HANDLE_FLAG_INHERIT, 0);
+  rt_boss = (HANDLE)v[1]; rt_f[v[0]].kind = 2; rt_f[v[0]].h = (HANDLE)x; i64 more = v[0] + 1; if (v[3]) { rt_f[more].kind = 5; rt_f[more].h = (HANDLE)v[2]; } else { more = -1; CloseHandle((HANDLE)v[2]); }
+  i64 o[] = {GetCurrentProcessId(), v[0], v[4], more}; __builtin_memcpy(t, "FANG_LISTEN=", 12); rt_numbers(t + 12, o, 4); return t;
 }
 static DWORD WINAPI rt_alarm(void *ms) { // ends the program once it has computed that long since the last call
   static u64 mark; static i64 seen; extern i64 rt_alarms;
@@ -391,6 +475,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
   rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
 #define NEED(t) if (!x->kind) return -9
+  if (rt_is_copy && (n == 1002 || n == 41 || n == 1040 || n == 1041 || x->kind == 2 && n < 60 && n != 3)) TerminateProcess(GetCurrentProcess(), 153);
   switch (n) {
   case 0: NEED(); return rt_read(x, b, c);
   case 1: NEED(); return rt_write(x, b, c);
@@ -412,7 +497,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 11: return VirtualFree((void *)a, 0, MEM_RELEASE) ? 0 : -22;
   case 18: { NEED(); OVERLAPPED o = {0}; o.Offset = (DWORD)d; o.OffsetHigh = (DWORD)(d >> 32); return WriteFile(x->h, (void *)b, (DWORD)c, &k, &o) ? k : rt_last_err(); }
   case 35: { i64 *t = (i64 *)a; Sleep((DWORD)(t[0] * 1000 + (t[1] + 999999) / 1000000)); return 0; }
-  case 38: { static b8 on; __atomic_fetch_add(&rt_alarms, 1, __ATOMIC_ACQ_REL); i64 *t = (i64 *)b; if (!on) { on = 1; CloseHandle(CreateThread(0, 65536, rt_alarm, (void *)(t[2] * 1000 + t[3] / 1000), 0, 0)); } return 0; }
+  case 38: { static b8 on; if (rt_is_copy) return 0; __atomic_fetch_add(&rt_alarms, 1, __ATOMIC_ACQ_REL); i64 *t = (i64 *)b; if (!on) { on = 1; CloseHandle(CreateThread(0, 65536, rt_alarm, (void *)(t[2] * 1000 + t[3] / 1000), 0, 0)); } return 0; }
   case 39: return GetCurrentProcessId();
   case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(a == 10 ? AF_INET6 : AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
   case 42: { NEED(); struct sockaddr_storage s; int z = rt_to_sa(b, &s); return NET(connect)((SOCKET)x->h, (void *)&s, z) ? rt_net_err() : 0; }
@@ -427,8 +512,12 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 52: { NEED(); struct sockaddr_storage s; int z = sizeof s; if (NET(getpeername)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); rt_from_sa(&s, b); return 0; }
   case 54: { NEED(); if (b == 41) { int no = 0; return NET(setsockopt)((SOCKET)x->h, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&no, 4) ? rt_net_err() : 0; } int y = 1; // an address in use must stay refused, which SO_REUSEADDR would change here
     return (b == 1 ? NET(setsockopt)((SOCKET)x->h, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&y, 4) : NET(setsockopt)((SOCKET)x->h, IPPROTO_TCP, TCP_NODELAY, (char *)&y, 4)) ? rt_net_err() : 0; }
+  case 57: return rt_copy_program();
+  case 59: return rt_become_new((char **)c);
+  case 62: return a > 0 && a <= 1024 && rt_child[a - 1].h && TerminateProcess(rt_child[a - 1].h, 137) ? 0 : -3;
+  case 1042: return rt_stop_after(a, b);
   case 61: return rt_wait_program(a, b);
-  case 72: NEED(); if (b == 4 && x->kind == 5) { DWORD m = PIPE_NOWAIT; SetNamedPipeHandleState(x->h, &m, 0, 0); x->how = 1; } return 0;
+  case 72: NEED(); if (x->kind == 2 && b <= 2) { if (b == 1) return x->how; x->how = (i32)c; return 0; } if (b == 4 && x->kind == 5) { DWORD m = PIPE_NOWAIT; SetNamedPipeHandleState(x->h, &m, 0, 0); x->how = 1; } return 0;
   case 73: { NEED(); OVERLAPPED o = {0}; o.OffsetHigh = 0x40000000; return LockFileEx(x->h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o) ? 0 : -11; } // a byte far behind the end: these locks also stop readers
   case 74: case 75: NEED(); return x->kind == 3 ? 0 : FlushFileBuffers(x->h) ? 0 : rt_last_err();
   case 77: { NEED(); at.QuadPart = 0; SetFilePointerEx(x->h, at, &to, FILE_CURRENT); at.QuadPart = b; b8 ok = SetFilePointerEx(x->h, at, 0, FILE_BEGIN) && SetEndOfFile(x->h); i64 r = ok ? 0 : rt_last_err(); SetFilePointerEx(x->h, to, 0, FILE_BEGIN); return r; }
@@ -449,6 +538,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     rt_f[own].h = CreateFileW(ok ? L"NUL" : v, GENERIC_READ | GENERIC_WRITE, 7, 0, OPEN_EXISTING, 0, 0);
     if (!ok) { SetFilePointerEx(rt_f[own].h, to, 0, FILE_BEGIN); rt_syscall(73, own, 6, 0, 0, 0, 0); }
     return r; }
+  case 79: { k = GetCurrentDirectoryW(32000, w); int m = k && k < 32000 ? WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)a, (int)b, 0, 0) : 0; for (int i = 0; i < m; i++) if (((char *)a)[i] == '\\') ((char *)a)[i] = '/'; return m ? m : -34; }
   case 83: return rt_path(a, w) && CreateDirectoryW(w, 0) ? 0 : rt_last_err();
   case 84: return rt_path(a, w) && RemoveDirectoryW(w) ? 0 : rt_last_err();
   case 87: return rt_path(a, w) && DeleteFileW(w) ? 0 : rt_last_err();
@@ -470,7 +560,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     rt_set_[i].fd = (i32)c; rt_set_[i].what = *(u32 *)d; __builtin_memcpy(&rt_set_[i].data, (u32 *)d + 1, 8); return 0; }
   case 288: { NEED(); SOCKET s = NET(accept)((SOCKET)x->h, 0, 0); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0); return rt_fd(2, (HANDLE)s); }
   case 291: return rt_fd(4, 0);
-  case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 65536)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }
+  case 293: { HANDLE r, s; if (!CreatePipe(&r, &s, 0, 1 << 20)) return rt_last_err(); i32 *o = (i32 *)a; o[0] = (i32)rt_fd(5, r); o[1] = (i32)rt_fd(5, s); return o[0] < 0 || o[1] < 0 ? -24 : 0; }
   case 318: return LIB("advapi32.dll", SystemFunction036)((void *)a, (ULONG)b) ? b : -5;
   case 1000: return RT_HOST;
   case 16: { DWORD m; return GetConsoleMode(rt_f[1].h, &m) ? 0 : -25; }
@@ -746,6 +836,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 16: return isatty(a) ? 0 : -25;
   case 77: return RT_R(ftruncate(a, b));
   case 82: return a && b ? RT_R(rename((char *)a, (char *)b)) : -14;
+  case 79: return getcwd((char *)a, b) ? (i64)strlen((char *)a) + 1 : rt_no();
   case 83: return a ? RT_R(mkdir((char *)a, b)) : -14;
   case 84: return a ? RT_R(rmdir((char *)a)) : -14;
   case 87: return a ? RT_R(unlink((char *)a)) : -14;
@@ -869,8 +960,8 @@ static i64 *rt_begin(void) {
     if (i && GetConsoleMode(h, &mode)) { SetConsoleOutputCP(CP_UTF8); SetConsoleMode(h, mode | 4); }
   }
   int n; WCHAR **w = LIB("shell32.dll", CommandLineToArgvW)(GetCommandLineW(), &n); char **a = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof *a); for (int i = 0; i < n; i++) a[i] = rt_utf8(w[i]);
-  WCHAR *env = GetEnvironmentStringsW(); i64 m = 0; for (WCHAR *e = env; *e; e += lstrlenW(e) + 1) m++;
-  char **v = HeapAlloc(GetProcessHeap(), 0, (m + 2) * sizeof *v); b8 tmp = 0; m = 0;
+  char *kept = rt_take_over(); WCHAR *env = GetEnvironmentStringsW(); i64 m = 0; for (WCHAR *e = env; *e; e += lstrlenW(e) + 1) m++;
+  char **v = HeapAlloc(GetProcessHeap(), 0, (m + 3) * sizeof *v); b8 tmp = 0; m = 0; if (kept) v[m++] = kept;
   for (WCHAR *e = env; *e; e += lstrlenW(e) + 1) { if (*e == '=') continue; char *s = rt_utf8(e); if ((s[0] | 32) == 'p' && (s[1] | 32) == 'a' && (s[2] | 32) == 't' && (s[3] | 32) == 'h' && s[4] == '=') __builtin_memcpy(s, "PATH", 4); if (!strncmp(s, "TMPDIR=", 7)) tmp = 1; v[m++] = s; }
   if (!tmp) { WCHAR t[300] = L"TMPDIR="; DWORD k = GetTempPathW(280, t + 7); if (k) { t[7 + k - 1] = 0; for (WCHAR *s = t; *s; s++) if (*s == '\\') *s = '/'; v[m++] = rt_utf8(t); } }
   return rt_block(n, a, m, v);

@@ -27,6 +27,7 @@
 #include <shellapi.h>
 #include <wincrypt.h>
 #include <mmsystem.h>
+#include <tlhelp32.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>

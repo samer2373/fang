@@ -1,5 +1,6 @@
 use "std/ui"
 use "std/random"
+use "std/fs"
 
 // Pages without a window: what is there and what happens when it is used.
 fn click(mut ui: Ui, x: i64, y: i64) {
@@ -421,4 +422,79 @@ test "anything at all" {
             assert n >= -1.0 and n <= 1.0 and tab >= 0 and tab < 2 and pick >= 0 and pick < words.len
         }
     }
+}
+fn choose(mut ui: Ui, mut f: FileChoice) -> str {
+    var got = ""
+    for _i in 0..3 {
+        assert ui.next()
+        ui.title("Behind")
+        if let p = ui.file(mut f) { got = p }
+    }
+    return got
+}
+test "choosing a file" {
+    let dir = private_dir()
+    assert make_dir("{dir}/sub/deep") and write_file("{dir}/one.txt", "1") and write_file("{dir}/two.txt", "2") and write_file("{dir}/.hidden", "") and write_file("{dir}/sub/three.md", "3")
+    for i in 0..30 { write_file("{dir}/sub/deep/n{i + 10}", "") }
+    var ui = test_ui(800, 600)
+    var f = FileChoice{}
+    assert choose(mut ui, mut f) == "" and not ui.page().contains("Open")
+    f.open(dir)
+    choose(mut ui, mut f)
+    let top = full_path(dir)
+    assert ui.page().contains("item sub/\nitem one.txt\nitem two.txt\n") and not ui.page().contains("hidden")
+    ui.press("sub/")
+    choose(mut ui, mut f)
+    assert f.folder == "{top}/sub" and ui.page().contains("item three.md")
+    ui.press("three.md")
+    assert choose(mut ui, mut f) == ""
+    ui.press("Open")
+    assert choose(mut ui, mut f) == "{top}/sub/three.md" and not f.asking
+    // from the keyboard: a part of the name is enough, and it is still where it was
+    f.open("")
+    choose(mut ui, mut f)
+    ui.press("Up")
+    choose(mut ui, mut f)
+    ui.focus("Name")
+    ui.feed(.Text("tw"))
+    ui.feed(.KeyDown(KEY_ENTER, Mods{}))
+    assert choose(mut ui, mut f) == "{top}/two.txt"
+    // many, a wheel, a wrong name, another folder
+    f.open("{dir}/sub/deep")
+    choose(mut ui, mut f)
+    assert ui.page().contains("1 to 10 of 30") and ui.page().contains("item n19") and not ui.page().contains("item n20")
+    ui.feed(.Wheel(-100.0))
+    choose(mut ui, mut f)
+    assert ui.page().contains("21 to 30 of 30")
+    ui.press("<")
+    choose(mut ui, mut f)
+    assert ui.page().contains("11 to 20 of 30")
+    ui.enter("Name", "nothing")
+    choose(mut ui, mut f)
+    ui.press("Open")
+    assert choose(mut ui, mut f) == "" and ui.page().contains("There is no such file.")
+    ui.enter("Folder", dir)
+    choose(mut ui, mut f)
+    ui.enter("Name", "")
+    choose(mut ui, mut f)
+    assert ui.page().contains("item one.txt")
+    ui.feed(.KeyDown(KEY_ESCAPE, Mods{}))
+    assert choose(mut ui, mut f) == "" and not f.asking
+    // over what is there only after asking
+    f.save("{dir}/new.txt")
+    choose(mut ui, mut f)
+    ui.press("Save")
+    assert choose(mut ui, mut f) == "{top}/new.txt"
+    f.save("one.txt")
+    choose(mut ui, mut f)
+    ui.press("Save")
+    assert choose(mut ui, mut f) == "" and ui.page().contains("already")
+    ui.press("Replace it")
+    assert choose(mut ui, mut f) == "{top}/one.txt"
+}
+test "whole paths" {
+    assert full_path("/a/./b//../c/") == "/a/c" or platform().starts_with("windows")
+    let here = full_path(".")
+    assert full_path("x") == "{if here == "/" { "" } else { here }}/x" and full_path("x/..") == here and full_path("") == here and exists(here)
+    if platform().starts_with("windows") { assert full_path("C:\\a\\..\\b") == "C:/b" and full_path("//s/t/../../a") == "//s/t/a" and here[1] == ':' }
 }

@@ -42,7 +42,7 @@ How it held up on this machine:
 | | |
 |---|---|
 | [sheet](examples/sheet) | a desktop spreadsheet with 44 functions, charts and undo. Computes 200,000 formulas in 40 ms |
-| [notes](examples/notes) | a notes app for the desktop in 160 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 250 KB, 3 MB of memory |
+| [notes](examples/notes) | a notes app for the desktop in 170 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 250 KB, 3 MB of memory |
 | [voxel](examples/voxel) | a 3D engine that follows light with the processor, and a world to dig and build in |
 | [sql](examples/sql) | an SQL database: B+ trees, joins, subqueries, transactions. 15,000 random queries give the answers of SQLite |
 | [search](examples/search) | a code search tool with its own regular expressions. Faster than GNU grep (which uses one thread) in all five cases measured, slower than ripgrep in four of them |
@@ -188,12 +188,12 @@ would point elsewhere. Constants and structs from 935 headers of a Linux system 
 ## Limits
 
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or
-  inline functions, `fang bind` cannot use. Windows have no native menus or file dialogs, and screen readers see nothing of them.
+  inline functions, `fang bind` cannot use. Windows have no native menus and only Fang's own file dialog, and screen readers see nothing of them.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
   outside experts yet. It does not ask whether a certificate was revoked.
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
-  `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work still
-  makes others wait, and a crash in a handler ends the program.
+  `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work
+  that uses the network or starts programs still makes others wait.
 - The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library; [examples/postgres](examples/postgres)
   is a client for PostgreSQL to copy. There is none for others yet.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
@@ -202,7 +202,7 @@ would point elsewhere. Constants and structs from 935 headers of a Linux system 
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - `--release` wraps on integer overflow, except where a proof depends on it; `--dev` traps. The dev backend runs `par for` on one thread.
-- A crash names its line; the way there (which function called which) is shown by `--dev` builds only, on Linux x64.
+- A crash names its line; the way there (which function called which) is shown on Linux only (x64, and arm64 with `--release`).
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It skips generic functions, maps and function
   parameters, and cannot meet very narrow `requires`.
