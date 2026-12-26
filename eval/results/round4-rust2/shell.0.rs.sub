@@ -1,0 +1,252 @@
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufWriter, Write};
+
+enum Node {
+    Dir(BTreeMap<String, Node>),
+    File(u64),
+}
+
+type Path = Vec<String>;
+
+fn resolve(cwd: &Path, p: &str) -> Path {
+    let mut v: Path = if p.starts_with('/') {
+        Vec::new()
+    } else {
+        cwd.clone()
+    };
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                v.pop();
+            }
+            x => v.push(x.to_string()),
+        }
+    }
+    v
+}
+
+fn abs(p: &[String]) -> String {
+    format!("/{}", p.join("/"))
+}
+
+fn get<'a>(root: &'a Node, p: &[String]) -> Option<&'a Node> {
+    let mut cur = root;
+    for c in p {
+        match cur {
+            Node::Dir(m) => cur = m.get(c)?,
+            Node::File(_) => return None,
+        }
+    }
+    Some(cur)
+}
+
+fn get_mut<'a>(root: &'a mut Node, p: &[String]) -> Option<&'a mut Node> {
+    let mut cur = root;
+    for c in p {
+        match cur {
+            Node::Dir(m) => cur = m.get_mut(c)?,
+            Node::File(_) => return None,
+        }
+    }
+    Some(cur)
+}
+
+fn parent_is_dir(root: &Node, p: &[String]) -> bool {
+    if p.is_empty() {
+        return false;
+    }
+    matches!(get(root, &p[..p.len() - 1]), Some(Node::Dir(_)))
+}
+
+fn insert(root: &mut Node, p: &[String], node: Node) {
+    let (last, parent) = p.split_last().unwrap();
+    if let Some(Node::Dir(m)) = get_mut(root, parent) {
+        m.insert(last.clone(), node);
+    }
+}
+
+fn remove(root: &mut Node, p: &[String]) -> Option<Node> {
+    let (last, parent) = p.split_last()?;
+    match get_mut(root, parent) {
+        Some(Node::Dir(m)) => m.remove(last),
+        _ => None,
+    }
+}
+
+fn du(n: &Node) -> u64 {
+    match n {
+        Node::File(s) => *s,
+        Node::Dir(m) => m.values().map(du).sum(),
+    }
+}
+
+fn find(n: &Node, prefix: &Path, text: &str, out: &mut Vec<String>) {
+    if let Node::Dir(m) = n {
+        for (name, child) in m {
+            let mut p = prefix.clone();
+            p.push(name.clone());
+            if name.contains(text) {
+                out.push(abs(&p));
+            }
+            find(child, &p, text, out);
+        }
+    }
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    let mut root = Node::Dir(BTreeMap::new());
+    let mut cwd: Path = Vec::new();
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let mut it = line.split_whitespace();
+        let cmd = match it.next() {
+            Some(c) => c,
+            None => continue,
+        };
+        let args: Vec<&str> = it.collect();
+        let a0 = args.first().copied().unwrap_or("");
+        let a1 = args.get(1).copied().unwrap_or("");
+        match cmd {
+            "pwd" => {
+                writeln!(out, "{}", abs(&cwd)).unwrap();
+            }
+            "cd" => {
+                let t = if args.is_empty() {
+                    Vec::new()
+                } else {
+                    resolve(&cwd, a0)
+                };
+                if let Some(Node::Dir(_)) = get(&root, &t) {
+                    cwd = t;
+                } else {
+                    writeln!(out, "cd: no such directory").unwrap();
+                }
+            }
+            "mkdir" => {
+                let t = resolve(&cwd, a0);
+                if get(&root, &t).is_some() {
+                    writeln!(out, "mkdir: exists").unwrap();
+                } else if !parent_is_dir(&root, &t) {
+                    writeln!(out, "mkdir: no parent").unwrap();
+                } else {
+                    insert(&mut root, &t, Node::Dir(BTreeMap::new()));
+                }
+            }
+            "write" => {
+                let t = resolve(&cwd, a0);
+                let size: u64 = a1.parse().unwrap_or(0);
+                if matches!(get(&root, &t), Some(Node::Dir(_))) {
+                    writeln!(out, "write: is a directory").unwrap();
+                } else if !parent_is_dir(&root, &t) {
+                    writeln!(out, "write: no parent").unwrap();
+                } else {
+                    insert(&mut root, &t, Node::File(size));
+                }
+            }
+            "ls" => {
+                let t = if args.is_empty() {
+                    cwd.clone()
+                } else {
+                    resolve(&cwd, a0)
+                };
+                match get(&root, &t) {
+                    None => {
+                        writeln!(out, "ls: not found").unwrap();
+                    }
+                    Some(Node::File(s)) => {
+                        let name = t.last().cloned().unwrap_or_default();
+                        writeln!(out, "{} {}", name, s).unwrap();
+                    }
+                    Some(Node::Dir(m)) => {
+                        if m.is_empty() {
+                            writeln!(out, "(empty)").unwrap();
+                        } else {
+                            let names: Vec<String> = m
+                                .iter()
+                                .map(|(k, v)| match v {
+                                    Node::Dir(_) => format!("{}/", k),
+                                    Node::File(_) => k.clone(),
+                                })
+                                .collect();
+                            writeln!(out, "{}", names.join(" ")).unwrap();
+                        }
+                    }
+                }
+            }
+            "du" => {
+                let t = if args.is_empty() {
+                    cwd.clone()
+                } else {
+                    resolve(&cwd, a0)
+                };
+                match get(&root, &t) {
+                    None => {
+                        writeln!(out, "du: not found").unwrap();
+                    }
+                    Some(n) => {
+                        writeln!(out, "{}", du(n)).unwrap();
+                    }
+                }
+            }
+            "rm" => {
+                let t = resolve(&cwd, a0);
+                if get(&root, &t).is_none() {
+                    writeln!(out, "rm: not found").unwrap();
+                } else if cwd.starts_with(&t) {
+                    writeln!(out, "rm: in use").unwrap();
+                } else {
+                    remove(&mut root, &t);
+                }
+            }
+            "mv" => {
+                let a = resolve(&cwd, a0);
+                let b = resolve(&cwd, a1);
+                if get(&root, &a).is_none() {
+                    writeln!(out, "mv: not found").unwrap();
+                } else {
+                    let dest = if !a.is_empty() && matches!(get(&root, &b), Some(Node::Dir(_))) {
+                        let mut d = b.clone();
+                        d.push(a.last().unwrap().clone());
+                        d
+                    } else {
+                        b.clone()
+                    };
+                    if dest.starts_with(&a) || cwd.starts_with(&a) {
+                        writeln!(out, "mv: in use").unwrap();
+                    } else if !parent_is_dir(&root, &dest) {
+                        writeln!(out, "mv: no parent").unwrap();
+                    } else if get(&root, &dest).is_some() {
+                        writeln!(out, "mv: exists").unwrap();
+                    } else {
+                        let node = remove(&mut root, &a).unwrap();
+                        insert(&mut root, &dest, node);
+                    }
+                }
+            }
+            "find" => {
+                let p = resolve(&cwd, a0);
+                match get(&root, &p) {
+                    Some(n) if matches!(n, Node::Dir(_)) => {
+                        let mut res = Vec::new();
+                        find(n, &p, a1, &mut res);
+                        for r in res {
+                            writeln!(out, "{}", r).unwrap();
+                        }
+                    }
+                    _ => {
+                        writeln!(out, "find: no such directory").unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.flush().unwrap();
+}

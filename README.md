@@ -85,12 +85,18 @@ Rust. 40 hidden tests per program. (`eval/`)
 | *Round 3: eight larger programs, two runs per language* | | | |
 | Round 3, Fang | 13 of 16 | 12 of 16 | 15 of 16 |
 | Round 3, Rust | 16 of 16 | 15 of 16 | 15 of 16 |
+| *Round 4: eight new programs of that size, two runs per language* | | | |
+| Round 4, Fang | 16 of 16 | 16 of 16 | 16 of 16 |
+| Round 4, Rust | 16 of 16 | 16 of 16 | 16 of 16 |
 
 Round 3 has a JSON tool, an order book, a query language, a spreadsheet, regular expressions, a big-number calculator, a template
 engine and a small version control system; the programs have 170 to 570 lines. The tasks were fixed before any model saw them. The model
 ends up equally often with a correct program, in a language it met minutes before. It still writes Rust, which it knows from training,
-better on the first try. So this shows parity in the end, not superiority. All three failed first builds were about `mut` with a literal or
-`{` in a string, and the messages for those now say what to do. Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
+better on the first try. So this shows parity in the end, not superiority. All three failed first builds
+were about `mut` with a literal or `{` in a string. Since then `"{"` simply works, texts join with `+`, and the messages say what to do.
+Round 4 (a Lisp, Markdown, a file system shell, poker, a ledger, calendars, a scheduler, text tables) came after that. Both languages got
+everything right at once, so it shows no difference between them; the tasks are others than in round 3, so the rounds do not compare exactly.
+Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
 struct or optional result was written through a wrong pointer). It is fixed, tested and now fuzzed.
 
 ## Speed

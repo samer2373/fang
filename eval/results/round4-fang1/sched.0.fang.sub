@@ -1,0 +1,190 @@
+struct Job {
+    name: str,
+    arrival: i64,
+    prio: i64,
+    kinds: List<u8>,
+    amts: List<i64>,
+}
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn main() {
+    var q: i64 = 1
+    var first = true
+    var jobs: List<Job> = []
+    for line in read_stdin().lines() {
+        let w = words(line)
+        if w.len == 0 {
+            continue
+        }
+        if first {
+            first = false
+            q = w[0].parse_int() ?? 1
+        } else {
+            var kinds: List<u8> = []
+            var amts: List<i64> = []
+            for k in 3..w.len {
+                kinds.push(w[k][0])
+                amts.push(w[k][1..w[k].len].parse_int() ?? 0)
+            }
+            jobs.push(Job{name: w[0], arrival: w[1].parse_int() ?? 0, prio: w[2].parse_int() ?? 0, kinds: kinds, amts: amts})
+        }
+    }
+
+    let n = jobs.len
+    // st: 0 not arrived, 1 in the ready queue, 2 waiting, 3 done
+    var st: List<i64> = []
+    var idx: List<i64> = []
+    var rem: List<i64> = []
+    var wu: List<i64> = []
+    var seq: List<i64> = []
+    var done: List<i64> = []
+    for i in 0..n {
+        st.push(0)
+        idx.push(0)
+        rem.push(-1)
+        wu.push(0)
+        seq.push(0)
+        done.push(-1)
+    }
+    var runs_name: List<str> = []
+    var runs_from: List<i64> = []
+    var runs_to: List<i64> = []
+    var now: i64 = 0
+    var seqc: i64 = 0
+    var idle: i64 = 0
+    var finished: i64 = 0
+    var stopper: i64 = -1
+
+    while finished < n {
+        // arrivals and ends of waits up to now join, by their time then input order
+        while true {
+            var best: i64 = -1
+            var bt: i64 = 0
+            for i in 0..n {
+                var t: i64 = -1
+                if st[i] == 0 and jobs[i].arrival <= now {
+                    t = jobs[i].arrival
+                }
+                if st[i] == 2 and wu[i] <= now {
+                    t = wu[i]
+                }
+                if t >= 0 and (best < 0 or t < bt) {
+                    best = i
+                    bt = t
+                }
+            }
+            if best < 0 {
+                break
+            }
+            seqc += 1
+            seq[best] = seqc
+            st[best] = 1
+        }
+        // the job that just stopped joins after them
+        if stopper >= 0 {
+            seqc += 1
+            seq[stopper] = seqc
+            st[stopper] = 1
+            stopper = -1
+        }
+
+        var pick: i64 = -1
+        for i in 0..n {
+            if st[i] == 1 {
+                if pick < 0 or jobs[i].prio > jobs[pick].prio or (jobs[i].prio == jobs[pick].prio and seq[i] < seq[pick]) {
+                    pick = i
+                }
+            }
+        }
+
+        if pick < 0 {
+            var nxt: i64 = -1
+            for i in 0..n {
+                var t: i64 = -1
+                if st[i] == 0 {
+                    t = jobs[i].arrival
+                }
+                if st[i] == 2 {
+                    t = wu[i]
+                }
+                if t >= 0 and (nxt < 0 or t < nxt) {
+                    nxt = t
+                }
+            }
+            if nxt < 0 {
+                break
+            }
+            idle += nxt - now
+            now = nxt
+            continue
+        }
+
+        let k = idx[pick]
+        let kind = jobs[pick].kinds[k]
+        if kind == 'w' {
+            if k == jobs[pick].kinds.len - 1 {
+                st[pick] = 3
+                done[pick] = now
+                finished += 1
+            } else {
+                st[pick] = 2
+                wu[pick] = now + jobs[pick].amts[k]
+                idx[pick] = k + 1
+            }
+        } else {
+            if rem[pick] < 0 {
+                rem[pick] = jobs[pick].amts[k]
+            }
+            var run = rem[pick]
+            if run > q {
+                run = q
+            }
+            let nm = jobs[pick].name
+            if runs_name.len > 0 and runs_name[runs_name.len - 1] == nm and runs_to[runs_to.len - 1] == now {
+                runs_to[runs_to.len - 1] = now + run
+            } else {
+                runs_name.push(nm)
+                runs_from.push(now)
+                runs_to.push(now + run)
+            }
+            now += run
+            rem[pick] -= run
+            if rem[pick] == 0 {
+                rem[pick] = -1
+                idx[pick] = k + 1
+                if idx[pick] == jobs[pick].kinds.len {
+                    st[pick] = 3
+                    done[pick] = now
+                    finished += 1
+                } else {
+                    stopper = pick
+                }
+            } else {
+                stopper = pick
+            }
+        }
+    }
+
+    for r in 0..runs_name.len {
+        print("{runs_name[r]} {runs_from[r]}-{runs_to[r]}")
+    }
+    var order: List<i64> = []
+    for i in 0..n {
+        order.push(i)
+    }
+    sort_by(order, |a, b| done[a] < done[b] or (done[a] == done[b] and a < b))
+    for i in order {
+        let took = done[i] - jobs[i].arrival
+        print("{jobs[i].name} done {done[i]} took {took}")
+    }
+    print("idle {idle}")
+}

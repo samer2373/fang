@@ -1,0 +1,9 @@
+lisp     final 40/40  first try built  40/40  builds 1  
+md       final 40/40  first try built  40/40  builds 1  
+shell    final 40/40  first try built  40/40  builds 1  
+poker    final 40/40  first try built  40/40  builds 1  
+ledger   final 40/40  first try built  40/40  builds 1  
+slots    final 40/40  first try built  40/40  builds 1  
+sched    final 40/40  first try built  40/40  builds 1  
+table    final 40/40  first try built  40/40  builds 1  
+fang {'final': 8, 'first_build': 8, 'first_all': 8, 'builds': 8}

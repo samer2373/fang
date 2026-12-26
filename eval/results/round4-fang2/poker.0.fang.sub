@@ -1,0 +1,204 @@
+// Poker: best five of seven cards per player; print the winners of each board.
+
+const BASE = 759375            // 15 ^ 5: a score is category * BASE + five digits in base 15
+
+struct Card {
+    rank: i64,
+    suit: u8,
+}
+
+fn rank_of(c: u8) -> i64 {
+    if c >= '2' and c <= '9' {
+        return (c as i64) - 48
+    }
+    if c == 'T' {
+        return 10
+    }
+    if c == 'J' {
+        return 11
+    }
+    if c == 'Q' {
+        return 12
+    }
+    if c == 'K' {
+        return 13
+    }
+    return 14
+}
+
+fn parse_card(t: str) -> Card {
+    return Card{rank: rank_of(t[0]), suit: t[1]}
+}
+
+fn words_of(s: str) -> List<str> {
+    var out: List<str> = []
+    for w in s.split(' ') {
+        if w != "" {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+// Score of exactly five cards; bigger is better.
+fn score5(cards: List<Card>) -> i64 {
+    var cnt: List<i64> = []
+    for r in 0..15 {
+        cnt.push(0)
+    }
+    var flush = true
+    for cc in cards {
+        cnt[cc.rank] += 1
+        if cc.suit != cards[0].suit {
+            flush = false
+        }
+    }
+    var straight_high = 0
+    var hi = 14
+    while hi >= 5 and straight_high == 0 {
+        var ok = true
+        var k = 0
+        while k < 5 {
+            if cnt[hi - k] == 0 {
+                ok = false
+            }
+            k += 1
+        }
+        if ok {
+            straight_high = hi
+        }
+        hi -= 1
+    }
+    if straight_high == 0 and cnt[14] > 0 and cnt[2] > 0 and cnt[3] > 0 and cnt[4] > 0 and cnt[5] > 0 {
+        straight_high = 5
+    }
+    let is_straight = straight_high > 0
+
+    // Ranks ordered by how many cards share them (most first), then by rank (highest first).
+    var tb: List<i64> = []
+    if is_straight {
+        var j = 0
+        while j < 5 {
+            tb.push(straight_high - j)
+            j += 1
+        }
+    } else {
+        var n = 4
+        while n >= 1 {
+            var r = 14
+            while r >= 2 {
+                if cnt[r] == n {
+                    var j = 0
+                    while j < n {
+                        tb.push(r)
+                        j += 1
+                    }
+                }
+                r -= 1
+            }
+            n -= 1
+        }
+    }
+
+    var n4 = 0
+    var n3 = 0
+    var n2 = 0
+    for r in 2..15 {
+        if cnt[r] == 4 {
+            n4 += 1
+        }
+        if cnt[r] == 3 {
+            n3 += 1
+        }
+        if cnt[r] == 2 {
+            n2 += 1
+        }
+    }
+    var cat = 0
+    if is_straight and flush {
+        cat = 8
+    } else if n4 == 1 {
+        cat = 7
+    } else if n3 == 1 and n2 == 1 {
+        cat = 6
+    } else if flush {
+        cat = 5
+    } else if is_straight {
+        cat = 4
+    } else if n3 == 1 {
+        cat = 3
+    } else if n2 == 2 {
+        cat = 2
+    } else if n2 == 1 {
+        cat = 1
+    }
+    var score = cat
+    for v in tb {
+        score = score * 15 + v
+    }
+    return score
+}
+
+// Best score of the best five of the given cards (seven in this task).
+fn best_of(all: List<Card>) -> i64 {
+    var best: i64 = -1
+    for mask in 0..128 {
+        var five: List<Card> = []
+        for b in 0..all.len {
+            if ((mask >> b) & 1) == 1 {
+                five.push(all[b])
+            }
+        }
+        if five.len == 5 {
+            let s = score5(five)
+            if s > best {
+                best = s
+            }
+        }
+    }
+    return best
+}
+
+fn main() {
+    let kinds = ["high card", "pair", "two pair", "three of a kind", "straight", "flush", "full house", "four of a kind", "straight flush"]
+    for line in read_stdin().lines() {
+        let parts = line.split('|')
+        if parts.len < 2 {
+            continue
+        }
+        var board: List<Card> = []
+        for w in words_of(parts[0]) {
+            board.push(parse_card(w))
+        }
+        var names: List<str> = []
+        var scores: List<i64> = []
+        for i in 1..parts.len {
+            let words = words_of(parts[i])
+            if words.len < 3 {
+                continue
+            }
+            var hand = board
+            hand.push(parse_card(words[1]))
+            hand.push(parse_card(words[2]))
+            names.push(words[0])
+            scores.push(best_of(hand))
+        }
+        if names.len == 0 {
+            continue
+        }
+        var top: i64 = -1
+        for s in scores {
+            if s > top {
+                top = s
+            }
+        }
+        var winners: List<str> = []
+        for i in 0..names.len {
+            if scores[i] == top {
+                winners.push(names[i])
+            }
+        }
+        let cat = top / BASE
+        print(winners.join(" ") + ": " + kinds[cat])
+    }
+}

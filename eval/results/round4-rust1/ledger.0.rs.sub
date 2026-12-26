@@ -1,0 +1,139 @@
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+
+type Accounts = BTreeMap<String, i64>;
+
+// Parses an amount like 7, 7.5 or 7.05 into cents.
+fn parse_amt(s: &str) -> Option<i64> {
+    let (whole, frac) = match s.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (s, ""),
+    };
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let mut fd: String = frac.chars().take(2).collect();
+    while fd.len() < 2 {
+        fd.push('0');
+    }
+    let f: i64 = fd.parse().ok()?;
+    Some(w * 100 + f)
+}
+
+fn fmt(c: i64) -> String {
+    let sign = if c < 0 { "-" } else { "" };
+    let a = c.abs();
+    format!("{}{}.{:02}", sign, a / 100, a % 100)
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut w = io::BufWriter::new(stdout.lock());
+    let mut acc: Accounts = BTreeMap::new();
+    let mut snaps: Vec<Accounts> = Vec::new();
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let p: Vec<&str> = line.split_whitespace().collect();
+        if p.is_empty() {
+            continue;
+        }
+        let mut msg: Option<String> = None;
+        let amt = |i: usize| p.get(i).and_then(|s| parse_amt(s)).unwrap_or(0);
+        let name = |i: usize| p.get(i).copied().unwrap_or("").to_string();
+        match p[0] {
+            "open" => {
+                let n = name(1);
+                if acc.contains_key(&n) {
+                    msg = Some("error: account exists".to_string());
+                } else {
+                    acc.insert(n, 0);
+                }
+            }
+            "close" => {
+                let n = name(1);
+                match acc.get(&n) {
+                    None => msg = Some(format!("error: no account {}", n)),
+                    Some(&b) if b != 0 => msg = Some(format!("error: balance is {}", fmt(b))),
+                    Some(_) => {
+                        acc.remove(&n);
+                    }
+                }
+            }
+            "deposit" => {
+                let n = name(1);
+                match acc.get_mut(&n) {
+                    None => msg = Some(format!("error: no account {}", n)),
+                    Some(b) => *b += amt(2),
+                }
+            }
+            "withdraw" => {
+                let n = name(1);
+                let x = amt(2);
+                match acc.get(&n).copied() {
+                    None => msg = Some(format!("error: no account {}", n)),
+                    Some(b) if b < x => msg = Some("error: insufficient funds".to_string()),
+                    Some(b) => {
+                        acc.insert(n, b - x);
+                    }
+                }
+            }
+            "transfer" => {
+                let a = name(1);
+                let b = name(2);
+                let x = amt(3);
+                if !acc.contains_key(&a) {
+                    msg = Some(format!("error: no account {}", a));
+                } else if !acc.contains_key(&b) {
+                    msg = Some(format!("error: no account {}", b));
+                } else {
+                    let fee = (x + 199) / 200;
+                    let bal = acc[&a];
+                    if bal < x + fee {
+                        msg = Some("error: insufficient funds".to_string());
+                    } else {
+                        *acc.get_mut(&a).unwrap() -= x + fee;
+                        *acc.get_mut(&b).unwrap() += x;
+                        *acc.entry("bank".to_string()).or_insert(0) += fee;
+                    }
+                }
+            }
+            "begin" => {
+                snaps.push(acc.clone());
+            }
+            "commit" => {
+                if snaps.pop().is_none() {
+                    msg = Some("error: no transaction".to_string());
+                }
+            }
+            "rollback" => match snaps.pop() {
+                None => msg = Some("error: no transaction".to_string()),
+                Some(s) => acc = s,
+            },
+            "show" => {
+                if acc.is_empty() {
+                    msg = Some("nothing".to_string());
+                } else {
+                    let mut v: Vec<(&String, i64)> = acc.iter().map(|(k, v)| (k, *v)).collect();
+                    v.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(y.0)));
+                    let parts: Vec<String> = v
+                        .iter()
+                        .map(|(k, b)| format!("{}={}", k, fmt(*b)))
+                        .collect();
+                    msg = Some(parts.join(", "));
+                }
+            }
+            _ => {}
+        }
+        if let Some(m) = msg {
+            let _ = writeln!(w, "{}", m);
+        }
+    }
+    let _ = w.flush();
+}

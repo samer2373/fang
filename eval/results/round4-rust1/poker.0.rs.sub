@@ -1,0 +1,132 @@
+use std::io::{self, BufRead, Write};
+
+type Card = (u8, char);
+
+const KINDS: [&str; 9] = [
+    "high card",
+    "pair",
+    "two pair",
+    "three of a kind",
+    "straight",
+    "flush",
+    "full house",
+    "four of a kind",
+    "straight flush",
+];
+
+fn parse_card(s: &str) -> Card {
+    let mut it = s.chars();
+    let r = it.next().unwrap();
+    let suit = it.next().unwrap();
+    let rank = "23456789TJQKA".find(r).unwrap() as u8 + 2;
+    (rank, suit)
+}
+
+// Score of exactly five cards: (category, tie-break ranks), larger is better.
+fn eval5(cards: &[Card]) -> (u8, Vec<u8>) {
+    let flush = cards.iter().all(|c| c.1 == cards[0].1);
+    let mut ranks: Vec<u8> = cards.iter().map(|c| c.0).collect();
+    ranks.sort_unstable_by(|a, b| b.cmp(a));
+    let mut distinct = ranks.clone();
+    distinct.dedup();
+    let straight: Option<u8> = if distinct.len() == 5 {
+        if distinct[0] - distinct[4] == 4 {
+            Some(distinct[0])
+        } else if distinct == [14u8, 5, 4, 3, 2] {
+            Some(5)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut groups: Vec<(u8, u8)> = distinct
+        .iter()
+        .map(|&r| (ranks.iter().filter(|&&x| x == r).count() as u8, r))
+        .collect();
+    groups.sort_by(|a, b| b.cmp(a));
+    let counts: Vec<u8> = groups.iter().map(|g| g.0).collect();
+    let order: Vec<u8> = groups.iter().map(|g| g.1).collect();
+
+    if let (Some(h), true) = (straight, flush) {
+        return (8, vec![h]);
+    }
+    if counts == [4u8, 1] {
+        return (7, order);
+    }
+    if counts == [3u8, 2] {
+        return (6, order);
+    }
+    if flush {
+        return (5, ranks);
+    }
+    if let Some(h) = straight {
+        return (4, vec![h]);
+    }
+    if counts == [3u8, 1, 1] {
+        return (3, order);
+    }
+    if counts == [2u8, 2, 1] {
+        return (2, order);
+    }
+    if counts == [2u8, 1, 1, 1] {
+        return (1, order);
+    }
+    (0, order)
+}
+
+fn best7(cards: &[Card]) -> (u8, Vec<u8>) {
+    let n = cards.len();
+    let mut best: Option<(u8, Vec<u8>)> = None;
+    for mask in 0u32..(1u32 << n) {
+        if mask.count_ones() != 5 {
+            continue;
+        }
+        let hand: Vec<Card> = (0..n)
+            .filter(|&i| mask & (1 << i) != 0)
+            .map(|i| cards[i])
+            .collect();
+        let score = eval5(&hand);
+        match &best {
+            Some(b) if *b >= score => {}
+            _ => best = Some(score),
+        }
+    }
+    best.unwrap()
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut w = io::BufWriter::new(stdout.lock());
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let segs: Vec<&str> = line.split('|').collect();
+        let board: Vec<Card> = segs[0].split_whitespace().map(parse_card).collect();
+        let mut players: Vec<(String, (u8, Vec<u8>))> = Vec::new();
+        for seg in &segs[1..] {
+            let toks: Vec<&str> = seg.split_whitespace().collect();
+            if toks.len() < 3 {
+                continue;
+            }
+            let mut cards = board.clone();
+            cards.push(parse_card(toks[1]));
+            cards.push(parse_card(toks[2]));
+            players.push((toks[0].to_string(), best7(&cards)));
+        }
+        let top = players.iter().map(|p| p.1.clone()).max().unwrap();
+        let winners: Vec<String> = players
+            .iter()
+            .filter(|p| p.1 == top)
+            .map(|p| p.0.clone())
+            .collect();
+        let _ = writeln!(w, "{}: {}", winners.join(" "), KINDS[top.0 as usize]);
+    }
+    let _ = w.flush();
+}

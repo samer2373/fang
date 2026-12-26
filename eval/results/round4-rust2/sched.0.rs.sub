@@ -1,0 +1,150 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::io::{self, Read, Write};
+
+struct Job {
+    name: String,
+    arrival: i64,
+    prio: i64,
+    acts: Vec<(bool, i64)>,
+    ai: usize,
+    rem: i64,
+    seq: u64,
+}
+
+// Moves to the next action; returns true when the job has no actions left.
+fn advance(j: &mut Job) -> bool {
+    j.ai += 1;
+    if j.ai >= j.acts.len() {
+        true
+    } else {
+        j.rem = j.acts[j.ai].1;
+        false
+    }
+}
+
+fn admit(
+    now: i64,
+    heap: &mut BinaryHeap<Reverse<(i64, usize)>>,
+    ready: &mut Vec<usize>,
+    jobs: &mut [Job],
+    seq: &mut u64,
+) {
+    while let Some(&Reverse((t, i))) = heap.peek() {
+        if t > now {
+            break;
+        }
+        heap.pop();
+        jobs[i].seq = *seq;
+        *seq += 1;
+        ready.push(i);
+    }
+}
+
+fn push_ready(j: usize, ready: &mut Vec<usize>, jobs: &mut [Job], seq: &mut u64) {
+    jobs[j].seq = *seq;
+    *seq += 1;
+    ready.push(j);
+}
+
+fn main() {
+    let mut s = String::new();
+    io::stdin().read_to_string(&mut s).unwrap();
+    let mut lines = s.lines().filter(|l| !l.trim().is_empty());
+    let q: i64 = lines.next().unwrap().trim().parse().unwrap();
+    let mut jobs: Vec<Job> = Vec::new();
+    for l in lines {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        let acts: Vec<(bool, i64)> = t[3..]
+            .iter()
+            .map(|a| (a.starts_with('c'), a[1..].parse::<i64>().unwrap()))
+            .collect();
+        let rem = acts.first().map(|a| a.1).unwrap_or(0);
+        jobs.push(Job {
+            name: t[0].to_string(),
+            arrival: t[1].parse().unwrap(),
+            prio: t[2].parse().unwrap(),
+            acts,
+            ai: 0,
+            rem,
+            seq: 0,
+        });
+    }
+    let mut heap: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
+    for (i, j) in jobs.iter().enumerate() {
+        heap.push(Reverse((j.arrival, i)));
+    }
+    let mut ready: Vec<usize> = Vec::new();
+    let mut seq: u64 = 0;
+    let mut now: i64 = 0;
+    let mut idle: i64 = 0;
+    let mut runs: Vec<(usize, i64, i64)> = Vec::new();
+    let mut done: Vec<(i64, usize)> = Vec::new();
+    loop {
+        admit(now, &mut heap, &mut ready, &mut jobs, &mut seq);
+        if ready.is_empty() {
+            match heap.peek() {
+                Some(&Reverse((t, _))) => {
+                    idle += t - now;
+                    now = t;
+                }
+                None => break,
+            }
+            continue;
+        }
+        let mut bi = 0;
+        for k in 1..ready.len() {
+            let a = ready[k];
+            let b = ready[bi];
+            if (jobs[a].prio, Reverse(jobs[a].seq)) > (jobs[b].prio, Reverse(jobs[b].seq)) {
+                bi = k;
+            }
+        }
+        let j = ready.remove(bi);
+        let (is_compute, n) = jobs[j].acts[jobs[j].ai];
+        if !is_compute {
+            if advance(&mut jobs[j]) {
+                done.push((now, j));
+            } else {
+                heap.push(Reverse((now + n, j)));
+            }
+            continue;
+        }
+        let run = jobs[j].rem.min(q);
+        if run > 0 {
+            runs.push((j, now, now + run));
+        }
+        now += run;
+        jobs[j].rem -= run;
+        admit(now, &mut heap, &mut ready, &mut jobs, &mut seq);
+        if jobs[j].rem == 0 {
+            if advance(&mut jobs[j]) {
+                done.push((now, j));
+            } else {
+                push_ready(j, &mut ready, &mut jobs, &mut seq);
+            }
+        } else {
+            push_ready(j, &mut ready, &mut jobs, &mut seq);
+        }
+    }
+    let mut merged: Vec<(usize, i64, i64)> = Vec::new();
+    for (j, a, b) in runs {
+        if let Some(last) = merged.last_mut() {
+            if last.0 == j && last.2 == a {
+                last.2 = b;
+                continue;
+            }
+        }
+        merged.push((j, a, b));
+    }
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for (j, a, b) in merged {
+        writeln!(out, "{} {}-{}", jobs[j].name, a, b).unwrap();
+    }
+    done.sort();
+    for (t, j) in done {
+        writeln!(out, "{} done {} took {}", jobs[j].name, t, t - jobs[j].arrival).unwrap();
+    }
+    writeln!(out, "idle {}", idle).unwrap();
+}

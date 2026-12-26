@@ -1,0 +1,201 @@
+// Bank ledger with transactions. Amounts are kept in cents.
+
+fn words_of(s: str) -> List<str> {
+    var out: List<str> = []
+    for w in s.split(' ') {
+        if w != "" {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn arg(words: List<str>, i: i64) -> str {
+    if i < words.len {
+        return words[i]
+    }
+    return ""
+}
+
+// "7" -> 700, "7.5" -> 750, "7.05" -> 705
+fn parse_money(s: str) -> i64 {
+    var whole: i64 = 0
+    var frac: i64 = 0
+    var digits = 0
+    var seen_dot = false
+    for i in 0..s.len {
+        let c = s[i]
+        if c == '.' {
+            seen_dot = true
+        } else if c >= '0' and c <= '9' {
+            let d = (c as i64) - 48
+            if seen_dot {
+                if digits < 2 {
+                    frac = frac * 10 + d
+                    digits += 1
+                }
+            } else {
+                whole = whole * 10 + d
+            }
+        }
+    }
+    if digits == 1 {
+        frac = frac * 10
+    }
+    return whole * 100 + frac
+}
+
+fn money(c: i64) -> str {
+    let whole = c / 100
+    let f = c % 100
+    var fs = "{f}"
+    if f < 10 {
+        fs = "0" + fs
+    }
+    return "{whole}.{fs}"
+}
+
+fn bal(accts: Map<str, i64>, name: str) -> i64 {
+    return accts.get(name) ?? 0
+}
+
+fn before(accts: Map<str, i64>, a: str, b: str) -> bool {
+    let x = bal(accts, a)
+    let y = bal(accts, b)
+    if x != y {
+        return x > y
+    }
+    return a < b
+}
+
+fn do_open(mut accts: Map<str, i64>, name: str) {
+    if accts.has(name) {
+        print("error: account exists")
+        return
+    }
+    accts.set(name, 0)
+}
+
+fn do_close(mut accts: Map<str, i64>, name: str) {
+    if not accts.has(name) {
+        print("error: no account {name}")
+        return
+    }
+    let b = bal(accts, name)
+    if b != 0 {
+        print("error: balance is {money(b)}")
+        return
+    }
+    accts.remove(name)
+}
+
+fn do_deposit(mut accts: Map<str, i64>, name: str, amt: i64) {
+    if not accts.has(name) {
+        print("error: no account {name}")
+        return
+    }
+    accts.set(name, bal(accts, name) + amt)
+}
+
+fn do_withdraw(mut accts: Map<str, i64>, name: str, amt: i64) {
+    if not accts.has(name) {
+        print("error: no account {name}")
+        return
+    }
+    if bal(accts, name) < amt {
+        print("error: insufficient funds")
+        return
+    }
+    accts.set(name, bal(accts, name) - amt)
+}
+
+fn do_transfer(mut accts: Map<str, i64>, a: str, b: str, amt: i64) {
+    if not accts.has(a) {
+        print("error: no account {a}")
+        return
+    }
+    if not accts.has(b) {
+        print("error: no account {b}")
+        return
+    }
+    // 0.5 %, rounded up to a whole cent
+    let fee = (amt * 5 + 999) / 1000
+    if bal(accts, a) < amt + fee {
+        print("error: insufficient funds")
+        return
+    }
+    accts.set(a, bal(accts, a) - amt - fee)
+    accts.set(b, bal(accts, b) + amt)
+    if not accts.has("bank") {
+        accts.set("bank", 0)
+    }
+    accts.set("bank", bal(accts, "bank") + fee)
+}
+
+fn do_show(accts: Map<str, i64>) {
+    var names: List<str> = []
+    for k in accts {
+        names.push(k)
+    }
+    if names.len == 0 {
+        print("nothing")
+        return
+    }
+    sort_by(names, |x, y| before(accts, x, y))
+    var parts: List<str> = []
+    for k in names {
+        parts.push("{k}={money(bal(accts, k))}")
+    }
+    print(parts.join(", "))
+}
+
+fn main() {
+    var accounts: Map<str, i64> = Map<str, i64>{}
+    // one saved copy of the accounts per open transaction
+    var snaps: List<Map<str, i64>> = []
+    for line in read_stdin().lines() {
+        let w = words_of(line)
+        if w.len == 0 {
+            continue
+        }
+        match w[0] {
+            "open" => {
+                do_open(mut accounts, arg(w, 1))
+            }
+            "close" => {
+                do_close(mut accounts, arg(w, 1))
+            }
+            "deposit" => {
+                do_deposit(mut accounts, arg(w, 1), parse_money(arg(w, 2)))
+            }
+            "withdraw" => {
+                do_withdraw(mut accounts, arg(w, 1), parse_money(arg(w, 2)))
+            }
+            "transfer" => {
+                do_transfer(mut accounts, arg(w, 1), arg(w, 2), parse_money(arg(w, 3)))
+            }
+            "begin" => {
+                snaps.push(accounts)
+            }
+            "commit" => {
+                if snaps.len == 0 {
+                    print("error: no transaction")
+                } else {
+                    snaps.truncate(snaps.len - 1)
+                }
+            }
+            "rollback" => {
+                if snaps.len == 0 {
+                    print("error: no transaction")
+                } else {
+                    accounts = snaps[snaps.len - 1]
+                    snaps.truncate(snaps.len - 1)
+                }
+            }
+            "show" => {
+                do_show(accounts)
+            }
+            else => {}
+        }
+    }
+}

@@ -1,0 +1,195 @@
+struct Appt {
+    who: i64,
+    days: List<i64>,
+    start: i64,
+    end: i64,
+}
+
+struct Busy {
+    name: str,
+    mins: i64,
+}
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn mins(s: str) -> i64 {
+    let p = s.split(':')
+    return (p[0].parse_int() ?? 0) * 60 + (p[1].parse_int() ?? 0)
+}
+
+fn pad2(n: i64) -> str {
+    if n < 10 {
+        return "0{n}"
+    }
+    return "{n}"
+}
+
+fn hm(m: i64) -> str {
+    let h = pad2(m / 60)
+    let mi = pad2(m % 60)
+    return "{h}:{mi}"
+}
+
+fn day_index(s: str) -> i64 {
+    if s == "mon" {
+        return 0
+    }
+    if s == "tue" {
+        return 1
+    }
+    if s == "wed" {
+        return 2
+    }
+    if s == "thu" {
+        return 3
+    }
+    if s == "fri" {
+        return 4
+    }
+    return -1
+}
+
+fn parse_days(s: str) -> List<i64> {
+    var out: List<i64> = []
+    if s == "daily" {
+        for d in 0..5 {
+            out.push(d)
+        }
+        return out
+    }
+    for piece in s.split(',') {
+        let ends = piece.split('-')
+        if ends.len == 2 {
+            let a = day_index(ends[0])
+            let b = day_index(ends[1])
+            if a >= 0 and b >= 0 {
+                for d in a..b + 1 {
+                    out.push(d)
+                }
+            }
+        } else {
+            let d = day_index(piece)
+            if d >= 0 {
+                out.push(d)
+            }
+        }
+    }
+    return out
+}
+
+fn main() {
+    var ws: i64 = 0
+    var we: i64 = 0
+    var dur: i64 = 0
+    var first = true
+    var names: List<str> = []
+    var pid: Map<str, i64> = Map<str, i64>{}
+    var appts: List<Appt> = []
+    for line in read_stdin().lines() {
+        let w = words(line)
+        if w.len == 0 {
+            continue
+        }
+        if first {
+            first = false
+            ws = mins(w[0])
+            we = mins(w[1])
+            dur = w[2].parse_int() ?? 0
+        } else {
+            let who = w[0]
+            if not pid.has(who) {
+                pid.set(who, names.len)
+                names.push(who)
+            }
+            let r = w[2].split('-')
+            let idx = pid.get(who) ?? 0
+            appts.push(Appt{who: idx, days: parse_days(w[1]), start: mins(r[0]), end: mins(r[1])})
+        }
+    }
+
+    let np = names.len
+    let dn = ["mon", "tue", "wed", "thu", "fri"]
+    for d in 0..5 {
+        var best_count: i64 = 0
+        var best_t: i64 = 0
+        var best_busy: List<bool> = []
+        if dur <= we - ws {
+            for t in ws..we - dur + 1 {
+                var busy: List<bool> = []
+                for i in 0..np {
+                    busy.push(false)
+                }
+                for a in appts {
+                    if a.days.has(d) and a.start < t + dur and t < a.end {
+                        busy[a.who] = true
+                    }
+                }
+                var free: i64 = 0
+                for i in 0..np {
+                    if not busy[i] {
+                        free += 1
+                    }
+                }
+                if free > best_count {
+                    best_count = free
+                    best_t = t
+                    best_busy = busy
+                }
+            }
+        }
+        let t1 = hm(best_t)
+        let t2 = hm(best_t + dur)
+        if best_count == 0 {
+            print("{dn[d]} none")
+        } else if best_count == np {
+            print("{dn[d]} {t1}-{t2} all")
+        } else {
+            var fr: List<str> = []
+            for i in 0..np {
+                if not best_busy[i] {
+                    fr.push(names[i])
+                }
+            }
+            sort(fr)
+            let fl = fr.join(" ")
+            print("{dn[d]} {t1}-{t2} {fl}")
+        }
+    }
+
+    var rows: List<Busy> = []
+    for p in 0..np {
+        var mk: List<bool> = []
+        for i in 0..7200 {
+            mk.push(false)
+        }
+        for a in appts {
+            if a.who == p {
+                for d in a.days {
+                    for m in a.start..a.end {
+                        mk[d * 1440 + m] = true
+                    }
+                }
+            }
+        }
+        var total: i64 = 0
+        for x in mk {
+            if x {
+                total += 1
+            }
+        }
+        rows.push(Busy{name: names[p], mins: total})
+    }
+    sort_by(rows, |a, b| a.mins > b.mins or (a.mins == b.mins and a.name < b.name))
+    for r in rows {
+        let pm = pad2(r.mins % 60)
+        print("{r.name} {r.mins / 60}h{pm}")
+    }
+}

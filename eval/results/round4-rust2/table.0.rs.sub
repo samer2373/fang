@@ -1,0 +1,145 @@
+use std::io::{self, BufRead, BufWriter, Write};
+
+fn wrap(text: &str, w: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for word in text.split(' ').filter(|s| !s.is_empty()) {
+        let wl = word.chars().count();
+        if cur_len > 0 && cur_len + 1 + wl <= w {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_len += 1 + wl;
+            continue;
+        }
+        if cur_len > 0 {
+            lines.push(std::mem::take(&mut cur));
+            cur_len = 0;
+        }
+        if wl <= w {
+            cur = word.to_string();
+            cur_len = wl;
+        } else {
+            let chars: Vec<char> = word.chars().collect();
+            let mut pieces: Vec<String> = chars
+                .chunks(w)
+                .map(|c| c.iter().collect::<String>())
+                .collect();
+            let last = pieces.pop().unwrap();
+            lines.extend(pieces);
+            cur_len = last.chars().count();
+            cur = last;
+        }
+    }
+    if cur_len > 0 {
+        lines.push(cur);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn align(s: &str, w: usize, a: char) -> String {
+    let len = s.chars().count();
+    let rest = w.saturating_sub(len);
+    let (l, r) = match a {
+        'r' => (rest, 0),
+        'c' => (rest / 2, rest - rest / 2),
+        _ => (0, rest),
+    };
+    format!("{}{}{}", " ".repeat(l), s, " ".repeat(r))
+}
+
+fn render(rl: &[Vec<String>], widths: &[usize], specs: &[(char, Option<usize>)]) -> Vec<String> {
+    let height = rl.iter().map(|v| v.len()).max().unwrap_or(1).max(1);
+    let mut res = Vec::new();
+    for k in 0..height {
+        let mut line = String::from("|");
+        for (j, v) in rl.iter().enumerate() {
+            let text = v.get(k).map(|s| s.as_str()).unwrap_or("");
+            line.push(' ');
+            line.push_str(&align(text, widths[j], specs[j].0));
+            line.push_str(" |");
+        }
+        res.push(line);
+    }
+    res
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    let mut lines = stdin.lock().lines().map(|l| l.unwrap());
+    let spec_line = lines.next().unwrap();
+    let mut specs: Vec<(char, Option<usize>)> = Vec::new();
+    for tok in spec_line.split_whitespace() {
+        let a = tok.chars().next().unwrap();
+        let w = if tok.len() > 1 {
+            tok[1..].parse::<usize>().ok()
+        } else {
+            None
+        };
+        specs.push((a, w));
+    }
+    let n = specs.len();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for l in lines {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let pieces: Vec<&str> = l.split('|').collect();
+        let mut cells: Vec<String> = Vec::with_capacity(n);
+        for j in 0..n {
+            let c = pieces
+                .get(j)
+                .map(|p| p.trim_matches(' ').to_string())
+                .unwrap_or_default();
+            cells.push(c);
+        }
+        rows.push(cells);
+    }
+    if rows.is_empty() {
+        rows.push(vec![String::new(); n]);
+    }
+    let mut cell_lines: Vec<Vec<Vec<String>>> = Vec::new();
+    for row in &rows {
+        let mut rl: Vec<Vec<String>> = Vec::new();
+        for (j, cell) in row.iter().enumerate() {
+            let v = match specs[j].1 {
+                Some(w) => wrap(cell, w),
+                None => vec![cell.clone()],
+            };
+            rl.push(v);
+        }
+        cell_lines.push(rl);
+    }
+    let mut widths = vec![0usize; n];
+    for rl in &cell_lines {
+        for (j, v) in rl.iter().enumerate() {
+            for s in v {
+                widths[j] = widths[j].max(s.chars().count());
+            }
+        }
+    }
+    let mut rule = String::from("+");
+    for w in &widths {
+        rule.push_str(&"-".repeat(w + 2));
+        rule.push('+');
+    }
+    writeln!(out, "{}", rule).unwrap();
+    for l in render(&cell_lines[0], &widths, &specs) {
+        writeln!(out, "{}", l).unwrap();
+    }
+    writeln!(out, "{}", rule).unwrap();
+    for rl in &cell_lines[1..] {
+        for l in render(rl, &widths, &specs) {
+            writeln!(out, "{}", l).unwrap();
+        }
+    }
+    if cell_lines.len() > 1 {
+        writeln!(out, "{}", rule).unwrap();
+    }
+    out.flush().unwrap();
+}

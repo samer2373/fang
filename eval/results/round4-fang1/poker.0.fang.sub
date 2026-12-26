@@ -1,0 +1,221 @@
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn rank_of(c: u8) -> i64 {
+    if c == 'T' {
+        return 10
+    }
+    if c == 'J' {
+        return 11
+    }
+    if c == 'Q' {
+        return 12
+    }
+    if c == 'K' {
+        return 13
+    }
+    if c == 'A' {
+        return 14
+    }
+    return (c - '0') as i64
+}
+
+fn kind(cat: i64) -> str {
+    if cat == 8 {
+        return "straight flush"
+    }
+    if cat == 7 {
+        return "four of a kind"
+    }
+    if cat == 6 {
+        return "full house"
+    }
+    if cat == 5 {
+        return "flush"
+    }
+    if cat == 4 {
+        return "straight"
+    }
+    if cat == 3 {
+        return "three of a kind"
+    }
+    if cat == 2 {
+        return "two pair"
+    }
+    if cat == 1 {
+        return "pair"
+    }
+    return "high card"
+}
+
+// score of exactly five cards: category, then the ranks that matter, most significant first
+fn eval5(rk: List<i64>, su: List<u8>) -> i64 {
+    var cnt: List<i64> = []
+    for r in 0..15 {
+        cnt.push(0)
+    }
+    for r in rk {
+        cnt[r] += 1
+    }
+    var flush = true
+    for i in 1..5 {
+        if su[i] != su[0] {
+            flush = false
+        }
+    }
+    var present: List<i64> = []
+    for j in 0..13 {
+        let r = 14 - j
+        if cnt[r] > 0 {
+            present.push(r)
+        }
+    }
+    var straight = false
+    var high: i64 = 0
+    if present.len == 5 {
+        if present[0] - present[4] == 4 {
+            straight = true
+            high = present[0]
+        } else if present[0] == 14 and present[1] == 5 {
+            straight = true
+            high = 5
+        }
+    }
+    var quads: i64 = 0
+    var trips: i64 = 0
+    var pairs: i64 = 0
+    for r in 2..15 {
+        if cnt[r] == 4 {
+            quads += 1
+        }
+        if cnt[r] == 3 {
+            trips += 1
+        }
+        if cnt[r] == 2 {
+            pairs += 1
+        }
+    }
+    // ranks ordered by how many cards share them, then by rank
+    var tb: List<i64> = []
+    if straight {
+        tb.push(high)
+    } else {
+        for cc in 0..4 {
+            let c = 4 - cc
+            for r in present {
+                if cnt[r] == c {
+                    tb.push(r)
+                }
+            }
+        }
+    }
+    var cat: i64 = 0
+    if straight and flush {
+        cat = 8
+    } else if quads == 1 {
+        cat = 7
+    } else if trips == 1 and pairs == 1 {
+        cat = 6
+    } else if flush {
+        cat = 5
+    } else if straight {
+        cat = 4
+    } else if trips == 1 {
+        cat = 3
+    } else if pairs == 2 {
+        cat = 2
+    } else if pairs == 1 {
+        cat = 1
+    }
+    var score = cat
+    for i in 0..5 {
+        var d: i64 = 0
+        if i < tb.len {
+            d = tb[i]
+        }
+        score = score * 15 + d
+    }
+    return score
+}
+
+fn best7(rk: List<i64>, su: List<u8>) -> i64 {
+    var best: i64 = -1
+    for mask in 0..128 {
+        var cnt = 0
+        for i in 0..7 {
+            if ((mask >> i) & 1) == 1 {
+                cnt += 1
+            }
+        }
+        if cnt == 5 {
+            var r5: List<i64> = []
+            var s5: List<u8> = []
+            for i in 0..7 {
+                if ((mask >> i) & 1) == 1 {
+                    r5.push(rk[i])
+                    s5.push(su[i])
+                }
+            }
+            let sc = eval5(r5, s5)
+            if sc > best {
+                best = sc
+            }
+        }
+    }
+    return best
+}
+
+fn main() {
+    for line in read_stdin().lines() {
+        if line.trim().len == 0 {
+            continue
+        }
+        let parts = line.split('|')
+        let board = words(parts[0])
+        var names: List<str> = []
+        var scores: List<i64> = []
+        for p in 1..parts.len {
+            let w = words(parts[p])
+            if w.len == 0 {
+                continue
+            }
+            var rk: List<i64> = []
+            var su: List<u8> = []
+            for b in board {
+                rk.push(rank_of(b[0]))
+                su.push(b[1])
+            }
+            for k in 1..w.len {
+                rk.push(rank_of(w[k][0]))
+                su.push(w[k][1])
+            }
+            names.push(w[0])
+            scores.push(best7(rk, su))
+        }
+        if names.len == 0 {
+            continue
+        }
+        var top: i64 = -1
+        for s in scores {
+            if s > top {
+                top = s
+            }
+        }
+        var win: List<str> = []
+        for i in 0..names.len {
+            if scores[i] == top {
+                win.push(names[i])
+            }
+        }
+        let wl = win.join(" ")
+        let kd = kind(top / 759375)
+        print("{wl}: {kd}")
+    }
+}

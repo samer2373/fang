@@ -1,0 +1,211 @@
+// One-processor scheduler simulation with time slices, priorities and waits.
+
+const PENDING = 0
+const QUEUED = 1
+const WAITING = 2
+const DONE = 3
+
+struct Sim {
+    n: i64,
+    q: i64,
+    names: List<str>,
+    arrival: List<i64>,
+    prio: List<i64>,
+    start: List<i64>,      // first action of each job in the flat lists below
+    count: List<i64>,      // number of actions of each job
+    kind: List<i64>,       // flat: 0 compute, 1 wait
+    amt: List<i64>,        // flat: units
+    ai: List<i64>,         // index of the current action within its job
+    rem: List<i64>,        // compute units left in the current action, -1 if not begun
+    state: List<i64>,
+    wait_end: List<i64>,
+    done_at: List<i64>,
+    queue: List<i64>,      // ready jobs in the order they joined
+    ndone: i64,
+    now: i64,
+    idle: i64,
+    run_job: List<i64>,
+    run_from: List<i64>,
+    run_to: List<i64>,
+}
+
+// Jobs that arrived or finished waiting by now join the queue, ordered by their time then input order.
+fn join_due(mut s: Sim) {
+    var keys: List<i64> = []
+    for i in 0..s.n {
+        if s.state[i] == PENDING and s.arrival[i] <= s.now {
+            keys.push(s.arrival[i] * 1000 + i)
+        } else if s.state[i] == WAITING and s.wait_end[i] <= s.now {
+            keys.push(s.wait_end[i] * 1000 + i)
+        }
+    }
+    sort(keys)
+    for k in keys {
+        let i = k % 1000
+        s.state[i] = QUEUED
+        s.queue.push(i)
+    }
+}
+
+// Position in the queue of the job that runs next: highest priority, then longest waiting.
+fn pick(s: Sim) -> i64 {
+    var best: i64 = 0
+    for k in 1..s.queue.len {
+        if s.prio[s.queue[k]] > s.prio[s.queue[best]] {
+            best = k
+        }
+    }
+    return best
+}
+
+fn finish(mut s: Sim, j: i64) {
+    s.state[j] = DONE
+    s.done_at[j] = s.now
+    s.ndone += 1
+}
+
+fn simulate(mut s: Sim) {
+    while s.ndone < s.n {
+        join_due(mut s)
+        if s.queue.len == 0 {
+            // nothing ready: time moves to the next arrival or end of a wait
+            var next: i64 = -1
+            for i in 0..s.n {
+                var t: i64 = -1
+                if s.state[i] == PENDING {
+                    t = s.arrival[i]
+                } else if s.state[i] == WAITING {
+                    t = s.wait_end[i]
+                }
+                if t >= 0 and (next < 0 or t < next) {
+                    next = t
+                }
+            }
+            s.idle += next - s.now
+            s.now = next
+            continue
+        }
+        let pos = pick(s)
+        let j = s.queue[pos]
+        s.queue.remove(pos)
+        let a = s.start[j] + s.ai[j]
+        if s.kind[a] == 1 {
+            // a wait starts at once; the next job is chosen right away
+            s.ai[j] += 1
+            if s.ai[j] == s.count[j] {
+                finish(mut s, j)
+            } else {
+                s.state[j] = WAITING
+                s.wait_end[j] = s.now + s.amt[a]
+            }
+            continue
+        }
+        if s.rem[j] < 0 {
+            s.rem[j] = s.amt[a]
+        }
+        var dur = s.rem[j]
+        if dur > s.q {
+            dur = s.q
+        }
+        s.run_job.push(j)
+        s.run_from.push(s.now)
+        s.run_to.push(s.now + dur)
+        s.now += dur
+        s.rem[j] -= dur
+        join_due(mut s)
+        if s.rem[j] == 0 {
+            s.rem[j] = -1
+            s.ai[j] += 1
+            if s.ai[j] == s.count[j] {
+                finish(mut s, j)
+            } else {
+                s.state[j] = QUEUED
+                s.queue.push(j)
+            }
+        } else {
+            s.state[j] = QUEUED
+            s.queue.push(j)
+        }
+    }
+}
+
+fn main() {
+    var lines: List<str> = []
+    for line in read_stdin().lines() {
+        if line.trim() != "" {
+            lines.push(line)
+        }
+    }
+    let q = lines[0].trim().parse_int() ?? 1
+    let n = lines.len - 1
+
+    var s = Sim{n: n, q: q, names: List<str>{}, arrival: List<i64>{}, prio: List<i64>{}, start: List<i64>{}, count: List<i64>{}, kind: List<i64>{}, amt: List<i64>{}, ai: List<i64>{}, rem: List<i64>{}, state: List<i64>{}, wait_end: List<i64>{}, done_at: List<i64>{}, queue: List<i64>{}, ndone: 0, now: 0, idle: 0, run_job: List<i64>{}, run_from: List<i64>{}, run_to: List<i64>{}}
+    for j in 0..n {
+        var w: List<str> = []
+        for part in lines[j + 1].split(' ') {
+            if part != "" {
+                w.push(part)
+            }
+        }
+        s.names.push(w[0])
+        s.arrival.push(w[1].parse_int() ?? 0)
+        s.prio.push(w[2].parse_int() ?? 0)
+        s.start.push(s.kind.len)
+        var cnt: i64 = 0
+        for k in 3..w.len {
+            let tok = w[k]
+            var amount: i64 = 0
+            var i = 1
+            while i < tok.len {
+                amount = amount * 10 + ((tok[i] as i64) - 48)
+                i += 1
+            }
+            if tok[0] == 'c' {
+                s.kind.push(0)
+            } else {
+                s.kind.push(1)
+            }
+            s.amt.push(amount)
+            cnt += 1
+        }
+        s.count.push(cnt)
+        s.ai.push(0)
+        s.rem.push(-1)
+        s.state.push(PENDING)
+        s.wait_end.push(0)
+        s.done_at.push(0)
+    }
+
+    simulate(mut s)
+
+    // runs of the same job with no gap are printed as one
+    var out_job: List<i64> = []
+    var out_from: List<i64> = []
+    var out_to: List<i64> = []
+    for r in 0..s.run_job.len {
+        let j = s.run_job[r]
+        let last = out_job.len - 1
+        if out_job.len > 0 and out_job[last] == j and out_to[last] == s.run_from[r] {
+            out_to[last] = s.run_to[r]
+        } else {
+            out_job.push(j)
+            out_from.push(s.run_from[r])
+            out_to.push(s.run_to[r])
+        }
+    }
+    for r in 0..out_job.len {
+        print("{s.names[out_job[r]]} {out_from[r]}-{out_to[r]}")
+    }
+
+    var keys: List<i64> = []
+    for j in 0..n {
+        keys.push(s.done_at[j] * 1000 + j)
+    }
+    sort(keys)
+    for k in keys {
+        let j = k % 1000
+        let t = s.done_at[j]
+        print("{s.names[j]} done {t} took {t - s.arrival[j]}")
+    }
+    print("idle {s.idle}")
+}

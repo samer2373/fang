@@ -1,0 +1,143 @@
+use std::collections::BTreeSet;
+use std::io::{self, Read, Write};
+
+const DAYS: [&str; 5] = ["mon", "tue", "wed", "thu", "fri"];
+
+fn hm(s: &str) -> i64 {
+    let (h, m) = s.split_once(':').unwrap();
+    h.parse::<i64>().unwrap() * 60 + m.parse::<i64>().unwrap()
+}
+
+fn fmt(t: i64) -> String {
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+
+fn day_idx(s: &str) -> Option<usize> {
+    DAYS.iter().position(|&d| d == s)
+}
+
+fn parse_days(s: &str) -> Vec<usize> {
+    if s == "daily" {
+        return (0..5).collect();
+    }
+    let mut v = Vec::new();
+    for part in s.split(',') {
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Some(x), Some(y)) = (day_idx(a), day_idx(b)) {
+                for d in x..=y {
+                    v.push(d);
+                }
+            }
+        } else if let Some(x) = day_idx(part) {
+            v.push(x);
+        }
+    }
+    v
+}
+
+struct Appt {
+    person: String,
+    days: Vec<usize>,
+    s: i64,
+    e: i64,
+}
+
+fn busy(appts: &[Appt], p: &str, d: usize, s: i64, e: i64) -> bool {
+    appts
+        .iter()
+        .any(|a| a.person == p && a.days.contains(&d) && a.s < e && s < a.e)
+}
+
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let mut lines = input.lines().filter(|l| !l.trim().is_empty());
+    let head: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    let ws = hm(head[0]);
+    let we = hm(head[1]);
+    let len: i64 = head[2].parse().unwrap();
+    let mut appts: Vec<Appt> = Vec::new();
+    let mut persons: BTreeSet<String> = BTreeSet::new();
+    for l in lines {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if t.len() < 3 {
+            continue;
+        }
+        let (a, b) = t[2].split_once('-').unwrap();
+        let days = parse_days(t[1]);
+        persons.insert(t[0].to_string());
+        appts.push(Appt {
+            person: t[0].to_string(),
+            days,
+            s: hm(a),
+            e: hm(b),
+        });
+    }
+    let total = persons.len();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for d in 0..5 {
+        let mut best: Option<(usize, i64)> = None;
+        if we - ws >= len {
+            for t in ws..=(we - len) {
+                let free = persons
+                    .iter()
+                    .filter(|p| !busy(&appts, p, d, t, t + len))
+                    .count();
+                match best {
+                    Some((bc, _)) if bc >= free => {}
+                    _ => best = Some((free, t)),
+                }
+            }
+        }
+        let name = DAYS[d];
+        match best {
+            Some((c, t)) if c > 0 => {
+                let who: Vec<&String> = persons
+                    .iter()
+                    .filter(|p| !busy(&appts, p, d, t, t + len))
+                    .collect();
+                let names = if c == total {
+                    "all".to_string()
+                } else {
+                    who.iter().map(|s| s.as_str()).collect::<Vec<&str>>().join(" ")
+                };
+                writeln!(out, "{} {}-{} {}", name, fmt(t), fmt(t + len), names).unwrap();
+            }
+            _ => {
+                writeln!(out, "{} none", name).unwrap();
+            }
+        }
+    }
+    let mut totals: Vec<(i64, String)> = Vec::new();
+    for p in &persons {
+        let mut sum: i64 = 0;
+        for d in 0..5 {
+            let mut iv: Vec<(i64, i64)> = appts
+                .iter()
+                .filter(|a| a.person == *p && a.days.contains(&d))
+                .map(|a| (a.s, a.e))
+                .collect();
+            iv.sort();
+            let mut cur: Option<(i64, i64)> = None;
+            for (s, e) in iv {
+                match cur {
+                    Some((cs, ce)) if s <= ce => cur = Some((cs, ce.max(e))),
+                    Some((cs, ce)) => {
+                        sum += ce - cs;
+                        cur = Some((s, e));
+                    }
+                    None => cur = Some((s, e)),
+                }
+            }
+            if let Some((cs, ce)) = cur {
+                sum += ce - cs;
+            }
+        }
+        totals.push((sum, p.clone()));
+    }
+    totals.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (m, p) in totals {
+        writeln!(out, "{} {}h{:02}", p, m / 60, m % 60).unwrap();
+    }
+}

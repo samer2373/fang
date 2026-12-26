@@ -2,7 +2,7 @@
 """Two sets of small programs (stdin -> stdout) for measuring how well an AI model writes a language.
 tasks.py setup DIR LANG    write task texts, samples and a logging ./try into DIR
 tasks.py grade DIR LANG    run hidden tests (generated here, never shown) and read the log
-$FANG names the fang binary; SET=2 and SET=3 select the later sets."""
+$FANG names the fang binary; SET=2 to SET=4 select the later sets."""
 import sys, os, random, subprocess, collections, heapq, json, tempfile
 R = random.Random(20261225)
 def expr(d=0):
@@ -303,6 +303,7 @@ T2 = {
 }
 if os.environ.get("SET") == "2": T = T2
 if os.environ.get("SET") == "3": sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tasks3 import T3 as T
+if os.environ.get("SET") == "4": sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tasks4 import T4 as T
 EXT = {"fang": "fang", "rust": "rs"}
 def tests(name, n=40):
     f, g, _ = T[name]; return [(i, f(i)) for i in (g() for _ in range(n))]

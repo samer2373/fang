@@ -1,0 +1,152 @@
+// Small Markdown to HTML converter.
+
+struct Doc {
+    in_para: bool,
+    para: List<str>,
+    in_list: bool,
+    items: List<str>,
+}
+
+// Appends text to a byte list, escaping & < >.
+fn esc_into(mut out: List<u8>, t: str) {
+    for i in 0..t.len {
+        let c = t[i]
+        if c == '&' {
+            out.add("&amp;")
+        } else if c == '<' {
+            out.add("&lt;")
+        } else if c == '>' {
+            out.add("&gt;")
+        } else {
+            out.push(c)
+        }
+    }
+}
+
+fn esc(t: str) -> str {
+    var out: List<u8> = []
+    esc_into(mut out, t)
+    return out.str()
+}
+
+fn render_inline(s: str) -> str {
+    var out: List<u8> = []
+    var i = 0
+    while i < s.len {
+        let c = s[i]
+        if c == '`' {
+            if let j = s.index_from('`', i + 1) {
+                out.add("<code>")
+                esc_into(mut out, s[i + 1..j])
+                out.add("</code>")
+                i = j + 1
+                continue
+            }
+        }
+        if c == '*' and i + 1 < s.len and s[i + 1] == '*' {
+            if let j = s.find_from("**", i + 2) {
+                out.add("<b>")
+                out.add(render_inline(s[i + 2..j]))
+                out.add("</b>")
+                i = j + 2
+                continue
+            }
+        }
+        if c == '[' {
+            if let k = s.find_from("](", i + 1) {
+                if let e = s.index_from(')', k + 2) {
+                    out.add("<a href=\"")
+                    esc_into(mut out, s[k + 2..e])
+                    out.add("\">")
+                    out.add(render_inline(s[i + 1..k]))
+                    out.add("</a>")
+                    i = e + 1
+                    continue
+                }
+            }
+        }
+        esc_into(mut out, s[i..i + 1])
+        i += 1
+    }
+    return out.str()
+}
+
+fn close_para(mut d: Doc) {
+    if d.in_para {
+        print("<p>" + render_inline(d.para.join(" ")) + "</p>")
+        d.in_para = false
+        d.para = List<str>{}
+    }
+}
+
+fn close_list(mut d: Doc) {
+    if d.in_list {
+        print("<ul>")
+        for it in d.items {
+            print("<li>" + render_inline(it) + "</li>")
+        }
+        print("</ul>")
+        d.in_list = false
+        d.items = List<str>{}
+    }
+}
+
+fn main() {
+    var d = Doc{in_para: false, para: List<str>{}, in_list: false, items: List<str>{}}
+    var in_code = false
+    var code: List<str> = []
+    for raw in read_stdin().lines() {
+        if in_code {
+            if raw == "```" {
+                print("<pre>" + esc(code.join("\n")) + "</pre>")
+                in_code = false
+                code = []
+            } else {
+                code.push(raw)
+            }
+            continue
+        }
+        let line = raw.trim()
+        if line == "```" {
+            close_para(mut d)
+            close_list(mut d)
+            in_code = true
+            code = []
+            continue
+        }
+        if line == "" {
+            close_para(mut d)
+            close_list(mut d)
+            continue
+        }
+        var level = 0
+        while level < line.len and line[level] == '#' {
+            level += 1
+        }
+        if level >= 1 and level <= 3 and level < line.len and line[level] == ' ' {
+            close_para(mut d)
+            close_list(mut d)
+            let text = line[level + 1..line.len].trim()
+            print("<h{level}>" + render_inline(text) + "</h{level}>")
+            continue
+        }
+        if line.starts_with("- ") {
+            close_para(mut d)
+            d.in_list = true
+            d.items.push(line[2..line.len].trim())
+            continue
+        }
+        if d.in_list {
+            let last = d.items.len - 1
+            d.items[last] = d.items[last] + " " + line
+            continue
+        }
+        d.in_para = true
+        d.para.push(line)
+    }
+    if in_code {
+        print("<pre>" + esc(code.join("\n")) + "</pre>")
+    }
+    close_para(mut d)
+    close_list(mut d)
+}

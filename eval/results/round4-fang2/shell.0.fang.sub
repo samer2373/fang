@@ -1,0 +1,324 @@
+// Simulated file system driven by shell-like commands.
+
+struct Node {
+    dir: bool,
+    size: i64,
+}
+
+struct FS {
+    nodes: Map<str, Node>,
+    cwd: str,
+}
+
+// Path parts of an absolute or relative path, without empty parts (not resolved).
+fn components(p: str) -> List<str> {
+    var out: List<str> = []
+    for c in p.split('/') {
+        if c != "" {
+            out.push(c)
+        }
+    }
+    return out
+}
+
+fn join_path(parts: List<str>) -> str {
+    if parts.len == 0 {
+        return "/"
+    }
+    var s = ""
+    for c in parts {
+        s = s + "/" + c
+    }
+    return s
+}
+
+// Resolves a path as text: `.` and empty parts vanish, `..` removes the last part.
+fn resolve(cwd: str, p: str) -> str {
+    var parts: List<str> = []
+    if not p.starts_with("/") {
+        parts = components(cwd)
+    }
+    for c in p.split('/') {
+        if c == "" or c == "." {
+            continue
+        }
+        if c == ".." {
+            if parts.len > 0 {
+                parts.truncate(parts.len - 1)
+            }
+            continue
+        }
+        parts.push(c)
+    }
+    return join_path(parts)
+}
+
+fn parent_of(p: str) -> str {
+    var parts = components(p)
+    if parts.len == 0 {
+        return "/"
+    }
+    parts.truncate(parts.len - 1)
+    return join_path(parts)
+}
+
+fn name_of(p: str) -> str {
+    let parts = components(p)
+    if parts.len == 0 {
+        return ""
+    }
+    return parts[parts.len - 1]
+}
+
+fn child_path(path: str, name: str) -> str {
+    if path == "/" {
+        return "/" + name
+    }
+    return path + "/" + name
+}
+
+// True if k is t or lies inside t.
+fn is_under(k: str, t: str) -> bool {
+    if t == "/" {
+        return true
+    }
+    return k == t or k.starts_with(t + "/")
+}
+
+fn is_dir_node(fs: FS, p: str) -> bool {
+    if let n = fs.nodes.get(p) {
+        return n.dir
+    }
+    return false
+}
+
+// Names of the direct children of a directory, sorted by bytes.
+fn children(fs: FS, path: str) -> List<str> {
+    var names: List<str> = []
+    for k, v in fs.nodes {
+        if k != "/" and parent_of(k) == path {
+            names.push(name_of(k))
+        }
+    }
+    sort(names)
+    return names
+}
+
+fn arg(words: List<str>, i: i64) -> str {
+    if i < words.len {
+        return words[i]
+    }
+    return ""
+}
+
+fn cmd_cd(mut fs: FS, p: str) {
+    let t = resolve(fs.cwd, p)
+    if not is_dir_node(fs, t) {
+        print("cd: no such directory")
+        return
+    }
+    fs.cwd = t
+}
+
+fn cmd_mkdir(mut fs: FS, p: str) {
+    let t = resolve(fs.cwd, p)
+    if fs.nodes.has(t) {
+        print("mkdir: exists")
+        return
+    }
+    if not is_dir_node(fs, parent_of(t)) {
+        print("mkdir: no parent")
+        return
+    }
+    fs.nodes.set(t, Node{dir: true, size: 0})
+}
+
+fn cmd_write(mut fs: FS, p: str, size: i64) {
+    let t = resolve(fs.cwd, p)
+    if is_dir_node(fs, t) {
+        print("write: is a directory")
+        return
+    }
+    if not is_dir_node(fs, parent_of(t)) {
+        print("write: no parent")
+        return
+    }
+    fs.nodes.set(t, Node{dir: false, size: size})
+}
+
+fn cmd_ls(fs: FS, p: str) {
+    let t = resolve(fs.cwd, p)
+    if not fs.nodes.has(t) {
+        print("ls: not found")
+        return
+    }
+    if not is_dir_node(fs, t) {
+        if let n = fs.nodes.get(t) {
+            print("{name_of(t)} {n.size}")
+        }
+        return
+    }
+    var parts: List<str> = []
+    for n in children(fs, t) {
+        if is_dir_node(fs, child_path(t, n)) {
+            parts.push(n + "/")
+        } else {
+            parts.push(n)
+        }
+    }
+    if parts.len == 0 {
+        print("(empty)")
+    } else {
+        print(parts.join(" "))
+    }
+}
+
+fn cmd_du(fs: FS, p: str) {
+    let t = resolve(fs.cwd, p)
+    if not fs.nodes.has(t) {
+        print("du: not found")
+        return
+    }
+    var total: i64 = 0
+    for k, n in fs.nodes {
+        if is_under(k, t) {
+            total += n.size
+        }
+    }
+    print(total)
+}
+
+fn cmd_rm(mut fs: FS, p: str) {
+    let t = resolve(fs.cwd, p)
+    if not fs.nodes.has(t) {
+        print("rm: not found")
+        return
+    }
+    if is_under(fs.cwd, t) {
+        print("rm: in use")
+        return
+    }
+    var doomed: List<str> = []
+    for k, n in fs.nodes {
+        if is_under(k, t) {
+            doomed.push(k)
+        }
+    }
+    for k in doomed {
+        fs.nodes.remove(k)
+    }
+}
+
+fn cmd_mv(mut fs: FS, a: str, b: str) {
+    let src = resolve(fs.cwd, a)
+    if not fs.nodes.has(src) {
+        print("mv: not found")
+        return
+    }
+    var dest = resolve(fs.cwd, b)
+    if is_dir_node(fs, dest) {
+        dest = child_path(dest, name_of(src))
+    }
+    if is_under(dest, src) {
+        print("mv: in use")
+        return
+    }
+    if is_dir_node(fs, src) and is_under(fs.cwd, src) {
+        print("mv: in use")
+        return
+    }
+    if not is_dir_node(fs, parent_of(dest)) {
+        print("mv: no parent")
+        return
+    }
+    if fs.nodes.has(dest) {
+        print("mv: exists")
+        return
+    }
+    var old_keys: List<str> = []
+    var old_nodes: List<Node> = []
+    for k, n in fs.nodes {
+        if is_under(k, src) {
+            old_keys.push(k)
+            old_nodes.push(n)
+        }
+    }
+    for k in old_keys {
+        fs.nodes.remove(k)
+    }
+    var i = 0
+    while i < old_keys.len {
+        let nk = dest + old_keys[i][src.len..old_keys[i].len]
+        fs.nodes.set(nk, old_nodes[i])
+        i += 1
+    }
+}
+
+fn find_rec(fs: FS, path: str, text: str) {
+    for n in children(fs, path) {
+        let cp = child_path(path, n)
+        if n.contains(text) {
+            print(cp)
+        }
+        if is_dir_node(fs, cp) {
+            find_rec(fs, cp, text)
+        }
+    }
+}
+
+fn cmd_find(fs: FS, p: str, text: str) {
+    let t = resolve(fs.cwd, p)
+    if not is_dir_node(fs, t) {
+        print("find: no such directory")
+        return
+    }
+    find_rec(fs, t, text)
+}
+
+fn main() {
+    var fs = FS{nodes: Map<str, Node>{}, cwd: "/"}
+    fs.nodes.set("/", Node{dir: true, size: 0})
+    for line in read_stdin().lines() {
+        var words: List<str> = []
+        for w in line.split(' ') {
+            if w != "" {
+                words.push(w)
+            }
+        }
+        if words.len == 0 {
+            continue
+        }
+        match words[0] {
+            "pwd" => {
+                print(fs.cwd)
+            }
+            "cd" => {
+                cmd_cd(mut fs, arg(words, 1))
+            }
+            "mkdir" => {
+                cmd_mkdir(mut fs, arg(words, 1))
+            }
+            "write" => {
+                cmd_write(mut fs, arg(words, 1), arg(words, 2).parse_int() ?? 0)
+            }
+            "ls" => {
+                cmd_ls(fs, arg(words, 1))
+            }
+            "du" => {
+                cmd_du(fs, arg(words, 1))
+            }
+            "rm" => {
+                cmd_rm(mut fs, arg(words, 1))
+            }
+            "mv" => {
+                cmd_mv(mut fs, arg(words, 1), arg(words, 2))
+            }
+            "find" => {
+                cmd_find(fs, arg(words, 1), arg(words, 2))
+            }
+            else => {
+                print("unknown command")
+            }
+        }
+    }
+}

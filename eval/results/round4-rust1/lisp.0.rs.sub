@@ -1,0 +1,368 @@
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+use std::rc::Rc;
+
+#[derive(Clone)]
+enum Sx {
+    Int(i64),
+    Atom(String),
+    List(Vec<Sx>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bi {
+    Add,
+    Sub,
+    Mul,
+    Lt,
+    Eq,
+    List,
+    Head,
+    Tail,
+    Empty,
+    Cons,
+}
+
+type Scope = Option<Rc<Frame>>;
+
+struct Frame {
+    name: String,
+    val: Val,
+    next: Scope,
+}
+
+struct Clo {
+    params: Vec<String>,
+    body: Sx,
+    scope: Scope,
+}
+
+#[derive(Clone)]
+enum Val {
+    Int(i64),
+    Bool(bool),
+    List(Rc<Vec<Val>>),
+    Clo(Rc<Clo>),
+    Bi(Bi),
+}
+
+type R = Result<Val, String>;
+
+struct Interp {
+    globals: HashMap<String, Val>,
+}
+
+fn type_err() -> String {
+    "type".to_string()
+}
+
+impl Interp {
+    fn lookup(&self, name: &str, sc: &Scope) -> Option<Val> {
+        let mut cur = sc;
+        while let Some(f) = cur {
+            if f.name == name {
+                return Some(f.val.clone());
+            }
+            cur = &f.next;
+        }
+        self.globals.get(name).cloned()
+    }
+
+    fn eval(&self, e: &Sx, sc: &Scope) -> R {
+        match e {
+            Sx::Int(n) => Ok(Val::Int(*n)),
+            Sx::Atom(a) => {
+                if a == "#t" {
+                    return Ok(Val::Bool(true));
+                }
+                if a == "#f" {
+                    return Ok(Val::Bool(false));
+                }
+                self.lookup(a, sc).ok_or_else(|| format!("unbound {}", a))
+            }
+            Sx::List(items) => {
+                if items.is_empty() {
+                    return Err("not a function".to_string());
+                }
+                if let Sx::Atom(h) = &items[0] {
+                    match h.as_str() {
+                        "if" => {
+                            if items.len() != 4 {
+                                return Err("arity".to_string());
+                            }
+                            let c = self.eval(&items[1], sc)?;
+                            return if let Val::Bool(false) = c {
+                                self.eval(&items[3], sc)
+                            } else {
+                                self.eval(&items[2], sc)
+                            };
+                        }
+                        "fn" => {
+                            if items.len() != 3 {
+                                return Err("arity".to_string());
+                            }
+                            let params: Vec<String> = match &items[1] {
+                                Sx::List(ps) => {
+                                    let mut v = Vec::new();
+                                    for p in ps {
+                                        match p {
+                                            Sx::Atom(s) => v.push(s.clone()),
+                                            _ => return Err(type_err()),
+                                        }
+                                    }
+                                    v
+                                }
+                                _ => return Err(type_err()),
+                            };
+                            return Ok(Val::Clo(Rc::new(Clo {
+                                params,
+                                body: items[2].clone(),
+                                scope: sc.clone(),
+                            })));
+                        }
+                        "let" => {
+                            if items.len() != 4 {
+                                return Err("arity".to_string());
+                            }
+                            let name = match &items[1] {
+                                Sx::Atom(s) => s.clone(),
+                                _ => return Err(type_err()),
+                            };
+                            let v = self.eval(&items[2], sc)?;
+                            let ns = Some(Rc::new(Frame {
+                                name,
+                                val: v,
+                                next: sc.clone(),
+                            }));
+                            return self.eval(&items[3], &ns);
+                        }
+                        _ => {}
+                    }
+                }
+                let f = self.eval(&items[0], sc)?;
+                let mut args = Vec::with_capacity(items.len() - 1);
+                for a in &items[1..] {
+                    args.push(self.eval(a, sc)?);
+                }
+                self.apply(f, args)
+            }
+        }
+    }
+
+    fn apply(&self, f: Val, args: Vec<Val>) -> R {
+        match f {
+            Val::Bi(b) => self.builtin(b, args),
+            Val::Clo(c) => {
+                if args.len() != c.params.len() {
+                    return Err("arity".to_string());
+                }
+                let mut ns = c.scope.clone();
+                for (p, v) in c.params.iter().zip(args) {
+                    ns = Some(Rc::new(Frame {
+                        name: p.clone(),
+                        val: v,
+                        next: ns,
+                    }));
+                }
+                self.eval(&c.body, &ns)
+            }
+            _ => Err("not a function".to_string()),
+        }
+    }
+
+    fn builtin(&self, b: Bi, args: Vec<Val>) -> R {
+        match b {
+            Bi::List => Ok(Val::List(Rc::new(args))),
+            Bi::Head | Bi::Tail | Bi::Empty => {
+                if args.len() != 1 {
+                    return Err("arity".to_string());
+                }
+                let l = match &args[0] {
+                    Val::List(l) => l.clone(),
+                    _ => return Err(type_err()),
+                };
+                match b {
+                    Bi::Empty => Ok(Val::Bool(l.is_empty())),
+                    Bi::Head => l
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| "empty".to_string()),
+                    _ => {
+                        if l.is_empty() {
+                            Err("empty".to_string())
+                        } else {
+                            Ok(Val::List(Rc::new(l[1..].to_vec())))
+                        }
+                    }
+                }
+            }
+            Bi::Cons => {
+                if args.len() != 2 {
+                    return Err("arity".to_string());
+                }
+                let l = match &args[1] {
+                    Val::List(l) => l.clone(),
+                    _ => return Err(type_err()),
+                };
+                let mut v = Vec::with_capacity(l.len() + 1);
+                v.push(args[0].clone());
+                v.extend(l.iter().cloned());
+                Ok(Val::List(Rc::new(v)))
+            }
+            _ => {
+                if args.len() != 2 {
+                    return Err("arity".to_string());
+                }
+                let (x, y) = match (&args[0], &args[1]) {
+                    (Val::Int(x), Val::Int(y)) => (*x, *y),
+                    _ => return Err(type_err()),
+                };
+                Ok(match b {
+                    Bi::Add => Val::Int(x.wrapping_add(y)),
+                    Bi::Sub => Val::Int(x.wrapping_sub(y)),
+                    Bi::Mul => Val::Int(x.wrapping_mul(y)),
+                    Bi::Lt => Val::Bool(x < y),
+                    _ => Val::Bool(x == y),
+                })
+            }
+        }
+    }
+}
+
+fn show(v: &Val) -> String {
+    match v {
+        Val::Int(n) => n.to_string(),
+        Val::Bool(b) => {
+            if *b {
+                "#t".to_string()
+            } else {
+                "#f".to_string()
+            }
+        }
+        Val::List(l) => {
+            let parts: Vec<String> = l.iter().map(show).collect();
+            format!("({})", parts.join(" "))
+        }
+        Val::Clo(_) | Val::Bi(_) => "<fn>".to_string(),
+    }
+}
+
+fn tokenize(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        if c == '(' || c == ')' || c.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if c == '(' || c == ')' {
+                out.push(c.to_string());
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn parse(toks: &[String], pos: &mut usize) -> Option<Sx> {
+    let t = toks.get(*pos)?;
+    *pos += 1;
+    if t == "(" {
+        let mut items = Vec::new();
+        loop {
+            match toks.get(*pos) {
+                None => return Some(Sx::List(items)),
+                Some(n) if n == ")" => {
+                    *pos += 1;
+                    return Some(Sx::List(items));
+                }
+                _ => items.push(parse(toks, pos)?),
+            }
+        }
+    } else if t == ")" {
+        None
+    } else {
+        match t.parse::<i64>() {
+            Ok(n) => Some(Sx::Int(n)),
+            Err(_) => Some(Sx::Atom(t.clone())),
+        }
+    }
+}
+
+fn run() {
+    let mut globals = HashMap::new();
+    for (n, b) in [
+        ("+", Bi::Add),
+        ("-", Bi::Sub),
+        ("*", Bi::Mul),
+        ("<", Bi::Lt),
+        ("=", Bi::Eq),
+        ("list", Bi::List),
+        ("head", Bi::Head),
+        ("tail", Bi::Tail),
+        ("empty", Bi::Empty),
+        ("cons", Bi::Cons),
+    ] {
+        globals.insert(n.to_string(), Val::Bi(b));
+    }
+    let mut it = Interp { globals };
+    let stdin = io::stdin();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let toks = tokenize(&line);
+        if toks.is_empty() {
+            continue;
+        }
+        let mut pos = 0;
+        let form = match parse(&toks, &mut pos) {
+            Some(f) => f,
+            None => continue,
+        };
+        let mut def_name: Option<(String, Sx)> = None;
+        if let Sx::List(items) = &form {
+            if items.len() == 3 {
+                if let (Sx::Atom(h), Sx::Atom(name)) = (&items[0], &items[1]) {
+                    if h == "def" {
+                        def_name = Some((name.clone(), items[2].clone()));
+                    }
+                }
+            }
+        }
+        if let Some((name, expr)) = def_name {
+            match it.eval(&expr, &None) {
+                Ok(v) => {
+                    it.globals.insert(name, v);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "error: {}", e);
+                }
+            }
+            continue;
+        }
+        match it.eval(&form, &None) {
+            Ok(v) => {
+                let _ = writeln!(out, "{}", show(&v));
+            }
+            Err(e) => {
+                let _ = writeln!(out, "error: {}", e);
+            }
+        }
+    }
+    let _ = out.flush();
+}
+
+fn main() {
+    let child = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(run)
+        .unwrap();
+    child.join().unwrap();
+}

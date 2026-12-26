@@ -1,0 +1,144 @@
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+
+const DAYS: [&str; 5] = ["mon", "tue", "wed", "thu", "fri"];
+
+type Busy = [Vec<(i64, i64)>; 5];
+
+fn hm(s: &str) -> i64 {
+    match s.split_once(':') {
+        Some((h, m)) => h.parse::<i64>().unwrap_or(0) * 60 + m.parse::<i64>().unwrap_or(0),
+        None => 0,
+    }
+}
+
+fn fmt(m: i64) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+fn idx(s: &str) -> Option<usize> {
+    DAYS.iter().position(|&d| d == s)
+}
+
+fn parse_days(s: &str) -> Vec<usize> {
+    if s == "daily" {
+        return (0..5).collect();
+    }
+    let mut v = Vec::new();
+    for part in s.split(',') {
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Some(x), Some(y)) = (idx(a), idx(b)) {
+                for d in x..=y {
+                    v.push(d);
+                }
+            }
+        } else if let Some(x) = idx(part) {
+            v.push(x);
+        }
+    }
+    v
+}
+
+fn free(ivs: &[(i64, i64)], ms: i64, me: i64) -> bool {
+    !ivs.iter().any(|&(s, e)| s < me && ms < e)
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut w = io::BufWriter::new(stdout.lock());
+    let mut lines = stdin.lock().lines().map_while(Result::ok);
+    let first_line = loop {
+        match lines.next() {
+            Some(l) if !l.trim().is_empty() => break l,
+            Some(_) => continue,
+            None => return,
+        }
+    };
+    let f: Vec<&str> = first_line.split_whitespace().collect();
+    let ws = hm(f[0]);
+    let we = hm(f[1]);
+    let len: i64 = f[2].parse().unwrap_or(0);
+
+    let mut busy: BTreeMap<String, Busy> = BTreeMap::new();
+    for line in lines {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        if t.len() < 3 {
+            continue;
+        }
+        let (s, e) = match t[2].split_once('-') {
+            Some((a, b)) => (hm(a), hm(b)),
+            None => continue,
+        };
+        let entry = busy.entry(t[0].to_string()).or_default();
+        for d in parse_days(t[1]) {
+            entry[d].push((s, e));
+        }
+    }
+
+    let n = busy.len();
+    for d in 0..5 {
+        let mut best: Option<(usize, i64)> = None;
+        if len <= we - ws {
+            for s in ws..=(we - len) {
+                let me = s + len;
+                let c = busy.values().filter(|p| free(&p[d], s, me)).count();
+                match best {
+                    Some((bc, _)) if bc >= c => {}
+                    _ => best = Some((c, s)),
+                }
+            }
+        }
+        match best {
+            Some((c, s)) if c > 0 => {
+                let who = if c == n {
+                    "all".to_string()
+                } else {
+                    busy.iter()
+                        .filter(|(_, p)| free(&p[d], s, s + len))
+                        .map(|(name, _)| name.clone())
+                        .collect::<Vec<String>>()
+                        .join(" ")
+                };
+                let _ = writeln!(w, "{} {}-{} {}", DAYS[d], fmt(s), fmt(s + len), who);
+            }
+            _ => {
+                let _ = writeln!(w, "{} none", DAYS[d]);
+            }
+        }
+    }
+
+    let mut totals: Vec<(String, i64)> = busy
+        .iter()
+        .map(|(name, days)| {
+            let mut total = 0;
+            for day in days.iter() {
+                let mut v = day.clone();
+                v.sort();
+                let mut cur: Option<(i64, i64)> = None;
+                for (s, e) in v {
+                    cur = match cur {
+                        None => Some((s, e)),
+                        Some((cs, ce)) => {
+                            if s <= ce {
+                                Some((cs, ce.max(e)))
+                            } else {
+                                total += ce - cs;
+                                Some((s, e))
+                            }
+                        }
+                    };
+                }
+                if let Some((cs, ce)) = cur {
+                    total += ce - cs;
+                }
+            }
+            (name.clone(), total)
+        })
+        .collect();
+    totals.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for (name, t) in totals {
+        let _ = writeln!(w, "{} {}h{:02}", name, t / 60, t % 60);
+    }
+    let _ = w.flush();
+}

@@ -1,0 +1,212 @@
+// Find meeting slots for each weekday and total busy time per person.
+
+const SPAN = 1441          // minutes 0..1440 of one day, as prefix counts
+
+struct Appt {
+    p: i64,
+    d: i64,
+    s: i64,
+    e: i64,
+}
+
+fn words_of(s: str) -> List<str> {
+    var out: List<str> = []
+    for w in s.split(' ') {
+        if w != "" {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+// "HH:MM" -> minutes since midnight
+fn hm(t: str) -> i64 {
+    let parts = t.split(':')
+    return (parts[0].parse_int() ?? 0) * 60 + (parts[1].parse_int() ?? 0)
+}
+
+fn two(n: i64) -> str {
+    if n < 10 {
+        return "0{n}"
+    }
+    return "{n}"
+}
+
+// minutes -> "HH:MM"
+fn clock(m: i64) -> str {
+    return two(m / 60) + ":" + two(m % 60)
+}
+
+fn day_index(s: str) -> i64 {
+    if s == "mon" {
+        return 0
+    }
+    if s == "tue" {
+        return 1
+    }
+    if s == "wed" {
+        return 2
+    }
+    if s == "thu" {
+        return 3
+    }
+    if s == "fri" {
+        return 4
+    }
+    return -1
+}
+
+fn days_of(tok: str) -> List<i64> {
+    var out: List<i64> = []
+    if tok == "daily" {
+        for d in 0..5 {
+            out.push(d)
+        }
+        return out
+    }
+    for part in tok.split(',') {
+        let ends = part.split('-')
+        if ends.len == 2 {
+            let a = day_index(ends[0])
+            let b = day_index(ends[1])
+            if a >= 0 and b >= 0 {
+                for d in a..b + 1 {
+                    out.push(d)
+                }
+            }
+        } else {
+            let d = day_index(part)
+            if d >= 0 {
+                out.push(d)
+            }
+        }
+    }
+    return out
+}
+
+fn person_index(mut names: List<str>, n: str) -> i64 {
+    for i in 0..names.len {
+        if names[i] == n {
+            return i
+        }
+    }
+    names.push(n)
+    return names.len - 1
+}
+
+fn cell(np: i64, p: i64, d: i64) -> i64 {
+    return (p * 5 + d) * SPAN
+}
+
+fn main() {
+    var lines: List<str> = []
+    for line in read_stdin().lines() {
+        if words_of(line).len > 0 {
+            lines.push(line)
+        }
+    }
+    let header = words_of(lines[0])
+    let wstart = hm(header[0])
+    let wend = hm(header[1])
+    let mlen = header[2].parse_int() ?? 0
+
+    var names: List<str> = []
+    var appts: List<Appt> = []
+    for i in 1..lines.len {
+        let w = words_of(lines[i])
+        if w.len < 3 {
+            continue
+        }
+        let p = person_index(mut names, w[0])
+        let times = w[2].split('-')
+        var s = hm(times[0])
+        var e = hm(times[1])
+        if e > 1440 {
+            e = 1440
+        }
+        for d in days_of(w[1]) {
+            appts.push(Appt{p: p, d: d, s: s, e: e})
+        }
+    }
+
+    let np = names.len
+    // cum[cell(p, d) + m] = busy minutes of person p on day d before minute m
+    var cum: List<i64> = []
+    for k in 0..np * 5 * SPAN {
+        cum.push(0)
+    }
+    for a in appts {
+        var m = a.s
+        while m < a.e {
+            cum[cell(np, a.p, a.d) + m + 1] = 1
+            m += 1
+        }
+    }
+    for block in 0..np * 5 {
+        let base = block * SPAN
+        for m in 1..SPAN {
+            cum[base + m] += cum[base + m - 1]
+        }
+    }
+
+    let dnames = ["mon", "tue", "wed", "thu", "fri"]
+    for d in 0..5 {
+        var best_t: i64 = -1
+        var best_n: i64 = -1
+        if mlen <= wend - wstart {
+            var t = wstart
+            while t + mlen <= wend {
+                var count: i64 = 0
+                for p in 0..np {
+                    let base = cell(np, p, d)
+                    if cum[base + t + mlen] - cum[base + t] == 0 {
+                        count += 1
+                    }
+                }
+                if count > best_n {
+                    best_n = count
+                    best_t = t
+                }
+                t += 1
+            }
+        }
+        if best_t < 0 {
+            print("{dnames[d]} none")
+        } else if best_n == np {
+            print("{dnames[d]} {clock(best_t)}-{clock(best_t + mlen)} all")
+        } else if best_n == 0 {
+            print("{dnames[d]} none")
+        } else {
+            var free: List<str> = []
+            for p in 0..np {
+                let base = cell(np, p, d)
+                if cum[base + best_t + mlen] - cum[base + best_t] == 0 {
+                    free.push(names[p])
+                }
+            }
+            sort(free)
+            print("{dnames[d]} {clock(best_t)}-{clock(best_t + mlen)} {free.join(" ")}")
+        }
+    }
+
+    // busy minutes over the week, counting overlaps once
+    var total: List<i64> = []
+    for p in 0..np {
+        var sum: i64 = 0
+        for d in 0..5 {
+            sum += cum[cell(np, p, d) + 1440]
+        }
+        total.push(sum)
+    }
+    var order: List<i64> = []
+    for p in 0..np {
+        order.push(p)
+    }
+    let tot = total
+    let who = names
+    sort_by(order, |a, b| tot[a] > tot[b] or (tot[a] == tot[b] and who[a] < who[b]))
+    for p in order {
+        let m = total[p]
+        print("{names[p]} {m / 60}h{two(m % 60)}")
+    }
+}

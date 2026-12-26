@@ -1,0 +1,130 @@
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufWriter, Write};
+
+struct State {
+    acc: BTreeMap<String, i64>,
+    snaps: Vec<BTreeMap<String, i64>>,
+}
+
+fn parse_money(s: &str) -> Option<i64> {
+    let (ip, fp) = match s.find('.') {
+        Some(i) => (&s[..i], &s[i + 1..]),
+        None => (s, ""),
+    };
+    if ip.is_empty() || !ip.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if fp.len() > 2 || !fp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i64 = ip.parse().ok()?;
+    let frac: i64 = match fp.len() {
+        0 => 0,
+        1 => fp.parse::<i64>().ok()? * 10,
+        _ => fp.parse::<i64>().ok()?,
+    };
+    whole.checked_mul(100)?.checked_add(frac)
+}
+
+fn money(c: i64) -> String {
+    format!("{}.{:02}", c / 100, c % 100)
+}
+
+fn exec(st: &mut State, t: &[&str]) -> Result<(), String> {
+    match t {
+        ["open", n] => {
+            if st.acc.contains_key(*n) {
+                return Err("account exists".to_string());
+            }
+            st.acc.insert(n.to_string(), 0);
+        }
+        ["close", n] => {
+            let b = *st.acc.get(*n).ok_or(format!("no account {}", n))?;
+            if b != 0 {
+                return Err(format!("balance is {}", money(b)));
+            }
+            st.acc.remove(*n);
+        }
+        ["deposit", n, x] => {
+            let amt = parse_money(x).ok_or("bad amount")?;
+            let e = st.acc.get_mut(*n).ok_or(format!("no account {}", n))?;
+            *e += amt;
+        }
+        ["withdraw", n, x] => {
+            let amt = parse_money(x).ok_or("bad amount")?;
+            let e = st.acc.get_mut(*n).ok_or(format!("no account {}", n))?;
+            if *e < amt {
+                return Err("insufficient funds".to_string());
+            }
+            *e -= amt;
+        }
+        ["transfer", a, b, x] => {
+            let amt = parse_money(x).ok_or("bad amount")?;
+            if !st.acc.contains_key(*a) {
+                return Err(format!("no account {}", a));
+            }
+            if !st.acc.contains_key(*b) {
+                return Err(format!("no account {}", b));
+            }
+            let fee = (amt * 5 + 999) / 1000;
+            let total = amt + fee;
+            if st.acc[*a] < total {
+                return Err("insufficient funds".to_string());
+            }
+            *st.acc.get_mut(*a).unwrap() -= total;
+            *st.acc.get_mut(*b).unwrap() += amt;
+            *st.acc.entry("bank".to_string()).or_insert(0) += fee;
+        }
+        ["begin"] => {
+            let s = st.acc.clone();
+            st.snaps.push(s);
+        }
+        ["commit"] => {
+            st.snaps.pop().ok_or("no transaction")?;
+        }
+        ["rollback"] => {
+            let s = st.snaps.pop().ok_or("no transaction")?;
+            st.acc = s;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    let mut st = State {
+        acc: BTreeMap::new(),
+        snaps: Vec::new(),
+    };
+    for line in stdin.lock().lines() {
+        let line = line.unwrap();
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.is_empty() {
+            continue;
+        }
+        if toks[0] == "show" {
+            let mut v: Vec<(&String, &i64)> = st.acc.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            if v.is_empty() {
+                writeln!(out, "nothing").unwrap();
+            } else {
+                let parts: Vec<String> = v
+                    .iter()
+                    .map(|(n, b)| format!("{}={}", n, money(**b)))
+                    .collect();
+                writeln!(out, "{}", parts.join(", ")).unwrap();
+            }
+            continue;
+        }
+        match exec(&mut st, &toks) {
+            Ok(()) => {}
+            Err(e) => {
+                writeln!(out, "error: {}", e).unwrap();
+            }
+        }
+    }
+    out.flush().unwrap();
+}

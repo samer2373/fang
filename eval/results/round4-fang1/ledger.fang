@@ -1,0 +1,130 @@
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn cents(s: str) -> i64 {
+    let parts = s.split('.')
+    let whole = parts[0].parse_int() ?? 0
+    if parts.len == 1 {
+        return whole * 100
+    }
+    let f = parts[1] + "00"
+    return whole * 100 + (f[0..2].parse_int() ?? 0)
+}
+
+fn money(c: i64) -> str {
+    let r = c % 100
+    if r < 10 {
+        return "{c / 100}.0{r}"
+    }
+    return "{c / 100}.{r}"
+}
+
+fn main() {
+    var accts: Map<str, i64> = Map<str, i64>{}
+    var snaps: List<Map<str, i64>> = []
+    for line in read_stdin().lines() {
+        let w = words(line)
+        if w.len == 0 {
+            continue
+        }
+        let cmd = w[0]
+        if cmd == "open" {
+            let name = w[1]
+            if accts.has(name) {
+                print("error: account exists")
+            } else {
+                accts.set(name, 0)
+            }
+        } else if cmd == "close" {
+            let name = w[1]
+            let b = accts.get(name) ?? 0
+            if not accts.has(name) {
+                print("error: no account {name}")
+            } else if b != 0 {
+                let shown = money(b)
+                print("error: balance is {shown}")
+            } else {
+                accts.remove(name)
+            }
+        } else if cmd == "deposit" {
+            let name = w[1]
+            let x = cents(w[2])
+            if not accts.has(name) {
+                print("error: no account {name}")
+            } else {
+                accts.set(name, (accts.get(name) ?? 0) + x)
+            }
+        } else if cmd == "withdraw" {
+            let name = w[1]
+            let x = cents(w[2])
+            let b = accts.get(name) ?? 0
+            if not accts.has(name) {
+                print("error: no account {name}")
+            } else if b < x {
+                print("error: insufficient funds")
+            } else {
+                accts.set(name, b - x)
+            }
+        } else if cmd == "transfer" {
+            let a = w[1]
+            let b = w[2]
+            let x = cents(w[3])
+            if not accts.has(a) {
+                print("error: no account {a}")
+            } else if not accts.has(b) {
+                print("error: no account {b}")
+            } else {
+                let fee = (x * 5 + 999) / 1000
+                let ba = accts.get(a) ?? 0
+                if ba < x + fee {
+                    print("error: insufficient funds")
+                } else {
+                    accts.set(a, ba - x - fee)
+                    accts.set(b, (accts.get(b) ?? 0) + x)
+                    if not accts.has("bank") {
+                        accts.set("bank", 0)
+                    }
+                    accts.set("bank", (accts.get("bank") ?? 0) + fee)
+                }
+            }
+        } else if cmd == "begin" {
+            snaps.push(accts)
+        } else if cmd == "commit" {
+            if snaps.len == 0 {
+                print("error: no transaction")
+            } else {
+                snaps.pop()
+            }
+        } else if cmd == "rollback" {
+            if snaps.len == 0 {
+                print("error: no transaction")
+            } else {
+                accts = snaps.pop()!
+            }
+        } else if cmd == "show" {
+            var names: List<str> = []
+            for k in accts {
+                names.push(k)
+            }
+            if names.len == 0 {
+                print("nothing")
+            } else {
+                sort_by(names, |a, b| (accts.get(a) ?? 0) > (accts.get(b) ?? 0) or ((accts.get(a) ?? 0) == (accts.get(b) ?? 0) and a < b))
+                var parts: List<str> = []
+                for k in names {
+                    let b = accts.get(k) ?? 0
+                    let m = money(b)
+                    parts.push("{k}={m}")
+                }
+                print(parts.join(", "))
+            }
+        }
+    }
+}

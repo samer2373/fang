@@ -1,0 +1,162 @@
+use std::io::{self, BufRead, Write};
+
+// Splits a cell into its lines: words wrap greedily at the maximum width.
+fn wrap(text: &str, max: Option<usize>) -> Vec<String> {
+    let w = match max {
+        None => {
+            return if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![text.to_string()]
+            };
+        }
+        Some(w) => w.max(1),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ').filter(|s| !s.is_empty()) {
+        let wl = word.chars().count();
+        if wl > w {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            let chars: Vec<char> = word.chars().collect();
+            let chunks: Vec<String> = chars.chunks(w).map(|c| c.iter().collect()).collect();
+            let k = chunks.len();
+            for (i, c) in chunks.into_iter().enumerate() {
+                if i + 1 < k {
+                    lines.push(c);
+                } else {
+                    cur = c;
+                }
+            }
+        } else if cur.is_empty() {
+            cur = word.to_string();
+        } else if cur.chars().count() + 1 + wl <= w {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn align(text: &str, width: usize, a: char) -> String {
+    let len = text.chars().count();
+    let rest = width.saturating_sub(len);
+    match a {
+        'r' => format!("{}{}", " ".repeat(rest), text),
+        'c' => {
+            let left = rest / 2;
+            let right = rest - left;
+            format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
+        }
+        _ => format!("{}{}", text, " ".repeat(rest)),
+    }
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let lines: Vec<String> = stdin
+        .lock()
+        .lines()
+        .map_while(Result::ok)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+
+    // Column specifications: alignment letter and optional maximum width.
+    let specs: Vec<(char, Option<usize>)> = lines[0]
+        .split_whitespace()
+        .map(|tok| {
+            let a = tok.chars().next().unwrap_or('l');
+            let w = tok[a.len_utf8()..].parse::<usize>().ok();
+            (a, w)
+        })
+        .collect();
+    let ncols = specs.len();
+
+    let rows: Vec<Vec<String>> = lines[1..]
+        .iter()
+        .map(|l| {
+            let mut cells: Vec<String> = l.split('|').map(|c| c.trim().to_string()).collect();
+            cells.truncate(ncols);
+            while cells.len() < ncols {
+                cells.push(String::new());
+            }
+            cells
+        })
+        .collect();
+
+    // Wrapped lines per cell, and the row heights.
+    let wrapped: Vec<Vec<Vec<String>>> = rows
+        .iter()
+        .map(|row| {
+            (0..ncols)
+                .map(|c| wrap(&row[c], specs[c].1))
+                .collect()
+        })
+        .collect();
+
+    let mut widths = vec![0usize; ncols];
+    for row in &wrapped {
+        for (c, cell) in row.iter().enumerate() {
+            for l in cell {
+                widths[c] = widths[c].max(l.chars().count());
+            }
+        }
+    }
+
+    let rule: String = {
+        let mut s = String::from("+");
+        for &w in &widths {
+            s.push_str(&"-".repeat(w + 2));
+            s.push('+');
+        }
+        s
+    };
+
+    let render = |cells: &Vec<Vec<String>>| -> Vec<String> {
+        let height = cells.iter().map(|c| c.len()).max().unwrap_or(0).max(1);
+        let mut res = Vec::new();
+        for k in 0..height {
+            let mut line = String::from("|");
+            for c in 0..ncols {
+                let text = cells[c].get(k).map(|s| s.as_str()).unwrap_or("");
+                line.push(' ');
+                line.push_str(&align(text, widths[c], specs[c].0));
+                line.push_str(" |");
+            }
+            res.push(line);
+        }
+        res
+    };
+
+    let _ = writeln!(out, "{}", rule);
+    if let Some((header, body)) = wrapped.split_first() {
+        for l in render(header) {
+            let _ = writeln!(out, "{}", l);
+        }
+        let _ = writeln!(out, "{}", rule);
+        for row in body {
+            for l in render(row) {
+                let _ = writeln!(out, "{}", l);
+            }
+        }
+        if !body.is_empty() {
+            let _ = writeln!(out, "{}", rule);
+        }
+    } else {
+        let _ = writeln!(out, "{}", rule);
+    }
+    let _ = out.flush();
+}

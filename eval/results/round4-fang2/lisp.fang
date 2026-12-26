@@ -1,0 +1,432 @@
+// Lisp interpreter, one form per line.
+
+enum Expr {
+    Num(i64),
+    Sym(str),
+    Bool(bool),
+    Lst(List<Expr>),
+}
+
+enum Val {
+    Int(i64),
+    Bool(bool),
+    Lst(List<Val>),
+    Clo(Clo),
+    Prim(str),
+}
+
+struct Clo {
+    params: List<str>,
+    body: Expr,
+    env: List<Bind>,
+}
+
+struct Bind {
+    name: str,
+    val: Val,
+}
+
+fn atom(t: str) -> Expr {
+    if t == "#t" {
+        return Expr.Bool(true)
+    }
+    if t == "#f" {
+        return Expr.Bool(false)
+    }
+    if let n = t.parse_int() {
+        return Expr.Num(n)
+    }
+    return Expr.Sym(t)
+}
+
+fn tokenize(line: str) -> List<str> {
+    var toks: List<str> = []
+    var cur: List<u8> = []
+    for i in 0..line.len {
+        let c = line[i]
+        if c == ' ' or c == '(' or c == ')' {
+            if cur.len > 0 {
+                toks.push(cur.str())
+                cur.clear()
+            }
+            if c == '(' {
+                toks.push("(")
+            }
+            if c == ')' {
+                toks.push(")")
+            }
+        } else {
+            cur.push(c)
+        }
+    }
+    if cur.len > 0 {
+        toks.push(cur.str())
+    }
+    return toks
+}
+
+fn parse_expr(toks: List<str>, mut pos: i64) -> Result<Expr, str> {
+    if pos >= toks.len {
+        return .Err("syntax")
+    }
+    let t = toks[pos]
+    if t == "(" {
+        pos += 1
+        var items: List<Expr> = []
+        while pos < toks.len and toks[pos] != ")" {
+            let e = try parse_expr(toks, mut pos)
+            items.push(e)
+        }
+        if pos >= toks.len {
+            return .Err("syntax")
+        }
+        pos += 1
+        return .Ok(Expr.Lst(items))
+    }
+    if t == ")" {
+        return .Err("syntax")
+    }
+    pos += 1
+    return .Ok(atom(t))
+}
+
+fn is_prim(name: str) -> bool {
+    return name == "+" or name == "-" or name == "*" or name == "<" or name == "=" or name == "list" or name == "head" or name == "tail" or name == "empty" or name == "cons"
+}
+
+fn lookup(name: str, env: List<Bind>, g: Map<str, Val>) -> Result<Val, str> {
+    var i = env.len - 1
+    while i >= 0 {
+        if env[i].name == name {
+            return .Ok(env[i].val)
+        }
+        i -= 1
+    }
+    if let v = g.get(name) {
+        return .Ok(v)
+    }
+    if is_prim(name) {
+        return .Ok(Val.Prim(name))
+    }
+    return .Err("unbound {name}")
+}
+
+fn is_false(v: Val) -> bool {
+    match v {
+        .Bool(b) => {
+            return not b
+        }
+        else => {
+            return false
+        }
+    }
+}
+
+fn sym_is(e: Expr, word: str) -> bool {
+    match e {
+        .Sym(s) => {
+            return s == word
+        }
+        else => {
+            return false
+        }
+    }
+}
+
+fn eval_if(items: List<Expr>, env: List<Bind>, g: Map<str, Val>) -> Result<Val, str> {
+    if items.len != 4 {
+        return .Err("arity")
+    }
+    let c = try eval(items[1], env, g)
+    if is_false(c) {
+        return eval(items[3], env, g)
+    }
+    return eval(items[2], env, g)
+}
+
+fn make_fn(items: List<Expr>, env: List<Bind>) -> Result<Val, str> {
+    if items.len != 3 {
+        return .Err("arity")
+    }
+    var params: List<str> = []
+    match items[1] {
+        .Lst(ps) => {
+            for p in ps {
+                match p {
+                    .Sym(n) => {
+                        params.push(n)
+                    }
+                    else => {
+                        return .Err("syntax")
+                    }
+                }
+            }
+        }
+        else => {
+            return .Err("syntax")
+        }
+    }
+    return .Ok(Val.Clo(Clo{params: params, body: items[2], env: env}))
+}
+
+fn eval_let(items: List<Expr>, env: List<Bind>, g: Map<str, Val>) -> Result<Val, str> {
+    if items.len != 4 {
+        return .Err("arity")
+    }
+    match items[1] {
+        .Sym(name) => {
+            let v = try eval(items[2], env, g)
+            var ne = env
+            ne.push(Bind{name: name, val: v})
+            return eval(items[3], ne, g)
+        }
+        else => {
+            return .Err("syntax")
+        }
+    }
+}
+
+fn binop(name: str, a: i64, b: i64) -> Result<Val, str> {
+    if name == "+" {
+        return .Ok(Val.Int(a +% b))
+    }
+    if name == "-" {
+        return .Ok(Val.Int(a -% b))
+    }
+    if name == "*" {
+        return .Ok(Val.Int(a *% b))
+    }
+    if name == "<" {
+        return .Ok(Val.Bool(a < b))
+    }
+    return .Ok(Val.Bool(a == b))
+}
+
+fn prim(name: str, args: List<Val>) -> Result<Val, str> {
+    if name == "list" {
+        return .Ok(Val.Lst(args))
+    }
+    if name == "head" or name == "tail" or name == "empty" {
+        if args.len != 1 {
+            return .Err("arity")
+        }
+        match args[0] {
+            .Lst(xs) => {
+                if name == "empty" {
+                    return .Ok(Val.Bool(xs.len == 0))
+                }
+                if xs.len == 0 {
+                    return .Err("empty")
+                }
+                if name == "head" {
+                    return .Ok(xs[0])
+                }
+                var rest: List<Val> = []
+                var k = 1
+                while k < xs.len {
+                    rest.push(xs[k])
+                    k += 1
+                }
+                return .Ok(Val.Lst(rest))
+            }
+            else => {
+                return .Err("type")
+            }
+        }
+    }
+    if name == "cons" {
+        if args.len != 2 {
+            return .Err("arity")
+        }
+        match args[1] {
+            .Lst(xs) => {
+                var out: List<Val> = []
+                out.push(args[0])
+                for x in xs {
+                    out.push(x)
+                }
+                return .Ok(Val.Lst(out))
+            }
+            else => {
+                return .Err("type")
+            }
+        }
+    }
+    if args.len != 2 {
+        return .Err("arity")
+    }
+    match args[0] {
+        .Int(a) => {
+            match args[1] {
+                .Int(b) => {
+                    return binop(name, a, b)
+                }
+                else => {
+                    return .Err("type")
+                }
+            }
+        }
+        else => {
+            return .Err("type")
+        }
+    }
+}
+
+fn apply(f: Val, args: List<Val>, g: Map<str, Val>) -> Result<Val, str> {
+    match f {
+        .Clo(c) => {
+            if args.len != c.params.len {
+                return .Err("arity")
+            }
+            var ne = c.env
+            var k = 0
+            while k < args.len {
+                ne.push(Bind{name: c.params[k], val: args[k]})
+                k += 1
+            }
+            return eval(c.body, ne, g)
+        }
+        .Prim(name) => {
+            return prim(name, args)
+        }
+        else => {
+            return .Err("not a function")
+        }
+    }
+}
+
+fn eval(e: Expr, env: List<Bind>, g: Map<str, Val>) -> Result<Val, str> {
+    match e {
+        .Num(n) => {
+            return .Ok(Val.Int(n))
+        }
+        .Bool(b) => {
+            return .Ok(Val.Bool(b))
+        }
+        .Sym(name) => {
+            return lookup(name, env, g)
+        }
+        .Lst(items) => {
+            if items.len == 0 {
+                return .Ok(Val.Lst(List<Val>{}))
+            }
+            match items[0] {
+                .Sym(s) => {
+                    if s == "if" {
+                        return eval_if(items, env, g)
+                    }
+                    if s == "fn" {
+                        return make_fn(items, env)
+                    }
+                    if s == "let" {
+                        return eval_let(items, env, g)
+                    }
+                }
+                else => {}
+            }
+            let f = try eval(items[0], env, g)
+            var args: List<Val> = []
+            var k = 1
+            while k < items.len {
+                let v = try eval(items[k], env, g)
+                args.push(v)
+                k += 1
+            }
+            return apply(f, args, g)
+        }
+    }
+}
+
+fn show(v: Val) -> str {
+    match v {
+        .Int(n) => {
+            return "{n}"
+        }
+        .Bool(b) => {
+            if b {
+                return "#t"
+            }
+            return "#f"
+        }
+        .Lst(xs) => {
+            var parts: List<str> = []
+            for x in xs {
+                parts.push(show(x))
+            }
+            return "(" + parts.join(" ") + ")"
+        }
+        .Clo(c) => {
+            return "<fn>"
+        }
+        .Prim(p) => {
+            return "<fn>"
+        }
+    }
+}
+
+fn run_def(items: List<Expr>, mut g: Map<str, Val>) {
+    if items.len != 3 {
+        print("error: arity")
+        return
+    }
+    match items[1] {
+        .Sym(name) => {
+            var none_env: List<Bind> = []
+            match eval(items[2], none_env, g) {
+                .Ok(v) => {
+                    g.set(name, v)
+                }
+                .Err(msg) => {
+                    print("error: {msg}")
+                }
+            }
+        }
+        else => {
+            print("error: syntax")
+        }
+    }
+}
+
+fn run_form(e: Expr, mut g: Map<str, Val>) {
+    match e {
+        .Lst(items) => {
+            if items.len > 0 and sym_is(items[0], "def") {
+                run_def(items, mut g)
+                return
+            }
+        }
+        else => {}
+    }
+    var none_env: List<Bind> = []
+    match eval(e, none_env, g) {
+        .Ok(v) => {
+            print(show(v))
+        }
+        .Err(msg) => {
+            print("error: {msg}")
+        }
+    }
+}
+
+fn main() {
+    var g: Map<str, Val> = Map<str, Val>{}
+    for line in read_stdin().lines() {
+        let toks = tokenize(line)
+        if toks.len == 0 {
+            continue
+        }
+        var pos = 0
+        match parse_expr(toks, mut pos) {
+            .Err(msg) => {
+                print("error: {msg}")
+            }
+            .Ok(e) => {
+                if pos != toks.len {
+                    print("error: syntax")
+                } else {
+                    run_form(e, mut g)
+                }
+            }
+        }
+    }
+}

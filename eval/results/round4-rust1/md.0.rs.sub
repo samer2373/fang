@@ -1,0 +1,156 @@
+use std::io::{self, Read, Write};
+
+enum State {
+    None,
+    Para(Vec<String>),
+    List(Vec<String>),
+}
+
+fn push_esc(out: &mut String, c: char) {
+    match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        _ => out.push(c),
+    }
+}
+
+fn esc_chars(s: &[char]) -> String {
+    let mut out = String::new();
+    for &c in s {
+        push_esc(&mut out, c);
+    }
+    out
+}
+
+fn esc_str(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        push_esc(&mut out, c);
+    }
+    out
+}
+
+fn inline(s: &[char]) -> String {
+    let n = s.len();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < n {
+        let c = s[i];
+        if c == '`' {
+            if let Some(j) = (i + 1..n).find(|&j| s[j] == '`') {
+                out.push_str("<code>");
+                out.push_str(&esc_chars(&s[i + 1..j]));
+                out.push_str("</code>");
+                i = j + 1;
+                continue;
+            }
+        } else if c == '*' && i + 1 < n && s[i + 1] == '*' {
+            if let Some(j) = (i + 2..n).find(|&j| j + 1 < n && s[j] == '*' && s[j + 1] == '*') {
+                out.push_str("<b>");
+                out.push_str(&inline(&s[i + 2..j]));
+                out.push_str("</b>");
+                i = j + 2;
+                continue;
+            }
+        } else if c == '[' {
+            if let Some(j) = (i + 1..n).find(|&j| j + 1 < n && s[j] == ']' && s[j + 1] == '(') {
+                if let Some(p) = (j + 2..n).find(|&p| s[p] == ')') {
+                    out.push_str("<a href=\"");
+                    out.push_str(&esc_chars(&s[j + 2..p]));
+                    out.push_str("\">");
+                    out.push_str(&inline(&s[i + 1..j]));
+                    out.push_str("</a>");
+                    i = p + 1;
+                    continue;
+                }
+            }
+        }
+        push_esc(&mut out, c);
+        i += 1;
+    }
+    out
+}
+
+fn close(state: State, out: &mut Vec<String>) {
+    match state {
+        State::None => {}
+        State::Para(lines) => {
+            let text: Vec<char> = lines.join(" ").chars().collect();
+            out.push(format!("<p>{}</p>", inline(&text)));
+        }
+        State::List(items) => {
+            out.push("<ul>".to_string());
+            for it in items {
+                let text: Vec<char> = it.chars().collect();
+                out.push(format!("<li>{}</li>", inline(&text)));
+            }
+            out.push("</ul>".to_string());
+        }
+    }
+}
+
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let lines: Vec<&str> = input.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut state = State::None;
+    let mut idx = 0;
+    while idx < lines.len() {
+        let raw = lines[idx];
+        idx += 1;
+        let t = raw.trim_matches(' ');
+        if t == "```" {
+            close(std::mem::replace(&mut state, State::None), &mut out);
+            let mut code: Vec<&str> = Vec::new();
+            while idx < lines.len() {
+                let l = lines[idx];
+                idx += 1;
+                if l.trim_matches(' ') == "```" {
+                    break;
+                }
+                code.push(l);
+            }
+            out.push(format!("<pre>{}</pre>", esc_str(&code.join("\n"))));
+            continue;
+        }
+        let hashes = t.chars().take_while(|&c| c == '#').count();
+        if (1..=3).contains(&hashes) && t.chars().nth(hashes) == Some(' ') {
+            close(std::mem::replace(&mut state, State::None), &mut out);
+            let text: Vec<char> = t[hashes + 1..].trim_matches(' ').chars().collect();
+            out.push(format!("<h{0}>{1}</h{0}>", hashes, inline(&text)));
+            continue;
+        }
+        if t.is_empty() {
+            close(std::mem::replace(&mut state, State::None), &mut out);
+            continue;
+        }
+        if t.starts_with("- ") {
+            let item = t[2..].trim_matches(' ').to_string();
+            match &mut state {
+                State::List(items) => items.push(item),
+                _ => {
+                    close(std::mem::replace(&mut state, State::None), &mut out);
+                    state = State::List(vec![item]);
+                }
+            }
+            continue;
+        }
+        match &mut state {
+            State::List(items) => {
+                let last = items.last_mut().unwrap();
+                last.push(' ');
+                last.push_str(t);
+            }
+            State::Para(lines) => lines.push(t.to_string()),
+            State::None => state = State::Para(vec![t.to_string()]),
+        }
+    }
+    close(state, &mut out);
+    let stdout = io::stdout();
+    let mut w = stdout.lock();
+    for l in out {
+        let _ = writeln!(w, "{}", l);
+    }
+}

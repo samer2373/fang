@@ -1,0 +1,357 @@
+enum SX {
+    Atom(str),
+    Items(List<SX>),
+}
+
+struct Clo {
+    params: List<str>,
+    body: SX,
+    names: List<str>,
+    vals: List<Val>,
+}
+
+enum Val {
+    Int(i64),
+    Bool(bool),
+    Lst(List<Val>),
+    Fun(Clo),
+    Prim(str),
+}
+
+struct PR {
+    node: SX,
+    next: i64,
+}
+
+fn parse_at(s: str, start: i64) -> PR {
+    var i = start
+    while i < s.len and s[i] == ' ' {
+        i += 1
+    }
+    if i < s.len and s[i] == '(' {
+        var items: List<SX> = []
+        i += 1
+        while true {
+            while i < s.len and s[i] == ' ' {
+                i += 1
+            }
+            if i >= s.len {
+                break
+            }
+            if s[i] == ')' {
+                i += 1
+                break
+            }
+            let r = parse_at(s, i)
+            items.push(r.node)
+            i = r.next
+        }
+        return PR{node: SX.Items(items), next: i}
+    }
+    var j = i
+    while j < s.len and s[j] != ' ' and s[j] != '(' and s[j] != ')' {
+        j += 1
+    }
+    return PR{node: SX.Atom(s[i..j]), next: j}
+}
+
+fn items_of(e: SX) -> List<SX> {
+    var out: List<SX> = []
+    match e {
+        .Items(xs) => {
+            for x in xs {
+                out.push(x)
+            }
+        }
+        else => {}
+    }
+    return out
+}
+
+fn atom_name(e: SX) -> str {
+    match e {
+        .Atom(a) => {
+            return a
+        }
+        else => {
+            return ""
+        }
+    }
+}
+
+fn head_name(e: SX) -> str {
+    let xs = items_of(e)
+    if xs.len == 0 {
+        return ""
+    }
+    return atom_name(xs[0])
+}
+
+fn is_int(a: str) -> bool {
+    if a.len == 0 {
+        return false
+    }
+    var i: i64 = 0
+    if a[0] == '-' {
+        i = 1
+    }
+    if i >= a.len {
+        return false
+    }
+    while i < a.len {
+        if a[i] < '0' or a[i] > '9' {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn is_false(v: Val) -> bool {
+    match v {
+        .Bool(b) => {
+            return not b
+        }
+        else => {
+            return false
+        }
+    }
+}
+
+fn ival(v: Val) -> ?i64 {
+    match v {
+        .Int(n) => {
+            return n
+        }
+        else => {
+            return none
+        }
+    }
+}
+
+fn lookup(name: str, names: List<str>, vals: List<Val>, g: Map<str, Val>) -> Result<Val, str> {
+    var i = names.len - 1
+    while i >= 0 {
+        if names[i] == name {
+            return .Ok(vals[i])
+        }
+        i -= 1
+    }
+    if g.has(name) {
+        return .Ok(g.get(name)!)
+    }
+    return .Err("unbound " + name)
+}
+
+fn eval_atom(a: str, names: List<str>, vals: List<Val>, g: Map<str, Val>) -> Result<Val, str> {
+    if is_int(a) {
+        return .Ok(Val.Int(a.parse_int() ?? 0))
+    }
+    if a == "#t" {
+        return .Ok(Val.Bool(true))
+    }
+    if a == "#f" {
+        return .Ok(Val.Bool(false))
+    }
+    return lookup(a, names, vals, g)
+}
+
+fn prim(name: str, args: List<Val>) -> Result<Val, str> {
+    if name == "list" {
+        return .Ok(Val.Lst(args))
+    }
+    if name == "head" or name == "tail" or name == "empty" {
+        if args.len != 1 {
+            return .Err("arity")
+        }
+        match args[0] {
+            .Lst(xs) => {
+                if name == "empty" {
+                    return .Ok(Val.Bool(xs.len == 0))
+                }
+                if xs.len == 0 {
+                    return .Err("empty")
+                }
+                if name == "head" {
+                    return .Ok(xs[0])
+                }
+                var rest: List<Val> = []
+                for i in 1..xs.len {
+                    rest.push(xs[i])
+                }
+                return .Ok(Val.Lst(rest))
+            }
+            else => {
+                return .Err("type")
+            }
+        }
+    }
+    if name == "cons" {
+        if args.len != 2 {
+            return .Err("arity")
+        }
+        match args[1] {
+            .Lst(xs) => {
+                var out: List<Val> = []
+                out.push(args[0])
+                for x in xs {
+                    out.push(x)
+                }
+                return .Ok(Val.Lst(out))
+            }
+            else => {
+                return .Err("type")
+            }
+        }
+    }
+    if args.len != 2 {
+        return .Err("arity")
+    }
+    let a = ival(args[0]) else {
+        return .Err("type")
+    }
+    let b = ival(args[1]) else {
+        return .Err("type")
+    }
+    if name == "+" {
+        return .Ok(Val.Int(a + b))
+    }
+    if name == "-" {
+        return .Ok(Val.Int(a - b))
+    }
+    if name == "*" {
+        return .Ok(Val.Int(a * b))
+    }
+    if name == "<" {
+        return .Ok(Val.Bool(a < b))
+    }
+    return .Ok(Val.Bool(a == b))
+}
+
+fn call_val(f: Val, args: List<Val>, g: Map<str, Val>) -> Result<Val, str> {
+    match f {
+        .Fun(c) => {
+            if args.len != c.params.len {
+                return .Err("arity")
+            }
+            var nn = c.names
+            var nv = c.vals
+            for i in 0..args.len {
+                nn.push(c.params[i])
+                nv.push(args[i])
+            }
+            return ev(c.body, nn, nv, g)
+        }
+        .Prim(name) => {
+            return prim(name, args)
+        }
+        else => {
+            return .Err("not a function")
+        }
+    }
+}
+
+fn ev(e: SX, names: List<str>, vals: List<Val>, g: Map<str, Val>) -> Result<Val, str> {
+    match e {
+        .Atom(a) => {
+            return eval_atom(a, names, vals, g)
+        }
+        .Items(xs) => {
+            if xs.len == 0 {
+                let empty: List<Val> = []
+                return .Ok(Val.Lst(empty))
+            }
+            let hn = atom_name(xs[0])
+            if hn == "if" {
+                let c = try ev(xs[1], names, vals, g)
+                if is_false(c) {
+                    return ev(xs[3], names, vals, g)
+                }
+                return ev(xs[2], names, vals, g)
+            }
+            if hn == "fn" {
+                var ps: List<str> = []
+                for p in items_of(xs[1]) {
+                    ps.push(atom_name(p))
+                }
+                let clo = Clo{params: ps, body: xs[2], names: names, vals: vals}
+                return .Ok(Val.Fun(clo))
+            }
+            if hn == "let" {
+                let v = try ev(xs[2], names, vals, g)
+                var nn = names
+                nn.push(atom_name(xs[1]))
+                var nv = vals
+                nv.push(v)
+                return ev(xs[3], nn, nv, g)
+            }
+            let f = try ev(xs[0], names, vals, g)
+            var args: List<Val> = []
+            for k in 1..xs.len {
+                let a = try ev(xs[k], names, vals, g)
+                args.push(a)
+            }
+            return call_val(f, args, g)
+        }
+    }
+}
+
+fn show(v: Val) -> str {
+    match v {
+        .Int(n) => {
+            return "{n}"
+        }
+        .Bool(b) => {
+            if b {
+                return "#t"
+            }
+            return "#f"
+        }
+        .Lst(xs) => {
+            var parts: List<str> = []
+            for x in xs {
+                parts.push(show(x))
+            }
+            return "(" + parts.join(" ") + ")"
+        }
+        else => {
+            return "<fn>"
+        }
+    }
+}
+
+fn main() {
+    var g: Map<str, Val> = Map<str, Val>{}
+    for name in ["+", "-", "*", "<", "=", "list", "head", "tail", "empty", "cons"] {
+        g.set(name, Val.Prim(name))
+    }
+    let no_names: List<str> = []
+    let no_vals: List<Val> = []
+    for line in read_stdin().lines() {
+        if line.trim().len == 0 {
+            continue
+        }
+        let node = parse_at(line, 0).node
+        if head_name(node) == "def" {
+            let xs = items_of(node)
+            let name = atom_name(xs[1])
+            match ev(xs[2], no_names, no_vals, g) {
+                .Ok(v) => {
+                    g.set(name, v)
+                }
+                .Err(e) => {
+                    print("error: {e}")
+                }
+            }
+        } else {
+            match ev(node, no_names, no_vals, g) {
+                .Ok(v) => {
+                    print(show(v))
+                }
+                .Err(e) => {
+                    print("error: {e}")
+                }
+            }
+        }
+    }
+}

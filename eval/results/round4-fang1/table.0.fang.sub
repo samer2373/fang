@@ -1,0 +1,141 @@
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+fn wrap(text: str, w: i64) -> List<str> {
+    var out: List<str> = []
+    if w == 0 {
+        out.push(text)
+        return out
+    }
+    var cur = ""
+    for word in text.split(' ') {
+        if word.len == 0 {
+            continue
+        }
+        if word.len > w {
+            if cur.len > 0 {
+                out.push(cur)
+                cur = ""
+            }
+            var at: i64 = 0
+            while word.len - at > w {
+                out.push(word[at..at + w])
+                at += w
+            }
+            cur = word[at..word.len]
+        } else if cur.len == 0 {
+            cur = word
+        } else if cur.len + 1 + word.len <= w {
+            cur = cur + " " + word
+        } else {
+            out.push(cur)
+            cur = word
+        }
+    }
+    if cur.len > 0 {
+        out.push(cur)
+    }
+    if out.len == 0 {
+        out.push("")
+    }
+    return out
+}
+
+fn pad(text: str, w: i64, align: u8) -> str {
+    let gap = w - text.len
+    if align == 'r' {
+        return " ".repeat(gap) + text
+    }
+    if align == 'c' {
+        let left = gap / 2
+        return " ".repeat(left) + text + " ".repeat(gap - left)
+    }
+    return text + " ".repeat(gap)
+}
+
+fn print_row(row: List<List<str>>, cw: List<i64>, aligns: List<u8>) {
+    var h: i64 = 1
+    for c in 0..cw.len {
+        if row[c].len > h {
+            h = row[c].len
+        }
+    }
+    for i in 0..h {
+        var line = "|"
+        for c in 0..cw.len {
+            var text = ""
+            if i < row[c].len {
+                text = row[c][i]
+            }
+            line = line + " " + pad(text, cw[c], aligns[c]) + " |"
+        }
+        print(line)
+    }
+}
+
+fn main() {
+    var aligns: List<u8> = []
+    var widths: List<i64> = []
+    var first = true
+    var grid: List<List<List<str>>> = []
+    var ncols: i64 = 0
+    for line in read_stdin().lines() {
+        if first {
+            first = false
+            for tok in words(line) {
+                aligns.push(tok[0])
+                widths.push(tok[1..tok.len].parse_int() ?? 0)
+            }
+            ncols = aligns.len
+            continue
+        }
+        if line.trim().len == 0 {
+            continue
+        }
+        let cells = line.split('|')
+        var row: List<List<str>> = []
+        for c in 0..ncols {
+            var text = ""
+            if c < cells.len {
+                text = cells[c].trim()
+            }
+            row.push(wrap(text, widths[c]))
+        }
+        grid.push(row)
+    }
+    if grid.len == 0 {
+        return
+    }
+    var cw: List<i64> = []
+    for c in 0..ncols {
+        var m: i64 = 0
+        for row in grid {
+            for ln in row[c] {
+                if ln.len > m {
+                    m = ln.len
+                }
+            }
+        }
+        cw.push(m)
+    }
+    var rule = "+"
+    for c in 0..ncols {
+        rule = rule + "-".repeat(cw[c] + 2) + "+"
+    }
+    print(rule)
+    print_row(grid[0], cw, aligns)
+    print(rule)
+    for r in 1..grid.len {
+        print_row(grid[r], cw, aligns)
+    }
+    if grid.len > 1 {
+        print(rule)
+    }
+}

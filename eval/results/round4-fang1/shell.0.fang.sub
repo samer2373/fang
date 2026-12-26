@@ -1,0 +1,248 @@
+struct E {
+    dir: bool,
+    size: i64,
+}
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for w in line.split(' ') {
+        if w.len > 0 {
+            out.push(w)
+        }
+    }
+    return out
+}
+
+// normalised components of a path, relative to the directory cwd (an absolute key such as /a/b)
+fn norm(cwd: str, p: str) -> List<str> {
+    var out: List<str> = []
+    if not p.starts_with("/") {
+        for part in cwd.split('/') {
+            if part.len > 0 {
+                out.push(part)
+            }
+        }
+    }
+    for part in p.split('/') {
+        if part.len == 0 or part == "." {
+            continue
+        }
+        if part == ".." {
+            if out.len > 0 {
+                out.pop()
+            }
+            continue
+        }
+        out.push(part)
+    }
+    return out
+}
+
+fn key_of(c: List<str>) -> str {
+    return "/" + c.join("/")
+}
+
+fn parent_of(k: str) -> str {
+    var p = k.len - 1
+    while p > 0 and k[p] != '/' {
+        p -= 1
+    }
+    if p == 0 {
+        return "/"
+    }
+    return k[0..p]
+}
+
+fn name_of(k: str) -> str {
+    var p = k.len - 1
+    while p > 0 and k[p] != '/' {
+        p -= 1
+    }
+    return k[p + 1..k.len]
+}
+
+fn join_path(dir: str, name: str) -> str {
+    if dir == "/" {
+        return "/" + name
+    }
+    return dir + "/" + name
+}
+
+// k is base itself or lies inside it
+fn under(k: str, base: str) -> bool {
+    if base == "/" {
+        return true
+    }
+    return k == base or k.starts_with(base + "/")
+}
+
+fn is_dir(m: Map<str, E>, k: str) -> bool {
+    if not m.has(k) {
+        return false
+    }
+    return m.get(k)!.dir
+}
+
+fn child_names(m: Map<str, E>, dir: str) -> List<str> {
+    var names: List<str> = []
+    for c in m {
+        if c != dir and parent_of(c) == dir {
+            names.push(name_of(c))
+        }
+    }
+    sort(names)
+    return names
+}
+
+fn walk(m: Map<str, E>, dir: str, text: str) {
+    for n in child_names(m, dir) {
+        let child = join_path(dir, n)
+        if n.contains(text) {
+            print(child)
+        }
+        if is_dir(m, child) {
+            walk(m, child, text)
+        }
+    }
+}
+
+fn main() {
+    var m: Map<str, E> = Map<str, E>{}
+    m.set("/", E{dir: true, size: 0})
+    var cwd = "/"
+    for line in read_stdin().lines() {
+        let w = words(line)
+        if w.len == 0 {
+            continue
+        }
+        let cmd = w[0]
+        if cmd == "pwd" {
+            print(cwd)
+        } else if cmd == "cd" {
+            let k = key_of(norm(cwd, w[1]))
+            if is_dir(m, k) {
+                cwd = k
+            } else {
+                print("cd: no such directory")
+            }
+        } else if cmd == "mkdir" {
+            let k = key_of(norm(cwd, w[1]))
+            if m.has(k) {
+                print("mkdir: exists")
+            } else if not is_dir(m, parent_of(k)) {
+                print("mkdir: no parent")
+            } else {
+                m.set(k, E{dir: true, size: 0})
+            }
+        } else if cmd == "write" {
+            let k = key_of(norm(cwd, w[1]))
+            let size = w[2].parse_int() ?? 0
+            if is_dir(m, k) {
+                print("write: is a directory")
+            } else if not is_dir(m, parent_of(k)) {
+                print("write: no parent")
+            } else {
+                m.set(k, E{dir: false, size: size})
+            }
+        } else if cmd == "ls" {
+            var k = cwd
+            if w.len > 1 {
+                k = key_of(norm(cwd, w[1]))
+            }
+            if not m.has(k) {
+                print("ls: not found")
+            } else if not is_dir(m, k) {
+                let size = m.get(k)!.size
+                let nm = name_of(k)
+                print("{nm} {size}")
+            } else {
+                var parts: List<str> = []
+                for n in child_names(m, k) {
+                    if is_dir(m, join_path(k, n)) {
+                        parts.push(n + "/")
+                    } else {
+                        parts.push(n)
+                    }
+                }
+                if parts.len == 0 {
+                    print("(empty)")
+                } else {
+                    print(parts.join(" "))
+                }
+            }
+        } else if cmd == "du" {
+            var k = cwd
+            if w.len > 1 {
+                k = key_of(norm(cwd, w[1]))
+            }
+            if not m.has(k) {
+                print("du: not found")
+            } else {
+                var total: i64 = 0
+                for c in m {
+                    if under(c, k) and not m.get(c)!.dir {
+                        total += m.get(c)!.size
+                    }
+                }
+                print(total)
+            }
+        } else if cmd == "rm" {
+            let k = key_of(norm(cwd, w[1]))
+            if not m.has(k) {
+                print("rm: not found")
+            } else if under(cwd, k) {
+                print("rm: in use")
+            } else {
+                var gone: List<str> = []
+                for c in m {
+                    if under(c, k) {
+                        gone.push(c)
+                    }
+                }
+                for c in gone {
+                    m.remove(c)
+                }
+            }
+        } else if cmd == "mv" {
+            let ak = key_of(norm(cwd, w[1]))
+            let bk = key_of(norm(cwd, w[2]))
+            var tk = bk
+            if is_dir(m, bk) {
+                tk = join_path(bk, name_of(ak))
+            }
+            if not m.has(ak) {
+                print("mv: not found")
+            } else if under(tk, ak) or under(cwd, ak) {
+                print("mv: in use")
+            } else if not is_dir(m, parent_of(tk)) {
+                print("mv: no parent")
+            } else if m.has(tk) {
+                print("mv: exists")
+            } else {
+                var olds: List<str> = []
+                var news: List<str> = []
+                var ents: List<E> = []
+                for c in m {
+                    if under(c, ak) {
+                        olds.push(c)
+                        news.push(tk + c[ak.len..c.len])
+                        ents.push(m.get(c)!)
+                    }
+                }
+                for c in olds {
+                    m.remove(c)
+                }
+                for i in 0..olds.len {
+                    m.set(news[i], ents[i])
+                }
+            }
+        } else if cmd == "find" {
+            let k = key_of(norm(cwd, w[1]))
+            if not is_dir(m, k) {
+                print("find: no such directory")
+            } else {
+                walk(m, k, w[2])
+            }
+        }
+    }
+}
