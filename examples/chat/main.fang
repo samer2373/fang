@@ -1,0 +1,91 @@
+// A live chat: everyone on the page sees each line at once, and the last 100 lines survive a restart.
+use "std/http"
+use "std/store"
+use "std/time"
+use "std/json"
+
+const PAGE = embed("page.html")
+const KEPT = 100
+
+struct Line { id: i64, name: str, text: str, at: i64 }
+// What the page sends, and what it gets.
+struct Said { name: ?str, text: ?str }
+struct News { line: ?Line, lines: ?List<Line>, here: ?List<str>, problem: ?str }
+
+// `lines` is a file, `people` lives as long as the connections do.
+struct Chat { srv: Server, lines: Store, people: Store }
+
+fn line_key(id: i64) -> str { return "line:{id % KEPT}" }
+fn Chat.history(self) -> List<Line> {
+    var all = List<Line>{}
+    for k in self.lines.keys("line:") { if let l = self.lines.load<Line>(k) { all.push(l) } }
+    all.sort_by(|a, b| a.id < b.id)
+    return all
+}
+fn Chat.names(self) -> List<str> {
+    var all = List<str>{}
+    for k in self.people.keys("name:") { if let n = self.people.get(k) { all.push(n) } }
+    all.sort()
+    return all
+}
+fn Chat.everyone(self, n: News) { self.srv.broadcast("/live", to_json(n)) }
+fn Chat.say(self, name: str, text: str) {
+    let id = self.lines.next_id("line")
+    let line = Line{id: id, name: name, text: text, at: now()}
+    self.lines.save(line_key(id), line)
+    self.everyone(News{line: line})
+}
+
+fn short(s: str, most: i64) -> str {
+    var b = List<u8>{}
+    for c in s.trim().chars() { if b.len + 4 <= most and c >= 32 { b.add_char(c) } }
+    return b.str()
+}
+test "names and lines stay short" {
+    assert short("  Ann\n ", 40) == "Ann"
+    assert short("é".repeat(100), 40).len == 38
+}
+
+fn Chat.message(self, req: Request) {
+    let me = req.socket()
+    let said = match read_json<Said>(req.body) {
+        .Ok(x) => x
+        .Err(e) => {
+            me.send(to_json(News{problem: e}))
+            return
+        }
+    }
+    let key = "name:{me.id}"
+    if let wanted = said.name {
+        let name = short(wanted, 40)
+        if name.len == 0 or self.names().has(name) {
+            me.send(to_json(News{problem: if name.len == 0 { "Pick a name first." } else { "Somebody here is already called {name}." }}))
+            return
+        }
+        self.people.put(key, name)
+        me.send(to_json(News{lines: self.history()}))
+        self.everyone(News{here: self.names()})
+    }
+    if let text = said.text {
+        let line = short(text, 2000)
+        if let name = self.people.get(key) { if line.len > 0 { self.say(name, line) } }
+    }
+}
+
+fn main() {
+    let port = (env("PORT") ?? "8080").parse_int() ?? 8080
+    let chat = Chat{srv: must(listen(port)), lines: must(open_store("chat.db")), people: memory_store()}
+    print("open http://127.0.0.1:{chat.srv.port()}")
+    while true {
+        scratch {
+            let req = chat.srv.next()
+            match "{req.method} {req.path}" {
+                "GET /" => { req.html(PAGE) }
+                "GET /live" => { req.accept() }
+                "MESSAGE /live" => { chat.message(req) }
+                "CLOSE /live" => { if chat.people.remove("name:{req.socket().id}") { chat.everyone(News{here: chat.names()}) } }
+                else => { if req.method != "BYTES" { req.error(404, "not found") } }
+            }
+        }
+    }
+}

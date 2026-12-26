@@ -42,6 +42,8 @@ def script(name, args, want):
 sh = r"C:\Program Files\Git\bin\bash.exe" if win else "sh"
 script("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok")
 script("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed")
+script("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed")
+script("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine")
 script("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine")
 for b in bad: print(b)
 print(f"tools: {n - len(bad)} passed, {len(bad)} failed"); shutil.rmtree(t, ignore_errors=True); sys.exit(bool(bad))

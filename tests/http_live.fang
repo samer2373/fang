@@ -1,0 +1,72 @@
+use "std/http"
+use "std/store"
+use "std/time"
+
+fn main() {
+    let srv = must(listen(0))
+    print("port {srv.port()} {process_id()}")
+    let db = memory_store()
+    var closed = 0
+    while true {
+        scratch {
+            let req = srv.next()
+            match req.path {
+                "/echo" => {
+                    match req.method {
+                        "MESSAGE" => { req.socket().send(req.body) }
+                        "BYTES" => { req.socket().send_bytes(req.body) }
+                        "CLOSE" => { closed += 1 }
+                        else => { req.accept() }
+                    }
+                }
+                "/any" => { if req.method == "GET" { if let k = req.accept_any() { k.send("hello") } } }
+                "/ro om" => {
+                    match req.method {
+                        "MESSAGE" => {
+                            let id = req.socket().id
+                            if req.body.starts_with("name ") { db.put("name:{id}", req.body[5..req.body.len]) } else { srv.broadcast(req.path, "{db.get("name:{id}") ?? "?"}: {req.body}") }
+                        }
+                        "CLOSE" => {
+                            srv.broadcast(req.path, "{db.get("name:{req.socket().id}") ?? "?"} left {req.query.get("n") ?? ""} {req.cookie("c") ?? ""} {srv.sockets(req.path).len}")
+                            db.remove("name:{req.socket().id}")
+                        }
+                        else => { req.accept() }
+                    }
+                }
+                "/work" => {
+                    if req.method == "MESSAGE" {
+                        let n = req.body.parse_int() ?? 0
+                        if let x = req.work(|| {
+                            sleep_ms(n)
+                            if n == 7 { panic("seven") }
+                            return n * 2
+                        }) { req.socket().send("{x} {req.again()}") }
+                    } else if req.method == "GET" { req.accept() }
+                }
+                "/odd" => {
+                    let k = req.accept()
+                    if let q = k { db.save("kept", q.id) }
+                }
+                "/kept" => { req.text("1 {srv.socket(db.load<i64>("kept")!).send("late")}") }
+                "/bye" => {
+                    if req.method == "GET" { req.accept() }
+                    if req.method == "MESSAGE" {
+                        req.socket().send("bye")
+                        req.socket().close()
+                        assert not req.socket().send("more")
+                    }
+                }
+                "/reply" => { if req.method == "GET" { req.accept() } else { req.text("no") } }
+                "/flood" => {
+                    if req.method == "GET" { req.accept() }
+                    if req.method == "MESSAGE" {
+                        let much = "x".repeat(1000000)
+                        for i in 0..100 { req.socket().send(much) }
+                    }
+                }
+                "/closed" => { req.text("{closed}") }
+                else => { req.text("plain") }
+            }
+        }
+    }
+}

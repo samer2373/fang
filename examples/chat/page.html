@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+:root { color-scheme: light dark; --ink: light-dark(#1b1f1d, #e9ece9); --soft: light-dark(#5d6662, #9aa5a0); --page: light-dark(#f4f6f3, #141816); --card: light-dark(#fff, #1d2220); --line: light-dark(#d9dfda, #333b37); --act: light-dark(#17624a, #6fd0a8); --on: light-dark(#fff, #10231b); --bad: light-dark(#a8321f, #ff9d8a); }
+* { box-sizing: border-box; margin: 0 }
+body { font: 17px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--page); height: 100dvh }
+main { max-width: 44rem; height: 100%; margin: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px }
+h1 { font-size: 1.5rem; letter-spacing: -.02em }
+#here { color: var(--soft); overflow-wrap: anywhere }
+#lines { flex: 1; min-height: 0; overflow-y: auto; list-style: none; padding: 0; border-block: 1px solid var(--line) }
+#lines li { padding: 8px 0; overflow-wrap: anywhere; white-space: pre-wrap }
+#lines b { color: var(--act); margin-right: 8px }
+#lines time { color: var(--soft); font-size: .85rem; margin-left: 8px }
+form { display: flex; gap: 10px; align-items: end }
+label { flex: 1; color: var(--soft); font-size: .95rem }
+input { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px }
+button { font: inherit; border: 1px solid var(--act); background: var(--act); color: var(--on); border-radius: 8px; padding: 10px 16px; cursor: pointer }
+:focus-visible { outline: 3px solid var(--act); outline-offset: 2px }
+#state { color: var(--bad); min-height: 1.5em }
+[hidden] { display: none !important }
+</style>
+<main>
+  <header><h1>Chat</h1><p id="here">Nobody here yet</p></header>
+  <ol id="lines" aria-live="polite" tabindex="0" aria-label="Lines"></ol>
+  <p id="state" role="alert"></p>
+  <form id="join"><label>Your name <input name="name" maxlength="30" autocomplete="nickname" required></label><button>Join</button></form>
+  <form id="say" hidden><label>Message <input name="text" maxlength="1500" autocomplete="off" required></label><button>Send</button></form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let live, name = '', wait = 500, joined = false;
+function show(l) {
+  const li = document.createElement('li'), b = document.createElement('b'), t = document.createElement('time'), at = new Date(l.at * 1000);
+  b.textContent = l.name; t.textContent = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); t.dateTime = at.toISOString();
+  li.append(b, l.text, t); const box = $('lines'), end = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  box.append(li); if (end) box.scrollTop = box.scrollHeight;
+}
+function connect() {
+  live = new WebSocket(location.origin.replace('http', 'ws') + '/live');
+  live.onopen = () => { wait = 500; joined = false; $('state').textContent = ''; if (name) live.send(JSON.stringify({ name })); };
+  live.onmessage = m => {
+    const d = JSON.parse(m.data);
+    if (d.problem) { $('state').textContent = d.problem; if (!joined) { $('say').hidden = true; $('join').hidden = false; $('join').elements.name.select(); } }
+    if (d.lines) { joined = true; $('lines').replaceChildren(); d.lines.forEach(show); $('state').textContent = ''; $('join').hidden = true; if ($('say').hidden) { $('say').hidden = false; $('say').elements.text.focus(); } }
+    if (d.line && joined) show(d.line);
+    if (d.here) $('here').textContent = 'Here now: ' + d.here.join(', ');
+  };
+  live.onclose = () => { $('state').textContent = 'Connection lost. Trying again…'; setTimeout(connect, wait); wait = Math.min(wait * 2, 10000); };
+}
+$('join').onsubmit = e => { e.preventDefault(); name = e.target.elements.name.value; live.send(JSON.stringify({ name })); };
+$('say').onsubmit = e => { e.preventDefault(); const t = e.target.elements.text; if (live.readyState == 1) { live.send(JSON.stringify({ text: t.value })); t.value = ''; } };
+connect();
+</script>
+</html>

@@ -317,7 +317,24 @@ The lambda runs in a copy of the program: it sees everything and gives back only
 request or change a store. `srv.limit_work(jobs, seconds)`: how many at a time (64, more wait) and how long each (60 s, then the client gets 504).
 On Windows there are no such copies: `work` runs at once and the others wait.
 
-A trap in `work` gives that request 500 and nothing else happens. A trap in a handler itself also gives 500, and then the program
+Live pages: `req.accept()` turns the request of `new WebSocket("/chat")` into a lasting connection. What the page sends then comes from
+`next` like any request, with the same path, query, headers and cookies, and needs no answer:
+
+```
+match "{req.method} {req.path}" {
+    "GET /chat" => { req.accept() }                              // ?Socket: none if refused (another site, no WebSocket)
+    "MESSAGE /chat" => { srv.broadcast("/chat", req.body) }      // to everyone at this path; "BYTES" if it was binary
+    "CLOSE /chat" => { db.remove("name:{req.socket().id}") }     // told once, whatever ended it
+    else => { req.error(404, "not found") }
+}
+```
+
+A `Socket` has `id`, `send(text)`, `send_bytes(data)` (false if it is gone) and `close()`; `req.socket()` is the one a message came from,
+`srv.socket(id)` one by its number, `srv.sockets(path)` all. Keep what you know about each in a `memory_store()` under its id. `work` works
+for messages too. Sending never waits: a page more than 16 MB behind is dropped. `accept_any` also lets pages of other sites in.
+`examples/chat` is a complete one.
+
+A trap in `work` gives that request 500 (a WebSocket is closed) and nothing else happens. A trap in a handler itself also gives 500, and then the program
 starts again from `main` in the same process, with the port open all the time: variables and `memory_store` begin empty, a store on
 disk is as it was, other open connections are cut. On Windows and with `--allow` the program ends instead: let systemd or similar
 restart it.
