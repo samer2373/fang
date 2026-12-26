@@ -5,8 +5,12 @@ struct File { path: str, data: str, prefix: bool }
 struct Report { count: i64, text: str, binary: bool }
 struct Event { path: str, line: i64, text: str, context: bool }
 
-fn matches(re: Regex, line: str, buf: [mut]i64) -> bool {
+fn matches(re: Regex, line: str, buf: [mut]i64, cache: [mut]Edge) -> bool {
     if re.fixed and not re.whole { return re.required.locate(line) >= 0 }
+    if re.dfa.start != 0 {
+        let answer = re.dfa.test_line(line, cache)
+        if answer >= 0 { return answer == 1 }
+    }
     scratch { return re.scan(line, false, buf).len > 0 }
     return false
 }
@@ -47,10 +51,37 @@ fn line_at(s: str, pos: i64) -> str {
 }
 fn trim_cr(s: str) -> str = if s.ends_with("\r") { s[..s.len - 1] } else { s }
 
+// A literal hit proves the line matches. Count once, then jump directly
+// past its newline. CR and LF in the pattern need normal line handling.
+fn literal_count(p: Needle, data: str, first: bool) -> i64 {
+    var pos = 0
+    var count = 0
+    while pos < data.len {
+        var at = 0
+        if not p.insensitive and p.text.len <= 32 {
+            at = if p.text.len == 1 { data.index_from(p.text[0], pos) ?? -1 } else { data.find_from(p.text, pos) ?? -1 }
+            if at < 0 { break }
+        } else {
+            let offset = p.locate(data[pos..])
+            if offset < 0 { break }
+            at = pos + offset
+        }
+        if first { return 1 }
+        count += 1
+        pos = (data.index_from('\n', at + p.text.len) ?? data.len) + 1
+    }
+    return count
+}
+
 fn search_file(o: Options, f: File) -> Report {
     let data = f.data
     if not o.binary and data.index(0) != none { return Report{binary: true} }
+    let p = o.re.required
+    if (o.list or o.count) and o.re.fixed and not o.re.whole and not o.invert and p.text.len > 0 and not p.text.contains("\n") and not p.text.contains("\r") {
+        return Report{count: literal_count(p, data, o.list)}
+    }
     let buf = [0; 2 * o.re.code.len]
+    let cache = [Edge{}; if o.re.dfa.start != 0 { 256 } else { 0 }]
     var b = List<u8>{}
     var count = 0
     var pos = 0
@@ -60,6 +91,7 @@ fn search_file(o: Options, f: File) -> Report {
     let context = o.before + o.after > 0
     let ring = [0; min(o.before, data.len) + 1]
     let jump = not o.invert and not context and o.re.required.text.len > 0 and not o.re.required.text.contains("\n")
+    if not jump and not o.invert and p.text.len > 0 and p.locate(data) < 0 { return Report{} }
     while pos < data.len {
         // Skip entire runs of lines that cannot contain the required string.
         if jump {
@@ -84,7 +116,7 @@ fn search_file(o: Options, f: File) -> Report {
         let raw = line_at(data, pos)
         let line = trim_cr(raw)
         pos += raw.len + 1
-        let hit = matches(o.re, line, buf) != o.invert
+        let hit = matches(o.re, line, buf, cache) != o.invert
         if hit {
             count += 1
             if o.list { break }
@@ -104,7 +136,12 @@ fn search_file(o: Options, f: File) -> Report {
             last = n
         }
     }
-    if count > 0 and (o.list or o.count) {
+    return Report{count: count, text: b.str()}
+}
+
+fn summary(o: Options, f: File, count: i64) -> Report {
+    var b = List<u8>{}
+    if count > 0 {
         if o.json {
             if o.list { b.add(to_json(f.path)) } else { b.add(to_json(Tally{path: f.path, count: count})) }
         } else if o.list { b.add(f.path) } else {

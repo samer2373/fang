@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import pty
 import random
+import socket
 import re
 import shutil
 import subprocess
@@ -157,6 +159,41 @@ def cli(exe):
     assert stdin("-c", "(a*)*b", data=b"a" * 1000000 + b"b") == b"1\n"
 
 
+def walk_and_terminal(exe, tmp):
+    tree = tmp / "wide"
+    tree.mkdir()
+    paths = []
+    for i in range(150):
+        d = tree / f"d{i:03}"
+        d.mkdir()
+        for j in range(3):
+            path = d / f"f{j}"
+            path.write_bytes((b"a" * (70000 if i % 10 == j else 10)) + b"hit")
+            paths.append(path.relative_to(tree).as_posix())
+    (tree / "link").symlink_to(tree / paths[0])
+    (tree / "cycle").symlink_to(tree)
+    (tree / "broken").symlink_to(tree / "missing")
+    os.mkfifo(tree / "fifo")
+    os.mkfifo(tree / ".gitignore")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(tree / "socket"))
+        for opts in (["-l"], ["-c"], ["-n"]):
+            out = run([exe, *opts, "hit"], cwd=tree).stdout.decode().splitlines()
+            assert [row.split(":")[0] for row in out] == paths
+        for entry in ["link", "fifo", "socket", "broken", "cycle"]:
+            run([exe, "hit", entry], status=1, cwd=tree)
+    master, slave = pty.openpty()
+    try:
+        for flags in ([], ["--color=never"]):
+            subprocess.run([exe, *flags, "x", "-"], input=b"x", stdout=slave,
+                           check=True, timeout=5)
+            assert (b"\x1b[" in os.read(master, 128)) == (not flags)
+    finally:
+        os.close(slave)
+        os.close(master)
+    print("450 sorted files, symlinks, FIFO, socket and terminal color passed")
+
+
 def main(fang):
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -165,6 +202,7 @@ def main(fang):
         differential(tmp / "probe")
         cli(tmp / "main")
         ignore(tmp / "main", tmp)
+        walk_and_terminal(tmp / "main", tmp)
         trees(tmp / "main")
 
 

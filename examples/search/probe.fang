@@ -8,6 +8,10 @@ fn main() {
             let text = fields[2]
             let buf = [0; re.code.len * 2]
             let hits = re.scan(text, true, buf)
+            if re.dfa.start != 0 {
+                let answer = re.dfa.test_line(text, [Edge{}; 256])
+                assert answer < 0 or (answer == 1) == (hits.len > 0)
+            }
             if hits.len == 0 { print("-") } else { print("{hits[0].a},{hits[0].b}") }
             assert (hits.len > 0) == (re.scan(text, false, buf).len > 0)
         }

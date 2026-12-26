@@ -8,6 +8,9 @@ fn needle(text: str, insensitive: bool) -> Needle {
     let p = if insensitive { text.lower() } else { text }
     let skip = [p.len; 256]
     for i in 0..p.len - 1 { skip[p[i]] = p.len - i - 1 }
+    if insensitive {
+        for c in 65..91 { skip[c] = skip[c + 32] }
+    }
     let fail = [0; p.len]
     var j = 0
     for i in 1..p.len {
@@ -23,6 +26,7 @@ fn Needle.locate(self, s: str) -> i64 {
     let p = self.text
     if p.len == 0 { return 0 }
     if p.len == 1 and not self.insensitive { return s.index(p[0]) ?? -1 }
+    if p.len <= 32 and not self.insensitive { return s.find(p) ?? -1 }
     if p.len > 32 {
         var j = 0
         for i, b in s {
@@ -35,12 +39,12 @@ fn Needle.locate(self, s: str) -> i64 {
     }
     var i = p.len - 1
     while i < s.len {
-        let c = if self.insensitive { fold(s[i]) } else { s[i] as i64 }
-        if c == p[p.len - 1] {
+        let c = s[i]
+        if fold(c) == p[p.len - 1] {
             var k = 1
             while k < p.len {
                 let b = s[i - k]
-                if (if self.insensitive { fold(b) } else { b as i64 }) != p[p.len - 1 - k] { break }
+                if fold(b) != p[p.len - 1 - k] { break }
                 k += 1
             }
             if k == p.len { return i + 1 - p.len }

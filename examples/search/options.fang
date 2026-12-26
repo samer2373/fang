@@ -40,7 +40,7 @@ fn extensions(kind: str) -> str {
 }
 
 fn options(argv: []str) -> Options {
-    var o = Options{ignore: true}
+    var o = Options{ignore: true, color: is_terminal()}
     var pattern: ?str = none
     var flags = true
     var fixed = false

@@ -1,0 +1,79 @@
+// For selection only, branch order is immaterial. A state is a set of
+// consuming instructions, plus bit zero for acceptance. Byte classes are
+// represented by the instructions that can consume each byte. Equal
+// intersections have equal successors, even across different DFA states.
+struct Machine { start: i64, masks: []i64, targets: []i64, ascii: bool }
+struct Edge { input: i64, output: i64 }
+
+fn machine(code: []Node, start: i64, ic: bool) -> Machine {
+    if code.len > 63 { return Machine{} }
+    let masks = [0; 256]
+    let reach = [0; code.len]
+    let targets = [0; code.len]
+    var ascii = false
+    reach[0] = 1
+    for i in 1..code.len {
+        let n = code[i]
+        match n.op {
+            .Char, .Set, .Any => {
+                let bit = 1 << i
+                reach[i] = bit
+                if n.op == Op.Any or n.negate or n.value >= 128 { ascii = true }
+                for r in n.ranges { if r.hi >= 128 { ascii = true } }
+                for c in 0..128 {
+                    if n.op == Op.Any or n.op == Op.Char and (c == n.value or ic and fold(c) == fold(n.value)) or n.op == Op.Set and includes(n, c, ic) {
+                        masks[c] |= bit
+                    }
+                }
+            }
+            .Choice, .Loop, .Patch => {}
+            else => return Machine{},
+        }
+    }
+    // Least fixed point of epsilon reachability, including nullable cycles.
+    var changed = true
+    while changed {
+        changed = false
+        for i in 1..code.len {
+            let n = code[i]
+            if n.op == Op.Choice or n.op == Op.Patch {
+                let bits = reach[n.x] | reach[n.y]
+                if bits != reach[i] {
+                    reach[i] = bits
+                    if n.op == Op.Patch { reach[n.value] = bits }
+                    changed = true
+                }
+            }
+        }
+    }
+    for i in 1..code.len { targets[i] = reach[code[i].x] }
+    return Machine{start: reach[start], masks: masks, targets: targets, ascii: ascii}
+}
+
+// 256 slots per worker file. A miss costs at most 62 unions. Collisions
+// replace a transition, never invalidate a state. Return -1 to use UTF-8 VM.
+fn Machine.test_line(self, s: str, cache: [mut]Edge) -> i64 {
+    var state = self.start
+    if (state & 1) != 0 { return 1 }
+    for c in s {
+        if self.ascii and c >= 128 { return -1 }
+        let input = state & self.masks[c]
+        if input == 0 {
+            state = self.start
+            continue
+        }
+        let slot = ((input *% 0x517cc1b727220a95) >> 55) & 255
+        let edge = cache[slot]
+        if edge.input == input { state = edge.output } else {
+            var bits = input
+            state = self.start
+            while bits != 0 {
+                state |= self.targets[ctz(bits as u64)]
+                bits &= bits - 1
+            }
+            cache[slot] = Edge{input: input, output: state}
+        }
+        if (state & 1) != 0 { return 1 }
+    }
+    return 0
+}
