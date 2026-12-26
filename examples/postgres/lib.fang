@@ -1,0 +1,254 @@
+// A client for PostgreSQL, written in Fang only: nothing to install or to link.
+//
+//     let db = must(pg_open("postgres://ann:secret@localhost/shop"))
+//     let old = must(db.all<User>("select id, name from users where age > $1", ["60"]))
+//     must(db.run("insert into users (name) values ($1)", [form.name]))
+//
+// Values go beside the SQL as $1, $2, never into it, so they cannot change what it does.
+use "std/net"
+use "std/crypto"
+use "std/random"
+use "std/json"
+
+struct Postgres { link: Connection }
+// `changed` is how many rows an insert, update or delete touched, `done` what the server calls it. A missing value (null) is `none`.
+struct Rows { columns: List<str>, rows: List<List<?str>>, changed: i64, done: str }
+
+// postgres://USER:PASSWORD@HOST:PORT/DATABASE, with %20 and so on for odd characters. The port is 5432 if left out.
+fn pg_open(url: str) -> Result<Postgres, str> {
+    let rest = url.after("postgres://") ?? url.after("postgresql://") ?? ""
+    let at = rest.rfind("@") ?? -1
+    let slash = rest.find_from("/", max(at, 0)) ?? rest.len
+    let host = rest[at + 1..slash]
+    let who = rest[0..max(at, 0)]
+    let colon = who.index(':') ?? who.len
+    let user = unescaped(who[0..colon])
+    let secret = unescaped(who[min(colon + 1, who.len)..who.len])
+    let base = unescaped(rest[min(slash + 1, rest.len)..rest.index('?') ?? rest.len])
+    let port = host.index(':') ?? host.len
+    if user.len == 0 or port == 0 { return .Err("the address must look like postgres://user:password@host:5432/database") }
+    let link = try connect(host[0..port], if port == host.len { 5432 } else { host[port + 1..host.len].parse_int() ?? 0 })
+    let db = Postgres{link: link}
+    match db.log_in(user, secret, if base.len > 0 { base } else { user }) {
+        .Ok(x) => { return .Ok(db) }
+        .Err(e) => {
+            link.close()
+            return .Err(e)
+        }
+    }
+}
+fn Postgres.close(self) {
+    self.tell('X', "")
+    self.link.close()
+}
+// Runs one command with the values for $1, $2 ...
+fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
+    if sql.index(0) != none { return .Err("the command contains a zero byte") }
+    var bind = Packet{}
+    bind.text("")
+    bind.text("")
+    bind.short(0)
+    bind.short(values.len)
+    for v in values {
+        if let s = v {
+            bind.long(s.len)
+            bind.b.add(s)
+        } else { bind.long(-1) }
+    }
+    bind.short(0)
+    // all in one go, so that the answer takes one trip: parse, bind, describe, execute, sync
+    self.link.send("{packet('P', "\0{sql}\0\0\0")}{packet('B', bind.b.str())}{packet('D', "P\0")}{packet('E', "\0\0\0\0\0")}{packet('S', "")}")
+    var out = Rows{}
+    var wrong = ""
+    while true {
+        let m = try self.hear()
+        var p = Packet{b: List<u8>{}, all: m.body}
+        match m.kind {
+            'T' => {
+                for i in 0..p.read_short() {
+                    out.columns.push(p.read_text())
+                    p.at += 18
+                }
+            }
+            'D' => {
+                var row = List<?str>{}
+                for i in 0..p.read_short() {
+                    let n = p.read_long()
+                    row.push(if n < 0 { none } else { p.read(n) })
+                }
+                out.rows.push(row)
+            }
+            'C' => {
+                out.done = p.read_text()
+                out.changed = (out.done.split(' ').last() ?? "").parse_int() ?? 0
+            }
+            'E' => { wrong = m.complaint() }
+            'G' => {
+                self.tell('f', "copy from stdin is not supported\0")
+                self.tell('S', "")
+            }
+            'Z' => { return if wrong.len > 0 { .Err(wrong) } else { .Ok(out) } }
+            else => {}
+        }
+    }
+}
+// The rows of a `select` as structs. The names of the fields are those of the columns; a column that may be null needs a `?`.
+fn Postgres.all<T>(self, sql: str, values: []?str) -> Result<List<T>, str> {
+    let found = try self.run("select row_to_json(q)::text from ({sql}) q", values)
+    var out = List<T>{}
+    for r in found.rows { out.push(try read_json<T>(r[0] ?? "")) }
+    return .Ok(out)
+}
+// Runs `f` as one step: all of it happens, or nothing if it gives an error.
+fn Postgres.together<T>(self, f: fn() -> Result<T, str>) -> Result<T, str> {
+    try self.run("begin", [])
+    match f() {
+        .Ok(x) => {
+            // a step that failed on the way turns `commit` into a rollback, which must not look like success
+            let end = try self.run("commit", [])
+            return if end.done == "COMMIT" { .Ok(x) } else { .Err("one of the commands failed, so none of them counts") }
+        }
+        .Err(e) => {
+            try self.run("rollback", [])
+            return .Err(e)
+        }
+    }
+}
+
+// ---- the conversation ----
+struct Message { kind: u8, body: str }
+struct Packet { b: List<u8>, all: str, at: i64 }
+fn Packet.short(mut self, v: i64) {
+    self.b.push((v >> 8 & 255) as u8)
+    self.b.push((v & 255) as u8)
+}
+fn Packet.long(mut self, v: i64) {
+    self.short(v >> 16)
+    self.short(v)
+}
+fn Packet.text(mut self, s: str) {
+    self.b.add(s)
+    self.b.push(0)
+}
+fn Packet.read(mut self, n: i64) -> str {
+    let from = min(self.at, self.all.len)
+    self.at = min(from + max(n, 0), self.all.len)
+    return self.all[from..self.at]
+}
+fn Packet.read_short(mut self) -> i64 {
+    let s = self.read(2)
+    return if s.len < 2 { 0 } else { s[0] as i64 << 8 | s[1] as i64 }
+}
+fn Packet.read_long(mut self) -> i64 {
+    let v = self.read_short() << 16 | self.read_short()
+    return if v >= 1 << 31 { v - (1 << 32) } else { v }
+}
+fn Packet.read_text(mut self) -> str {
+    let s = self.read((self.all.index_from(0, min(self.at, self.all.len)) ?? self.all.len) - self.at)
+    self.at += 1
+    return s
+}
+fn packet(kind: u8, body: str) -> str {
+    var p = Packet{}
+    if kind != 0 { p.b.push(kind) }
+    p.long(body.len + 4)
+    p.b.add(body)
+    return p.b.str()
+}
+fn Postgres.tell(self, kind: u8, body: str) { self.link.send(packet(kind, body)) }
+fn Postgres.hear(self) -> Result<Message, str> {
+    let head = self.link.read_exact(5) ?? ""
+    if head.len == 5 {
+        var p = Packet{all: head, at: 1}
+        let n = p.read_long() - 4
+        if n >= 0 and n <= 1 << 30 { if let body = self.link.read_exact(n) { return .Ok(Message{kind: head[0], body: body}) } }
+    }
+    let why = self.link.failed()
+    return .Err(if why.len > 0 { why } else { "the database ended the connection" })
+}
+// What the server says is wrong: fields of a letter and a text.
+fn Message.complaint(self) -> str {
+    var p = Packet{all: self.body}
+    var what = ""
+    var code = ""
+    while p.at < self.body.len {
+        let k = p.read(1)
+        if k == "\0" { break }
+        let v = p.read_text()
+        if k == "M" { what = v }
+        if k == "C" { code = v }
+    }
+    return "{what} ({code})"
+}
+fn Postgres.log_in(self, user: str, secret: str, base: str) -> Result<bool, str> {
+    if user.index(0) != none or base.index(0) != none { return .Err("a name contains a zero byte") }
+    self.tell(0, "\0\x03\0\0user\0{user}\0database\0{base}\0client_encoding\0UTF8\0\0")
+    let nonce = random_token(18)
+    let hello = "n=,r={nonce}"
+    var proof = ""        // what the server must show to prove that it knows the password too
+    while true {
+        let m = try self.hear()
+        var p = Packet{all: m.body}
+        match m.kind {
+            'E' => { return .Err(m.complaint()) }
+            'Z' => { return .Ok(true) }
+            'R' => {
+                match p.read_long() {
+                    0 => { if proof.len > 0 and proof != "seen" { return .Err("the server did not prove that it knows the password") } }
+                    10 => {
+                        if not m.body.contains("SCRAM-SHA-256\0") { return .Err("the server wants a way to log in that this client does not know") }
+                        var b = Packet{}
+                        b.text("SCRAM-SHA-256")
+                        b.long(hello.len + 3)
+                        b.b.add("n,,{hello}")
+                        self.tell('p', b.b.str())
+                    }
+                    11 => {
+                        let said = p.read(m.body.len)
+                        let r = scram_part(said, "r=")
+                        let salt = from_base64(scram_part(said, "s=")) ?? ""
+                        let rounds = scram_part(said, "i=").parse_int() ?? 0
+                        if not r.starts_with(nonce) or r.len == nonce.len or salt.len == 0 or rounds < 1 or rounds > 10000000 { return .Err("the server's answer to the login makes no sense") }
+                        let salted = pbkdf2(secret, salt, rounds).str()
+                        let mine = "c=biws,r={r}"
+                        let all = "{hello},{said},{mine}"
+                        let key = hmac_sha256(salted, "Client Key")
+                        let sign = hmac_sha256(sha256(key.str()).str(), all)
+                        var x = List<u8>{}
+                        for i in 0..32 { x.push(key[i] ^ sign[i]) }
+                        proof = base64(hmac_sha256(hmac_sha256(salted, "Server Key").str(), all).str())
+                        self.tell('p', "{mine},p={base64(x.str())}")
+                    }
+                    12 => {
+                        if proof.len == 0 or not same_secret(scram_part(p.read(m.body.len), "v="), proof) { return .Err("the server did not prove that it knows the password") }
+                        proof = "seen"
+                    }
+                    // in the clear the password would be readable on the way, and md5 is broken
+                    3, 5 => { return .Err("the server asks for the password in an unsafe way; set password_encryption = 'scram-sha-256' there") }
+                    else => { return .Err("the server wants a way to log in that this client does not know") }
+                }
+            }
+            else => {}
+        }
+    }
+}
+fn scram_part(s: str, name: str) -> str {
+    for w in s.split(',') { if let v = w.after(name) { return v } }
+    return ""
+}
+fn unescaped(s: str) -> str {
+    var b = List<u8>{}
+    var i = 0
+    while i < s.len {
+        if s[i] == '%' and i + 2 < s.len {
+            if let v = from_hex(s[i + 1..i + 3]) {
+                b.push(v[0])
+                i += 3
+                continue
+            }
+        }
+        b.push(s[i])
+        i += 1
+    }
+    return b.str()
+}

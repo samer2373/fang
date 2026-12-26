@@ -10,8 +10,9 @@ use "std/heap"
 use "std/random"
 
 struct Connection { __id: i64 }
-// Words: 0 file number, 1-3 what arrived and was not read yet, 4 most milliseconds for one call, 5 the other side is done, 6-8 what went wrong.
-const __LINK = 9
+// Words: 0 file number, 1-3 what arrived and was not read yet, 4 most milliseconds for one call, 5 the other side is done, 6-8 what went wrong,
+// 9 how much of the buffer was read already.
+const __LINK = 10
 
 // The IPv4 address of a computer: `lookup("example.org")` is something like "93.184.215.14".
 fn lookup(host: str) -> Result<str, str> {
@@ -65,14 +66,14 @@ fn Connection.send(self, data: str) -> bool {
 // What has arrived, waiting for at least one byte. `none` at the end or if it failed.
 fn Connection.read(self) -> ?str {
     let c = __handle(self.__id, "connection")
-    if __load(c + 24) == 0 and not __fill(c, clock_ns() + __load(c + 32) * 1000000) { return none }
-    return __take(c, __load(c + 24))
+    if __here(c) == 0 and not __fill(c, clock_ns() + __load(c + 32) * 1000000) { return none }
+    return __take(c, __here(c))
 }
 // Exactly `n` bytes; `none` if the end comes before.
 fn Connection.read_exact(self, n: i64) -> ?str {
     let c = __handle(self.__id, "connection")
     let until = clock_ns() + __load(c + 32) * 1000000
-    while __load(c + 24) < n { if not __fill(c, until) { return none } }
+    while __here(c) < n { if not __fill(c, until) { return none } }
     return __take(c, max(n, 0))
 }
 // Everything up to `mark`, without it, and the mark is gone too. `none` if it does not come within `most` bytes.
@@ -81,7 +82,7 @@ fn Connection.read_until(self, mark: str, most: i64) -> ?str {
     let until = clock_ns() + __load(c + 32) * 1000000
     var seen = 0
     while true {
-        let text = __buf_text(c + 8)
+        let text = __mem(__load(c + 8) + __load(c + 72), __here(c))
         if let at = text[seen..text.len].find(mark) {
             if seen + at > most { break }
             let out = __take(c, seen + at)
@@ -99,7 +100,7 @@ fn Connection.read_until(self, mark: str, most: i64) -> ?str {
 fn Connection.read_line(self) -> ?str {
     let c = __handle(self.__id, "connection")
     if let l = self.read_until("\n", 1000000) { return if l.ends_with("\r") { l[0..l.len - 1] } else { l } }
-    return if __load(c + 64) == 0 and __load(c + 24) > 0 { __take(c, __load(c + 24)) } else { none }
+    return if __load(c + 64) == 0 and __here(c) > 0 { __take(c, __here(c)) } else { none }
 }
 fn Connection.close(self) {
     let c = __handle(self.__id, "connection")
@@ -146,6 +147,16 @@ fn __ready(fd: i64, what: i64, until: i64) -> bool {
 // Reads more into the buffer. False at the end, after a failure, or if nothing came in time.
 fn __fill(c: i64, until: i64) -> bool {
     if __load(c + 40) != 0 or __load(c + 64) > 0 { return false }
+    // what is left moves to the front, so that the buffer does not grow for ever
+    let left = __here(c)
+    if __load(c + 72) > 0 and left > 0 {
+        scratch {
+            let rest = __keep(__mem(__load(c + 8) + __load(c + 72), left))
+            __copy(__load(c + 8), __ptr(rest.bytes), left)
+        }
+    }
+    __store(c + 24, left)
+    __store(c + 72, 0)
     __buf_room(c + 8, 65536)
     while true {
         let r = __syscall(0, __load(c), __load(c + 8) + __load(c + 24), __load(c + 16) - __load(c + 24), 0, 0, 0)
@@ -163,20 +174,19 @@ fn __fill(c: i64, until: i64) -> bool {
     }
     return false
 }
+// Bytes that arrived and wait to be read.
+fn __here(c: i64) -> i64 { return __load(c + 24) - __load(c + 72) }
 fn __take(c: i64, n: i64) -> str {
-    let out = __keep(__mem(__load(c + 8), n))
+    let out = __keep(__mem(__load(c + 8) + __load(c + 72), n))
     __take_away(c, n)
     return out
 }
 fn __take_away(c: i64, n: i64) {
-    let left = __load(c + 24) - n
-    scratch {
-        if left > 0 and n > 0 {
-            let rest = __keep(__mem(__load(c + 8) + n, left))
-            __copy(__load(c + 8), __ptr(rest.bytes), left)
-        }
-    }
-    __store(c + 24, left)
+    __store(c + 72, __load(c + 72) + n)
+    if __here(c) > 0 { return }
+    __store(c + 24, 0)
+    __store(c + 72, 0)
+    if __load(c + 16) > 1 << 20 { __buf_free(c + 8) }
 }
 
 // ---- names ----

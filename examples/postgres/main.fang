@@ -1,0 +1,40 @@
+// Tries the client: fang run examples/postgres/main.fang postgres://user:password@localhost/database
+use "lib"
+
+struct User { id: i64, name: str, age: ?i64, score: f64, tags: List<str> }
+
+fn main() {
+    let a = args()
+    if a.len < 2 {
+        eprint("usage: fang run main.fang postgres://user:password@localhost/database")
+        exit(2)
+    }
+    let db = must(pg_open(a[1]))
+    must(db.run("create temp table users (id bigint generated always as identity, name text not null unique, age int, score float8, tags text[])", []))
+    for n in ["Ann", "Bob \"x\" ✓", "'; drop table users; --"] { must(db.run("insert into users (name, age, score, tags) values ($1, $2, $3, $4)", [n, "{n.len * 10}", "0.5", "\{a,\"b c\"\}"])) }
+    print(must(db.run("insert into users (name, age, score, tags) values ($1, $2, 1e10, '\{\}')", ["Eve", none])).changed)
+    for u in must(db.all<User>("select * from users where age > $1 or age is null order by id", ["30"])) { print(u) }
+    let r = must(db.run("select name, age, count(*) over () from users order by id desc limit 2", []))
+    print("{r.columns} {r.rows} {r.done}")
+    print(must(db.run("update users set age = age + 1", [])).changed)
+    // what the database says is wrong, after which it goes on
+    for bad in ["selec 1", "insert into users (name) values ('Ann')", "select 1/0"] {
+        match db.run(bad, []) {
+            .Ok(x) => { print("?") }
+            .Err(e) => { print(e) }
+        }
+    }
+    // all or nothing
+    let both: Result<i64, str> = db.together(|| {
+        try db.run("delete from users", [])
+        return .Err("changed my mind")
+    })
+    let hidden: Result<i64, str> = db.together(|| {
+        try db.run("delete from users", [])
+        match db.run("nonsense", []) { else => {} }
+        return .Ok(1)
+    })
+    let good = db.together(|| db.run("delete from users where name = $1", ["Eve"]))
+    print("{both} {hidden} {must(good).changed} {must(db.run("select count(*) from users", [])).rows}")
+    db.close()
+}

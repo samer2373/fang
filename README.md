@@ -23,7 +23,7 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 The compiler carries these modules, so there is nothing to download: `std/http` (server), `std/store` (storage that
 survives crashes), `std/json`, `std/fetch` (calls to other servers, through `curl`), `std/net` (plain connections, for any protocol), `std/crypto`, `std/random`, `std/time`,
 `std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly
-([examples/sqlite](examples/sqlite)). `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
+([examples/sqlite](examples/sqlite)); [examples/postgres](examples/postgres) is a PostgreSQL client written in Fang alone. `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
 
@@ -178,7 +178,8 @@ them older. They are fixed, with tests in `tests/third_wave.fang`.
 - The web server speaks plain HTTP (put Caddy or nginx in front for HTTPS). Handlers run one after another; slow work goes into
   `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. WebSockets are served, but there is no client for them. On Windows slow work still
   makes others wait, and a crash in a handler ends the program.
-- The store keeps all data in memory and belongs to one program at a time. There are no clients for SQL databases.
+- The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library; [examples/postgres](examples/postgres)
+  is a client for PostgreSQL to copy, without encryption. There is none for others yet.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
   and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two
   common forms, not about every one. `FANG_MEMORY` limits the damage.
