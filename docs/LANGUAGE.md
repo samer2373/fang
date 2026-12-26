@@ -413,7 +413,7 @@ program runs: `"linux-x64"`, `"windows-x64"`, `"wasm"` and so on. `fang test --t
 The language and `std/` are the same everywhere, except:
 
 - The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig, wrap on integer overflow like
-  `--release`, and take a second or so.
+  `--release`, and take a second or so (with zig, the very first build of each kind takes up to a minute).
 - The kernel lock behind `--allow` is Linux only. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
   functions that touch files, programs or the network there.
 - Making room in a store on a full disk works on Linux only.

@@ -4,7 +4,7 @@ import os, subprocess, sys, tempfile, shutil
 fang = os.path.abspath(sys.argv[1]); top = tempfile.mkdtemp(prefix="fang-pkg-"); ok = bad = 0
 env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_GLOBAL=os.devnull)
 def run(cwd, *a):
-    r = subprocess.run(a, cwd=f"{top}/{cwd}", env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    r = subprocess.run(a, cwd=f"{top}/{cwd}", env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)   # zig builds its C library before the first use of a mode
     return r.returncode, r.stdout + r.stderr
 def check(name, got, rc, *want):
     global ok, bad
