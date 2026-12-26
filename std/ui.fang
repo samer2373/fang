@@ -44,6 +44,8 @@ struct UiInternal__ {
     // the last thing: its place, whether the mouse is there, whether it was pressed
     x: i64, w: i64, h: i64, over: bool, hit: bool, ly: i64,
     modal: bool, modal_now: bool, layer: i64,
+    came: i64,            // when the last events came: a slow picture does not make two clicks of a double one
+    caret: i64, caret_x: i64, caret_y: i64, caret_w: i64, caret_h: i64, page_at: i64, shift: bool, in_field: i64, in_area: bool, strays: i64,
     bufs: i64,            // eight buffers: typed text and keys, copy, options of the open list, wish, its text, what was said, now, same names
     table: i64, room: i64, used: i64, wish: i64, wish_at: i64,
 }
@@ -87,7 +89,8 @@ fn Ui.next(mut self) -> bool {
     let first = s.frame == 0
     self.__finish()
     if not s.testing {
-        if not first { self.window.show() }
+        // while more is waiting, not every picture has to be seen
+        if not first and (self.__late.len == 0 or s.frame % 4 == 0) { self.window.show() }
         let copy = __buf_text(s.bufs + __COPY)
         if copy != "" {
             self.window.copy(__keep(copy))
@@ -95,26 +98,39 @@ fn Ui.next(mut self) -> bool {
         }
         if s.ended { return false }
         // until something happens, or it is time for the next picture of something that moves
-        let wait = if first or s.again == 1 or self.__late.len > 0 { 0 } else if s.again > 0 { max(0, (s.again - clock_ns()) / 1000000 + 1) } else { 1 << 30 }
-        s.again = 0
-        if not self.window.wait(wait) {
-            s.ended = true
-            return false
+        s.page_at = s.again
+        while true {
+            let now = clock_ns()
+            let page = if first or s.page_at == 1 or self.__late.len > 0 { 0 } else if s.page_at > 0 { max(0, (s.page_at - now) / 1000000 + 1) } else { 1 << 30 }
+            let blink = if s.caret != 0 { 530 - (now - s.caret_at) / 1000000 % 530 } else { 1 << 30 }
+            if not self.window.wait(min(page, blink)) {
+                s.ended = true
+                return false
+            }
+            if self.window.events.len > 0 or page <= blink { break }
+            // only the caret: the page need not be described again for that
+            self.__blink()
+            self.window.show()
         }
+        s.again = 0
+        s.came = clock_ns()
         self.__late.append(self.window.events.view())
     }
-    // A picture for each click and each key that may change the page: what was typed after a Tab belongs into the next field.
+    // A picture for each key and each time a button of the mouse goes down or up: what comes next may be meant for another page.
     var n = 0
     while n < self.__late.len {
         let e = self.__late[n]
         let typed = __load(s.bufs + __EVENTS + 16) > 0
         var stop = false
         match e {
-            .MouseDown(_, _, _) => { if typed { break } }
+            .MouseDown(_, _, _) => {
+                if typed { break }
+                stop = true
+            }
             .MouseUp(_, _, _) => { stop = true }
             .KeyDown(k, m) => {
-                if (k == KEY_TAB or k == KEY_ENTER) and typed { break }
-                stop = k == KEY_TAB or k == KEY_ENTER or k == KEY_ESCAPE or k >= KEY_F1 or m.ctrl and k < 1000
+                if typed and (k == KEY_TAB or k == KEY_ENTER or k == KEY_ESCAPE or k >= KEY_F1 or m.ctrl) { break }
+                stop = k != KEY_SHIFT and k != KEY_CTRL and k != KEY_ALT
             }
             else => {}
         }
@@ -138,7 +154,10 @@ fn Ui.again(self, ms: i64) {
     if s.again == 0 or s.again != 1 and at < s.again { s.again = at }
 }
 // What a user does, as `std/window` reports it. Only tests need to call this.
-fn Ui.feed(mut self, e: Event) { self.__late.push(e) }
+fn Ui.feed(mut self, e: Event) {
+    self.__s.came = clock_ns()
+    self.__late.push(e)
+}
 fn Ui.__take(mut self, e: Event) {
     let s = self.__s
     let q = s.bufs + __EVENTS
@@ -148,13 +167,13 @@ fn Ui.__take(mut self, e: Event) {
             s.my = y
         }
         .MouseDown(x, y, b) => {
-            s.double = b == 1 and clock_ns() - s.press_at < 400000000 and abs(x - s.press_x) + abs(y - s.press_y) < 5
+            s.double = b == 1 and s.came - s.press_at < 400000000 and abs(x - s.press_x) + abs(y - s.press_y) < 5
             s.mx = x
             s.my = y
             if b == 1 {
                 s.pressed = true
                 s.down = true
-                s.press_at = clock_ns()
+                s.press_at = s.came
                 s.press_x = x
                 s.press_y = y
                 s.show_focus = false
@@ -172,31 +191,36 @@ fn Ui.__take(mut self, e: Event) {
         .Wheel(lines) => s.wheel += lines
         .Text(t) => {
             if t == " " { s.space = true }
-            __buf_add(q, "t{(t.len + 100)}{t}")
+            if t.len < 1 << 26 { scratch { __buf_add(q, "t{(t.len + 100000000)}{t}") } }
         }
         .KeyDown(k, m) => {
             let bits = (if m.shift { 1 } else { 0 }) | (if m.ctrl { 2 } else { 0 }) | (if m.alt { 4 } else { 0 })
             s.last_key = k
             s.last_mods = bits
+            s.shift = m.shift or k == KEY_SHIFT
+            s.double = false
             if k == KEY_TAB {
                 s.tab = if m.shift { -1 } else { 1 }
                 s.show_focus = true
-            } else if m.ctrl and k == 'v' {
+            } else if m.ctrl and not m.alt and k == 'v' {
                 let t = if s.testing { __buf_text(s.bufs + __COPY) } else { self.window.paste() }
                 // two lines in a field for one are told apart later
-                if t.len < 1 << 20 { __buf_add(q, "p{(t.len + 10000000)}{t}") }
+                if t.len < 1 << 26 { scratch { __buf_add(q, "p{(t.len + 100000000)}{t}") } }
             } else {
                 if k == KEY_ENTER { s.enter = true }
                 if k == KEY_UP { s.up -= 1 }
                 if k == KEY_DOWN { s.up += 1 }
                 if k == KEY_LEFT { s.side -= 1 }
                 if k == KEY_RIGHT { s.side += 1 }
-                __buf_add(q, "k{bits}{(k + 1000000)}")
+                // Ctrl and Alt together are how Windows says AltGr, which only writes letters
+                scratch { __buf_add(q, "k{if bits & 6 == 6 { bits & 5 } else { bits }}{(k + 1000000)}") }
             }
         }
+        .KeyUp(k) => { if k == KEY_SHIFT { s.shift = false } }
         .Focus(on) => {
             s.focused = on
             if not on {
+                s.shift = false
                 s.down = false
                 s.active = 0
             }
@@ -207,6 +231,9 @@ fn Ui.__take(mut self, e: Event) {
 // Was this key pressed, and not meant for a field? `ui.key('s', true)` is Ctrl+S, on a Mac also Command+S.
 fn Ui.key(self, key: i64, ctrl: bool) -> bool {
     let s = self.__s
+    if not self.__awake() { return false }
+    // a field that has the keyboard may come later on the page
+    if not ctrl and s.focus != 0 and s.in_field >= s.frame - 1 and (key < 1000 and key != KEY_TAB and key != KEY_ENTER and key != KEY_ESCAPE or key >= KEY_LEFT and key <= KEY_DELETE or key == KEY_ENTER and s.in_area) { return false }
     return s.last_key == key and (s.last_mods & 2 != 0) == ctrl and s.last_mods & 4 == 0 and (s.keys == 0 or ctrl and key != 'a' and key != 'c' and key != 'x' and key != 'v' and key != 'z' and key != 'y')
 }
 
@@ -229,6 +256,8 @@ fn Ui.__begin(self) -> bool {
     s.last = 0
     s.open_seen = false
     s.open_ate = false
+    s.strays = 0
+    s.caret = 0
     // an open list gets the mouse before all others
     if s.open != 0 and (s.pressed or s.released) {
         let i = self.__option_at(s.mx, s.my)
@@ -248,6 +277,15 @@ fn Ui.__begin(self) -> bool {
     c.fill(s.look.paper)
     self.rest()
     return true
+}
+// Shows or hides the caret: what is there and what was below it change places.
+fn Ui.__blink(self) {
+    let s = self.__s
+    if s.caret == 0 { return }
+    let shown = (clock_ns() - s.caret_at) / 530000000 % 2 == 0
+    if shown == (s.caret == 1) { return }
+    s.caret = if shown { 1 } else { 2 }
+    self.window.canvas().rect(s.caret_x, s.caret_y, s.caret_w, s.caret_h, if shown { s.look.ink } else { s.look.control })
 }
 fn Ui.__finish(self) {
     let s = self.__s
@@ -271,7 +309,6 @@ fn Ui.__finish(self) {
     s.pressed = false
     s.released = false
     s.right = false
-    s.double = false
     s.wheel = 0.0
     s.tab = 0
     s.enter = false
@@ -351,6 +388,8 @@ fn Ui.__forget(self) {
     }
     __heap_put(old, s.room * 8)
 }
+// Another number for each thing of the same name.
+fn __nth(id: i64, n: i64) -> i64 { return ((id as u64 +% n as u64 *% 0x1E3779B97F4A7C1) & 0x3FFFFFFFFFFFFFFF) as i64 | 1 }
 // The number of a thing: its kind, its name, where it is, and how many of the same name were there before it.
 fn Ui.__id(self, kind: str, name: str) -> i64 {
     let s = self.__s
@@ -375,11 +414,13 @@ fn Ui.__id(self, kind: str, name: str) -> i64 {
             __store(at, id0)
             let n = __load(at + 8)
             __store(at + 8, n + 1)
-            return if n == 0 { id0 } else { (id0 + n * 0x1E3779B97F4A7C1) & 0x3FFFFFFFFFFFFFFF | 1 }
+            return if n == 0 { id0 } else { __nth(id0, n) }
         }
         i = (i + 1) & 4095
     }
-    return id0
+    // thousands of things on one page: numbered as they come
+    s.strays += 1
+    return __nth(id0, s.strays)
 }
 fn Ui.__note(self, kind: str, name: str, more: str) {
     let b = self.__s.bufs + __SAYING
@@ -872,7 +913,7 @@ fn Ui.pick(self, name: str, options: []str, mut picked: i64) -> bool {
     let r = self.__touch(id, name, true)
     if s.chosen == id and s.chosen_i < options.len { picked = s.chosen_i }
     if r & 16 != 0 and s.up != 0 {
-        picked = max(0, min(picked + s.up, options.len - 1))
+        if options.len > 0 { picked = max(0, min(picked + s.up, options.len - 1)) }
         s.keys = 1
         s.up = 0
     }
@@ -1125,7 +1166,7 @@ fn Ui.dialog(self, title: str, width: i64) {
 //     if let path = ui.file(mut files) { ... }
 //
 // An existing file is only given back by `save` after asking. To be called outside of `scratch` blocks.
-struct FileChoice { asking: bool, saving: bool, name: str, folder: str, __typed: str, __list: List<str>, __from: i64, __sure: str, __said: str, __fresh: bool }
+struct FileChoice { asking: bool, saving: bool, name: str, folder: str, __typed: str, __list: List<str>, __from: i64, __sure: str, __said: str, __fresh: bool, __want: str, __shown: List<str>, __new: bool }
 fn FileChoice.open(mut self, folder: str) {
     self.__start(folder)
     self.saving = false
@@ -1143,6 +1184,8 @@ fn FileChoice.__start(mut self, folder: str) {
     self.asking = true
     self.__fresh = true
     self.__sure = ""
+    self.__want = ""
+    self.__new = true
     self.__go(if folder != "" or self.folder == "" { full_path(folder) } else { self.folder })
 }
 fn FileChoice.__go(mut self, folder: str) {
@@ -1164,6 +1207,8 @@ fn FileChoice.__go(mut self, folder: str) {
     }
     dirs.append(rest)
     self.__list = dirs
+    self.__want = ""
+    self.__new = true
 }
 fn Ui.file(self, mut f: FileChoice) -> ?str {
     if not f.asking { return none }
@@ -1174,16 +1219,25 @@ fn Ui.file(self, mut f: FileChoice) -> ?str {
         return none
     }
     self.row([0, 60])
-    if self.field("Folder", mut f.__typed) and file_info(f.__typed) != none and full_path(f.__typed) != f.folder {
-        let typed = f.__typed
-        f.__go(full_path(typed))
-        f.__typed = typed
+    if self.field("Folder", mut f.__typed) {
+        f.__sure = ""
+        f.__said = ""
+        if let i = file_info(f.__typed) {
+            if i.is_dir and full_path(f.__typed) != f.folder {
+                let typed = f.__typed
+                f.__go(full_path(typed))
+                f.__typed = typed
+            }
+        }
     }
     if self.button("Up") { f.__go(full_path("{f.folder}/..")) }
     // while a name is typed for opening, only what contains it is shown
-    let want = if f.saving { "" } else { f.name.lower() }
-    var shown = List<str>{}
-    for n in f.__list { if want == "" or n.lower().contains(want) { shown.push(n) } }
+    if f.__new {
+        f.__new = false
+        f.__shown = []
+        for n in f.__list { if f.__want == "" or n.lower().contains(f.__want) { f.__shown.push(n) } }
+    }
+    let shown = f.__shown
     let rows = max(3, min(10, self.window.height / self.__px(31) - 9))
     f.__from = max(0, min(f.__from - (s.wheel * 3.0) as i64, shown.len - rows))
     if s.wheel != 0.0 { s.wheel = 0.0 }
@@ -1216,6 +1270,10 @@ fn Ui.file(self, mut f: FileChoice) -> ?str {
         self.focus("Name")
     }
     if self.field("Name", mut f.name) {
+        if not f.saving {
+            f.__want = f.name.lower()
+            f.__new = true
+        }
         f.__sure = ""
         f.__said = ""
         f.__from = 0
@@ -1223,11 +1281,17 @@ fn Ui.file(self, mut f: FileChoice) -> ?str {
     self.row([0, 100, 120])
     self.note("")
     if self.button("Cancel") { f.asking = false }
-    if self.main_button(if f.__sure != "" { "Replace it" } else if f.saving { "Save" } else { "Open" }) or self.key(KEY_ENTER, false) and s.last_key == KEY_ENTER { answer = true }
+    if self.main_button(if f.__sure != "" { "Replace it" } else if f.saving { "Save" } else { "Open" }) or self.key(KEY_ENTER, false) and f.__sure == "" { answer = true }
+    // the second half of a double click on "Save" does not replace anything
+    if f.__sure != "" and s.double { answer = false }
     if not answer or not f.asking { return none }
-    // the only one that is left will do
-    let name = if not f.saving and shown.len == 1 and want != "" { shown[0] } else { f.name }
+    // what was typed, or the only one that contains it
+    let name = if not f.saving and f.__want != "" and f.name.lower() == f.__want and shown.len == 1 and not exists("{f.folder}/{f.name}") { shown[0] } else { f.name }
     if name == "" { return none }
+    if full_path(f.__typed) != f.folder and not name.starts_with("/") {
+        f.__said = "There is no such folder."
+        return none
+    }
     let path = full_path(if name.starts_with("/") or name.contains(":") and platform().starts_with("windows") { name } else { "{f.folder}/{name}" })
     if let i = file_info(path) {
         if i.is_dir {
@@ -1255,9 +1319,12 @@ fn Ui.field(self, name: str, mut text: str) -> bool { return self.__edit_into(na
 fn Ui.secret(self, name: str, mut text: str) -> bool { return self.__edit_into(name, mut text, 1, true) }
 // A text of several lines, `lines` of them in view; 0 takes the height that is left.
 fn Ui.area(self, name: str, mut text: str, lines: i64) -> bool {
+    return self.__edit_into(name, mut text, max(self.__lines(lines), 2), false)
+}
+fn Ui.__lines(self, lines: i64) -> i64 {
+    if lines > 0 { return lines }
     let s = self.__s
-    let room = s.ay + s.ah - max(s.y, s.bottom) - s.inner - self.__px(14)
-    return self.__edit_into(name, mut text, max(if lines <= 0 { room / ((s.look.text * s.k * 1.45 + 0.5) as i64) } else { lines }, 2), false)
+    return max(2, (s.ay + s.ah - max(s.y, s.bottom) - s.inner - self.__px(14)) / ((s.look.text * s.k * 1.45 + 0.5) as i64))
 }
 fn Ui.__edit_into(self, name: str, mut text: str, lines: i64, secret: bool) -> bool {
     let e = self.__memo(self.__id("field", name))
@@ -1269,14 +1336,15 @@ fn Ui.__edit_into(self, name: str, mut text: str, lines: i64, secret: bool) -> b
         __store(e + 56, text.len)
         __store(e + 88, 0)
         __store(e + 112, 0)
+        __store(e + 128, 0)
     }
     if not self.__edit(e, name, lines, secret) { return false }
     text = __keep(__buf_text(e + 24))
     return true
 }
 // A field whose text is kept here, for pages that are described inside a `scratch` block: `ui.value(name)` is what is in it, `ui.set(name, text)`
-// changes it from the next picture on. True when it has just changed.
-fn Ui.entry(self, name: str) -> bool { return self.__edit(self.__memo(self.__entry_id(name)), name, 1, false) }
+// changes it from the next picture on. True when it has just changed. Also for texts of many pages: `area` makes a new text at each key.
+fn Ui.entry(self, name: str, lines: i64) -> bool { return self.__edit(self.__memo(self.__entry_id(name)), name, self.__lines(lines), false) }
 fn Ui.value(self, name: str) -> str { return __keep(__buf_text(self.__memo(self.__entry_id(name)) + 24)) }
 fn Ui.set(self, name: str, text: str) {
     let e = self.__memo(self.__entry_id(name))
@@ -1284,6 +1352,9 @@ fn Ui.set(self, name: str, text: str) {
     __buf_add(e + 24, text)
     __store(e + 48, text.len)
     __store(e + 56, text.len)
+    __store(e + 88, 0)
+    __store(e + 112, 0)
+    __store(e + 128, 0)
 }
 fn Ui.__entry_id(self, name: str) -> i64 {
     var h = 0xCBF29CE484222325 as u64
@@ -1401,11 +1472,15 @@ fn Ui.__edit(self, e: i64, name: str, lines: i64, secret: bool) -> bool {
         self.__reveal()
     }
     let has = self.__awake() and s.focus == id
+    if has {
+        s.in_field = s.frame
+        s.in_area = lines > 1
+    }
     let wide = max(1, s.w - 2 * edge)
     let top = s.ly + if lines == 1 { (s.h - step) / 2 } else { self.__px(7) }
     // the text as it is shown: a secret has a dot for each letter
     if has { if self.__type(e, lines, wide, size, secret) { changed = true } }
-    self.__note("field", name, if secret { ": {"*".repeat(min(__load(e + 40), 40))}" } else { ": {__buf_text(e + 24)}" })
+    scratch { self.__note("field", name, if secret { ": {"*".repeat(min(__load(e + 40), 40))}" } else { ": {__buf_text(e + 24)}" }) }
     if self.__seen() or has {
         scratch {
             let shown = if secret { __dots(__buf_text(e + 24)) } else { __buf_text(e + 24) }
@@ -1420,7 +1495,7 @@ fn Ui.__edit(self, e: i64, name: str, lines: i64, secret: bool) -> bool {
                 if secret { p = __undot(__buf_text(e + 24), p) }
                 if p != __load(e + 48) or r & 8 != 0 {
                     __store(e + 48, p)
-                    if r & 8 != 0 and s.last_mods & 1 == 0 { __store(e + 56, p) }
+                    if r & 8 != 0 and not s.shift { __store(e + 56, p) }
                     s.caret_at = clock_ns()
                     s.again = 1
                 }
@@ -1479,9 +1554,16 @@ fn Ui.__edit(self, e: i64, name: str, lines: i64, secret: bool) -> bool {
             }
             if has and s.focused {
                 // it blinks, and stands still while somebody types
-                let t = (clock_ns() - s.caret_at) / 1000000
-                if t / 530 % 2 == 0 or s.testing { inside.rect(x0 + cx, y0 + row * step + self.__px(2), max(1, self.__px(1)), step - self.__px(4), l.ink) }
-                if not s.testing { self.again(530 - t % 530) }
+                let shows = (clock_ns() - s.caret_at) / 530000000 % 2 == 0 or s.testing
+                let y = y0 + row * step + self.__px(2)
+                if shows { inside.rect(x0 + cx, y, max(1, self.__px(1)), step - self.__px(4), l.ink) }
+                // its place, for `next`
+                s.caret = if shows { 1 } else { 2 }
+                s.caret_x = max(x0 + cx, inside.left)
+                s.caret_y = max(y, inside.top)
+                s.caret_w = min(x0 + cx + max(1, self.__px(1)), inside.right) - s.caret_x
+                s.caret_h = min(y + step - self.__px(4), inside.bottom) - s.caret_y
+                if s.modal and s.layer == 0 { s.caret = 0 }
             }
         }
     }
@@ -1513,9 +1595,8 @@ fn Ui.__type(self, e: i64, lines: i64, wide: i64, size: f64, secret: bool) -> bo
         while i < all.len {
             let kind = all[i]
             if kind == 't' or kind == 'p' {
-                let digits = if kind == 't' { 3 } else { 8 }
-                let n = (all[i + 1..i + 1 + digits].parse_int() ?? 0) - if kind == 't' { 100 } else { 10000000 }
-                let from = i + 1 + digits
+                let n = (all[i + 1..i + 10].parse_int() ?? 0) - 100000000
+                let from = i + 10
                 var t = all[from..from + n]
                 i = from + n
                 if kind == 'p' {
@@ -1583,7 +1664,7 @@ fn Ui.__type(self, e: i64, lines: i64, wide: i64, size: f64, secret: bool) -> bo
                                 s.keys = 1
                             }
                             'c', 'x' => {
-                                if a < b and not secret {
+                                if a < b and not secret and b - a < 1 << 26 {
                                     __store(s.bufs + __COPY + 16, 0)
                                     __buf_add(s.bufs + __COPY, t[a..b])
                                     if k == 'x' {

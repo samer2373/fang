@@ -118,6 +118,7 @@ fn data_dir(name: str) -> ?str {
     let home = env("HOME") ?? ""
     let base = if os.starts_with("windows") { env("APPDATA") ?? "" } else if os.starts_with("macos") { if home == "" { "" } else { "{home}/Library/Application Support" } } else if (env("XDG_DATA_HOME") ?? "").starts_with("/") { env("XDG_DATA_HOME") ?? "" } else if home == "" { "" } else { "{home}/.local/share" }
     if base == "" or name == "" { return none }
+    for part in name.replace("\\", "/").split('/') { if part == "" or part == "." or part == ".." { return none } }
     let dir = full_path("{base}/{name}")
     if not make_dir(dir) { return none }
     return dir

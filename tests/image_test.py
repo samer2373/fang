@@ -123,5 +123,33 @@ for i in range(rounds):
         elif q == 2: k = R.randrange(len(d)); d[k:k + R.randrange(9)] = b""
         else: k = R.randrange(min(len(d), 700)); d[k] ^= 1 << R.randrange(8)
     ask("raw", bytes(d))
+# made by hand: what no usual program writes
+def seg(k, b): return bytes([255, k]) + (len(b) + 2).to_bytes(2, "big") + b
+def size(kind, w, h, parts): return seg(kind, b"\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + bytes([parts]) + b"".join(bytes([i + 1, 17, 0]) for i in range(parts)))
+def table(v): return seg(0xDB, b"\0" + bytes([v] * 64))
+def one(c): return seg(0xDA, bytes([1, c, 0, 0, 63, 0])) + bytes([0b00100001])
+codes = seg(0xC4, b"\0" + bytes([0, 1] + [0] * 14) + b"\3") + seg(0xC4, b"\x10" + bytes([0, 1] + [0] * 14) + b"\0")
+# another quality for each colour, told in between; JFIF goes before what Adobe says; the turn told late
+plain = table(8) + size(0xC0, 8, 8, 3) + codes + one(1) + table(80) + one(2) + table(8) + one(3) + b"\xff\xd9"
+jfif = seg(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0"); adobe = seg(0xEE, b"Adobe\0\x64\0\0\0\0\0")
+for d in (b"\xff\xd8" + plain, b"\xff\xd8" + jfif + adobe + plain, b"\xff\xd8" + adobe + plain):
+    n += 1; s, got = ask("raw", d)
+    if s != "8 8 true" or got != shape(Image.open(io.BytesIO(d))): fail(f"by hand: {s} {got[:4]} {shape(Image.open(io.BytesIO(d)))[:4]}", d)
+turn = seg(0xE1, b"Exif\0\0MM\0\x2a\0\0\0\x08\0\1\x01\x12\0\3\0\0\0\1\0\6\0\0\0\0\0\0")
+d = b"\xff\xd8" + table(8) + size(0xC0, 16, 8, 1) + turn + codes + seg(0xDA, bytes([1, 1, 0, 0, 63, 0])) + b"\x20\x43" + b"\xff\xd9"
+n += 1; s, _ = ask("raw", d)
+if s != "8 16 true": fail(f"turn told late: {s}", d)
+# a small file that asks for all the pixels again and again
+bits = "0" + "1" * 14; blocks = 250 * 200 * 3; often = "".join(bits for _ in range(50000 // 32767 + 1)); often += "1" * (-len(often) % 8); often = int(often, 2).to_bytes(len(often) // 8, "big").replace(b"\xff", b"\xff\0")
+d = b"\xff\xd8" + table(1) + size(0xC2, 2000, 1600, 3) + seg(0xC4, b"\0" + bytes([1] + [0] * 15) + b"\0") + seg(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\xe0") + seg(0xDA, b"\3\1\0\2\0\3\0\0\0\0") + bytes(blocks // 8)
+for i in range(199): d += seg(0xDA, bytes([1, i % 3 + 1, 0, 1, 63, 0x10])) + often
+import time
+t = time.time(); n += 1; s, _ = ask("raw", d + b"\xff\xd9")
+if "more passes" not in s or time.time() - t > 5: fail(f"again and again: {s} {time.time() - t:.1f} s", d)
+# something behind the pixels of a PNG
+import zlib, struct
+def chunk(k, b): return struct.pack(">I", len(b)) + k + b + struct.pack(">I", zlib.crc32(k + b))
+n += 1; s, got = ask("raw", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\1\2\3") + b"more") + chunk(b"IEND", b""))
+if got != b"\1\2\3\0": fail(f"png with something behind it: {s}", b"")
 p.stdin.close(); p.wait()
 print(f"image: {n - bad} of {n} fine" + (f" ({kinds['bytes']} bytes written, libjpeg {kinds['libjpeg bytes']})" if kinds else "")); sys.exit(bad > 0)

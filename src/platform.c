@@ -210,18 +210,21 @@ static i64 rt_poll(i64 p, i64 n, i64 ms) {
   }
 }
 static i64 rt_wait_set(i64 b, i64 ms) {
-  static WSAPOLLFD *q; static i32 cap; if (cap < rt_cset) { if (q) VirtualFree(q, 0, MEM_RELEASE); cap = rt_cset; q = VirtualAlloc(0, cap * sizeof *q, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+  static WSAPOLLFD *q; static i32 *who, cap; if (cap < rt_cset) { if (q) { VirtualFree(q, 0, MEM_RELEASE); VirtualFree(who, 0, MEM_RELEASE); } cap = rt_cset; q = VirtualAlloc(0, cap * sizeof *q, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); who = VirtualAlloc(0, cap * sizeof *who, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
   if (!rt_nset) { Sleep((DWORD)ms); return 0; }
-  static b8 turn; i32 pipes; again: pipes = 0; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); int r;
-  for (i32 i = 0; i < rt_nset; i++) { rt_file *x = &rt_f[rt_set_[i].fd]; pipes += x->kind == 5; q[i].fd = x->kind == 5 || rt_set_[i].deaf ? INVALID_SOCKET : (SOCKET)x->h; q[i].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[i].revents = 0; }
+  static b8 turn; i32 pipes, n; again: pipes = n = 0; u64 end = GetTickCount64() + (ms < 0 ? 0 : ms); int r;
+  for (i32 i = 0; i < rt_nset; i++) { rt_file *x = &rt_f[rt_set_[i].fd]; pipes += x->kind == 5; if (x->kind == 5 || rt_set_[i].deaf) continue; who[n] = i; q[n].fd = (SOCKET)x->h; q[n].events = (rt_set_[i].what & 1 ? POLLRDNORM : 0) | (rt_set_[i].what & 4 ? POLLWRNORM : 0); q[n++].revents = 0; }
   for (;;) { // what copies of this process say comes through pipes, which cannot be waited for together with sockets: look at them every now and then
     turn = !turn; if (pipes && turn) for (i32 i = 0; i < rt_nset; i++) { DWORD k = 0; rt_file *x = &rt_f[rt_set_[i].fd]; if (x->kind == 5 && (!PeekNamedPipe(x->h, 0, 0, 0, &k, 0) || k)) { *(u32 *)b = 1; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1; } }
-    r = NET(WSAPoll)(q, rt_nset, pipes ? 1 : (int)ms); if (r < 0) return rt_net_err(); if (r) break;
+    r = n ? NET(WSAPoll)(q, n, pipes ? 1 : (int)ms) : (Sleep(pipes || ms < 0 ? 1 : (DWORD)ms), 0); if (r < 0) return rt_net_err(); if (r) break;
     if (!pipes || ms >= 0 && GetTickCount64() >= end) return 0;
   }
-  for (i32 k = 0; k < rt_nset; k++) { // go around, so that nobody waits behind a busy connection
-    i32 i = (rt_last + 1 + k) % rt_nset; short g = q[i].revents; if (!g) continue;
-    if (!(rt_set_[i].what & 1) && !(g & ~POLLHUP)) { rt_set_[i].deaf = 1; continue; } // the other side only said that it has nothing more to send
+  i32 first = 0; while (first < n && who[first] <= rt_last) first++;
+  for (i32 k = 0; k < n; k++) { // go around, so that nobody waits behind a busy connection
+    i32 j = (first + k) % n, i = who[j]; short g = q[j].revents; if (!g) continue;
+    if (!(rt_set_[i].what & 1) && !(g & POLLWRNORM)) { // perhaps the other side only said that it has nothing more to send
+      char c; int e = NET(recv)(q[j].fd, &c, 1, MSG_PEEK) < 0 ? NET(WSAGetLastError)() : 0; if (!e || e == WSAEWOULDBLOCK) { rt_set_[i].deaf = 1; continue; }
+    }
     rt_last = i; u32 what = (g & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (g & POLLWRNORM ? 4 : 0); if (!(rt_set_[i].what & 1) && what == 1) what = 4;
     *(u32 *)b = what; __builtin_memcpy((u32 *)b + 1, &rt_set_[i].data, 8); return 1;
   }

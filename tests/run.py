@@ -91,9 +91,14 @@ fn main() {
             while true { all.push(c) }
         }
         "threads" => { par for i in 0..900 { out[i] = total(Cart{items: [1, 2]}, i + 3) } }
+        "twice" => {
+            print(first("{c.items.len}"))
+            print(first(args()[1]))
+        }
         else => { par for i in 0..900 { out[i] = deep(i + 1) } }
     }
 }
+fn first(s: str) -> i64 { return s.parse_int()! }
 test "adds up" { assert(total(Cart{items: [1]}, 2) == 1) }
 ''')
 import platform
@@ -106,6 +111,7 @@ def crashed(what, *wants, no=(), **how):
         if r.returncode != 101 or t.count("fang: ") != 1 or any(x not in t for x in w) or any(x in t for x in no): bad.append(f"crash {what} {m}: exit {r.returncode}\n{t[:1500]}")
 crashed("index", "crash:3:55: index 2 out of bounds", "\n    called from crash:6 in total\n    called from crash:14 in main\n")
 crashed("must", "fang: panic: ", "\n    called from crash:15 in main\n")
+crashed("twice", "crash:33:", "\n    called from crash:28 in main\n", no=("crash:27 in",))
 crashed("sort", "crash:3:55: index 2 out of bounds", "\n    called from crash:18 in lambda\n", "\n    called from crash:18 in main\n")
 crashed("deep", "fang: stack overflow", "\n    called from crash:9 in deep\n", " more ...\n", "\n    called from crash:20 in main\n")
 crashed("full", "out of memory", "\n    called from crash:23 in main\n", env={**os.environ, "FANG_MEMORY": "100"})

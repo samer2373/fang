@@ -1481,6 +1481,8 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     }
     for t in 1..self.types.len { self.emit_type(t) }
     for i in 1..self.insts.len {
+        let title = self.syms[self.fns[self.insts[i].decl].sym]
+        if (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std { self.w("COLD ") }
         self.proto_c(i)
         self.w(";\n")
     }

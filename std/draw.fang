@@ -40,14 +40,25 @@ fn fade(color: i64, alpha: f64) -> i64 {
 // Between two colours: 0.0 gives `a`, 1.0 gives `b`.
 fn blend(a: i64, b: i64, t: f64) -> i64 {
     let k = (max(0.0, min(t, 1.0)) * 256.0) as i64
-    return __paint(a as u32, b, k) as i64
+    return __paint((a & 0xFFFFFF) as u32, b, k) as i64
 }
 // `over` on `under`, with a weight of 0 to 256.
 fn __paint(under: u32, over: i64, k: i64) -> u32 {
+    if under >> 24 != 0 { return __paint_clear(under as i64, over, k) }
     let u = under as i64
     let rb = (u & 0xFF00FF) * (256 - k) + (over & 0xFF00FF) * k + 0x800080
     let g = (u & 0xFF00) * (256 - k) + (over & 0xFF00) * k + 0x8000
     return ((rb >> 8 & 0xFF00FF) | (g >> 8 & 0xFF00)) as u32
+}
+// The same where one could see through until now: it stays so, but less.
+fn __paint_clear(under: i64, over: i64, k: i64) -> u32 {
+    let old = (255 - (under >> 24)) * (256 - k)
+    let new_one = 255 * k
+    let all = old + new_one
+    if all == 0 { return under as u32 }
+    var out = 255 - (all + 128) / 256
+    for at in [16, 8, 0] { out = out << 8 | ((under >> at & 255) * old + (over >> at & 255) * new_one + all / 2) / all }
+    return out as u32
 }
 fn __weight(color: i64) -> i64 {
     let a = 255 - (color >> 24 & 255)

@@ -100,7 +100,14 @@ typedef unsigned long rt_size;
 #endif
 typedef float f32; typedef double f64; typedef _Bool b8;
 #define INL static inline __attribute__((always_inline))
+#if defined(__has_attribute) && defined(FANG_TRACE)
+#if __has_attribute(nomerge) // two calls made one would hide which of them it was
+#define COLD __attribute__((cold, noinline, noreturn, nomerge))
+#endif
+#endif
+#ifndef COLD
 #define COLD __attribute__((cold, noinline, noreturn))
+#endif
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 typedef struct { u8 *p; i64 n; } str;

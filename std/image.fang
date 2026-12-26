@@ -105,7 +105,7 @@ fn __png_read(d: str, most: i64) -> Result<Canvas, str> {
         if pw > 0 and ph > 0 { need += ph * ((pw * bits + 7) / 8 + 1) }
     }
     // some writers add a little
-    let raw = match unzlib(packed.str(), need + 65536) {
+    let raw = match __unzlib(packed.str(), need + 65536, true) {
         .Ok(t) => t,
         .Err(e) => { return .Err(e) }
     }
@@ -211,10 +211,10 @@ const __ZIGZAG: [64]i64 = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 
 // `fast`: by the next 9 bits, symbol << 4 | length for short codes, else 0. `first`: the first code of each length, `end`: the one behind the last.
 struct JpegCodes__ { fast: [mut]i32, order: [mut]u8, first: [mut]i64, end: [mut]i64, place: [mut]i64, there: bool }
 // One of the colours. `wide` and `high` count its blocks, `cols` and `rows` what of them is in the picture, `w` and `h` its pixels.
-struct JpegPart__ { id: i64, across: i64, down: i64, table: i64, dc: i64, ac: i64, before: i64, wide: i64, high: i64, cols: i64, rows: i64, w: i64, h: i64, values: [mut]i16, plane: [mut]u8, seen: bool }
+struct JpegPart__ { id: i64, across: i64, down: i64, table: i64, dc: i64, ac: i64, before: i64, wide: i64, high: i64, cols: i64, rows: i64, w: i64, h: i64, values: [mut]i16, plane: [mut]u8, seen: bool, quant: List<i64> }
 struct JpegReader__ {
     s: str, at: i64, acc: u64, n: i64, over: i64, ended: bool, why: str, width: i64, height: i64, parts: List<JpegPart__>, dc: List<JpegCodes__>, ac: List<JpegCodes__>,
-    tables: List<List<i64>>, across: i64, down: i64, turn: i64, adobe: i64, jfif: bool, steps: bool, every: i64, rest: i64, scans: i64
+    tables: List<List<i64>>, across: i64, down: i64, turn: i64, adobe: i64, jfif: bool, steps: bool, every: i64, rest: i64, visits: i64
 }
 fn JpegReader__.fail(mut self, why: str) -> bool {
     if self.why == "" { self.why = why }
@@ -321,13 +321,13 @@ fn JpegReader__.file(mut self, most: i64, size: bool) -> bool {
         if kind == 1 or kind >= 0xD0 and kind <= 0xD8 { continue }
         if self.at + 2 > s.len { break }
         let n = __be2(s, self.at)
+        if size and self.width > 0 and self.at + n > s.len { return true }
         if n < 2 or self.at + n > s.len { return self.fail("the file ends too early") }
         let body = s[self.at + 2..self.at + n]
         self.at += n
         match kind {
             0xC0, 0xC1, 0xC2 => {
                 if not self.head(body, kind == 0xC2, most, size) { return false }
-                if size { return true }
             }
             0xC4 => { if not self.codes(body) { return false } }
             0xDB => {
@@ -349,7 +349,9 @@ fn JpegReader__.file(mut self, most: i64, size: bool) -> bool {
                 if body.len < 2 { return self.fail("a part of the wrong size") }
                 self.every = __be2(body, 0)
             }
-            0xDA => { if not self.scan(body) { return false } }
+            0xDA => {
+                if size { return self.width > 0 }
+                if not self.scan(body) { return false } }
             0xE0 => { if body.starts_with("JFIF") { self.jfif = true } }
             0xE1 => { if body.starts_with("Exif\0\0") { self.turn = __exif_turn(body[6..]) } }
             0xEE => { if body.starts_with("Adobe") and body.len >= 12 { self.adobe = body[11] as i64 } }
@@ -357,6 +359,7 @@ fn JpegReader__.file(mut self, most: i64, size: bool) -> bool {
             else => {}
         }
     }
+    if size { return self.width > 0 }
     // passes that are missing would only show as a picture that is not sharp
     if self.steps and not whole { return self.fail("the file ends too early") }
     for p in self.parts { if not p.seen { return self.fail("the file ends too early") } }
@@ -379,7 +382,7 @@ fn __exif_turn(t: str) -> i64 {
     return 1
 }
 fn JpegReader__.head(mut self, b: str, steps: bool, most: i64, size: bool) -> bool {
-    if self.parts.len > 0 { return self.fail("two pictures in one") }
+    if self.width > 0 { return self.fail("two pictures in one") }
     if b.len < 6 or b.len < 6 + b[5] as i64 * 3 { return self.fail("a part of the wrong size") }
     if b[0] != 8 { return self.fail("{b[0]} bits for each colour cannot be read here") }
     self.steps = steps
@@ -437,9 +440,6 @@ fn JpegReader__.scan(mut self, b: str) -> bool {
     if b.len < 1 { return self.fail("a part of the wrong size") }
     let n = b[0] as i64
     if n < 1 or n > 4 or b.len < 4 + n * 2 { return self.fail("a part of the wrong size") }
-    // a hundred bytes could ask for all the pixels again and again
-    self.scans += 1
-    if self.scans > 200 { return self.fail("more passes than any picture needs") }
     var which = List<i64>{}
     let c = JpegScan__{from: b[1 + n * 2] as i64, to: b[2 + n * 2] as i64, high: b[3 + n * 2] as i64 >> 4, low: b[3 + n * 2] as i64 & 15}
     if self.steps and (c.to > 63 or c.from > c.to or c.from == 0 and c.to != 0 or c.from > 0 and n != 1 or c.low > 13) { return self.fail("a pass that makes no sense") }
@@ -453,16 +453,53 @@ fn JpegReader__.scan(mut self, b: str) -> bool {
         self.parts[found].ac = codes & 15
         if (not self.steps or c.from == 0 and c.high == 0) and not self.dc[codes >> 4].there or (not self.steps or c.from > 0) and not self.ac[codes & 15].there { return self.fail("a table of codes is missing") }
         if c.from == 0 or not self.steps { self.parts[found].seen = true }
+        // the numbers for the quality are those of now, even if others follow
+        if self.parts[found].quant.len == 0 {
+            if self.tables[self.parts[found].table].len == 0 { return self.fail("the numbers for the quality are missing") }
+            self.parts[found].quant = self.tables[self.parts[found].table]
+        }
+        self.visits += self.parts[found].cols * self.parts[found].rows
         which.push(found)
     }
+    // a hundred bytes could ask for all the pixels again and again
+    var all = 0
+    for p in self.parts { all += p.cols * p.rows }
+    if self.visits > max(all * 30, 1000000) { return self.fail("more passes than any picture needs") }
     self.start()
     // one colour alone: only the blocks that are in the picture. Several: as many of each as belong together.
     let one = self.parts[which[0]]
     let wide = if n == 1 { one.cols } else { one.wide / one.across }
     let high = if n == 1 { one.rows } else { one.high / one.down }
     var left = self.every
+    // a pass can say that nothing comes for thousands of blocks
+    let skips = self.steps and c.from > 0 and self.every == 0
+    let values = __ptr(one.values)
     for y in 0..high {
+        var skip = 0
         for x in 0..wide {
+            if skip > 0 {
+                skip -= 1
+                continue
+            }
+            if skips and self.rest > 0 {
+                let most = min(self.rest, wide - x)
+                if c.high == 0 { skip = most } else {
+                    // in a pass that refines, only where nothing is so far
+                    var at = values + (y * one.wide + x) * 128
+                    while skip < most {
+                        var any = __load(at) >> 16
+                        for i in 1..16 { any = any | __load(at + i * 8) }
+                        if any != 0 { break }
+                        skip += 1
+                        at += 128
+                    }
+                }
+                if skip > 0 {
+                    self.rest -= skip
+                    skip -= 1
+                    continue
+                }
+            }
             if self.every > 0 {
                 if left == 0 {
                     if not self.next_part() { return false }
@@ -590,7 +627,11 @@ fn JpegReader__.block(mut self, part: i64, base: i64, c: JpegScan__) {
         }
     }
     if self.rest > 0 {
-        while k <= c.to {
+        // most blocks have nothing in them that could be refined
+        let at = __ptr(v)
+        var any = __load(at) >> 16
+        for i in 1..16 { any = any | __load(at + i * 8) }
+        while any != 0 and k <= c.to {
             let i = __ZIGZAG[k]
             if v[i] != 0 { self.refine(v, i, bit) }
             k += 1
@@ -703,7 +744,7 @@ fn JpegReader__.canvas(mut self) -> Canvas {
     for i in 0..self.parts.len {
         let p = self.parts[i]
         var q = [1; 64]
-        for k, v in self.tables[p.table] { q[__ZIGZAG[k]] = v }
+        for k, v in p.quant { q[__ZIGZAG[k]] = v }
         let plane = [0 as u8; p.wide * p.high * 64]
         for y in 0..p.rows { for x in 0..p.cols {
             let at = (y * p.wide + x) * 64
@@ -716,7 +757,7 @@ fn JpegReader__.canvas(mut self) -> Canvas {
     let n = self.parts.len
     let a = self.parts[0]
     let named = n == 3 and a.id == 'R' and self.parts[1].id == 'G' and self.parts[2].id == 'B'
-    let plain = if self.adobe >= 0 { self.adobe == 0 } else { n == 4 or named and not self.jfif }
+    let plain = if n == 3 and self.jfif { false } else if self.adobe >= 0 { self.adobe == 0 } else { n == 4 or named }
     for y in 0..h {
         for i in 0..n { self.line(self.parts[i], y, lines[i]) }
         let row = out.pixels[y * w..y * w + w]

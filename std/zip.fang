@@ -720,13 +720,15 @@ fn inflate(packed: str, most: i64) -> Result<str, str> {
     if r.why == "" and r.at != packed.len { r.fail("there is something behind the end") }
     return r.result()
 }
-fn unzlib(packed: str, most: i64) -> Result<str, str> {
+fn unzlib(packed: str, most: i64) -> Result<str, str> { return __unzlib(packed, most, false) }
+// `more`: something may follow, as behind the pixels of some pictures
+fn __unzlib(packed: str, most: i64, more: bool) -> Result<str, str> {
     if packed.len < 6 or packed[0] & 15 != 8 or packed[0] >> 4 > 7 or (packed[0] as i64 << 8 | packed[1] as i64) % 31 != 0 { return .Err("cannot unpack: this is not in the format of zlib") }
     if packed[1] & 32 != 0 { return .Err("cannot unpack: it needs a dictionary") }
     var r = ZipReader{s: packed, at: 2, most: most}
     r.stream(__zip_tables())
     if r.why == "" {
-        if r.at + 4 != packed.len { r.fail(if r.at + 4 > packed.len { "the end is missing" } else { "there is something behind the end" }) } else {
+        if r.at + 4 > packed.len or r.at + 4 != packed.len and not more { r.fail(if r.at + 4 > packed.len { "the end is missing" } else { "there is something behind the end" }) } else {
             var sum = 0
             for i in 0..4 { sum = sum << 8 | packed[r.at + i] as i64 }
             if sum != adler32(r.out.text(), 1) { r.fail("the checksum is wrong") }

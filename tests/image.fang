@@ -76,6 +76,16 @@ test "another size" {
     let p = half.resized(1, 1).pixels[0]
     assert p == 0x7FFF0000 or p == 0x80FF0000
 }
+test "onto what is see-through" {
+    let sheet = canvas(3, 1)
+    for i in 0..3 { sheet.pixels[i] = 0xFF000000 }
+    let dot = canvas(3, 1)
+    dot.pixels[0] = 0xFF000000
+    dot.pixels[1] = 0x7FFFFFFF
+    dot.pixels[2] = 0x112233
+    sheet.picture(dot, 0, 0, 3, 1)
+    assert sheet.pixels[..] == [0xFF000000 as u32, 0x7FFFFFFF, 0x112233]
+}
 test "see-through pictures" {
     let c = canvas(2, 1)
     let p = canvas(2, 1)
