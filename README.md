@@ -21,7 +21,7 @@ trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS
 tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 100 KB.
 
 The compiler carries these modules, so there is nothing to download: `std/http` (server), `std/store` (storage that
-survives crashes), `std/json`, `std/fetch` (calls to other servers, through `curl`), `std/crypto`, `std/random`, `std/time`,
+survives crashes), `std/json`, `std/fetch` (calls to other servers, through `curl`), `std/net` (plain connections, for any protocol), `std/crypto`, `std/random`, `std/time`,
 `std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing). C libraries can be called directly
 ([examples/sqlite](examples/sqlite)). `fang fmt` tidies code, `editors/` has VS Code support, and `docs/LANGUAGE.md` describes all of it.
 

@@ -210,7 +210,7 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
             let tests = self.tests
             self.main_inst = i
             self.tests = List<i32>{}
-            for p in self.powers() { if p.name == "c" { why = "it calls C code, which random inputs could make do anything" } else if not platform().starts_with("linux") and "read write run net window".contains(p.name) { why = "it can {if p.name == "window" { "open a window" } else { p.name }}, and only Linux can keep random inputs from doing harm there" } }
+            for p in self.powers() { if p.name == "c" { why = "it calls C code, which random inputs could make do anything" } else if not platform().starts_with("linux") and "read write run net connect window".contains(p.name) { why = "it can {if p.name == "window" { "open a window" } else { p.name }}, and only Linux can keep random inputs from doing harm there" } }
             self.main_inst = main
             self.tests = tests
         }
@@ -307,7 +307,7 @@ const SWAPS = "<~<= <=~< >~>= >=~> ==~!= !=~== +~- -~+ *~+ /~* %~/ and~or or~and
 
 // ---- permissions ----
 // Std functions that touch the world, and the permission each one needs.
-const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin file_info:read list_dir:read make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net serve_file:read run_capture:run run_once:run open_window:window"
+const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin file_info:read list_dir:read make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net connect_in:connect lookup:connect serve_file:read run_capture:run run_once:run open_window:window"
 
 struct Power { name: str, chain: str, pos: i64 }
 

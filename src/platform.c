@@ -8,7 +8,7 @@
 #elif RT_LINUX
 // ---------------------------------------------------------------- Linux on other processors
 static const struct { short x, g; } rt_nr[] = {{0,63},{1,64},{2,56},{3,57},{4,79},{5,80},{7,73},{8,62},{9,222},{10,226},{11,215},{13,134},{16,29},{18,68},{28,233},{33,24},
-  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
+  {35,101},{38,103},{39,172},{41,198},{42,203},{44,206},{48,210},{49,200},{50,201},{51,204},{54,208},{55,209},{56,220},{57,220},{59,221},{60,93},{61,260},{62,129},{72,25},{73,32},{74,82},{75,83},
   {77,46},{82,276},{83,34},{84,35},{87,35},{89,78},{91,52},{110,173},{157,167},{202,98},{204,123},{217,61},{228,113},{231,94},{232,22},{233,21},
   {285,47},{288,242},{291,20},{293,59},{318,278},{319,279}};
 static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; i++) if (rt_nr[i].x == n) return rt_nr[i].g; return -38; }
@@ -65,6 +65,7 @@ static i64 rt_err(DWORD e) {
   case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: case WSAEACCES: return -13;
   case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return -17;
   case ERROR_DIR_NOT_EMPTY: return -39;
+  case WSAECONNREFUSED: return -111; case WSAETIMEDOUT: return -110; case WSAENETUNREACH: return -101; case WSAEHOSTUNREACH: return -113;
   case ERROR_LOCK_VIOLATION: case ERROR_IO_PENDING: case WSAEWOULDBLOCK: return -11;
   case ERROR_BROKEN_PIPE: case ERROR_NO_DATA: case ERROR_PIPE_NOT_CONNECTED: return -32;
   case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: return -28;
@@ -174,6 +175,7 @@ static i64 rt_poll(i64 p, i64 n, i64 ms) {
       rt_file *x = q[i].fd < RT_FILES ? &rt_f[q[i].fd] : 0; DWORD k;
       if (!x || !x->kind) q[i].got = 32;
       else if (x->kind == 5 && q[i].want & 1) { if (!PeekNamedPipe(x->h, 0, 0, 0, &k, 0)) q[i].got = 16; else if (k) q[i].got = 1; }
+      else if (x->kind == 2) { WSAPOLLFD f = {(SOCKET)x->h, (SHORT)((q[i].want & 1 ? POLLRDNORM : 0) | (q[i].want & 4 ? POLLWRNORM : 0)), 0}; int r = NET(WSAPoll)(&f, 1, n == 1 && ms > 0 ? (int)ms : 0); if (r) q[i].got = r < 0 ? 8 : f.revents & POLLNVAL ? 32 : f.revents & (POLLERR | POLLHUP) ? 8 | q[i].want : q[i].want; }
       else q[i].got = q[i].want;
       hits += q[i].got != 0;
     }
@@ -371,6 +373,9 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 38: { static b8 on; __atomic_fetch_add(&rt_alarms, 1, __ATOMIC_ACQ_REL); i64 *t = (i64 *)b; if (!on) { on = 1; CloseHandle(CreateThread(0, 65536, rt_alarm, (void *)(t[2] * 1000 + t[3] / 1000), 0, 0)); } return 0; }
   case 39: return GetCurrentProcessId();
   case 41: { if (!rt_net()) return -5; SOCKET s = NET(WSASocketW)(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT); if (s == INVALID_SOCKET) return rt_net_err(); u_long y = 1; NET(ioctlsocket)(s, FIONBIO, &y); return rt_fd(2, (HANDLE)s); }
+  case 42: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(connect)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
+  case 55: { NEED(); int v = 0, z = sizeof v; if (NET(getsockopt)((SOCKET)x->h, SOL_SOCKET, SO_ERROR, (char *)&v, &z)) return rt_net_err(); *(i32 *)d = v ? (i32)-(rt_err(v) ? rt_err(v) : -5) : 0; return 0; }
+  case 1010: { if (!rt_net()) return -5; struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (NET(getaddrinfo)((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; NET(freeaddrinfo)(r); return 0; }
   case 44: { NEED(); int r = NET(send)((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
   case 48: NEED(); return NET(shutdown)((SOCKET)x->h, (int)b) ? rt_net_err() : 0;
   case 49: { NEED(); struct sockaddr_in s = {0}; __builtin_memcpy(&s, (void *)b, 8); return NET(bind)((SOCKET)x->h, (void *)&s, sizeof s) ? rt_net_err() : 0; }
@@ -450,6 +455,7 @@ static i64 rt_no(void) {
   switch (errno) {
   case EINTR: return -4; case EAGAIN: return -11; case EPIPE: return -32; case EBADF: return -9; case ENOSPC: return -28; case EACCES: return -13; case EPERM: return -1;
   case EDQUOT: return -122; case EADDRINUSE: return -98; case ECONNABORTED: return -103; case ECONNRESET: return -104; case EEXIST: return -17; case ENOENT: return -2; case ENOTEMPTY: return -39;
+  case ECONNREFUSED: return -111; case ETIMEDOUT: return -110; case ENETUNREACH: return -101; case EHOSTUNREACH: return -113; case EINPROGRESS: return -115;
   case EMFILE: return -24; case ENFILE: return -23; case ENOMEM: return -12; case ENOTDIR: return -20; case EXDEV: return -18; case EFBIG: return -27; case EROFS: return -30;
   }
   return -5;
@@ -735,7 +741,10 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 38: { i64 *t = (i64 *)b; struct itimerval q = {{t[0], t[1]}, {t[2], t[3]}}; return RT_R(setitimer(a == 0 ? ITIMER_REAL : ITIMER_VIRTUAL, &q, 0)); }
   case 39: return getpid();
   case 41: { int k = socket(a == 1 ? AF_UNIX : AF_INET, SOCK_STREAM, 0); if (k < 0) return rt_no(); fcntl(k, F_SETFD, FD_CLOEXEC); if (a != 1) fcntl(k, F_SETFL, O_NONBLOCK); return k; }
-  case 42: { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
+  case 55: { socklen_t z = 4; int v = 0; if (getsockopt(a, SOL_SOCKET, SO_ERROR, &v, &z)) return rt_no(); if (v) errno = v; *(i32 *)d = v ? (i32)-rt_no() : 0; return 0; }
+  case 1010: { struct addrinfo q = {0}, *r; q.ai_family = AF_INET; q.ai_socktype = SOCK_STREAM; if (getaddrinfo((char *)a, 0, &q, &r)) return -2; *(i64 *)b = ((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr; freeaddrinfo(r); return 0; }
+  case 42: if (*(u16 *)b == 2) { struct sockaddr_in q = {0}; q.sin_family = AF_INET; __builtin_memcpy(&q.sin_port, (u8 *)b + 2, 2); __builtin_memcpy(&q.sin_addr, (u8 *)b + 4, 4); q.sin_len = sizeof q; return RT_R(connect(a, (void *)&q, sizeof q)); }
+    { struct sockaddr_un q = {0}; q.sun_family = AF_UNIX; strncpy(q.sun_path, (char *)b + 2, sizeof q.sun_path - 1); return RT_R(connect(a, (void *)&q, sizeof q)); }
 #ifdef MSG_NOSIGNAL
   case 44: return RT_R(send(a, (void *)b, c, MSG_NOSIGNAL));
 #else

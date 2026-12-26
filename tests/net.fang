@@ -1,0 +1,71 @@
+use "std/net"
+use "std/random"
+
+// The parts of a line, for the test program that tests/net_test.py talks to.
+fn main() {
+    let port = args()[1].parse_int()!
+    let c = must(connect("localhost", port))
+    c.limit(1)
+    print(c.read_line() ?? "none")
+    print(c.read_until("::", 100) ?? "none")
+    print(c.read_exact(5) ?? "none")
+    let big = "0123456789".repeat(300000)
+    print(c.send(big))
+    print((c.read_exact(3000000) ?? "") == big)
+    print("{c.read_line() ?? "none"} [{c.failed()}]")
+    print("{c.read() ?? "none"} [{c.failed()}]")
+    c.close()
+    let d = must(connect("127.0.0.1", port))
+    d.limit(1)
+    let t = clock_ns()
+    print("{d.read_line() ?? "none"} [{d.failed()}] {(clock_ns() - t) / 1000000000}")
+    d.close()
+    let e = must(connect("127.0.0.1", port))
+    print("{e.read_until("x", 1000) ?? "none"} [{e.failed()}]")
+    e.close()
+    let f = must(connect("127.0.0.1", port))
+    var sent = 0
+    while f.send(big) and sent < 100 { sent += 1 }
+    print("[{f.failed()}]")
+    f.close()
+    match connect("127.0.0.1", 1) {
+        .Ok(x) => { print("?") }
+        .Err(x) => { print(x) }
+    }
+    for h in ["127.0.0.1", "LOCALHOST", "a b", "", "x..y", "http://x", "1.2.3.456", "no-such-name.invalid"] { print("{h}: {lookup(h)}") }
+}
+
+fn bytes(v: List<i64>) -> List<u8> {
+    var b = List<u8>{}
+    for x in v { b.push((x & 255) as u8) }
+    return b
+}
+// An answer: 12 bytes, the question, then records.
+fn reply(flags: i64, code: i64, records: i64, rest: List<i64>) -> i64 {
+    var b = bytes([0, 1, flags, code, 0, 1, 0, records, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1])
+    b.append(bytes(rest))
+    return dns_address(b.view(), 19)
+}
+test "answers of name servers" {
+    let a: List<i64> = [192, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 1, 2, 3, 4]
+    assert reply(129, 128, 1, a) == 0x04030201 and reply(129, 131, 0, []) == -1 and reply(129, 130, 0, []) == -2
+    // another name for it first
+    assert reply(129, 128, 2, [192, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 3, 1, 98, 0, 1, 98, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 8, 7, 6, 5]) == 0x05060708
+    // cut short, wrong lengths, an endless name
+    for n in 0..16 { assert reply(129, 128, 1, a.first_n(n)) == -2 }
+    assert reply(129, 128, 1, [192, 12, 0, 1, 0, 1, 0, 0, 0, 9, 255, 255, 1, 2, 3, 4]) == -2 and reply(129, 128, 200, [63, 1, 63, 1]) == -2
+    assert reply(129, 128, 0, []) == -1 and reply(131, 128, 0, []) == -2
+}
+fn List<T>.first_n(self, n: i64) -> List<T> {
+    var out = self
+    out.truncate(n)
+    return out
+}
+test "random answers never trap" {
+    var r = rng(5)
+    for i in 0..20000 {
+        var rest = List<i64>{}
+        for k in 0..r.range(0, 40) { rest.push(if r.chance(0.4) { r.range(0, 5) } else if r.chance(0.3) { 192 } else { r.range(0, 256) }) }
+        scratch { reply(129, 128, r.range(0, 9), rest) }
+    }
+}

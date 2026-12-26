@@ -103,11 +103,16 @@ fn __lit_str(mut b: List<u8>, s: str) {
 
 // ---- processes ----
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
-// `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window.
+// `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window, 64 = may connect to others.
 fn __lock(may: i64) {
     // on Linux a window needs a secret from a file: the lock lets it read, the compiler has made sure the program itself does not
     let allow = if (may & 16) != 0 { may | 1 } else { may }
     let cpu = __host()
+    if (allow & 65) == 64 {
+        // std/net looks up names with these, and cannot open them any more afterwards
+        let two = [__settings("/etc/hosts"), __settings("/etc/resolv.conf")]
+        __set_slot(30, __ptr(two))
+    }
     var p = List<i64>{}
     let yes = 0x7FFF0000
     p.push(__bpf(0x20, 0, 0, 4))                       // architecture
@@ -133,7 +138,8 @@ fn __lock(may: i64) {
     if (allow & 1) != 0 { __permit(mut p, [217]) }
     if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
     if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 54, 232, 233, 288, 291]) }
-    if (allow & 24) == 16 {                            // a window: a socket, but only to this machine
+    if (allow & 64) != 0 { __permit(mut p, [41, 42, 44, 48, 54, 55]) }
+    if (allow & 88) == 16 {                            // a window: a socket, but only to this machine
         p.push(__bpf(0x15, 0, 4, __nr(41)))
         p.push(__bpf(0x20, 0, 0, 16))
         p.push(__bpf(0x15, 0, 1, 1))
@@ -157,6 +163,13 @@ fn __lock(may: i64) {
         eprint("fang: this kernel cannot enforce --allow")
         exit(3)
     }
+}
+fn __settings(path: str) -> str {
+    let fd = __syscall(2, __cstr(path), 0x80000, 0, 0, 0, 0)
+    if fd < 0 { return "" }
+    let t = __read_fd(fd)
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    return t ?? ""
 }
 // The number of a call on this processor.
 fn __nr(call: i64) -> i64 { return if __host() == 0 { call } else { __syscall(1001, call, 0, 0, 0, 0, 0) } }

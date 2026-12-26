@@ -908,6 +908,18 @@ fn Comp.stmt_in(mut self) -> i64 {
     }
     if self.at(P.If) { return self.if_stmt() }
     if self.eat(P.While) {
+        if self.eat(P.Let) {
+            // while true { if let v = x { ... } else { break } }
+            let name = self.ident("a name")
+            self.want(P.Assign, "in `while let`")
+            let e = self.header()
+            let yes = self.node(NK.IfLet, pos, e, self.block())
+            self.nodes[yes].sym = name as i32
+            self.nodes[yes].c = self.node(NK.Block, pos, self.node(NK.Break, pos, 0, 0), 0) as i32
+            let always = self.node(NK.Bool, pos, 0, 0)
+            self.nodes[always].x = 1
+            return self.node(NK.While, pos, always, self.node(NK.Block, pos, yes, 0))
+        }
         let c = self.header()
         let b = self.block()
         return self.node(NK.While, pos, c, b)

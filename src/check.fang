@@ -3074,7 +3074,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let t = self.check(nd.a, 0)
             let base = self.locals.len
             var et = self.t_err
-            if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err { self.err(nd.pos, "not-optional", "`if let` needs an optional value", "use a plain `if`") }
+            if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err { self.err(nd.pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
             self.nodes[n].x = self.new_local(nd.sym, et, false, nd.pos)
             self.look(self.nodes[n].x, nd.a, n, true)
             self.check_block(nd.b)

@@ -22,6 +22,7 @@
 #define UNICODE
 #define _WIN32_WINNT 0x0A00
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -58,6 +59,7 @@ BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
 #include <sys/wait.h>
 #include <sys/sysctl.h>
 #include <netinet/in.h>
+#include <netdb.h>
 #include <netinet/tcp.h>
 #ifndef MAP_NORESERVE
 #define MAP_NORESERVE 0

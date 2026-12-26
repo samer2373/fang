@@ -18,7 +18,7 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "json fs time random crypto csv store http fetch window draw"
+const MODULES = "json fs time random crypto csv store http fetch net window draw"
 fn module_text(name: str) -> str {
     return match name {
         "json" => embed("../std/json.fang"),
@@ -31,6 +31,7 @@ fn module_text(name: str) -> str {
         "store" => embed("../std/store.fang"),
         "http" => embed("../std/http.fang"),
         "fetch" => embed("../std/fetch.fang"),
+        "net" => embed("../std/net.fang"),
         "window" => embed("../std/window.fang"),
         "draw" => embed("../std/draw.fang"),
         else => "",
@@ -202,7 +203,7 @@ fn usage() {
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
     print("  --release / --dev        choose the backend for run, build and test")
-    print("  --allow none|read,write,run,net,window   refuse, at compile time and in the kernel, anything else")
+    print("  --allow none|read,write,run,net,connect,window   refuse, at compile time and in the kernel, anything else")
     print("  --grade                  with hunt: plant bugs and see whether the contracts notice")
     print("  --only NAME, --runs N    with hunt: one function, inputs per function")
     print("  --json                   machine-readable errors and results")
@@ -391,6 +392,7 @@ fn audit(mut c: Comp, json: bool) {
             "write" => "write or delete files",
             "run" => "run other programs (which are not limited by this audit)",
             "net" => "accept network connections",
+            "connect" => "connect to other computers",
             "window" => "show a window and see what is typed and clicked in it",
             "c" => "run C code (which can do anything, and is not limited by this audit)",
             "args" => "see its command line",
@@ -409,8 +411,8 @@ fn refuse(mut c: Comp, allow: i64) {
     c.cur_inst = 0
     if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
-        let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else { 0 }
-        if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 4 { "run other programs" } else if need == 16 { "show a window" } else if need == 32 { "run C code" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
+        let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else if p.name == "connect" { 64 } else { 0 }
+        if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 64 { "connect to other computers" } else if need == 4 { "run other programs" } else if need == 16 { "show a window" } else if need == 32 { "run C code" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
     }
 }
 
@@ -453,7 +455,7 @@ fn main() {
     let own = platform()
     var target = own
     var asked = false
-    var allow = 99        // 99 = no limits; else 1 read + 2 write + 4 run + 8 network + 16 window + 32 C
+    var allow = -1        // -1 = no limits; else 1 read + 2 write + 4 run + 8 network + 16 window + 32 C + 64 connections out
     var i = 2
     while i < argv.len {
         let a = argv[i]
@@ -487,9 +489,10 @@ fn main() {
                     "run" => { allow = allow | 4 }
                     "net" => { allow = allow | 8 }
                     "window" => { allow = allow | 16 }
+                    "connect" => { allow = allow | 64 }
                     "c" => { allow = allow | 32 }
                     else => {
-                        eprint("--allow takes none, or a list of read,write,run,net,window,c")
+                        eprint("--allow takes none, or a list of read,write,run,net,connect,window,c")
                         exit(2)
                     }
                 }
@@ -532,17 +535,17 @@ fn main() {
     let t0 = clock_ns()
     if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
     var c = front(file, "", "")
-    if allow != 99 and c.sym_fn[c.intern("main")] != 0 {
-        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") and allow < 32 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
+    if allow >= 0 and c.sym_fn[c.intern("main")] != 0 {
+        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") and (allow & 32) == 0 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
         if not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
-        if allow >= 32 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
+        if (allow & 32) != 0 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
         c.entry = "__main"
     }
     c.test_mode = cmd == "test"
     c.debug = debug
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove") }
-    if c.diags.len == 0 and allow != 99 { refuse(mut c, allow) }
+    if c.diags.len == 0 and allow >= 0 { refuse(mut c, allow) }
     let t2 = clock_ns()
     if c.diags.len == 0 and c.uses_c() {
         // C code needs the C compiler and the system's C library

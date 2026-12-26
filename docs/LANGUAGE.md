@@ -139,6 +139,7 @@ Strings compare with `==` and `<` (byte order). A list passed to a function can 
 ```
 let n = text.parse_int() else { return }     // unwrap or leave
 if let n = text.parse_int() { ... }
+while let x = list.pop() { ... }             // until there is none
 let n = text.parse_int() ?? 0
 let n = text.parse_int()!                    // trap if none
 let n = try text.parse_int()                 // return none (or Err) from this function
@@ -240,7 +241,7 @@ or avoid the overflow. `--only NAME`, `--runs N` and `--json` are available.
 
 `fang audit FILE` lists what a program can touch (files, network, other programs, arguments, environment) with
 the call chain that proves it. `fang run --allow none FILE` refuses to compile a program that could do more, and
-also locks the process in the kernel. `--allow read,write,run,net,window` loosens it. Works with `build` too. The check
+also locks the process in the kernel. `--allow read,write,run,net,connect,window` (`net`: be a server, `connect`: call others) loosens it. Works with `build` too. The check
 is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
 
 ## Text
@@ -393,6 +394,20 @@ Calls other servers over http or https with the installed `curl` program. `metho
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
 - fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half)
 - csv: `parse_csv(text)`, `csv_row(fields)`
+
+### std/net
+
+```
+let c = must(connect("example.org", 80))      // TCP; Err says why: no such name, nobody listens, no answer in time
+c.send("GET / HTTP/1.0\r\nHost: example.org\r\n\r\n")
+let first = c.read_line() ?? ""
+while let part = c.read() { write(part) }     // none: the other side is done
+if c.failed() != "" { eprint(c.failed()) }    // or this says what went wrong
+c.close()
+```
+
+For any protocol: `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
+(10), `lookup(name)`. Nothing is encrypted, IPv4 only. In a web server, talk to others inside `req.work`.
 
 ### std/window and std/draw
 
