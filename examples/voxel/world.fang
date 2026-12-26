@@ -3,7 +3,7 @@ use "std/random"
 
 const W = 512                    // along x and z
 const H = 64                     // up
-const B = 8                      // empty bricks of 8 x 8 x 8 are crossed in one step
+const FAR = 15                   // no cell knows of more empty room around it than this
 
 const AIR = 0
 const GRASS = 1
@@ -21,20 +21,16 @@ const GLASS = 12
 const KINDS = 13
 const SEA = 22
 
-// cells: the kinds. bricks: how many cells of each brick are not air. bits: the same cells, one bit each, in eighths
-// of a brick of 4 x 4 x 4, so that a ray reads one 64-byte line of memory for a whole brick.
-struct World { cells: [mut]u8, bricks: [mut]i32, bits: [mut]u64 }
-struct Sight { cells: []u8, bricks: []i32, bits: []u64 }   // the same, only to look at: this may be shared between threads
-fn World.sight(self) -> Sight { return Sight{cells: self.cells, bricks: self.bricks, bits: self.bits} }
-fn empty_world() -> World {
-    let n = (W / B) * (W / B) * (H / B)
-    return World{cells: [0 as u8; W * W * H], bricks: [0 as i32; n], bits: [0 as u64; n * 8]}
-}
+// cells: the kinds. room: how far a ray may jump from here. 0 is a block; n means that every cell fewer than n steps
+// away, in any direction, is air.
+struct World { cells: [mut]u8, room: [mut]u8 }
+struct Sight { cells: []u8, room: []u8 }              // the same, only to look at: this may be shared between threads
+fn World.sight(self) -> Sight { return Sight{cells: self.cells, room: self.room} }
+fn empty_world() -> World { return World{cells: [0 as u8; W * W * H], room: [FAR as u8; W * W * H]} }
 
 fn cell(x: i64, y: i64, z: i64) -> i64 = (z * H + y) * W + x
-fn brick(x: i64, y: i64, z: i64) -> i64 = ((z / B) * (H / B) + y / B) * (W / B) + x / B
-fn part(x: i64, y: i64, z: i64) -> i64 = brick(x, y, z) * 8 + ((z & 4) | (y & 4) >> 1 | (x & 4) >> 2)
-fn bit(x: i64, y: i64, z: i64) -> i64 = (z & 3) << 4 | (y & 3) << 2 | (x & 3)
+// `room` is laid out in groups of 4 x 4 x 4, each one 64-byte line of memory: rays go on to cells that are near.
+fn spot(x: i64, y: i64, z: i64) -> i64 = ((z >> 2) * (H / 4) + (y >> 2)) * (W / 4) + (x >> 2) << 6 | (z & 3) << 4 | (y & 3) << 2 | (x & 3)
 fn inside(x: i64, y: i64, z: i64) -> bool { return x >= 0 and x < W and y >= 0 and y < H and z >= 0 and z < W }
 
 fn World.at(self, x: i64, y: i64, z: i64) -> i64 { return if inside(x, y, z) { self.cells[cell(x, y, z)] as i64 } else { AIR } }
@@ -42,12 +38,20 @@ fn Sight.at(self, x: i64, y: i64, z: i64) -> i64 { return if inside(x, y, z) { s
 fn World.put(self, x: i64, y: i64, z: i64, kind: i64) {
     if not inside(x, y, z) or kind < 0 or kind >= KINDS { return }
     let i = cell(x, y, z)
-    let was = self.cells[i] as i64
     self.cells[i] = kind as u8
-    self.bricks[brick(x, y, z)] += (if kind != AIR { 1 } else { 0 } - if was != AIR { 1 } else { 0 }) as i32
-    let one = 1 as u64 << bit(x, y, z)
-    let p = part(x, y, z)
-    self.bits[p] = if kind != AIR { self.bits[p] | one } else { self.bits[p] & (one ^ 0xFFFFFFFFFFFFFFFF) }
+    if kind == AIR {
+        // one more cell to walk through; the cells around keep what they know, which is still true
+        self.room[spot(x, y, z)] = 1
+        return
+    }
+    for c in max(0, z - FAR)..min(z + FAR + 1, W) {
+        for b in max(0, y - FAR)..min(y + FAR + 1, H) {
+            for a in max(0, x - FAR)..min(x + FAR + 1, W) {
+                let n = max(abs(a - x), max(abs(b - y), abs(c - z)))
+                if n < self.room[spot(a, b, c)] as i64 { self.room[spot(a, b, c)] = n as u8 }
+            }
+        }
+    }
 }
 fn solid(kind: i64) -> bool { return kind != AIR and kind != WATER }
 
@@ -111,21 +115,46 @@ fn new_world(seed: i64) -> World {
     }
     var r = rng(seed)
     for i in 0..W * W / 90 { tree(w, r.range(4, W - 4), r.range(4, W - 4), r.range(4, 7)) }
-    let bricks = w.bricks
-    par for z, slab in rows(bricks, W / B * (H / B)) {
-        for i in 0..slab.len {
-            let x0 = i % (W / B) * B
-            let y0 = i / (W / B) * B
-            var n = 0
-            for dz in 0..B { for dy in 0..B { for dx in 0..B { if cells[cell(x0 + dx, y0 + dy, z * B + dz)] != 0 { n += 1 } } } }
-            slab[i] = n as i32
+    measure(w)
+    return w
+}
+// Fills `room`, one direction after the other.
+fn measure(w: World) {
+    let cells = w.cells
+    let along_x = [0 as u8; cells.len]
+    par for i, row in rows(along_x, W) {
+        var n = FAR
+        for x in 0..W {
+            n = if cells[i * W + x] != 0 { 0 } else { min(n + 1, FAR) }
+            row[x] = n as u8
+        }
+        n = FAR
+        for back in 0..W {
+            let x = W - 1 - back
+            n = min(n + 1, row[x] as i64)
+            row[x] = n as u8
         }
     }
-    let bits = w.bits
-    par for z, slab in rows(bits, W / B * (H / B) * 8) {
-        for dz in 0..B { for y in 0..H { for x in 0..W { if cells[cell(x, y, z * B + dz)] != 0 { slab[part(x, y, dz)] |= 1 as u64 << bit(x, y, dz) } } } }
+    let along_y = [0 as u8; cells.len]
+    par for i, row in rows(along_y, W) { nearest(along_x, row, i, i % H, H, 1) }
+    let along_z = [0 as u8; cells.len]
+    par for i, row in rows(along_z, W) { nearest(along_y, row, i, i / H, W, H) }
+    par for i, part in rows(w.room, W * H * 4) {
+        for z in 0..4 { for y in 0..H { for x in 0..W { part[spot(x, y, z)] = along_z[cell(x, y, i * 4 + z)] } } }
     }
-    return w
+}
+// For a whole row of cells: the best that rows up to FAR steps before and after it (`step` rows apart) can tell.
+fn nearest(from: []u8, row: [mut]u8, i: i64, at: i64, n: i64, step: i64) {
+    let own = from[i * W..i * W + W]
+    for x in 0..W { row[x] = own[x] }
+    for d in 1..FAR {
+        for k in [at - d, at + d] {
+            if k < 0 or k >= n { continue }
+            let j = (i + (k - at) * step) * W
+            let other = from[j..j + W]
+            for x in 0..W { row[x] = min(row[x], max(other[x], d as u8)) }
+        }
+    }
 }
 fn tree(w: World, x: i64, z: i64, tall: i64) {
     var y = H - 12
@@ -145,7 +174,7 @@ fn wrap(a: i64, n: i64) -> i64
     ensures (a - result) % n == 0
 { return ((a % n) + n) % n }
 
-test "a world is what its bricks say" {
+test "no ray jumps over a block" {
     let w = new_world(3)
     w.put(100, 60, 100, BRICK)
     w.put(100, 60, 100, LAMP)
@@ -154,11 +183,17 @@ test "a world is what its bricks say" {
     w.put(-1, 5, 5, BRICK)
     w.put(5, H, 5, BRICK)
     assert w.at(100, 60, 100) == LAMP and w.at(101, 60, 100) == AIR and w.at(-1, 0, 0) == AIR
-    let sums = [0; w.bricks.len]
-    for z in 0..W { for y in 0..H { for x in 0..W { 
-        let full = w.cells[cell(x, y, z)] != 0
-        if full { sums[brick(x, y, z)] += 1 }
-        assert (w.bits[part(x, y, z)] >> bit(x, y, z) & 1 == 1) == full
-    } } }
-    for i, n in sums { assert n == w.bricks[i] as i64 }
+    for i in 0..20000 {
+        let x = 60 + (mixed(i, 1, 2) * 80.0) as i64
+        let y = (mixed(i, 2, 2) * 64.0) as i64
+        let z = 60 + (mixed(i, 3, 2) * 80.0) as i64
+        var n = 0                      // the slow way to know the room
+        while n < FAR and empty(w, x, y, z, n) { n += 1 }
+        let known = w.room[spot(x, y, z)] as i64
+        assert known <= n and (known == n or n > 0 and max(abs(x - 101), max(abs(y - 60), abs(z - 100))) < FAR)
+    }
+}
+fn empty(w: World, x: i64, y: i64, z: i64, n: i64) -> bool {
+    for c in z - n..z + n + 1 { for b in y - n..y + n + 1 { for a in x - n..x + n + 1 { if w.at(a, b, c) != AIR { return false } } } }
+    return true
 }

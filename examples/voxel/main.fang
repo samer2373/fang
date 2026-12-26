@@ -253,7 +253,7 @@ fn play(file: str, seed0: i64) {
         if room.len < pw * ph { room = [0 as u32; pw * ph * 2] }
         let start = clock_ns()
         scratch {
-            render(scene_at(world.sight(), tex, hour, w.seconds), room, pw, ph, me.eye(), me.yaw, me.pitch, if lamp { 1.0 } else { 0.0 })
+            render(scene_at(world.sight(), tex, hour, w.seconds), room[0..pw * ph], pw, ph, me.eye(), me.yaw, me.pitch, if lamp { 1.0 } else { 0.0 })
             stretch(room, pw, ph, w.pixels, w.width, w.height)
             overlay(w, me, hour, h, help and not w.captured, if info { "{1.0 / max(frame, 0.001):.0} fps   {spent * 1000.0:.1} ms   {pw} x {ph}   {me.at.x:.1} {me.at.y:.1} {me.at.z:.1}" } else { "" })
             w.show()

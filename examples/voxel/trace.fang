@@ -14,7 +14,7 @@ struct Hit { kind: i64, t: f64, x: i64, y: i64, z: i64, axis: i64, side: i64 }
 
 fn slope(d: f64) -> f64 { return if abs(d) > 1e-9 { 1.0 / d } else if d < 0.0 { -1e9 } else { 1e9 } }
 
-// Walks from cell to cell, and over empty bricks, or empty eighths of them, at once. `water`: does water stop it?
+// Jumps from cell to cell, over all the empty room around each at once. `water`: does water stop it?
 fn trace(w: Sight, o: V, d: V, far: f64, water: bool) -> Hit {
     let sx = if d.x < 0.0 { 0 } else { 1 }
     let sy = if d.y < 0.0 { 0 } else { 1 }
@@ -22,12 +22,6 @@ fn trace(w: Sight, o: V, d: V, far: f64, water: bool) -> Hit {
     let ix = slope(d.x)
     let iy = slope(d.y)
     let iz = slope(d.z)
-    let gx = abs(ix)
-    let gy = abs(iy)
-    let gz = abs(iz)
-    let dx = sx * 2 - 1
-    let dy = sy * 2 - 1
-    let dz = sz * 2 - 1
     let none_ = Hit{kind: AIR, t: far, x: 0, y: 0, z: 0, axis: 1, side: 1}
     var t = 0.0
     var axis = 1
@@ -43,65 +37,28 @@ fn trace(w: Sight, o: V, d: V, far: f64, water: bool) -> Hit {
         y = H - 1
     }
     while t < far and x >= 0 and x < W and y >= 0 and y < H and z >= 0 and z < W {
-        let bits = w.bits[part(x, y, z)]
-        if bits == 0 {
-            // nothing in this eighth of the brick: cross it, or the whole brick when that is empty too
-            let size = if w.bricks[brick(x, y, z)] == 0 { 8 } else { 4 }
-            let bx = x & (0 - size)
-            let by = y & (0 - size)
-            let bz = z & (0 - size)
-            let tx = ((bx + sx * size) as f64 - o.x) * ix
-            let ty = ((by + sy * size) as f64 - o.y) * iy
-            let tz = ((bz + sz * size) as f64 - o.z) * iz
-            t = min(tx, min(ty, tz))
-            // the two other coordinates stay inside the brick, whatever rounding says
-            if t == tx {
-                axis = 0
-                x = bx + if sx == 1 { size } else { -1 }
-                y = max(by, min(floor(o.y + d.y * t) as i64, by + size - 1))
-                z = max(bz, min(floor(o.z + d.z * t) as i64, bz + size - 1))
-            } else if t == ty {
-                axis = 1
-                y = by + if sy == 1 { size } else { -1 }
-                x = max(bx, min(floor(o.x + d.x * t) as i64, bx + size - 1))
-                z = max(bz, min(floor(o.z + d.z * t) as i64, bz + size - 1))
-            } else {
-                axis = 2
-                z = bz + if sz == 1 { size } else { -1 }
-                x = max(bx, min(floor(o.x + d.x * t) as i64, bx + size - 1))
-                y = max(by, min(floor(o.y + d.y * t) as i64, by + size - 1))
+        var n = w.room[spot(x, y, z)] as i64
+        if n == 0 {
+            let k = w.cells[cell(x, y, z)] as i64
+            if water or k != WATER {
+                let side = if axis == 0 { 1 - 2 * sx } else if axis == 1 { 1 - 2 * sy } else { 1 - 2 * sz }
+                return Hit{kind: k, t: t, x: x, y: y, z: z, axis: axis, side: side}
             }
-            continue
+            n = 1
         }
-        // cell by cell to the end of this eighth, whose 64 cells are all in `bits`
-        let px = x >> 2
-        let py = y >> 2
-        let pz = z >> 2
-        var tx = ((x + sx) as f64 - o.x) * ix
-        var ty = ((y + sy) as f64 - o.y) * iy
-        var tz = ((z + sz) as f64 - o.z) * iz
-        while true {
-            if bits >> bit(x, y, z) & 1 == 1 {
-                if t >= far { return none_ }
-                let k = w.cells[cell(x, y, z)] as i64
-                if water or k != WATER {
-                    let side = if axis == 0 { 1 - 2 * sx } else if axis == 1 { 1 - 2 * sy } else { 1 - 2 * sz }
-                    return Hit{kind: k, t: t, x: x, y: y, z: z, axis: axis, side: side}
-                }
-            }
-            // which side is nearest is as good as chance, so no branch hangs on it
-            let first = tx <= ty and tx <= tz
-            let second = not first and ty <= tz
-            t = min(tx, min(ty, tz))
-            axis = if first { 0 } else if second { 1 } else { 2 }
-            tx += if first { gx } else { 0.0 }
-            ty += if second { gy } else { 0.0 }
-            tz += if axis == 2 { gz } else { 0.0 }
-            x += if first { dx } else { 0 }
-            y += if second { dy } else { 0 }
-            z += if axis == 2 { dz } else { 0 }
-            if (x >> 2 ^ px) | (y >> 2 ^ py) | (z >> 2 ^ pz) != 0 { break }
-        }
+        // the sides where the ray leaves the empty room
+        let tx = (if sx == 1 { x + n } else { x - n + 1 } as f64 - o.x) * ix
+        let ty = (if sy == 1 { y + n } else { y - n + 1 } as f64 - o.y) * iy
+        let tz = (if sz == 1 { z + n } else { z - n + 1 } as f64 - o.z) * iz
+        t = min(tx, min(ty, tz))
+        axis = if t == tx { 0 } else if t == ty { 1 } else { 2 }
+        // the two other coordinates stay inside the room, whatever rounding says (cutting off is rounding down here: no cell is below zero)
+        let nx = max(x - n + 1, min((o.x + d.x * t) as i64, x + n - 1))
+        let ny = max(y - n + 1, min((o.y + d.y * t) as i64, y + n - 1))
+        let nz = max(z - n + 1, min((o.z + d.z * t) as i64, z + n - 1))
+        x = if axis == 0 { if sx == 1 { x + n } else { x - n } } else { nx }
+        y = if axis == 1 { if sy == 1 { y + n } else { y - n } } else { ny }
+        z = if axis == 2 { if sz == 1 { z + n } else { z - n } } else { nz }
     }
     return none_
 }
