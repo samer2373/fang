@@ -252,6 +252,8 @@ State that must outlive a request belongs in a store (`memory_store()` if it nee
 par for i in 0..n { out[i] = f(xs[i]) }
 par for i in 0..n { total += xs[i] }                    // reductions: + * min max & | ^
 par for y, row in rows(image, width) { row[x] = ... }   // whole rows
+par for y in 0..grid.len { grid[y][0] = f(y) }          // what lies in its own element, however deep
+par for i in 0..n { scratch { let t = big(i); total += t.len } }
 ```
 
 An iteration may write only to its own element, its own row, or a reduction variable. Anything else is a

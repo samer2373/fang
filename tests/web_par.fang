@@ -1,4 +1,5 @@
 use "std/fs"
+use "std/time"
 // `par for` in the browser: the same with one thread and with many. See web_par_test.py.
 struct Row { name: str, parts: List<i64> }
 fn weigh(i: i64) -> f64 {
@@ -52,6 +53,12 @@ fn main() {
         }
     }
     print("large {sum(times)}")
+    // what time it is, and how long something took, does not depend on who asks
+    let began = clock_ns()
+    let today = now()
+    var off = 0
+    par for i in 0..2000 { if weigh(i % 4) < 0.0 or abs(now() - today) > 60 or clock_ns() < began - 20000000 or clock_ns() > began + 60000000000 { off += 1 } }
+    print("clocks off {off}")
     if a.len > 1 {
         let at = a[1].parse_int()!
         par for i in 0..400 { if weigh(i) > 0.0 { marks[i] = 1000 / (i - at) } }

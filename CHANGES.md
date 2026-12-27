@@ -8,19 +8,23 @@ Three language experts attacked 0.3.0 (one Fable, two Astra models, each with it
 
 - `stale-view`: reading a slice whose list may have grown and was written to after that, and writing through one whose list may have grown. What the slice showed
   depended on how much room the list happened to have, so even a line that only made a text for a log could change a result. Take the slice again, or copy it before.
+  The compiler follows lists through functions: taken out of a struct, handed from one place to another, returned together with a slice of themselves.
 - `aliased-mut` also when the slice comes in a struct, from a function, or in a variable: `f(mut xs, V{v: xs[..]})`.
 - A contract that changes something through a reference or a slice it is given.
 - Methods and enum variants whose names begin with `__`, outside of the file that declares them. Until now only fields and functions were private.
+- `par for`: handing on `mut rs[i].list` together with a slice that is kept in `rs[i]` and may look into another element's list. It was a race.
 - A field's default that needs itself: `struct R { r: i64 = R{}.r }`.
 
 **New**
 
 - `xs[a..b].to_list()`: a list of its own from a slice. (The notes for 0.3.0 already advised it, wrongly: it did not exist.)
+- `par for` may write to what lies in its own element (`rows[y][x] = 1`, `rs[i].marks[0] += 1`), and add to a sum from inside a `scratch`.
 - `fang test --json`: one object per test. What the tests print goes to standard error.
 
 **Mended**
 
 - `par for` in a browser: loops that read files got nothing on all threads but the first, silently. They run on the first now.
+- `now()` in a `par for` in a browser gave the time since the page was opened, not the time of day.
 - `par for` in a browser stopped with a `RangeError` once a page used more than 2 GB of memory.
 - A call that can never fulfil `requires` was refused by `fang check` and in release builds, but `fang run` started the program. All refuse it now.
 - The compiler crashed on generic functions that call themselves with ever larger optionals, and never ended on structs that mention themselves with ever larger types.

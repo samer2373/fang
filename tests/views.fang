@@ -107,3 +107,78 @@ test "to a list" {
     rows[1].marks[0] = 4
     assert some[0].marks == [2, 7] and rows[1].marks == [4]
 }
+struct Bag { items: List<i64>, n: i64 = 0 }
+fn Bag.take(mut self) -> List<i64> { let old = self.items; self.items = []; return old }
+fn hand(mut from: List<i64>, mut to: List<i64>) { to = from; from = [] }
+test "lists that change hands" {
+    var b = Bag{items: [1, 2, 3]}
+    let before = copy(b.items[0..1])
+    var got = b.take()
+    got.push(4)
+    got[0] = 9
+    b.items.push(7)
+    b.items[0] = 8
+    assert before[0] == 1 and got == [9, 2, 3, 4] and b.items == [8]
+    var to: List<i64> = []
+    hand(mut got, mut to)
+    let v = to[1..]
+    got.push(5)
+    got[0] = 6
+    assert v[0] == 2 and got == [6]
+}
+test "rows that nobody looks into" {
+    var xs = [0; 5]
+    xs.push(9)
+    par for i, row in rows(xs, 3) { row[0] = i + 1 }
+    let v = xs[0..4]
+    assert v[0] == 1 and v[3] == 2
+}
+struct Line { cells: List<i64>, name: str }
+test "each iteration in its own element" {
+    var n = 0
+    var top = 0
+    par for i in 0..1000 { scratch {
+        let t = "{i}"
+        n += t.len
+        scratch { top = max(top, i) }
+    } }
+    assert n == 2890 and top == 999
+    var rows = [[0; 5]; 100]
+    par for y in 0..rows.len { for x in 0..5 {
+        rows[y][x] = y * x
+        rows[y][x] += 1
+    } }
+    assert rows[3] == [1, 4, 7, 10, 13] and rows[99][4] == 397
+    var rs: List<Line> = []
+    for i in 0..50 { rs.push(Line{cells: [i, i], name: "r"}) }
+    let keep = rs
+    par for i in 0..rs.len { rs[i].cells[1] = rs[i].cells[0] * 2 }
+    assert rs[7].cells == [7, 14] and keep[7].cells == [7, 7]
+    let one = [1, 2]
+    var same = [one, one, one, one]
+    par for i in 0..4 { same[i][0] = i }
+    assert same == [[0, 2], [1, 2], [2, 2], [3, 2]] and one == [1, 2]
+}
+struct Slot { data: []i64, other: []i64, n: i64 = 5 }
+test "taken again, behind a reference" {
+    let slot = new Slot{}
+    var xs = [1, 2, 3]
+    slot.data = xs[0..1]
+    slot.other = copy(xs[1..])
+    xs.push(8)
+    xs[0] = 9
+    assert slot.n == 5 and slot.data.len == 1 and slot.other[0] == 2
+    slot.data = xs[0..1]
+    assert slot.data[0] == 9
+}
+test "one list in many places, changed in a loop" {
+    let c = [0; 1]
+    var xs = [c; 1000]
+    var ys: List<List<i64>> = []
+    for i in 0..1000 { ys.push(c) }
+    let zs = ys
+    par for i in 0..1000 { xs[i][0] += i }
+    par for i in 0..1000 { ys[i][0] += i }
+    for i in 0..1000 { assert xs[i][0] == i and ys[i][0] == i and zs[i][0] == 0 }
+    assert c[0] == 0
+}

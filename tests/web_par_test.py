@@ -17,7 +17,7 @@ def page(url, args=""): return subprocess.run(["node", f"{here}/web_test.mjs", c
 for x in (["build", "--target", "web", f"{here}/web_par.fang", "-o", f"{tmp}/p.html"], ["build", "--release", f"{here}/web_par.fang", "-o", f"{tmp}/p"]):
     r = subprocess.run([fang, *x], capture_output=True, text=True); assert r.returncode == 0, r.stderr
 want = subprocess.run([f"{tmp}/p"], capture_output=True, text=True).stdout
-ok("the program itself", want.count("\n") == 5 and want.endswith("read 2112\nlarge 64000000\n"), want)
+ok("the program itself", want.count("\n") == 6 and want.endswith("read 2112\nlarge 64000000\nclocks off 0\n"), want)
 several = (os.cpu_count() or 1) > 1
 for name, url, shares in (("shared", serve(True), True), ("not shared", serve(False), False), ("a file", f"{tmp}/p.html", False)):
     end = f"--- finished{r' with \d+ threads' if shares and several else ''}\n"

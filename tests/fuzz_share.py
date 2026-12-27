@@ -2,7 +2,7 @@
 """Random functions that hand lists around: parameters that change, slices that come in and go out, ways out in the middle, maps, loops.
 The answers come from the same compiler built with `can_take` and `too_late` (src/last.fang) switched off, and every look at a list a copy, which copies whenever it is in doubt.
 usage: fuzz_share.py FANG COUNT [SEED]"""
-import random, shutil, subprocess, sys, os, tempfile, concurrent.futures as cf
+import random, re, shutil, subprocess, sys, os, tempfile, concurrent.futures as cf
 fang, count = os.path.abspath(sys.argv[1]), int(sys.argv[2]); seed0 = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); tmp = tempfile.mkdtemp(prefix="fang-fuzzs-")
 PRE = """struct H { x: List<i64>, y: List<i64>, r: List<List<i64>>, m: Map<i64, List<i64>> }
@@ -233,7 +233,9 @@ def run(a, t=60): return subprocess.run(a, capture_output=True, text=True, timeo
 def one(s):
     r = random.Random(s); src = PRE; good = 0
     # one function a program, so that one the compiler refuses does not hide others
-    src += alias(r, 0) + "fn main() { for i in 0..4 { go0(i) } }\n"; p = f"{tmp}/{s}.fang"; open(p, "w").write(src); res = []
+    # some of the changes are made in a `par for`: each iteration in its own element
+    def par(m): return f"par for p in 0..{m[1]}.len {{ if {m[1]}[p].len > 0 {{ {m[1]}[p][0] += p + {m[3]} }} }}" if r.random() < .4 else m[0]
+    src += re.sub(r"sets\(mut ([a-z]\w*(?:\.\w+)*), ([^,()]+), (\w+)\)", par, alias(r, 0)) + "fn main() { for i in 0..4 { go0(i) } }\n"; p = f"{tmp}/{s}.fang"; open(p, "w").write(src); res = []
     for w, c, m in (("safe", safe, "--dev"), ("dev", fang, "--dev")) + ((("release", fang, "--release"),) if s % 10 == 0 else ()):
         x = f"{tmp}/{s}{w}"; q = run([c, "build", "--quiet", m, p, "-o", x])
         if q.returncode:

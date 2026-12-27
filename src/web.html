@@ -98,7 +98,7 @@ onmessage = async ({ data }) => {
     const n = Math.min(navigator.hardwareConcurrency || 1, 16), url = URL.createObjectURL(new Blob([thread], { type: 'text/javascript' }));
     const all = Array.from({ length: n - 1 }, () => new Promise(ok => {
       const go = new Int32Array(new SharedArrayBuffer(12)), { port1, port2 } = new MessageChannel, t = new Worker(url);
-      t.onmessage = () => { crew.push(go); ok(); }; t.onerror = ok; postMessage({ port: port1 }, [port1]); t.postMessage({ module, memory, go, port: port2 }, [port2]);
+      t.onmessage = () => { crew.push(go); ok(); }; t.onerror = ok; postMessage({ port: port1 }, [port1]); t.postMessage({ module, memory, go, port: port2, began: performance.timeOrigin }, [port2]);
     }));
     await Promise.race([Promise.all(all), new Promise(r => setTimeout(r, 3000))]);
   };
@@ -123,9 +123,9 @@ onmessage = async ({ data }) => {
 </script>
 <script id="thread" type="text/plain">
 // One thread of `par for`. It only computes: what it can ask for is the time, and to say why the program stops.
-onmessage = async ({ data: { module, memory, go, port } }) => {
+onmessage = async ({ data: { module, memory, go, port, began } }) => {
   const now = () => { memory.grow(0); return memory.buffer; }, view = () => new DataView(now()), use = {}, sys = { // (see `now` above)
-    clock_time_get: (_, __, p) => { view().setBigUint64(p, BigInt(Math.round(performance.now() * 1e6)), true); return 0; },
+    clock_time_get: (id, _, p) => { view().setBigUint64(p, id == 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.round((performance.timeOrigin - began + performance.now()) * 1e6)), true); return 0; },
     fd_write: (fd, p, n, out) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true); port.postMessage({ fd, data: new Uint8Array(now(), q, k).slice() }); sum += k; } view().setUint32(out, sum, true); return 0; },
     proc_exit: exit => { port.postMessage({ exit }); for (;;) Atomics.wait(go, 0, 1); },
   };

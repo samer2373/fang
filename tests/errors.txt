@@ -300,13 +300,6 @@ fn main() {
     var x = [0; 100]
     par for i in 0..100 { for i2 in 0..3 { x[i2] = i } }
 }
-### data-race
-fn main() {
-    let c = [0; 1]
-    var xs = [c; 100]
-    par for i in 0..100 { xs[i][0] += 1 }
-    print(c[0])
-}
 ### par-capture
 struct W { a: [mut]i64 }
 fn main() {
@@ -1185,3 +1178,171 @@ fn main() { print(R{}) }
 struct A { n: i64 = B{}.m + 1 }
 struct B { m: i64 = A{}.n }
 fn main() { print(A{}) }
+### stale-view
+struct Both { xs: List<i64>, v: []i64 }
+fn fill(n: i64) -> List<i64> { var ys: List<i64> = []; for i in 0..n { ys.push(1) }; return ys }
+fn mk(n: i64) -> Both {
+    var xs = fill(n)
+    let other = fill(3)                 // something else allocated after it, as in any real program
+    return Both{xs: xs, v: xs.view()}
+}
+fn main() {
+    for n in 5..13 {
+        var b = mk(n)
+        b.xs.push(0)
+        b.xs[0] = 42
+        write("{b.v[0]} ")              // expected: error[stale-view]
+    }
+    print("")
+}
+### stale-view
+fn fill(n: i64) -> List<i64> { var ys: List<i64> = []; for i in 0..n { ys.push(1) }; return ys }
+fn mv(mut from: List<i64>, mut to: List<i64>) { to = from; from = [] }
+fn main() {
+    for n in 5..13 {
+        var xs = fill(n)
+        let other = fill(3)
+        var ys: List<i64> = []
+        let v = xs[0..1]
+        mv(mut xs, mut ys)
+        ys.push(0)
+        ys[0] = 42
+        write("{v[0]} ")                // expected: error[stale-view]
+    }
+    print("")
+}
+### stale-view
+struct Bag { xs: List<i64> }
+fn fill(n: i64) -> List<i64> { var ys: List<i64> = []; for i in 0..n { ys.push(1) }; return ys }
+fn take(mut b: Bag) -> List<i64> { let old = b.xs; b.xs = []; return old }
+fn main() {
+    for n in 5..13 {
+        var b = Bag{xs: fill(n)}
+        let other = fill(3)
+        let v = b.xs[0..1]
+        var ys = take(mut b)
+        ys.push(0)
+        ys[0] = 42
+        write("{v[0]} ")                // expected: error[stale-view]
+    }
+    print("")
+}
+### stale-view
+struct Box { items: List<i64> }
+fn id(b: &mut Box) -> &mut Box { return b }
+fn main() {
+    let b = new Box{items: [1, 2, 3]}
+    let v = b.items[0..1]
+    id(b).items.push(3)
+    id(b).items[0] = 9
+    print(v[0])
+}
+### stale-view
+fn head(xs: List<i64>) -> []i64 { return xs[0..1] }
+fn main() {
+    let f: fn(List<i64>) -> []i64 = head
+    var ys = [1, 2, 3]
+    let v = f(ys)
+    ys.push(3)
+    ys[0] = 9
+    print(v[0])
+}
+### stale-view
+struct H { s: []i64 }
+fn make(h: &mut H) -> List<i64> { let xs = [1, 2, 3]; h.s = xs[0..2]; return xs }
+fn main() {
+    let h = new H{s: [1]}
+    var ys = make(h)
+    ys.push(3)
+    ys[0] = 9
+    print(h.s[0])
+}
+### stale-view
+fn main() {
+    var xs = [0; 8]
+    let old = xs[0..1]
+    xs.push(9)
+    par for i, row in rows(xs, 3) { row[0] = 3 }
+    print(old[0])
+}
+### par-alias
+struct R { a: List<i64>, v: []i64 }
+fn main() {
+    var rs = [R{a: [1], v: [1]}, R{a: [1], v: [1]}]
+    rs[1].v = rs[0].a[..]
+    par for y in 0..2 { rs[y].a[0] = rs[y].v[0] }
+    print(rs[0].a[0])
+}
+### par-alias
+fn main() {
+    var rows = [[0; 5]; 100]
+    par for y in 0..99 { rows[y][0] = rows[y + 1][0] }
+    print(rows[0][0])
+}
+### data-race
+fn main() {
+    var rows = [[0; 5]; 100]
+    par for y in 0..100 { for k in 0..100 { rows[k][0] = y } }
+    print(rows[0][0])
+}
+### data-race
+fn main() {
+    var last = 0
+    par for y in 0..100 { scratch { last = y } }
+    print(last)
+}
+### par-alias
+struct R { a: List<i64>, v: []i64 }
+fn main() {
+    var rs = [R{a: [1], v: [1]}, R{a: [1], v: [1]}]
+    rs[1].v = rs[0].a[..]
+    par for y in 0..2 {
+        let q = rs[y]
+        rs[y].a[0] = q.v[0]
+    }
+    print(rs[0].a[0])
+}
+### stale-view
+struct Slot { data: []i64 }
+fn main() {
+    let slot = new Slot{}
+    let other = slot
+    var xs = [1, 2, 3]
+    slot.data = xs[0..1]
+    xs.push(8)
+    xs[0] = 9
+    print(other.data[0])
+}
+### stale-view
+struct Slot { data: []i64 }
+fn main() {
+    let slot = new Slot{}
+    let peek: fn() -> i64 = || slot.data[0]
+    var xs = [1, 2, 3]
+    slot.data = xs[0..1]
+    xs.push(8)
+    xs[0] = 9
+    print(peek())
+}
+### stale-view
+struct Slot { data: []i64 }
+fn stash(a: [mut]Slot, x: []i64) { a[0] = Slot{data: x} }
+fn main() {
+    var slots = [Slot{}]
+    var xs = [1, 2, 3]
+    stash(slots.view_mut(), xs[0..1])
+    xs.push(8)
+    xs[0] = 9
+    print(slots[0].data[0])
+}
+### stale-view
+struct Slot { data: []i64 }
+fn main() {
+    var slots = [Slot{}]
+    let seen = slots[0..1]
+    var xs = [1, 2, 3]
+    slots[0].data = xs[0..1]
+    xs.push(8)
+    xs[0] = 9
+    print(seen[0].data[0])
+}

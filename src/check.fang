@@ -992,12 +992,17 @@ fn Comp.region_write(mut self, n: i64, t: i64) {
             } else {
                 var cur = n
                 var ok = false
+                var inner = false           // in a list that is in the element `[i]`
                 while true {
                     let nd = self.nodes[cur]
                     if nd.kind == NK.Index and self.types[self.nodes[nd.a].ty].kind != TyK.Array {
                         if self.own_index(nd.b, r) and self.stable_path(nd.a) {
                             ok = true
-                            self.paruses.push(ParUse{region: ri as i32, path: nd.a, wr: true, ty: self.elem_of(self.nodes[nd.a].ty) as i32})
+                            self.paruses.push(ParUse{region: ri as i32, path: nd.a, wr: true, deep: inner, ty: self.elem_of(self.nodes[nd.a].ty) as i32})
+                        } else if self.is_list(self.nodes[nd.a].ty) {
+                            inner = true
+                            cur = nd.a
+                            continue
                         }
                         break
                     }
@@ -4501,7 +4506,10 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
     // reduction forms on captured variables
     if self.cur_region != 0 and self.nodes[nd.a].kind == NK.Local {
         let l = self.nodes[nd.a].x
-        let r = self.regions[self.cur_region]
+        // a number may leave a `scratch` on the way
+        var at = self.cur_region
+        while self.regions[at].kind == 2 and l < self.regions[at].first_local and self.regions[at].parent != 0 { at = self.regions[at].parent }
+        let r = self.regions[at]
         if l < r.first_local and r.kind == 1 and self.is_num(t) {
             var rhs = nd.b as i64
             if op == Op.None {
@@ -4732,6 +4740,21 @@ fn Comp.has_ref(self, t: i64, mut seen: List<i64>) -> bool {
     }
     return false
 }
+// Does what `u` reads lie in the element of `w` that belongs to this iteration alone?
+fn Comp.in_own(mut self, u: ParUse, w: i64, r: Region) -> bool {
+    var cur = u.path as i64
+    // a value with slices in it: they may look into another element. (Of the way to a value, only the element is noted: that is no use yet.)
+    if self.nodes[cur].ty != u.ty and self.holds_slice(self.nodes[cur].ty, -1) { return false }
+    while cur != 0 and is_path(self.nodes[cur].kind) and self.nodes[cur].kind != NK.Local {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Deref { return false }
+        if nd.kind == NK.Index and self.own_index(nd.b, r) and self.same_path(w, nd.a) { return true }
+        // a slice in the element may look into another one
+        if nd.kind != NK.Slice and self.types[nd.ty].kind == TyK.Slice { return false }
+        cur = nd.a
+    }
+    return false
+}
 // Can `p` not reach the lists inside the elements of `w`? True for variables that own their memory.
 fn Comp.apart(mut self, p: i64, w: i64) -> bool {
     let a = self.path_root(p)
@@ -4805,7 +4828,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
             for j in 0..self.paruses.len {
                 let r = self.paruses[j]
                 if r.region == rg and i != j {
-                    if w.deep and not self.apart(r.path, w.path) and not (self.nodes[r.path].kind == NK.Index and self.same_path(w.path, self.nodes[r.path].a) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
+                    if w.deep and not self.apart(r.path, w.path) and not (self.in_own(r, w.path, self.regions[rg]) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
                         self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", "build the new lists in a separate variable, then assign them to `[i]`")
                         continue
                     }
