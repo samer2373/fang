@@ -711,7 +711,8 @@ fn Comp.bound(mut self, mut v: Views, l: i64, init: i64, fresh: bool) {
     if init != 0 and self.nodes[init].kind == NK.New { for i in 0..v.st.len { if v.st[i].by as i64 == -10 - init { v.st[i].by = l as i32 } } }
     v.drop(l)
     if self.locals[l].watched { return }
-    self.holds_now_too(mut v, l, t, looks)
+    // (what a `new` thing holds was noted as lying behind this variable, where it can be replaced)
+    if init == 0 or self.nodes[init].kind != NK.New { self.holds_now_too(mut v, l, t, looks) }
     for f in from { v.shares(Look{root: l as i32}, f.at, f.p) }
 }
 // Which places have the list that `o` looks into, besides the one that it was made for?
