@@ -1,5 +1,14 @@
 # Changes that may concern your programs
 
+## 0.4.1
+
+**No longer refused**
+
+- `scratch { users[0].touch() }` with `users` from outside, when `touch` (and what it hands `self` on to) only writes numbers and the like. It was a `scratch-escape` whenever the
+  element held a text or a list, which servers met all the time.
+- `swap(mut users[0], mut users[1])`, `f(mut p.pos.x, mut p.size)`: places that cannot overlap, by what is written there. It was an `aliased-mut`.
+- A slice given in `new` can be taken again.
+
 ## 0.4.0
 
 Three language experts attacked 0.3.0 (one Fable, two Astra models, each with its own copy). What they proved is fixed here. Some programs may be refused now.

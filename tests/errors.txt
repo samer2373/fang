@@ -1553,3 +1553,34 @@ fn main() {
     b.f = || v[0]
     print(feed(mut b))
 }
+### scratch-escape
+struct U { name: str, n: i64 }
+fn U.call(mut self, s: str) { self.n += 1; self.name = s }
+fn U.on(mut self, i: i64) { self.call("no {i}") }
+fn main() {
+    var us = [U{name: "a", n: 0}]
+    scratch { us[0].on(1) }
+    print(us)
+}
+### data-race
+struct U { name: str, n: i64 }
+fn U.touch(mut self) { self.n += 1 }
+fn main() {
+    var us = [U{name: "a", n: 0}]
+    par for i in 0..9 { scratch { us[0].touch() } }
+    print(us)
+}
+### aliased-mut
+fn swap2(mut a: i64, mut b: i64) { let t = a; a = b; b = t }
+fn main() {
+    var xs = [1, 2]
+    var i = 1
+    swap2(mut xs[i], mut xs[1])
+}
+### aliased-mut
+struct P { a: i64 }
+fn f(mut p: P, mut a: i64) { a = p.a + 1 }
+fn main() {
+    var ps = [P{a: 1}, P{a: 2}]
+    f(mut ps[1], mut ps[1].a)
+}

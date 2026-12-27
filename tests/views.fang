@@ -247,3 +247,25 @@ test "a copy is a copy, and one thing with two names" {
     two.data = xs[0..1]
     assert one.data[0] == 9
 }
+struct Guest { name: str, seen: i64, last: [2]i64, tags: List<str> }
+fn Guest.touch(mut self, at: i64) {
+    self.last[0] = at
+    self.count()
+}
+fn Guest.count(mut self) { self.seen += 1 }
+fn change(mut a: Guest, mut b: Guest) {
+    let t = a
+    a = b
+    b = t
+}
+test "an element from outside of `scratch`, changed by a function" {
+    var gs = [Guest{name: "a{1}", tags: ["x"]}, Guest{name: "b{2}", tags: []}]
+    for i in 0..5 { scratch {
+        let line = "request {i}"
+        gs[i % 2].touch(line.len)
+    } }
+    par for i in 0..gs.len { scratch { gs[i].touch(i) } }
+    assert gs[0].seen == 4 and gs[1].seen == 3 and gs[1].last[0] == 1 and gs[0].name == "a1"
+    change(mut gs[0], mut gs[1])
+    assert gs[0].name == "b2" and gs[1].tags.len == 1 and gs[1].seen == 4
+}

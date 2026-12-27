@@ -827,6 +827,29 @@ fn Comp.same_path(self, a: i64, b: i64) -> bool {
     if x.kind == NK.Field { return x.x == y.x and self.same_path(x.a, y.a) }
     return false
 }
+// `r.a` and `r.b`, `xs[0]` and `xs[1].name`: places that cannot overlap, by what is written there.
+fn Comp.places_apart(self, a: i64, b: i64) -> bool {
+    let p = self.steps_of(a)
+    let q = self.steps_of(b)
+    if self.nodes[p[0]].kind != NK.Local or self.nodes[q[0]].kind != NK.Local or self.nodes[p[0]].x != self.nodes[q[0]].x { return false }
+    for i in 1..min(p.len, q.len) {
+        let x = self.nodes[p[i]]
+        let y = self.nodes[q[i]]
+        if x.kind != y.kind { return false }
+        if x.kind == NK.Field { if x.x != y.x { return true } } else if x.kind == NK.Index {
+            if self.nodes[x.b].kind != NK.Int or self.nodes[y.b].kind != NK.Int { return false }
+            if self.nodes[x.b].x != self.nodes[y.b].x { return true }
+        } else if x.kind != NK.Deref { return false }
+    }
+    return false
+}
+// The nodes of a path, from the variable on.
+fn Comp.steps_of(self, n: i64) -> List<i64> {
+    var out = [n]
+    while self.nodes[out[out.len - 1]].kind == NK.Field or self.nodes[out[out.len - 1]].kind == NK.Index or self.nodes[out[out.len - 1]].kind == NK.Deref { out.push(self.nodes[out[out.len - 1]].a) }
+    out.reverse()
+    return out
+}
 fn Comp.elem_of(self, t: i64) -> i64 {
     let ty = self.types[t]
     if ty.kind == TyK.Slice or ty.kind == TyK.Array { return ty.elem }
@@ -979,7 +1002,8 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
 }
 
 // Region rules for a write to `n` holding type `t`.
-fn Comp.region_write(mut self, n: i64, t: i64) {
+// `handed`: to a function as `mut`; `lent_out` looks at what it writes.
+fn Comp.region_write(mut self, n: i64, t: i64, handed: bool) {
     let root = self.path_root(n)
     if root < 0 { return }
     let nm = self.syms[self.locals[root].name]
@@ -988,7 +1012,7 @@ fn Comp.region_write(mut self, n: i64, t: i64) {
         let r = self.regions[ri]
         if root < r.first_local {
             if r.kind == 2 {
-                if self.has_ptr(t, 0) { self.err(self.nodes[n].pos, "scratch-escape", "storing this in `{nm}` would let memory escape its `scratch` block", "store plain values, or allocate outside the block") }
+                if not handed and self.has_ptr(t, 0) { self.err(self.nodes[n].pos, "scratch-escape", "storing this in `{nm}` would let memory escape its `scratch` block", "store plain values, or allocate outside the block") }
             } else {
                 var cur = n
                 var ok = false
@@ -1485,13 +1509,12 @@ fn Comp.mut_arg(mut self, n: i64, t: i64) {
         let r = self.regions[ri]
         if root < r.first_local {
             if r.kind == 1 {
-                self.region_write(n, t)
+                self.region_write(n, t, true)
                 // changing the lists inside an element: nothing else in the loop may look at them
                 if self.listy(t) and self.paruses.len > 0 { self.paruses[self.paruses.len - 1].deep = true }
                 if self.has_ptr(t, 1) { self.err(self.nodes[n].pos, "data-race", "this value can change memory that other iterations also reach", "build a new value inside the loop and assign it to `[i]`") }
             } else if self.has_ptr(t, 0) {
-                let nm = self.syms[self.locals[root].name]
-                self.err(self.nodes[n].pos, "scratch-escape", "`{nm}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out; what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)")
+                self.lent.push(Lent{node: n as i32, name: self.locals[root].name})
             }
         }
         ri = r.parent
@@ -1636,7 +1659,7 @@ fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
                 for j in 0..args.len {
                     if j == i { continue }
                     let u = self.nodes[args[j]].ty as i64
-                    let place = self.params[d.params + j].mutable and self.shared_place(args[j]) and (self.has_inside(t, u, 0) or self.has_inside(u, t, 0))
+                    let place = self.params[d.params + j].mutable and self.shared_place(args[j]) and not self.places_apart(args[i], args[j]) and (self.has_inside(t, u, 0) or self.has_inside(u, t, 0))
                     if place or self.may_write(u, t) {
                         let other = self.own_root(args[j])
                         if mine > 0 and other > 0 and mine != other {
@@ -1652,10 +1675,7 @@ fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
             let r1 = self.path_root(args[i])
             for j in 0..args.len {
                 if j != i and self.params[d.params + j].mutable and r1 >= 0 and self.path_root(args[j]) == r1 {
-                    let f1 = self.nodes[args[i]]
-                    let f2 = self.nodes[args[j]]
-                    let disjoint = f1.kind == NK.Field and f2.kind == NK.Field and self.same_path(f1.a, f2.a) and f1.x != f2.x
-                    if not disjoint {
+                    if not self.places_apart(args[i], args[j]) {
                         self.err(self.nodes[args[j]].pos, "aliased-mut", "the same variable is passed as `mut` twice", "copy one of them first")
                         return
                     }
@@ -4560,7 +4580,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
             self.locals[l].fresh = false
         }
     }
-    if ok { self.region_write(nd.a, t) }
+    if ok { self.region_write(nd.a, t, false) }
     if self.nodes[nd.a].kind != NK.Local and self.holds_slice(t, -1) { self.slice_out.push(t as i32) }
     if op != Op.None {
         if not self.is_num(t) and t != self.t_err {
@@ -5107,6 +5127,7 @@ fn Comp.check_all(mut self, all: bool) {
     self.value_check()
     self.io_check()
     self.contracts_look()
+    self.lent_out()
     self.defaults_end()
     // what nobody calls cannot be checked with its types, but it can only use names that exist
     if all { for i in 1..self.fns.len { if self.fns[i].insts == 0 and self.fns[i].ntparams > 0 and not self.files[self.fns[i].file].is_std { self.names_exist(self.fns[i]) } } }

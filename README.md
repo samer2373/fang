@@ -170,6 +170,7 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/fuzz_share.py`: random functions that hand lists around, compared with a compiler that copies whenever in doubt.
 - `tests/fuzz_views.py`: programs that keep slices while lists grow; whatever is accepted must not depend on how much room the lists have.
 - `tests/table_views.py`: every way to keep a slice, with every way to grow and to write to its list, about 16,000 programs; needless refusals count as mistakes, too.
+- `tests/table_lent.py`: elements from outside of a `scratch` block, changed inside by functions in every way; what could store something from the block must be refused.
 - `tests/fuzz_par.py`: nested `par for` loops with totals; what is accepted must give the same on one core, on eight, and in the build without threads.
 - `tests/fuzz_sums.py`: loops with numbers close to the limits of their types; both backends must stop, or give the same.
 - `tests/fuzz_math.py`: `exp ln pow` and others against exact arithmetic.

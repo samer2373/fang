@@ -22,7 +22,7 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.4.0"
+const VERSION = "0.4.1"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")

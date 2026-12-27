@@ -1839,3 +1839,94 @@ fn Comp.defaults_end(mut self) {
         }
     }
 }
+
+// ---- given away inside `scratch` ----
+// `users[0].touch()` in a `scratch` block, where `users` lives outside: nothing that was made in the block may be stored in there.
+// So the function may only write what holds no pointers, itself and in what it hands the parameter on to.
+
+fn Comp.lent_out(mut self) {
+    if self.lent.len == 0 { return }
+    var given = Map<i64, i64>{}         // the argument: which function gets it, and as which parameter
+    for i in 1..self.insts.len { if self.insts[i].body != 0 { self.args_in(self.insts[i].body, mut given) } }
+    for o in self.lent {
+        let to = given.get(o.node) ?? 0
+        var asked: List<i64> = []
+        if to != 0 and self.only_plain(to, mut asked) { continue }
+        self.err(self.nodes[o.node].pos, "scratch-escape", "`{self.syms[o.name]}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out (a function that only writes numbers and the like into it is fine); what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)")
+    }
+}
+fn Comp.args_in(self, n0: i64, mut given: Map<i64, i64>) {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Call and nd.flag != 4 {
+            var a = nd.b as i64
+            var i = 0
+            while a != 0 {
+                if self.nodes[a].flag == 1 { given.set(a, nd.x << 16 | i) }
+                i += 1
+                a = self.nodes[a].next
+            }
+        }
+        for k in [nd.a, nd.b, nd.c, nd.d] { if k != 0 { self.args_in(k, mut given) } }
+        n = nd.next
+    }
+}
+// `to`: a function and the number of its parameter, as in `given`. `asked`: those that are being looked at already.
+fn Comp.only_plain(mut self, to: i64, mut asked: List<i64>) -> bool {
+    if asked.has(to) { return true }
+    asked.push(to)
+    let f = self.insts[to >> 16]
+    let d = self.fns[f.decl]
+    if f.body == 0 or d.ext != 0 or self.files[d.file].is_std { return false }
+    return self.plain_in(f.body, f.first_local + (to & 0xFFFF), mut asked)
+}
+fn Comp.plain_in(mut self, n0: i64, l: i64, mut asked: List<i64>) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if not self.plain_node(n, nd, l, mut asked) { return false }
+        n = nd.next
+    }
+    return true
+}
+// Leads the path `n` to the variable `l`, or into it?
+fn Comp.leads_to(self, n: i64, l: i64) -> bool { return is_path(self.nodes[n].kind) and self.path_root(n) == l }
+// The indices on the way.
+fn Comp.plain_way(mut self, n: i64, l: i64, mut asked: List<i64>) -> bool {
+    var cur = n
+    while self.nodes[cur].kind != NK.Local {
+        let nd = self.nodes[cur]
+        for k in [nd.b, nd.c, nd.d] { if k != 0 and not self.plain_in(k, l, mut asked) { return false } }
+        cur = nd.a
+    }
+    return true
+}
+fn Comp.plain_node(mut self, n: i64, nd: Node, l: i64, mut asked: List<i64>) -> bool {
+    if self.leads_to(n, l) {
+        // only looked at; but not a way to write there that somebody could keep
+        return not self.has_ptr(nd.ty, 2) and self.plain_way(n, l, mut asked)
+    }
+    if nd.kind == NK.Assign and self.leads_to(nd.a, l) {
+        return not self.has_ptr(self.nodes[nd.a].ty, 0) and self.plain_way(nd.a, l, mut asked) and self.plain_in(nd.b, l, mut asked)
+    }
+    // a way there that is not followed
+    if (nd.kind == NK.Retype or nd.kind == NK.Unwrap) and nd.flag == 1 and self.path_root(n) == l { return false }
+    if nd.kind == NK.Assign and not is_path(self.nodes[nd.a].kind) and self.path_root(nd.a) == l { return false }
+    if nd.kind == NK.Call {
+        if nd.flag == 4 and not self.plain_in(nd.a, l, mut asked) { return false }
+        var a = nd.b as i64
+        var i = 0
+        while a != 0 {
+            let x = self.nodes[a]
+            if x.flag == 1 and self.leads_to(a, l) {
+                if self.has_ptr(x.ty, 0) and (nd.flag == 4 or not self.only_plain(nd.x << 16 | i, mut asked)) or not self.plain_way(a, l, mut asked) { return false }
+            } else if not self.plain_node(a, x, l, mut asked) { return false }
+            i += 1
+            a = x.next
+        }
+        return true
+    }
+    for k in [nd.a, nd.b, nd.c, nd.d] { if k != 0 and not self.plain_in(k, l, mut asked) { return false } }
+    return true
+}
