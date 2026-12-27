@@ -654,7 +654,7 @@ static void rt_profile(void) {
   if (RT_ASK(77, 46, fd, RT_ROOM * 8ll, 0, 0, 0, 0)) return;
   i64 p = RT_ASK(9, 222, 0, RT_ROOM * 8ll, 3, 1, fd, 0); RT_ASK(3, 57, fd, 0, 0, 0, 0, 0); if (p < 0 && p > -4096) return;
   rt_samples = (i64 *)p; rt_samples[0] = 8; rt_samples[1] = (i64)rt_table; rt_self_id = RT_ASK(39, 172, 0, 0, 0, 0, 0, 0);
-  i64 act[4] = {(i64)rt_sample, 0x1C000004, (i64)rt_restore, 0}, plain[4] = {0}, every[4] = {0, 1000, 0, 1000};
+  i64 act[4] = {(i64)rt_sample, (rt_restore ? 0x1C000004 : 0x18000004), (i64)rt_restore, 0}, plain[4] = {0}, every[4] = {0, 1000, 0, 1000};
   RT_ASK(13, 134, 2, (i64)plain, 0, 8, 0, 0); // Ctrl+C ends this program, and `fang` then says where the time went
   RT_ASK(13, 134, 27, (i64)act, 0, 8, 0, 0); RT_ASK(38, 103, 2, (i64)every, 0, 0, 0, 0);
 }
