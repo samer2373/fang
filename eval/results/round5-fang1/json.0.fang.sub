@@ -1,0 +1,367 @@
+// JSON queries: parse one document, then answer get / type / len / sum on paths.
+
+enum J {
+    Null
+    Bool(bool)
+    Num(i64)
+    Str(str)
+    Arr(List<J>)
+    Obj(Map<str, J>)
+}
+
+enum Step {
+    Key(str)
+    Idx(i64)
+}
+
+struct Cur {
+    s: str
+    pos: i64
+}
+
+fn main() {
+    let lines = read_stdin().lines()
+    var cur = Cur{s: lines[0], pos: 0}
+    let root = parse_value(mut cur)
+    for i in 1..lines.len {
+        let parts = lines[i].split(' ')
+        let cmd = parts[0]
+        let path = if parts.len > 1 { parts[1] } else { "" }
+        let steps = parse_path(path)
+        if let v = lookup(root, steps) {
+            if cmd == "get" {
+                var out: List<u8> = []
+                emit(v, mut out)
+                print(out.str())
+            } else if cmd == "type" {
+                print(type_name(v))
+            } else if cmd == "len" {
+                if let n = length(v) {
+                    print(n)
+                } else {
+                    print("none")
+                }
+            } else {
+                print(total(v))
+            }
+        } else {
+            print("missing")
+        }
+    }
+}
+
+fn parse_path(s: str) -> List<Step> {
+    var out: List<Step> = []
+    var i = 0
+    while i < s.len {
+        if s[i] == '.' {
+            var j = i + 1
+            while j < s.len and s[j] != '.' and s[j] != '[' {
+                j += 1
+            }
+            out.push(Step.Key(s[i + 1..j]))
+            i = j
+        } else {
+            var j = i + 1
+            while s[j] != ']' {
+                j += 1
+            }
+            let n = s[i + 1..j].parse_int() ?? 0
+            out.push(Step.Idx(n))
+            i = j + 1
+        }
+    }
+    return out
+}
+
+fn lookup(root: J, steps: List<Step>) -> ?J {
+    var cur = root
+    for st in steps {
+        let here = cur
+        match st {
+            .Key(k) => {
+                match here {
+                    .Obj(m) => {
+                        if not m.has(k) {
+                            return none
+                        }
+                        cur = m.get(k) ?? J.Null
+                    }
+                    else => { return none }
+                }
+            }
+            .Idx(i) => {
+                match here {
+                    .Arr(xs) => {
+                        var j = i
+                        if j < 0 {
+                            j += xs.len
+                        }
+                        if j < 0 or j >= xs.len {
+                            return none
+                        }
+                        cur = xs[j]
+                    }
+                    else => { return none }
+                }
+            }
+        }
+    }
+    return cur
+}
+
+fn type_name(v: J) -> str {
+    match v {
+        .Null => { return "null" }
+        .Bool(_) => { return "bool" }
+        .Num(_) => { return "number" }
+        .Str(_) => { return "string" }
+        .Arr(_) => { return "array" }
+        .Obj(_) => { return "object" }
+    }
+}
+
+fn length(v: J) -> ?i64 {
+    match v {
+        .Arr(xs) => { return xs.len }
+        .Obj(m) => { return m.len }
+        .Str(s) => { return s.len }
+        else => { return none }
+    }
+}
+
+fn total(v: J) -> i64 {
+    var t: i64 = 0
+    match v {
+        .Num(n) => { t = n }
+        .Arr(xs) => {
+            for x in xs {
+                t += total(x)
+            }
+        }
+        .Obj(m) => {
+            for k, x in m {
+                t += total(x)
+            }
+        }
+        else => {}
+    }
+    return t
+}
+
+fn emit(v: J, mut out: List<u8>) {
+    match v {
+        .Null => { out.add("null") }
+        .Bool(b) => {
+            if b {
+                out.add("true")
+            } else {
+                out.add("false")
+            }
+        }
+        .Num(n) => { out.add("{n}") }
+        .Str(s) => {
+            out.push('"')
+            esc_into(s, mut out)
+            out.push('"')
+        }
+        .Arr(xs) => {
+            out.push('[')
+            var first = true
+            for x in xs {
+                if not first {
+                    out.push(',')
+                }
+                first = false
+                emit(x, mut out)
+            }
+            out.push(']')
+        }
+        .Obj(m) => {
+            var ks: List<str> = []
+            for k in m {
+                ks.push(k)
+            }
+            sort(mut ks)
+            out.push('{')
+            var first = true
+            for k in ks {
+                if not first {
+                    out.push(',')
+                }
+                first = false
+                out.push('"')
+                esc_into(k, mut out)
+                out.push('"')
+                out.push(':')
+                emit(m.get(k) ?? J.Null, mut out)
+            }
+            out.push('}')
+        }
+    }
+}
+
+fn esc_into(s: str, mut out: List<u8>) {
+    var i = 0
+    while i < s.len {
+        let c = s[i]
+        if c == '"' {
+            out.add("\\\"")
+        } else if c == '\\' {
+            out.add("\\\\")
+        } else if c == '\n' {
+            out.add("\\n")
+        } else if c == '\t' {
+            out.add("\\t")
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+}
+
+fn parse_skip(mut c: Cur) {
+    while c.pos < c.s.len {
+        let ch = c.s[c.pos]
+        if ch == ' ' or ch == '\n' or ch == '\t' or ch == '\r' {
+            c.pos += 1
+        } else {
+            return
+        }
+    }
+}
+
+fn parse_value(mut c: Cur) -> J {
+    parse_skip(mut c)
+    let ch = c.s[c.pos]
+    if ch == '{' {
+        return parse_object(mut c)
+    }
+    if ch == '[' {
+        return parse_array(mut c)
+    }
+    if ch == '"' {
+        return J.Str(parse_string(mut c))
+    }
+    if ch == 't' {
+        c.pos += 4
+        return J.Bool(true)
+    }
+    if ch == 'f' {
+        c.pos += 5
+        return J.Bool(false)
+    }
+    if ch == 'n' {
+        c.pos += 4
+        return J.Null
+    }
+    return J.Num(parse_number(mut c))
+}
+
+fn parse_object(mut c: Cur) -> J {
+    c.pos += 1
+    var m = Map<str, J>{}
+    parse_skip(mut c)
+    if c.s[c.pos] == '}' {
+        c.pos += 1
+        return J.Obj(m)
+    }
+    while true {
+        parse_skip(mut c)
+        let k = parse_string(mut c)
+        parse_skip(mut c)
+        c.pos += 1
+        let v = parse_value(mut c)
+        m.set(k, v)
+        parse_skip(mut c)
+        let ch = c.s[c.pos]
+        c.pos += 1
+        if ch == '}' {
+            break
+        }
+    }
+    return J.Obj(m)
+}
+
+fn parse_array(mut c: Cur) -> J {
+    c.pos += 1
+    var xs: List<J> = []
+    parse_skip(mut c)
+    if c.s[c.pos] == ']' {
+        c.pos += 1
+        return J.Arr(xs)
+    }
+    while true {
+        let v = parse_value(mut c)
+        xs.push(v)
+        parse_skip(mut c)
+        let ch = c.s[c.pos]
+        c.pos += 1
+        if ch == ']' {
+            break
+        }
+    }
+    return J.Arr(xs)
+}
+
+fn hexval(d: u8) -> i64 {
+    if d >= '0' and d <= '9' {
+        return (d - '0') as i64
+    }
+    if d >= 'a' and d <= 'f' {
+        return ((d - 'a') as i64) + 10
+    }
+    return ((d - 'A') as i64) + 10
+}
+
+fn parse_string(mut c: Cur) -> str {
+    var out: List<u8> = []
+    c.pos += 1
+    while true {
+        let ch = c.s[c.pos]
+        c.pos += 1
+        if ch == '"' {
+            break
+        }
+        if ch == '\\' {
+            let e = c.s[c.pos]
+            c.pos += 1
+            if e == 'u' {
+                var code: i64 = 0
+                var h = 0
+                while h < 4 {
+                    code = code * 16 + hexval(c.s[c.pos + h])
+                    h += 1
+                }
+                c.pos += 4
+                out.push(code as u8)
+            } else if e == 'n' {
+                out.push('\n')
+            } else if e == 't' {
+                out.push('\t')
+            } else {
+                out.push(e)
+            }
+        } else {
+            out.push(ch)
+        }
+    }
+    return out.str()
+}
+
+fn parse_number(mut c: Cur) -> i64 {
+    var neg = false
+    if c.s[c.pos] == '-' {
+        neg = true
+        c.pos += 1
+    }
+    var v: i64 = 0
+    while c.pos < c.s.len and c.s[c.pos] >= '0' and c.s[c.pos] <= '9' {
+        v = v * 10 - ((c.s[c.pos] - '0') as i64)
+        c.pos += 1
+    }
+    if neg {
+        return v
+    }
+    return -v
+}

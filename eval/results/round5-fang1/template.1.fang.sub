@@ -1,0 +1,281 @@
+// Fill in a page template from data lines.
+
+enum Node {
+    Text(str)
+    Val(str, List<str>)                       // key, filters
+    Each(str, List<Node>, List<Node>)         // key, body, else
+    If(str, bool, List<Node>, List<Node>)     // key, negated, body, else
+}
+
+struct Item {
+    fields: Map<str, str>
+}
+
+struct Val {
+    list: bool
+    text: str
+    items: List<Map<str, str>>
+}
+
+struct Frame {
+    item: bool
+    fields: Map<str, str>
+    index: i64
+}
+
+struct Got {
+    kind: i64      // 0 missing, 1 text, 2 list
+    text: str
+    n: i64
+}
+
+struct TP {
+    s: str
+    pos: i64
+}
+
+fn main() {
+    let text = "\n" + read_stdin()
+    if let idx = text.find("\n---\n") {
+        var globals: Map<str, Val> = Map<str, Val>{}
+        if idx > 1 {
+            for line in text[1..idx].lines() {
+                let c = char_index(line, ':')
+                if c < 0 {
+                    continue
+                }
+                let k = line[0..c]
+                var rest = line[c + 1..line.len]
+                if rest.starts_with(" ") {
+                    rest = rest[1..rest.len]
+                }
+                if k.ends_with("[]") {
+                    let name = k[0..k.len - 2]
+                    var items: List<Map<str, str>> = []
+                    if rest != "" {
+                        for part in rest.split_on(" | ") {
+                            var fields = Map<str, str>{}
+                            for fv in part.split(';') {
+                                let e = char_index(fv, '=')
+                                if e < 0 {
+                                    fields.set(fv, "")
+                                } else {
+                                    fields.set(fv[0..e], fv[e + 1..fv.len])
+                                }
+                            }
+                            items.push(fields)
+                        }
+                    }
+                    globals[name] = Val{list: true, text: "", items: items}
+                } else {
+                    var none_items: List<Map<str, str>> = []
+                    globals[k] = Val{list: false, text: rest, items: none_items}
+                }
+            }
+        }
+        var tp = TP{s: text[idx + 5..text.len], pos: 0}
+        var nodes: List<Node> = []
+        parse_seq(mut tp, mut nodes)
+        var out: List<u8> = []
+        var frames: List<Frame> = []
+        render(nodes, frames, globals, mut out)
+        print(out.str())
+    }
+}
+
+fn char_index(s: str, c: u8) -> i64 {
+    var i: i64 = 0
+    while i < s.len {
+        if s[i] == c {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Parses until {{else}} (returns 1), {{end}} (returns 2) or the end (returns 0).
+fn parse_seq(mut tp: TP, mut out: List<Node>) -> i64 {
+    while true {
+        var i = tp.pos
+        while i + 1 < tp.s.len and not (tp.s[i] == '{' and tp.s[i + 1] == '{') {
+            i += 1
+        }
+        if i + 1 >= tp.s.len {
+            if tp.pos < tp.s.len {
+                out.push(Node.Text(tp.s[tp.pos..tp.s.len]))
+            }
+            tp.pos = tp.s.len
+            return 0
+        }
+        if i > tp.pos {
+            out.push(Node.Text(tp.s[tp.pos..i]))
+        }
+        var j = i + 2
+        while not (tp.s[j] == '}' and tp.s[j + 1] == '}') {
+            j += 1
+        }
+        let tag = tp.s[i + 2..j].trim()
+        tp.pos = j + 2
+        if tag == "else" {
+            return 1
+        }
+        if tag == "end" {
+            return 2
+        }
+        if tag.starts_with("each ") {
+            let key = tag[5..tag.len].trim()
+            var body: List<Node> = []
+            let t = parse_seq(mut tp, mut body)
+            var els: List<Node> = []
+            if t == 1 {
+                parse_seq(mut tp, mut els)
+            }
+            out.push(Node.Each(key, body, els))
+        } else if tag.starts_with("if not ") {
+            let key = tag[7..tag.len].trim()
+            var body: List<Node> = []
+            let t = parse_seq(mut tp, mut body)
+            var els: List<Node> = []
+            if t == 1 {
+                parse_seq(mut tp, mut els)
+            }
+            out.push(Node.If(key, true, body, els))
+        } else if tag.starts_with("if ") {
+            let key = tag[3..tag.len].trim()
+            var body: List<Node> = []
+            let t = parse_seq(mut tp, mut body)
+            var els: List<Node> = []
+            if t == 1 {
+                parse_seq(mut tp, mut els)
+            }
+            out.push(Node.If(key, false, body, els))
+        } else {
+            let parts = tag.split('|')
+            let key = parts[0].trim()
+            var filters: List<str> = []
+            var k: i64 = 1
+            while k < parts.len {
+                filters.push(parts[k].trim())
+                k += 1
+            }
+            out.push(Node.Val(key, filters))
+        }
+    }
+    return 0
+}
+
+fn lookup(frames: List<Frame>, globals: Map<str, Val>, key: str) -> Got {
+    var i = frames.len - 1
+    while i >= 0 {
+        let f = frames[i]
+        if f.item {
+            if f.fields.has(key) {
+                return Got{kind: 1, text: f.fields[key], n: 0}
+            }
+            if key == "index" {
+                return Got{kind: 1, text: "{f.index}", n: 0}
+            }
+        }
+        i -= 1
+    }
+    if globals.has(key) {
+        let v = globals[key]
+        if v.list {
+            return Got{kind: 2, text: "", n: v.items.len}
+        }
+        return Got{kind: 1, text: v.text, n: 0}
+    }
+    return Got{kind: 0, text: "", n: 0}
+}
+
+fn escape_into(s: str, mut out: List<u8>) {
+    var i: i64 = 0
+    while i < s.len {
+        let c = s[i]
+        if c == '&' {
+            out.add("&amp;")
+        } else if c == '<' {
+            out.add("&lt;")
+        } else if c == '>' {
+            out.add("&gt;")
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+}
+
+fn show(v: Got, filters: List<str>, mut out: List<u8>) {
+    var s = v.text
+    if v.kind == 2 {
+        s = "{v.n}"
+    }
+    var raw = false
+    for f in filters {
+        if f == "upper" {
+            s = s.upper()
+        } else if f == "raw" {
+            raw = true
+        } else if f.starts_with("or ") {
+            if s == "" {
+                s = f[3..f.len]
+            }
+        } else if f.starts_with("cut ") {
+            let n = f[4..f.len].parse_int() ?? 0
+            if n < s.len {
+                s = s[0..n]
+            }
+        }
+    }
+    if raw {
+        out.add(s)
+    } else {
+        escape_into(s, mut out)
+    }
+}
+
+fn render(nodes: List<Node>, frames: List<Frame>, globals: Map<str, Val>, mut out: List<u8>) {
+    for node in nodes {
+        match node {
+            .Text(t) => {
+                out.add(t)
+            }
+            .Val(key, filters) => {
+                show(lookup(frames, globals, key), filters, mut out)
+            }
+            .Each(key, body, els) => {
+                let v = lookup(frames, globals, key)
+                if v.kind == 2 and v.n > 0 {
+                    let items = globals[key].items
+                    var i: i64 = 0
+                    while i < items.len {
+                        var inner = frames
+                        inner.push(Frame{item: true, fields: items[i], index: i + 1})
+                        render(body, inner, globals, mut out)
+                        i += 1
+                    }
+                } else {
+                    render(els, frames, globals, mut out)
+                }
+            }
+            .If(key, neg, body, els) => {
+                let v = lookup(frames, globals, key)
+                var truthy = false
+                if v.kind == 1 {
+                    truthy = v.text != ""
+                } else if v.kind == 2 {
+                    truthy = v.n > 0
+                }
+                if neg {
+                    truthy = not truthy
+                }
+                if truthy {
+                    render(body, frames, globals, mut out)
+                } else {
+                    render(els, frames, globals, mut out)
+                }
+            }
+        }
+    }
+}

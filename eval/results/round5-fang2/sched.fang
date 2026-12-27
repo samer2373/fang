@@ -1,0 +1,162 @@
+// One processor, round robin per priority: time slices, waits, and a report.
+
+struct Job { name: str, arrival: i64, prio: i64, comp: List<bool>, amts: List<i64> }
+struct Pend { job: i64, ready: i64 }
+struct Run { job: i64, start: i64, stop: i64 }
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p != "" { out.push(p) }
+    }
+    return out
+}
+
+// move every pending entry that is ready by t into the queue, by time then input order
+fn add_pending(mut pend: List<Pend>, mut queue: List<i64>, t: i64) {
+    while true {
+        var best = -1
+        var i = 0
+        while i < pend.len {
+            if pend[i].ready <= t {
+                if best < 0 or pend[i].ready < pend[best].ready or (pend[i].ready == pend[best].ready and pend[i].job < pend[best].job) {
+                    best = i
+                }
+            }
+            i += 1
+        }
+        if best < 0 { return }
+        queue.push(pend[best].job)
+        pend.remove(best)
+    }
+}
+
+fn main() {
+    var lines: List<str> = []
+    for l in read_stdin().lines() {
+        if words(l).len > 0 { lines.push(l) }
+    }
+    let q = words(lines[0])[0].parse_int() ?? 1
+    var jobs: List<Job> = []
+    var li = 1
+    while li < lines.len {
+        let w = words(lines[li])
+        var comp: List<bool> = []
+        var amts: List<i64> = []
+        var k = 3
+        while k < w.len {
+            let tok = w[k]
+            comp.push(tok[0] == 'c')
+            amts.push(tok[1..].parse_int() ?? 0)
+            k += 1
+        }
+        jobs.push(Job{name: w[0], arrival: w[1].parse_int() ?? 0, prio: w[2].parse_int() ?? 0, comp: comp, amts: amts})
+        li += 1
+    }
+    let n = jobs.len
+    var cur: List<i64> = []
+    var rem: List<i64> = []
+    var done: List<i64> = []
+    var pend: List<Pend> = []
+    var i = 0
+    while i < n {
+        cur.push(0)
+        rem.push(jobs[i].amts[0])
+        done.push(-1)
+        pend.push(Pend{job: i, ready: jobs[i].arrival})
+        i += 1
+    }
+    var queue: List<i64> = []
+    var runs: List<Run> = []
+    var t: i64 = 0
+    var idle: i64 = 0
+    while true {
+        add_pending(mut pend, mut queue, t)
+        if queue.len == 0 {
+            if pend.len == 0 { break }
+            var nxt = pend[0].ready
+            for p in pend {
+                if p.ready < nxt { nxt = p.ready }
+            }
+            idle += nxt - t
+            t = nxt
+            continue
+        }
+        // highest priority; among equals the one that has waited longest (earliest in queue)
+        var bi = 0
+        var k2 = 1
+        while k2 < queue.len {
+            if jobs[queue[k2]].prio > jobs[queue[bi]].prio { bi = k2 }
+            k2 += 1
+        }
+        let j = queue[bi]
+        queue.remove(bi)
+        let ci = cur[j]
+        let amt = jobs[j].amts[ci]
+        if not jobs[j].comp[ci] {
+            // a wait is chosen: it starts now
+            if ci + 1 == jobs[j].comp.len {
+                done[j] = t
+            } else {
+                pend.push(Pend{job: j, ready: t + amt})
+                cur[j] = ci + 1
+                rem[j] = jobs[j].amts[ci + 1]
+            }
+            continue
+        }
+        // compute, at most q units
+        let r = rem[j]
+        var slice = q
+        if r < slice { slice = r }
+        let start = t
+        t = t + slice
+        rem[j] = r - slice
+        if slice > 0 {
+            if runs.len > 0 and runs[runs.len - 1].job == j and runs[runs.len - 1].stop == start {
+                runs[runs.len - 1].stop = t
+            } else {
+                runs.push(Run{job: j, start: start, stop: t})
+            }
+        }
+        if rem[j] == 0 {
+            if ci + 1 == jobs[j].comp.len {
+                done[j] = t
+            } else {
+                cur[j] = ci + 1
+                add_pending(mut pend, mut queue, t)
+                queue.push(j)
+            }
+        } else {
+            add_pending(mut pend, mut queue, t)
+            queue.push(j)
+        }
+    }
+    for r in runs {
+        print("{jobs[r.job].name} {r.start}-{r.stop}")
+    }
+    // finished jobs by time done, then input order
+    var order: List<i64> = []
+    var f = 0
+    while f < n {
+        order.push(f)
+        f += 1
+    }
+    var a = 0
+    while a < order.len {
+        var b = a + 1
+        while b < order.len {
+            let x = order[a]
+            let y = order[b]
+            if done[y] < done[x] or (done[y] == done[x] and y < x) {
+                order.swap(a, b)
+            }
+            b += 1
+        }
+        a += 1
+    }
+    for o in order {
+        let d = done[o]
+        print("{jobs[o].name} done {d} took {d - jobs[o].arrival}")
+    }
+    print("idle {idle}")
+}

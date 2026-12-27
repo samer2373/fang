@@ -1,0 +1,191 @@
+// A stock exchange order book: buy/sell/cancel/change/show.
+
+struct Order {
+    id: str
+    buy: bool
+    qty: i64
+    price: i64
+    market: bool
+    seq: i64
+}
+
+struct Book {
+    orders: List<Order>
+    seq: i64
+}
+
+fn main() {
+    var book = Book{orders: [], seq: 0}
+    for line in read_stdin().lines() {
+        let parts = line.split(' ')
+        let cmd = parts[0]
+        if cmd == "buy" or cmd == "sell" {
+            let id = parts[1]
+            let qty = parts[2].parse_int() ?? 0
+            let market = parts[3] == "market"
+            let price = if market { 0 } else { parts[3].parse_int() ?? 0 }
+            let all = parts.len > 4 and parts[4] == "all"
+            place(mut book, id, cmd == "buy", qty, price, market, all)
+        } else if cmd == "cancel" {
+            let id = parts[1]
+            if let i = find_resting(book.orders, id) {
+                print("cancelled {id} {book.orders[i].qty}")
+                book.orders.remove(i)
+            } else {
+                print("unknown {id}")
+            }
+        } else if cmd == "change" {
+            let id = parts[1]
+            let q = parts[2].parse_int() ?? 0
+            if let i = find_resting(book.orders, id) {
+                if q > book.orders[i].qty {
+                    book.orders[i].seq = book.seq
+                    book.seq += 1
+                }
+                book.orders[i].qty = q
+            } else {
+                print("unknown {id}")
+            }
+        } else if cmd == "show" {
+            show(book.orders)
+        }
+    }
+}
+
+fn find_resting(orders: List<Order>, id: str) -> ?i64 {
+    var i: i64 = 0
+    while i < orders.len {
+        if orders[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    return none
+}
+
+// Can this resting order trade with an incoming order?
+fn eligible(o: Order, buy: bool, price: i64, market: bool) -> bool {
+    if o.buy == buy {
+        return false
+    }
+    if market {
+        return true
+    }
+    if buy {
+        return o.price <= price
+    }
+    return o.price >= price
+}
+
+// Index of the resting order that must trade next: best price, then earliest.
+fn best_match(orders: List<Order>, buy: bool, price: i64, market: bool) -> ?i64 {
+    var found: i64 = -1
+    var i: i64 = 0
+    while i < orders.len {
+        let o = orders[i]
+        if eligible(o, buy, price, market) {
+            if found < 0 {
+                found = i
+            } else {
+                let f = orders[found]
+                var better = false
+                if buy {
+                    better = o.price < f.price or (o.price == f.price and o.seq < f.seq)
+                } else {
+                    better = o.price > f.price or (o.price == f.price and o.seq < f.seq)
+                }
+                if better {
+                    found = i
+                }
+            }
+        }
+        i += 1
+    }
+    if found < 0 {
+        return none
+    }
+    return found
+}
+
+fn fillable(orders: List<Order>, buy: bool, price: i64, market: bool) -> i64 {
+    var total: i64 = 0
+    for o in orders {
+        if eligible(o, buy, price, market) {
+            total += o.qty
+        }
+    }
+    return total
+}
+
+fn place(mut book: Book, id: str, buy: bool, qty: i64, price: i64, market: bool, all: bool) {
+    if find_resting(book.orders, id) != none {
+        print("duplicate {id}")
+        return
+    }
+    if all and fillable(book.orders, buy, price, market) < qty {
+        print("killed {id}")
+        return
+    }
+    var left = qty
+    while left > 0 {
+        if let i = best_match(book.orders, buy, price, market) {
+            let r = book.orders[i]
+            let q = min(left, r.qty)
+            print("trade {id} {r.id} {q} {r.price}")
+            left -= q
+            if q == r.qty {
+                book.orders.remove(i)
+            } else {
+                book.orders[i].qty -= q
+            }
+        } else {
+            break
+        }
+    }
+    if left > 0 {
+        if market {
+            print("unfilled {id} {left}")
+        } else {
+            book.orders.push(Order{id: id, buy: buy, qty: left, price: price, market: false, seq: book.seq})
+            book.seq += 1
+        }
+    }
+}
+
+// Distinct prices of the buy (or sell) orders, lowest first.
+fn levels(orders: List<Order>, buy: bool) -> List<i64> {
+    var prices: List<i64> = []
+    for o in orders {
+        if o.buy == buy and not prices.has(o.price) {
+            prices.push(o.price)
+        }
+    }
+    sort(mut prices)
+    return prices
+}
+
+fn total_at(orders: List<Order>, buy: bool, price: i64) -> i64 {
+    var t: i64 = 0
+    for o in orders {
+        if o.buy == buy and o.price == price {
+            t += o.qty
+        }
+    }
+    return t
+}
+
+fn show(orders: List<Order>) {
+    var bids = "bids"
+    let bp = levels(orders, true)
+    var k = bp.len - 1
+    while k >= 0 {
+        bids = "{bids} {bp[k]}x{total_at(orders, true, bp[k])}"
+        k -= 1
+    }
+    print(bids)
+    var asks = "asks"
+    for p in levels(orders, false) {
+        asks = "{asks} {p}x{total_at(orders, false, p)}"
+    }
+    print(asks)
+}

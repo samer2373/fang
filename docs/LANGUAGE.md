@@ -882,7 +882,7 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 | instead of | write |
 |---|---|
 | `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
-| `f(x)` for a `mut` parameter | `f(mut x)` |
+| `f(x)` for a `mut` parameter | `f(mut x)`, where `x` is a `var`. A function that changes only its own copy takes `x` without `mut` and begins with `var y = x` |
 | `List<i64>{1, 2}` | `var xs = [1, 2]` |
 | `sort(xs)` with `let xs` | `var xs = ...` and `sort(mut xs)` |
 | `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |

@@ -2,7 +2,8 @@
 """Packages: get, pin, restore, dependencies, and names that several packages define.   usage: packages_test.py FANG"""
 import os, subprocess, sys, tempfile, shutil
 fang = os.path.abspath(sys.argv[1]); top = tempfile.mkdtemp(prefix="fang-pkg-"); ok = bad = 0
-env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_GLOBAL=os.devnull)
+open(f"{top}/gitconfig", "w").write("[core]\n\tautocrlf = true\n")
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_GLOBAL=f"{top}/gitconfig")   # line ends changed on the way out, as git does on Windows
 def run(cwd, *a):
     r = subprocess.run(a, cwd=f"{top}/{cwd}", env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)   # zig builds its C library before the first use of a mode
     return r.returncode, r.stdout + r.stderr

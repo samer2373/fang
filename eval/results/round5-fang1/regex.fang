@@ -1,0 +1,221 @@
+// Regular expressions: leftmost-longest match, by tracking sets of positions.
+
+enum Node {
+    Set(List<bool>)
+    Seq(List<Node>)
+    Alt(List<Node>)
+    Rep(List<Node>, i64)     // kind 0: *, 1: +, 2: ?; the body is the only element
+}
+
+struct RP {
+    s: str
+    pos: i64
+}
+
+fn main() {
+    let lines = read_stdin().lines()
+    for line in lines {
+        var sp: i64 = 0
+        while sp < line.len and line[sp] != ' ' {
+            sp += 1
+        }
+        let pat = line[0..sp]
+        var text = ""
+        if sp < line.len {
+            text = line[sp + 1..line.len]
+        }
+        var p = RP{s: pat, pos: 0}
+        let root = parse_alt(mut p)
+        let n = text.len
+        var found = false
+        var start: i64 = 0
+        while start <= n and not found {
+            var s0 = empty_set(n)
+            s0[start] = true
+            let ends = reach(root, s0, text)
+            var best: i64 = -1
+            var e: i64 = 0
+            while e <= n {
+                if ends[e] {
+                    best = e
+                }
+                e += 1
+            }
+            if best >= 0 {
+                print("{start} {best}")
+                found = true
+            }
+            start += 1
+        }
+        if not found {
+            print("none")
+        }
+    }
+}
+
+fn empty_set(n: i64) -> List<bool> {
+    return [false; n + 1]
+}
+
+fn parse_alt(mut p: RP) -> Node {
+    var branches: List<Node> = []
+    branches.push(parse_seq(mut p))
+    while p.pos < p.s.len and p.s[p.pos] == '|' {
+        p.pos += 1
+        branches.push(parse_seq(mut p))
+    }
+    if branches.len == 1 {
+        return branches[0]
+    }
+    return Node.Alt(branches)
+}
+
+fn parse_seq(mut p: RP) -> Node {
+    var items: List<Node> = []
+    while p.pos < p.s.len and p.s[p.pos] != '|' and p.s[p.pos] != ')' {
+        var atom = parse_atom(mut p)
+        while p.pos < p.s.len and (p.s[p.pos] == '*' or p.s[p.pos] == '+' or p.s[p.pos] == '?') {
+            var kind: i64 = 0
+            if p.s[p.pos] == '+' {
+                kind = 1
+            } else if p.s[p.pos] == '?' {
+                kind = 2
+            }
+            p.pos += 1
+            atom = Node.Rep([atom], kind)
+        }
+        items.push(atom)
+    }
+    return Node.Seq(items)
+}
+
+fn parse_atom(mut p: RP) -> Node {
+    let c = p.s[p.pos]
+    if c == '(' {
+        p.pos += 1
+        let inner = parse_alt(mut p)
+        p.pos += 1
+        return inner
+    }
+    if c == '[' {
+        return parse_set(mut p)
+    }
+    var set: List<bool> = [false; 256]
+    if c == '.' {
+        for k in 0..256 {
+            set[k] = true
+        }
+    } else {
+        set[c as i64] = true
+    }
+    p.pos += 1
+    return Node.Set(set)
+}
+
+fn parse_set(mut p: RP) -> Node {
+    p.pos += 1
+    var neg = false
+    if p.s[p.pos] == '^' {
+        neg = true
+        p.pos += 1
+    }
+    var set: List<bool> = [false; 256]
+    while p.s[p.pos] != ']' {
+        let lo = p.s[p.pos]
+        p.pos += 1
+        var hi = lo
+        if p.s[p.pos] == '-' and p.s[p.pos + 1] != ']' {
+            hi = p.s[p.pos + 1]
+            p.pos += 2
+        }
+        var k = lo as i64
+        while k <= hi as i64 {
+            set[k] = true
+            k += 1
+        }
+    }
+    p.pos += 1
+    if neg {
+        for k in 0..256 {
+            set[k] = not set[k]
+        }
+    }
+    return Node.Set(set)
+}
+
+fn union(a: List<bool>, b: List<bool>) -> List<bool> {
+    var res = a
+    for i in 0..a.len {
+        if b[i] {
+            res[i] = true
+        }
+    }
+    return res
+}
+
+// Positions where a match of `node` can end, when it starts at one of `start`.
+fn reach(node: Node, start: List<bool>, text: str) -> List<bool> {
+    let n = text.len
+    match node {
+        .Set(set) => {
+            var res = empty_set(n)
+            var i: i64 = 0
+            while i < n {
+                if start[i] and set[text[i] as i64] {
+                    res[i + 1] = true
+                }
+                i += 1
+            }
+            return res
+        }
+        .Seq(items) => {
+            var cur = start
+            for item in items {
+                cur = reach(item, cur, text)
+            }
+            return cur
+        }
+        .Alt(branches) => {
+            var res = empty_set(n)
+            for b in branches {
+                res = union(res, reach(b, start, text))
+            }
+            return res
+        }
+        .Rep(body, kind) => {
+            let b = body[0]
+            if kind == 2 {
+                return union(start, reach(b, start, text))
+            }
+            var first = start
+            if kind == 1 {
+                first = reach(b, start, text)
+            }
+            return star(b, first, text)
+        }
+    }
+}
+
+// Zero or more repetitions of b, starting from the positions in start.
+fn star(b: Node, start: List<bool>, text: str) -> List<bool> {
+    let n = start.len
+    var all = start
+    var frontier = start
+    while true {
+        let nxt = reach(b, frontier, text)
+        var fresh = empty_set(n - 1)
+        var any_new = false
+        for i in 0..n {
+            if nxt[i] and not all[i] {
+                fresh[i] = true
+                all[i] = true
+                any_new = true
+            }
+        }
+        if not any_new {
+            break
+        }
+        frontier = fresh
+    }
+    return all
+}

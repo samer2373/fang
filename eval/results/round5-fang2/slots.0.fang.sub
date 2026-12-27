@@ -1,0 +1,184 @@
+// Find meeting slots for a week from appointments, and total busy time per person.
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p != "" { out.push(p) }
+    }
+    return out
+}
+
+// "HH:MM" as minutes after midnight
+fn tmin(s: str) -> i64 {
+    let p = s.split(':')
+    let h = p[0].parse_int() ?? 0
+    let mi = p[1].parse_int() ?? 0
+    return h * 60 + mi
+}
+
+fn hhmm(m: i64) -> str {
+    let h = m / 60
+    let mi = m % 60
+    return "{h:02}:{mi:02}"
+}
+
+fn day_index(s: str) -> i64 {
+    let names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    var i = 0
+    while i < 7 {
+        if names[i] == s { return i }
+        i += 1
+    }
+    return 0
+}
+
+// which of the seven days (mon = 0) a token names
+fn day_flags(tok: str) -> List<bool> {
+    var flags: List<bool> = [false; 7]
+    if tok == "daily" {
+        var i = 0
+        while i < 5 {
+            flags[i] = true
+            i += 1
+        }
+        return flags
+    }
+    for part in tok.split(',') {
+        let rg = part.split('-')
+        if rg.len == 2 {
+            let a = day_index(rg[0])
+            let b = day_index(rg[1])
+            var i = a
+            while i <= b {
+                flags[i] = true
+                i += 1
+            }
+        } else {
+            flags[day_index(part)] = true
+        }
+    }
+    return flags
+}
+
+// true if person name is busy at some minute in [from, to) of day d
+fn busy_in(occ: Map<str, List<bool>>, name: str, d: i64, from: i64, to: i64) -> bool {
+    var m = from
+    while m < to {
+        if occ[name][d * 1440 + m] { return true }
+        m += 1
+    }
+    return false
+}
+
+fn main() {
+    var lines: List<str> = []
+    for l in read_stdin().lines() {
+        if words(l).len > 0 { lines.push(l) }
+    }
+    let head = words(lines[0])
+    let ws = tmin(head[0])
+    let we = tmin(head[1])
+    let meet = head[2].parse_int() ?? 0
+
+    // per person: busy flag for each minute of each day (day * 1440 + minute)
+    var occ: Map<str, List<bool>> = Map<str, List<bool>>{}
+    var li = 1
+    while li < lines.len {
+        let w = words(lines[li])
+        let name = w[0]
+        if not occ.has(name) {
+            occ.set(name, [false; 10080])
+        }
+        let flags = day_flags(w[1])
+        let rg = w[2].split('-')
+        let s = tmin(rg[0])
+        let e = tmin(rg[1])
+        var d = 0
+        while d < 7 {
+            if flags[d] {
+                var m = s
+                while m < e {
+                    occ[name][d * 1440 + m] = true
+                    m += 1
+                }
+            }
+            d += 1
+        }
+        li += 1
+    }
+
+    var names: List<str> = []
+    for k in occ {
+        names.push(k)
+    }
+    sort(mut names)
+    let np = names.len
+
+    let dnames = ["mon", "tue", "wed", "thu", "fri"]
+    var d = 0
+    while d < 5 {
+        var best: i64 = -1
+        var best_s = ws
+        var s = ws
+        while s + meet <= we {
+            var free: i64 = 0
+            for nm in names {
+                if not busy_in(occ, nm, d, s, s + meet) { free += 1 }
+            }
+            if free > best {
+                best = free
+                best_s = s
+            }
+            s += 1
+        }
+        let dn = dnames[d]
+        if best < 0 or (best == 0 and np > 0) {
+            print("{dn} none")
+        } else {
+            var who = ""
+            if best == np {
+                who = "all"
+            } else {
+                var fr: List<str> = []
+                for nm in names {
+                    if not busy_in(occ, nm, d, best_s, best_s + meet) { fr.push(nm) }
+                }
+                who = fr.join(" ")
+            }
+            let t1 = hhmm(best_s)
+            let t2 = hhmm(best_s + meet)
+            print("{dn} {t1}-{t2} {who}")
+        }
+        d += 1
+    }
+
+    // busy totals over the whole week, most busy first, then by name
+    var ns = names
+    var ts: List<i64> = []
+    for nm in names {
+        var tot: i64 = 0
+        for x in occ[nm] {
+            if x { tot += 1 }
+        }
+        ts.push(tot)
+    }
+    var i = 0
+    while i < ns.len {
+        var j = i + 1
+        while j < ns.len {
+            if ts[j] > ts[i] or (ts[j] == ts[i] and ns[j] < ns[i]) {
+                ts.swap(i, j)
+                ns.swap(i, j)
+            }
+            j += 1
+        }
+        i += 1
+    }
+    var k = 0
+    while k < ns.len {
+        let h = ts[k] / 60
+        let mi = ts[k] % 60
+        print("{ns[k]} {h}h{mi:02}")
+        k += 1
+    }
+}

@@ -906,6 +906,12 @@ fn Comp.region_check(mut self, n: i64, t: i64, exp: i64) {
 }
 
 // Is `n` a place that may be written? Reports an error if not.
+// Could `mut` be written before this path, or is it something that was only lent?
+fn Comp.may_change(self, n: i64) -> bool {
+    var at = n
+    while self.nodes[at].kind == NK.Field or self.nodes[at].kind == NK.Index { at = self.nodes[at].a }
+    return self.nodes[at].kind != NK.Local or self.locals[self.nodes[at].x].mutable
+}
 fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
     let nd = self.nodes[n]
     match nd.kind {
@@ -1211,7 +1217,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         var arg = args[i]
         let marked = self.nodes[arg].flag == 1
         if p.mutable {
-            if not marked and not (recv and i == 0) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` modifies this argument", if is_path(self.nodes[arg].kind) { "write `mut` before it at the call" } else { "`{name}` declares it as `mut {self.syms[p.sym]}`, so it needs a variable: `var x = ...` before, then `mut x` here" }) }
+            if not marked and not (recv and i == 0) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` modifies this argument", if is_path(self.nodes[arg].kind) and self.may_change(arg) { "write `mut` before it at the call" } else { "if only `{name}` needs the change, take it there without `mut` and copy it: `var x = {self.syms[p.sym]}`; if you want to see it, too: `var x = ...` here, then `mut x`" }) }
             let at = self.nodes[arg].ty as i64
             if self.types[pt].kind != TyK.Ref and self.types[at].kind == TyK.Ref and self.types[at].elem == pt { arg = self.deref(arg) }
             if self.nodes[arg].ty != pt and self.nodes[arg].ty != self.t_err {
@@ -1219,7 +1225,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 let hn = self.type_name(self.nodes[arg].ty)
                 self.err(self.nodes[arg].pos, "type-mismatch", "argument of `{name}`: expected `{wn}`, found `{hn}`", "")
             } else if self.nodes[arg].ty != self.t_err {
-                if self.lvalue(arg, "modify") {
+                if (marked or recv and i == 0) and self.lvalue(arg, "modify") {
                     if not self.in_std { self.change_far(arg, false, self.only_moves(args, d)) }
                     self.mut_arg(arg, pt)
                 }

@@ -55,7 +55,7 @@ fn fetch_pkg(name: str, url: str, want: str) -> str {
     } else {
         if exists(dir) { give_up("{dir} exists and was not made by `fang add`") }
         if not exists("vendor") and not make_dir("vendor") { give_up("cannot make the folder `vendor`") }
-        let r = git(["clone", "-q", "--no-checkout", "--", url, dir])
+        let r = git(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "--", url, dir])
         if r.code != 0 { give_up("cannot get {url}\n{r.err.trim()}") }
     }
     var found = ""

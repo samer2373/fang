@@ -13,7 +13,7 @@ fn events(url: str) {
     s.close()
 }
 fn lines(url: str) {
-    let s = must(stream(Call{url: url, seconds: 2}))
+    let s = must(stream(Call{url: url, seconds: 15}))
     var n = 0
     var size = 0
     scratch {

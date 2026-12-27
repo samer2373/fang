@@ -95,6 +95,8 @@ Rust. 40 hidden tests per program. (`eval/`)
 | *Round 4: eight new programs of that size, two runs per language* | | | |
 | Round 4, Fang | 16 of 16 | 16 of 16 | 16 of 16 |
 | Round 4, Rust | 16 of 16 | 16 of 16 | 16 of 16 |
+| *Fang 0.3, which refuses more: the programs of rounds 3 and 4 again, one run* | | | |
+| Rounds 3 and 4 again, Fang | 15 of 16 | 15 of 16 | 15 of 16 |
 
 Round 3 has a JSON tool, an order book, a query language, a spreadsheet, regular expressions, a big-number calculator, a template
 engine and a small version control system; the programs have 170 to 570 lines. The tasks were fixed before any model saw them. The model
@@ -103,6 +105,8 @@ better on the first try. So this shows parity in the end, not superiority. All t
 were about `mut` with a literal or `{` in a string. Since then `"{"` simply works, texts join with `+`, and the messages say what to do.
 Round 4 (a Lisp, Markdown, a file system shell, poker, a ledger, calendars, a scheduler, text tables) came after that. Both languages got
 everything right at once, so it shows no difference between them; the tasks are others than in round 3, so the rounds do not compare exactly.
+With 0.3 the stricter rules cost no first try: the one failed build was again about `mut`, a rule that is older. The model's calculator has a mistake
+of its own in the end (it calls `x * 0` a division by zero).
 Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
 struct or optional result was written through a wrong pointer). It is fixed, tested and now fuzzed.
 

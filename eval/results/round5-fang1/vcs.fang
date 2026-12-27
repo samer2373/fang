@@ -1,0 +1,228 @@
+// A tiny version control system: commits, branches, switch, status, merge.
+
+struct Commit {
+    parent: i64                  // -1 for the first commit
+    files: Map<str, str>
+}
+
+struct World {
+    commits: List<Commit>
+    branches: Map<str, i64>
+    cur: str
+    work: Map<str, str>
+}
+
+fn main() {
+    var w = World{commits: [], branches: Map<str, i64>{}, cur: "main", work: Map<str, str>{}}
+    w.commits.push(Commit{parent: -1, files: Map<str, str>{}})
+    w.branches["main"] = 0
+    for line in read_stdin().lines() {
+        let parts = line.split(' ')
+        let cmd = parts[0]
+        if cmd == "set" {
+            let start = parts[0].len + parts[1].len + 2
+            let value = line[start..line.len]
+            w.work[parts[1]] = value
+        } else if cmd == "rm" {
+            if w.work.has(parts[1]) {
+                w.work.remove(parts[1])
+            } else {
+                print("no file {parts[1]}")
+            }
+        } else if cmd == "commit" {
+            do_commit(mut w)
+        } else if cmd == "branch" {
+            if w.branches.has(parts[1]) {
+                print("branch {parts[1]} exists")
+            } else {
+                w.branches[parts[1]] = w.branches[w.cur]
+            }
+        } else if cmd == "switch" {
+            do_switch(mut w, parts[1])
+        } else if cmd == "status" {
+            do_status(w)
+        } else if cmd == "log" {
+            do_log(w)
+        } else if cmd == "cat" {
+            do_cat(w)
+        } else if cmd == "merge" {
+            do_merge(mut w, parts[1])
+        }
+    }
+}
+
+fn do_commit(mut w: World) {
+    let c = w.branches[w.cur]
+    if w.work == w.commits[c].files {
+        print("nothing to commit")
+        return
+    }
+    w.commits.push(Commit{parent: c, files: w.work})
+    let n = w.commits.len - 1
+    w.branches[w.cur] = n
+    print("commit {n} on {w.cur}")
+}
+
+fn do_switch(mut w: World, name: str) {
+    if not w.branches.has(name) {
+        print("no branch {name}")
+        return
+    }
+    let c = w.branches[w.cur]
+    if w.work != w.commits[c].files {
+        print("uncommitted changes")
+        return
+    }
+    w.cur = name
+    w.work = w.commits[w.branches[name]].files
+}
+
+fn do_status(w: World) {
+    let base = w.commits[w.branches[w.cur]].files
+    var names: List<str> = []
+    for k in base {
+        names.push(k)
+    }
+    for k in w.work {
+        if not base.has(k) {
+            names.push(k)
+        }
+    }
+    sort(mut names)
+    var printed = 0
+    for n in names {
+        if base.has(n) and not w.work.has(n) {
+            print("D {n}")
+            printed += 1
+        } else if w.work.has(n) and not base.has(n) {
+            print("A {n}")
+            printed += 1
+        } else if base[n] != w.work[n] {
+            print("M {n}")
+            printed += 1
+        }
+    }
+    if printed == 0 {
+        print("clean")
+    }
+}
+
+fn do_log(w: World) {
+    var c = w.branches[w.cur]
+    var parts: List<str> = []
+    while c >= 0 {
+        parts.push("{c}")
+        c = w.commits[c].parent
+    }
+    print(parts.join(" "))
+}
+
+fn do_cat(w: World) {
+    var names: List<str> = []
+    for k in w.work {
+        names.push(k)
+    }
+    if names.len == 0 {
+        print("empty")
+        return
+    }
+    sort(mut names)
+    var parts: List<str> = []
+    for k in names {
+        let v = w.work[k]
+        parts.push("{k}={v}")
+    }
+    print(parts.join(" "))
+}
+
+// The commit numbers from c back to the first one, nearest first.
+fn ancestors(commits: List<Commit>, c: i64) -> List<i64> {
+    var out: List<i64> = []
+    var x = c
+    while x >= 0 {
+        out.push(x)
+        x = commits[x].parent
+    }
+    return out
+}
+
+fn do_merge(mut w: World, name: str) {
+    if not w.branches.has(name) {
+        print("no branch {name}")
+        return
+    }
+    let c = w.branches[w.cur]
+    if w.work != w.commits[c].files {
+        print("uncommitted changes")
+        return
+    }
+    let t = w.branches[name]
+    let anc_c = ancestors(w.commits, c)
+    let anc_t = ancestors(w.commits, t)
+    if anc_c.has(t) {
+        print("up to date")
+        return
+    }
+    if anc_t.has(c) {
+        w.branches[w.cur] = t
+        w.work = w.commits[t].files
+        print("fast-forward to {t}")
+        return
+    }
+    var base: i64 = -1
+    for a in anc_c {
+        if base < 0 and anc_t.has(a) {
+            base = a
+        }
+    }
+    let bf = w.commits[base].files
+    let of = w.commits[c].files
+    let tf = w.commits[t].files
+    var names: List<str> = []
+    for k in bf {
+        names.push(k)
+    }
+    for k in of {
+        if not names.has(k) {
+            names.push(k)
+        }
+    }
+    for k in tf {
+        if not names.has(k) {
+            names.push(k)
+        }
+    }
+    sort(mut names)
+    var result: Map<str, str> = Map<str, str>{}
+    var conflicts: List<str> = []
+    for n in names {
+        let bv = bf.get(n)
+        let ov = of.get(n)
+        let tv = tf.get(n)
+        if ov == tv {
+            if let v = ov {
+                result[n] = v
+            }
+        } else if ov == bv {
+            if let v = tv {
+                result[n] = v
+            }
+        } else if tv == bv {
+            if let v = ov {
+                result[n] = v
+            }
+        } else {
+            conflicts.push(n)
+        }
+    }
+    if conflicts.len > 0 {
+        let joined = conflicts.join(" ")
+        print("conflict {joined}")
+        return
+    }
+    w.commits.push(Commit{parent: c, files: result})
+    let n = w.commits.len - 1
+    w.branches[w.cur] = n
+    w.work = result
+    print("merged as {n}")
+}

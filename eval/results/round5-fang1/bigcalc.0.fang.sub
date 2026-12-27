@@ -1,0 +1,506 @@
+// A calculator with integers of any size.
+
+const BASE = 1000000000
+
+// Base 10^9 digits, least significant first; neg is false for zero.
+struct Big {
+    neg: bool
+    d: List<i64>
+}
+
+struct QR {
+    q: List<i64>
+    r: List<i64>
+}
+
+struct Func {
+    params: List<str>
+    body: str
+}
+
+struct Env {
+    vars: Map<str, Big>
+    funcs: Map<str, Func>
+    pnames: List<str>     // parameters of the call being made
+    pvals: List<Big>
+    active: List<str>     // functions being called right now
+}
+
+struct Ev {
+    s: str
+    pos: i64
+}
+
+fn main() {
+    var env = Env{vars: Map<str, Big>{}, funcs: Map<str, Func>{}, pnames: List<str>{}, pvals: List<Big>{}, active: List<str>{}}
+    for line in read_stdin().lines() {
+        if line.len == 0 {
+            continue
+        }
+        if line.starts_with("def ") {
+            define(mut env, line)
+        } else {
+            run_line(mut env, line)
+        }
+    }
+}
+
+fn lower_letter(c: u8) -> bool {
+    return c >= 'a' and c <= 'z'
+}
+
+fn skip_sp(mut p: Ev) {
+    while p.pos < p.s.len and p.s[p.pos] == ' ' {
+        p.pos += 1
+    }
+}
+
+fn define(mut env: Env, line: str) {
+    var p = Ev{s: line, pos: 4}
+    skip_sp(mut p)
+    let ns = p.pos
+    while p.pos < line.len and lower_letter(line[p.pos]) {
+        p.pos += 1
+    }
+    let name = line[ns..p.pos]
+    skip_sp(mut p)
+    p.pos += 1
+    var params: List<str> = []
+    while line[p.pos] != ')' {
+        if lower_letter(line[p.pos]) {
+            let ps = p.pos
+            while lower_letter(line[p.pos]) {
+                p.pos += 1
+            }
+            params.push(line[ps..p.pos])
+        } else {
+            p.pos += 1
+        }
+    }
+    p.pos += 1
+    skip_sp(mut p)
+    p.pos += 1
+    skip_sp(mut p)
+    env.funcs[name] = Func{params: params, body: line[p.pos..line.len]}
+}
+
+fn run_line(mut env: Env, line: str) {
+    var p = Ev{s: line, pos: 0}
+    skip_sp(mut p)
+    var assign_name = ""
+    var q = p.pos
+    while q < line.len and lower_letter(line[q]) {
+        q += 1
+    }
+    if q > p.pos {
+        var f = q
+        while f < line.len and line[f] == ' ' {
+            f += 1
+        }
+        if f < line.len and line[f] == '=' {
+            assign_name = line[p.pos..q]
+            p.pos = f + 1
+        }
+    }
+    let r = e_expr(env, mut p)
+    match r {
+        .Ok(v) => {
+            if assign_name != "" {
+                env.vars[assign_name] = v
+            } else {
+                print(big_to_str(v))
+            }
+        }
+        .Err(m) => {
+            print("error: {m}")
+        }
+    }
+}
+
+// Lowest precedence: + and -.
+fn e_expr(env: Env, mut p: Ev) -> Result<Big, str> {
+    var acc = try e_term(env, mut p)
+    while true {
+        skip_sp(mut p)
+        if p.pos >= p.s.len {
+            break
+        }
+        let op = p.s[p.pos]
+        if op != '+' and op != '-' {
+            break
+        }
+        p.pos += 1
+        let r = try e_term(env, mut p)
+        if op == '+' {
+            acc = big_add(acc, r)
+        } else {
+            acc = big_add(acc, big_neg(r))
+        }
+    }
+    return .Ok(acc)
+}
+
+fn e_term(env: Env, mut p: Ev) -> Result<Big, str> {
+    var acc = try e_unary(env, mut p)
+    while true {
+        skip_sp(mut p)
+        if p.pos >= p.s.len {
+            break
+        }
+        let op = p.s[p.pos]
+        if op != '*' and op != '/' and op != '%' {
+            break
+        }
+        p.pos += 1
+        let r = try e_unary(env, mut p)
+        if r.d.len == 0 {
+            return .Err("division by zero")
+        }
+        if op == '*' {
+            acc = big_mul(acc, r)
+        } else if op == '/' {
+            acc = big_div(acc, r)
+        } else {
+            acc = big_rem(acc, r)
+        }
+    }
+    return .Ok(acc)
+}
+
+fn e_unary(env: Env, mut p: Ev) -> Result<Big, str> {
+    skip_sp(mut p)
+    if p.pos < p.s.len and p.s[p.pos] == '-' {
+        p.pos += 1
+        let v = try e_unary(env, mut p)
+        return .Ok(big_neg(v))
+    }
+    return e_power(env, mut p)
+}
+
+// Highest precedence, right associative; the exponent may start with a minus.
+fn e_power(env: Env, mut p: Ev) -> Result<Big, str> {
+    let base = try e_atom(env, mut p)
+    skip_sp(mut p)
+    if p.pos < p.s.len and p.s[p.pos] == '^' {
+        p.pos += 1
+        let ex = try e_unary(env, mut p)
+        if ex.neg {
+            return .Err("negative power")
+        }
+        return .Ok(big_pow(base, to_i64(ex)))
+    }
+    return .Ok(base)
+}
+
+fn e_atom(env: Env, mut p: Ev) -> Result<Big, str> {
+    skip_sp(mut p)
+    let c = p.s[p.pos]
+    if c == '(' {
+        p.pos += 1
+        let v = try e_expr(env, mut p)
+        skip_sp(mut p)
+        p.pos += 1
+        return .Ok(v)
+    }
+    if c >= '0' and c <= '9' {
+        let start = p.pos
+        while p.pos < p.s.len and p.s[p.pos] >= '0' and p.s[p.pos] <= '9' {
+            p.pos += 1
+        }
+        return .Ok(big_from_str(p.s[start..p.pos]))
+    }
+    let start = p.pos
+    while p.pos < p.s.len and lower_letter(p.s[p.pos]) {
+        p.pos += 1
+    }
+    let name = p.s[start..p.pos]
+    var q = p.pos
+    while q < p.s.len and p.s[q] == ' ' {
+        q += 1
+    }
+    if q < p.s.len and p.s[q] == '(' {
+        p.pos = q + 1
+        var args: List<Big> = []
+        skip_sp(mut p)
+        if p.s[p.pos] == ')' {
+            p.pos += 1
+        } else {
+            while true {
+                let v = try e_expr(env, mut p)
+                args.push(v)
+                skip_sp(mut p)
+                let ch = p.s[p.pos]
+                p.pos += 1
+                if ch == ')' {
+                    break
+                }
+            }
+        }
+        if not env.funcs.has(name) {
+            return .Err("no function {name}")
+        }
+        let f = env.funcs[name]
+        if f.params.len != args.len {
+            return .Err("{name} takes {f.params.len}")
+        }
+        if env.active.has(name) {
+            return .Err("no function {name}")
+        }
+        var inner = Env{vars: env.vars, funcs: env.funcs, pnames: f.params, pvals: args, active: env.active}
+        inner.active.push(name)
+        var body = Ev{s: f.body, pos: 0}
+        return e_expr(inner, mut body)
+    }
+    var i: i64 = 0
+    while i < env.pnames.len {
+        if env.pnames[i] == name {
+            return .Ok(env.pvals[i])
+        }
+        i += 1
+    }
+    if env.vars.has(name) {
+        return .Ok(env.vars[name])
+    }
+    return .Err("no variable {name}")
+}
+
+// ---- big integers ----
+
+fn norm(mut d: List<i64>) {
+    while d.len > 0 and d[d.len - 1] == 0 {
+        d.pop()
+    }
+}
+
+fn mk(neg: bool, mut d: List<i64>) -> Big {
+    norm(mut d)
+    return Big{neg: neg and d.len > 0, d: d}
+}
+
+fn big_neg(a: Big) -> Big {
+    return mk(not a.neg, a.d)
+}
+
+fn big_one() -> Big {
+    return Big{neg: false, d: [1]}
+}
+
+fn big_from_str(s: str) -> Big {
+    var d: List<i64> = []
+    var end = s.len
+    while end > 0 {
+        var start: i64 = 0
+        if end >= 9 {
+            start = end - 9
+        }
+        var v: i64 = 0
+        for k in start..end {
+            v = v * 10 + ((s[k] - '0') as i64)
+        }
+        d.push(v)
+        end = start
+    }
+    return mk(false, d)
+}
+
+fn big_to_str(a: Big) -> str {
+    if a.d.len == 0 {
+        return "0"
+    }
+    var out: List<u8> = []
+    if a.neg {
+        out.push('-')
+    }
+    let top = a.d.len - 1
+    out.add("{a.d[top]}")
+    var i = top - 1
+    while i >= 0 {
+        out.add("{a.d[i]:09}")
+        i -= 1
+    }
+    return out.str()
+}
+
+fn to_i64(a: Big) -> i64 {
+    var v: i64 = 0
+    var i = a.d.len - 1
+    while i >= 0 {
+        v = v * BASE + a.d[i]
+        i -= 1
+    }
+    return v
+}
+
+// -1, 0 or 1 for magnitudes (both normalized).
+fn cmp_mag(a: List<i64>, b: List<i64>) -> i64 {
+    if a.len != b.len {
+        if a.len < b.len {
+            return -1
+        }
+        return 1
+    }
+    var i = a.len - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            if a[i] < b[i] {
+                return -1
+            }
+            return 1
+        }
+        i -= 1
+    }
+    return 0
+}
+
+fn add_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var out: List<i64> = []
+    var carry: i64 = 0
+    var i: i64 = 0
+    while i < a.len or i < b.len or carry > 0 {
+        var s = carry
+        if i < a.len {
+            s += a[i]
+        }
+        if i < b.len {
+            s += b[i]
+        }
+        out.push(s % BASE)
+        carry = s / BASE
+        i += 1
+    }
+    return out
+}
+
+// a >= b
+fn sub_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var out: List<i64> = []
+    var borrow: i64 = 0
+    var i: i64 = 0
+    while i < a.len {
+        var s = a[i] - borrow
+        if i < b.len {
+            s -= b[i]
+        }
+        borrow = 0
+        if s < 0 {
+            s += BASE
+            borrow = 1
+        }
+        out.push(s)
+        i += 1
+    }
+    norm(mut out)
+    return out
+}
+
+fn mul_mag(a: List<i64>, b: List<i64>) -> List<i64> {
+    var res: List<i64> = [0; a.len + b.len]
+    for i in 0..a.len {
+        var carry: i64 = 0
+        for j in 0..b.len {
+            let cur = res[i + j] + a[i] * b[j] + carry
+            res[i + j] = cur % BASE
+            carry = cur / BASE
+        }
+        var k = i + b.len
+        while carry > 0 {
+            let cur = res[k] + carry
+            res[k] = cur % BASE
+            carry = cur / BASE
+            k += 1
+        }
+    }
+    norm(mut res)
+    return res
+}
+
+fn mul_small(a: List<i64>, x: i64) -> List<i64> {
+    var out: List<i64> = []
+    var carry: i64 = 0
+    for i in 0..a.len {
+        let cur = a[i] * x + carry
+        out.push(cur % BASE)
+        carry = cur / BASE
+    }
+    while carry > 0 {
+        out.push(carry % BASE)
+        carry = carry / BASE
+    }
+    norm(mut out)
+    return out
+}
+
+// Long division of magnitudes; b is not zero.
+fn divmod_mag(a: List<i64>, b: List<i64>) -> QR {
+    var q: List<i64> = [0; a.len]
+    var rem: List<i64> = []
+    var i = a.len - 1
+    while i >= 0 {
+        var nr: List<i64> = [a[i]]
+        for k in 0..rem.len {
+            nr.push(rem[k])
+        }
+        norm(mut nr)
+        rem = nr
+        var lo: i64 = 0
+        var hi: i64 = BASE - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let t = mul_small(b, mid)
+            if cmp_mag(t, rem) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        q[i] = lo
+        if lo > 0 {
+            rem = sub_mag(rem, mul_small(b, lo))
+        }
+        i -= 1
+    }
+    norm(mut q)
+    return QR{q: q, r: rem}
+}
+
+fn big_add(a: Big, b: Big) -> Big {
+    if a.neg == b.neg {
+        return mk(a.neg, add_mag(a.d, b.d))
+    }
+    if cmp_mag(a.d, b.d) >= 0 {
+        return mk(a.neg, sub_mag(a.d, b.d))
+    }
+    return mk(b.neg, sub_mag(b.d, a.d))
+}
+
+fn big_mul(a: Big, b: Big) -> Big {
+    return mk(a.neg != b.neg, mul_mag(a.d, b.d))
+}
+
+// Truncates toward zero.
+fn big_div(a: Big, b: Big) -> Big {
+    let qr = divmod_mag(a.d, b.d)
+    return mk(a.neg != b.neg, qr.q)
+}
+
+// The sign of the left side.
+fn big_rem(a: Big, b: Big) -> Big {
+    let qr = divmod_mag(a.d, b.d)
+    return mk(a.neg, qr.r)
+}
+
+fn big_pow(a: Big, e: i64) -> Big {
+    var result = big_one()
+    var base = a
+    var k = e
+    while k > 0 {
+        if k % 2 == 1 {
+            result = big_mul(result, base)
+        }
+        k = k / 2
+        if k > 0 {
+            base = big_mul(base, base)
+        }
+    }
+    return result
+}

@@ -1,0 +1,309 @@
+// A tiny query language over a CSV table.
+
+fn main() {
+    let lines = read_stdin().lines()
+    var blank: i64 = 1
+    while blank < lines.len and lines[blank] != "" {
+        blank += 1
+    }
+    let names = lines[0].split(',')
+    var rows: List<List<str>> = []
+    var r: i64 = 1
+    while r < blank {
+        rows.push(lines[r].split(','))
+        r += 1
+    }
+    var q: i64 = blank + 1
+    while q < lines.len {
+        if lines[q] != "" {
+            run_query(lines[q], names, rows)
+        }
+        q += 1
+    }
+}
+
+fn col_index(names: List<str>, name: str) -> i64 {
+    var i: i64 = 0
+    while i < names.len {
+        if names[i] == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn looks_int(s: str) -> bool {
+    var i: i64 = 0
+    if s.len > 0 and s[0] == '-' {
+        i = 1
+    }
+    if i >= s.len {
+        return false
+    }
+    while i < s.len {
+        if s[i] < '0' or s[i] > '9' {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// -1, 0 or 1: integers if both look like integers, else bytes.
+fn cmp_val(a: str, b: str) -> i64 {
+    if looks_int(a) and looks_int(b) {
+        let x = a.parse_int() ?? 0
+        let y = b.parse_int() ?? 0
+        if x < y {
+            return -1
+        }
+        if x > y {
+            return 1
+        }
+        return 0
+    }
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+// Position of the comparison operator in an atom like COL<OP>VALUE.
+fn op_pos(t: str) -> i64 {
+    var i: i64 = 0
+    while i < t.len {
+        let c = t[i]
+        if c == '<' or c == '>' or c == '=' or c == '!' {
+            return i
+        }
+        i += 1
+    }
+    return t.len
+}
+
+fn atom_ok(row: List<str>, names: List<str>, t: str) -> bool {
+    let p = op_pos(t)
+    let col = t[0..p]
+    var ol: i64 = 1
+    if t[p] == '!' or ((t[p] == '<' or t[p] == '>') and p + 1 < t.len and t[p + 1] == '=') {
+        ol = 2
+    }
+    let op = t[p..p + ol]
+    let rhs = t[p + ol..t.len]
+    let c = cmp_val(row[col_index(names, col)], rhs)
+    if op == "=" {
+        return c == 0
+    }
+    if op == "!=" {
+        return c != 0
+    }
+    if op == "<" {
+        return c < 0
+    }
+    if op == "<=" {
+        return c <= 0
+    }
+    if op == ">" {
+        return c > 0
+    }
+    return c >= 0
+}
+
+// `and` binds tighter than `or`.
+fn where_ok(row: List<str>, names: List<str>, toks: List<str>) -> bool {
+    var result = false
+    var term = true
+    var i: i64 = 0
+    while i < toks.len {
+        if toks[i] == "or" {
+            result = result or term
+            term = true
+        } else if toks[i] != "and" {
+            term = term and atom_ok(row, names, toks[i])
+        }
+        i += 1
+    }
+    return result or term
+}
+
+// The column an item reads; "" for count().
+fn item_col(item: str) -> str {
+    if item == "count()" {
+        return ""
+    }
+    if item.starts_with("sum(") or item.starts_with("min(") or item.starts_with("max(") {
+        return item[4..item.len - 1]
+    }
+    return item
+}
+
+fn is_func(item: str) -> bool {
+    return item.contains("(")
+}
+
+fn eval_item(item: str, g: List<List<str>>, names: List<str>) -> str {
+    if item == "count()" {
+        return "{g.len}"
+    }
+    if item.starts_with("sum(") {
+        let c = col_index(names, item_col(item))
+        var t: i64 = 0
+        for row in g {
+            if looks_int(row[c]) {
+                t += row[c].parse_int() ?? 0
+            }
+        }
+        return "{t}"
+    }
+    if item.starts_with("min(") or item.starts_with("max(") {
+        let c = col_index(names, item_col(item))
+        if g.len == 0 {
+            return "-"
+        }
+        var cur = g[0][c]
+        for row in g {
+            let v = row[c]
+            let d = cmp_val(v, cur)
+            if item.starts_with("min(") and d < 0 {
+                cur = v
+            }
+            if item.starts_with("max(") and d > 0 {
+                cur = v
+            }
+        }
+        return cur
+    }
+    let c = col_index(names, item)
+    if g.len == 0 {
+        return "-"
+    }
+    return g[0][c]
+}
+
+fn run_query(q: str, names: List<str>, rows: List<List<str>>) {
+    let toks = q.split(' ')
+    let items = toks[1].split(',')
+    var where_t: List<str> = []
+    var group_t: List<str> = []
+    var order_t: List<str> = []
+    var limit_t: List<str> = []
+    var mode: i64 = 0
+    var i: i64 = 2
+    while i < toks.len {
+        let t = toks[i]
+        if t == "where" {
+            mode = 1
+        } else if t == "group" {
+            mode = 2
+        } else if t == "order" {
+            mode = 3
+        } else if t == "limit" {
+            mode = 4
+        } else if mode == 1 {
+            where_t.push(t)
+        } else if mode == 2 {
+            group_t.push(t)
+        } else if mode == 3 {
+            order_t.push(t)
+        } else if mode == 4 {
+            limit_t.push(t)
+        }
+        i += 1
+    }
+
+    // Unknown columns: items, group, where, order, in that order.
+    var has_func = false
+    for it in items {
+        if is_func(it) {
+            has_func = true
+        }
+        let c = item_col(it)
+        if c != "" and col_index(names, c) < 0 {
+            print("error: no column {c}")
+            print("")
+            return
+        }
+    }
+    if group_t.len > 0 and col_index(names, group_t[0]) < 0 {
+        print("error: no column {group_t[0]}")
+        print("")
+        return
+    }
+    for t in where_t {
+        if t != "and" and t != "or" {
+            let col = t[0..op_pos(t)]
+            if col_index(names, col) < 0 {
+                print("error: no column {col}")
+                print("")
+                return
+            }
+        }
+    }
+    if order_t.len > 0 and col_index(names, order_t[0]) < 0 {
+        print("error: no column {order_t[0]}")
+        print("")
+        return
+    }
+
+    var kept: List<List<str>> = []
+    for row in rows {
+        if where_t.len == 0 or where_ok(row, names, where_t) {
+            kept.push(row)
+        }
+    }
+
+    if order_t.len > 0 {
+        let oc = col_index(names, order_t[0])
+        let desc = order_t.len > 1 and order_t[1] == "desc"
+        if desc {
+            sort_by(mut kept, |a, b| cmp_val(a[oc], b[oc]) > 0)
+        } else {
+            sort_by(mut kept, |a, b| cmp_val(a[oc], b[oc]) < 0)
+        }
+    }
+
+    var groups: List<List<List<str>>> = []
+    if group_t.len > 0 {
+        let gc = col_index(names, group_t[0])
+        var order_keys: List<str> = []
+        var by: Map<str, List<List<str>>> = Map<str, List<List<str>>>{}
+        for row in kept {
+            let key = row[gc]
+            if not by.has(key) {
+                order_keys.push(key)
+            }
+            by[key, []].push(row)
+        }
+        for key in order_keys {
+            groups.push(by[key])
+        }
+    } else if has_func {
+        groups.push(kept)
+    } else {
+        for row in kept {
+            groups.push([row])
+        }
+    }
+
+    var limit: i64 = -1
+    if limit_t.len > 0 {
+        limit = limit_t[0].parse_int() ?? -1
+    }
+    var printed: i64 = 0
+    for g in groups {
+        if limit >= 0 and printed >= limit {
+            break
+        }
+        var vals: List<str> = []
+        for it in items {
+            vals.push(eval_item(it, g, names))
+        }
+        print(vals.join(","))
+        printed += 1
+    }
+    print("")
+}

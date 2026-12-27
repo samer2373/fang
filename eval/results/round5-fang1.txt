@@ -1,0 +1,9 @@
+json     final 40/40  first try built  40/40  builds 1  
+book     final 40/40  first try built  40/40  builds 1  
+query    final 40/40  first try built  40/40  builds 1  
+sheet    final 40/40  first try built  40/40  builds 1  
+regex    final 40/40  first try built  40/40  builds 1  
+bigcalc  final 35/40  first try failed  0/40  builds 2  in='def sq(x) = x * x\ndef mix(a, b) = a % 7 + b\n(((4 * 4881873900083731277410597037386056296534) * 8849795105231874650711202820479073111376) / sq(2))\n15\nmix((719162461 % 10366383770514661855 + 10 + 0), 206837335)\n3\nx = -9 - sq(0)\ny = 9708119193813795909185492843187484244877\n2^(1 - 3)\n123456
+template final 40/40  first try built  40/40  builds 2  
+vcs      final 40/40  first try built  40/40  builds 1  
+fang {'final': 7, 'first_build': 7, 'first_all': 7, 'builds': 10}

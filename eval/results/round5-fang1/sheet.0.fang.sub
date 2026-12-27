@@ -1,0 +1,287 @@
+// A spreadsheet: CELL = FORMULA lines, evaluated with cycle and division checks.
+
+struct Cell {
+    letter: str
+    col: i64
+    row: i64
+    text: str
+}
+
+struct Sheet {
+    cells: List<Cell>
+    state: List<i64>     // 0 not visited, 1 being evaluated, 2 done
+    st: List<i64>        // 0 ok, 1 #DIV, 2 #CYCLE
+    val: List<i64>
+}
+
+struct R {
+    st: i64
+    val: i64
+}
+
+struct Pos {
+    s: str
+    pos: i64
+}
+
+struct Ref {
+    col: i64
+    row: i64
+}
+
+fn main() {
+    let lines = read_stdin().lines()
+    var cells: List<Cell> = []
+    for line in lines {
+        if line != "" {
+            let parts = line.split_on(" = ")
+            let name = parts[0]
+            let row = name[1..name.len].parse_int() ?? 0
+            cells.push(Cell{letter: name[0..1], col: name[0] as i64, row: row, text: parts[1]})
+        }
+    }
+    sort_by(mut cells, |a, b| a.col < b.col or (a.col == b.col and a.row < b.row))
+    var sh = Sheet{cells: cells, state: [], st: [], val: []}
+    for c in cells {
+        sh.state.push(0)
+        sh.st.push(0)
+        sh.val.push(0)
+    }
+    var i: i64 = 0
+    while i < sh.cells.len {
+        let r = cell_result(mut sh, i)
+        var shown = "{r.val}"
+        if r.st == 2 {
+            shown = "#CYCLE"
+        } else if r.st == 1 {
+            shown = "#DIV"
+        }
+        print("{sh.cells[i].letter}{sh.cells[i].row} {shown}")
+        i += 1
+    }
+}
+
+fn find_cell(sh: Sheet, col: i64, row: i64) -> i64 {
+    var i: i64 = 0
+    while i < sh.cells.len {
+        if sh.cells[i].col == col and sh.cells[i].row == row {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Value of cell i, evaluating it on first use. An undefined cell is 0.
+fn cell_result(mut sh: Sheet, i: i64) -> R {
+    if i < 0 {
+        return R{st: 0, val: 0}
+    }
+    if sh.state[i] == 2 {
+        return R{st: sh.st[i], val: sh.val[i]}
+    }
+    if sh.state[i] == 1 {
+        return R{st: 2, val: 0}
+    }
+    sh.state[i] = 1
+    let text = sh.cells[i].text
+    var p = Pos{s: text, pos: 0}
+    let r = parse_expr(mut sh, mut p)
+    sh.state[i] = 2
+    sh.st[i] = r.st
+    sh.val[i] = r.val
+    return r
+}
+
+fn skip_sp(mut p: Pos) {
+    while p.pos < p.s.len and p.s[p.pos] == ' ' {
+        p.pos += 1
+    }
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    var q = a / b
+    if a % b != 0 and ((a < 0) != (b < 0)) {
+        q -= 1
+    }
+    return q
+}
+
+fn parse_expr(mut sh: Sheet, mut p: Pos) -> R {
+    var acc = parse_term(mut sh, mut p)
+    while true {
+        skip_sp(mut p)
+        if p.pos >= p.s.len {
+            break
+        }
+        let op = p.s[p.pos]
+        if op != '+' and op != '-' {
+            break
+        }
+        p.pos += 1
+        let rhs = parse_term(mut sh, mut p)
+        let st = max(acc.st, rhs.st)
+        var val: i64 = 0
+        if st == 0 {
+            if op == '+' {
+                val = acc.val + rhs.val
+            } else {
+                val = acc.val - rhs.val
+            }
+        }
+        acc = R{st: st, val: val}
+    }
+    return acc
+}
+
+fn parse_term(mut sh: Sheet, mut p: Pos) -> R {
+    var acc = parse_unary(mut sh, mut p)
+    while true {
+        skip_sp(mut p)
+        if p.pos >= p.s.len {
+            break
+        }
+        let op = p.s[p.pos]
+        if op != '*' and op != '/' {
+            break
+        }
+        p.pos += 1
+        let rhs = parse_unary(mut sh, mut p)
+        var st = max(acc.st, rhs.st)
+        if op == '/' and st == 0 and rhs.val == 0 {
+            st = 1
+        }
+        var val: i64 = 0
+        if st == 0 {
+            if op == '*' {
+                val = acc.val * rhs.val
+            } else {
+                val = floor_div(acc.val, rhs.val)
+            }
+        }
+        acc = R{st: st, val: val}
+    }
+    return acc
+}
+
+fn parse_unary(mut sh: Sheet, mut p: Pos) -> R {
+    skip_sp(mut p)
+    if p.s[p.pos] == '-' {
+        p.pos += 1
+        let r = parse_unary(mut sh, mut p)
+        if r.st != 0 {
+            return r
+        }
+        return R{st: 0, val: -r.val}
+    }
+    return parse_primary(mut sh, mut p)
+}
+
+fn parse_ref(mut p: Pos) -> Ref {
+    let col = p.s[p.pos] as i64
+    p.pos += 1
+    var row: i64 = 0
+    while p.pos < p.s.len and p.s[p.pos] >= '0' and p.s[p.pos] <= '9' {
+        row = row * 10 + ((p.s[p.pos] - '0') as i64)
+        p.pos += 1
+    }
+    return Ref{col: col, row: row}
+}
+
+fn parse_primary(mut sh: Sheet, mut p: Pos) -> R {
+    skip_sp(mut p)
+    let c = p.s[p.pos]
+    if c == '(' {
+        p.pos += 1
+        let r = parse_expr(mut sh, mut p)
+        skip_sp(mut p)
+        p.pos += 1
+        return r
+    }
+    if c >= '0' and c <= '9' {
+        var v: i64 = 0
+        while p.pos < p.s.len and p.s[p.pos] >= '0' and p.s[p.pos] <= '9' {
+            v = v * 10 + ((p.s[p.pos] - '0') as i64)
+            p.pos += 1
+        }
+        return R{st: 0, val: v}
+    }
+    if p.pos + 1 < p.s.len and p.s[p.pos + 1] >= '0' and p.s[p.pos + 1] <= '9' {
+        let rf = parse_ref(mut p)
+        let idx = find_cell(sh, rf.col, rf.row)
+        return cell_result(mut sh, idx)
+    }
+    var e = p.pos
+    while e < p.s.len and p.s[e] >= 'A' and p.s[e] <= 'Z' {
+        e += 1
+    }
+    let word = p.s[p.pos..e]
+    p.pos = e
+    return parse_call(mut sh, mut p, word == "MAX")
+}
+
+// SUM(...) or MAX(...); the arguments are formulas or ranges like A1:B3.
+fn parse_call(mut sh: Sheet, mut p: Pos, is_max: bool) -> R {
+    skip_sp(mut p)
+    p.pos += 1
+    var vals: List<R> = []
+    while true {
+        skip_sp(mut p)
+        let save = p.pos
+        var handled = false
+        if p.s[p.pos] >= 'A' and p.s[p.pos] <= 'Z' and p.pos + 1 < p.s.len and p.s[p.pos + 1] >= '0' and p.s[p.pos + 1] <= '9' {
+            let a = parse_ref(mut p)
+            if p.pos < p.s.len and p.s[p.pos] == ':' {
+                p.pos += 1
+                let b = parse_ref(mut p)
+                let c1 = min(a.col, b.col)
+                let c2 = max(a.col, b.col)
+                let r1 = min(a.row, b.row)
+                let r2 = max(a.row, b.row)
+                var c = c1
+                while c <= c2 {
+                    var r = r1
+                    while r <= r2 {
+                        let idx = find_cell(sh, c, r)
+                        let rr = cell_result(mut sh, idx)
+                        vals.push(rr)
+                        r += 1
+                    }
+                    c += 1
+                }
+                handled = true
+            } else {
+                p.pos = save
+            }
+        }
+        if not handled {
+            let r = parse_expr(mut sh, mut p)
+            vals.push(r)
+        }
+        skip_sp(mut p)
+        let ch = p.s[p.pos]
+        p.pos += 1
+        if ch == ')' {
+            break
+        }
+    }
+    var st: i64 = 0
+    var val: i64 = 0
+    var first = true
+    for v in vals {
+        if v.st > st {
+            st = v.st
+        }
+        if first {
+            val = v.val
+            first = false
+        } else if is_max {
+            if v.val > val {
+                val = v.val
+            }
+        } else {
+            val += v.val
+        }
+    }
+    return R{st: st, val: val}
+}

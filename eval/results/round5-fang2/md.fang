@@ -1,0 +1,158 @@
+// Small Markdown to HTML converter.
+
+fn esc(s: str) -> str {
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+// index of byte c at or after from, or -1
+fn find_char(s: str, c: u8, from: i64) -> i64 {
+    var j = from
+    while j < s.len {
+        if s[j] == c { return j }
+        j += 1
+    }
+    return -1
+}
+
+// index of text pat at or after from, or -1
+fn find_text(s: str, pat: str, from: i64) -> i64 {
+    var j = from
+    while j + pat.len <= s.len {
+        if s[j..j + pat.len] == pat { return j }
+        j += 1
+    }
+    return -1
+}
+
+// inline conversion of text that is already escaped
+fn scan(s: str) -> str {
+    var res = ""
+    var i = 0
+    while i < s.len {
+        let c = s[i]
+        if c == '`' {
+            let j = find_char(s, '`', i + 1)
+            if j >= 0 {
+                let a = i + 1
+                res = res + "<code>" + s[a..j] + "</code>"
+                i = j + 1
+                continue
+            }
+        }
+        if c == '*' and i + 1 < s.len and s[i + 1] == '*' {
+            let a = i + 2
+            let j = find_text(s, "**", a)
+            if j >= 0 {
+                res = res + "<b>" + scan(s[a..j]) + "</b>"
+                i = j + 2
+                continue
+            }
+        }
+        if c == '[' {
+            let m = find_text(s, "](", i + 1)
+            if m >= 0 {
+                let e = find_char(s, ')', m + 2)
+                if e >= 0 {
+                    let label = scan(s[i + 1..m])
+                    let url = s[m + 2..e]
+                    res = res + "<a href=\"" + url + "\">" + label + "</a>"
+                    i = e + 1
+                    continue
+                }
+            }
+        }
+        let nx = i + 1
+        res = res + s[i..nx]
+        i = nx
+    }
+    return res
+}
+
+fn inline(raw: str) -> str {
+    return scan(esc(raw))
+}
+
+fn flush_para(mut out: List<str>, mut para: List<str>) {
+    if para.len > 0 {
+        let text = para.join(" ")
+        out.push("<p>{inline(text)}</p>")
+        para.clear()
+    }
+}
+
+fn flush_list(mut out: List<str>, mut items: List<str>) {
+    if items.len > 0 {
+        out.push("<ul>")
+        for it in items {
+            out.push("<li>{inline(it)}</li>")
+        }
+        out.push("</ul>")
+        items.clear()
+    }
+}
+
+fn main() {
+    var out: List<str> = []
+    var para: List<str> = []
+    var items: List<str> = []
+    var code: List<str> = []
+    var in_code = false
+    for raw in read_stdin().lines() {
+        if in_code {
+            if raw == "```" {
+                let body = esc(code.join("\n"))
+                out.push("<pre>{body}</pre>")
+                code.clear()
+                in_code = false
+            } else {
+                code.push(raw)
+            }
+            continue
+        }
+        let line = raw.trim()
+        if line == "```" {
+            flush_para(mut out, mut para)
+            flush_list(mut out, mut items)
+            in_code = true
+            continue
+        }
+        if line == "" {
+            flush_para(mut out, mut para)
+            flush_list(mut out, mut items)
+            continue
+        }
+        var level: i64 = 0
+        while level < line.len and line[level] == '#' {
+            level += 1
+        }
+        if level >= 1 and level <= 3 and line.len > level and line[level] == ' ' {
+            flush_para(mut out, mut para)
+            flush_list(mut out, mut items)
+            let start = level + 1
+            let text = line[start..].trim()
+            out.push("<h{level}>{inline(text)}</h{level}>")
+            continue
+        }
+        if line.starts_with("- ") {
+            flush_para(mut out, mut para)
+            let text = line[2..].trim()
+            items.push(text)
+            continue
+        }
+        if items.len > 0 {
+            let last = items.len - 1
+            items[last] = items[last] + " " + line
+            continue
+        }
+        para.push(line)
+    }
+    flush_para(mut out, mut para)
+    flush_list(mut out, mut items)
+    if in_code {
+        let body = esc(code.join("\n"))
+        out.push("<pre>{body}</pre>")
+    }
+    for l in out {
+        print(l)
+    }
+}

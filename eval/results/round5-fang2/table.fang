@@ -1,0 +1,158 @@
+// Print rows of cells as a table with rules, aligned columns and wrapped cells.
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p != "" { out.push(p) }
+    }
+    return out
+}
+
+// the lines a cell takes in a column of max width w (0: no limit)
+fn wrap(text: str, w: i64) -> List<str> {
+    var out: List<str> = []
+    if w == 0 {
+        out.push(text)
+        return out
+    }
+    var cur = ""
+    for word in text.split(' ') {
+        if word == "" { continue }
+        var rest = word
+        if rest.len > w {
+            if cur != "" {
+                out.push(cur)
+                cur = ""
+            }
+            while rest.len > w {
+                let piece = rest[0..w]
+                out.push(piece)
+                rest = rest[w..]
+            }
+            cur = rest
+        } else if cur == "" {
+            cur = rest
+        } else if cur.len + 1 + rest.len <= w {
+            cur = cur + " " + rest
+        } else {
+            out.push(cur)
+            cur = rest
+        }
+    }
+    if cur != "" { out.push(cur) }
+    if out.len == 0 { out.push("") }
+    return out
+}
+
+fn pad(text: str, w: i64, align: str) -> str {
+    let gap = w - text.len
+    if align == "r" {
+        return " ".repeat(gap) + text
+    }
+    if align == "c" {
+        let left = gap / 2
+        let right = gap - left
+        return " ".repeat(left) + text + " ".repeat(right)
+    }
+    return text + " ".repeat(gap)
+}
+
+// one row: the cells' lines side by side, filled with spaces where a cell has fewer
+fn print_row(cells: List<List<str>>, aligns: List<str>, cw: List<i64>) {
+    var h = 1
+    for cell in cells {
+        if cell.len > h { h = cell.len }
+    }
+    var k = 0
+    while k < h {
+        var line = "|"
+        var c = 0
+        while c < cells.len {
+            var text = ""
+            if k < cells[c].len { text = cells[c][k] }
+            line = line + " " + pad(text, cw[c], aligns[c]) + " |"
+            c += 1
+        }
+        print(line)
+        k += 1
+    }
+}
+
+fn main() {
+    var lines: List<str> = []
+    for l in read_stdin().lines() {
+        if l.trim() != "" { lines.push(l) }
+    }
+    let fmt = words(lines[0])
+    let nc = fmt.len
+    var aligns: List<str> = []
+    var widths: List<i64> = []
+    for f in fmt {
+        aligns.push(f[0..1])
+        widths.push(f[1..].parse_int() ?? 0)
+    }
+
+    // rows of cells, the first one is the header
+    var rows: List<List<str>> = []
+    var li = 1
+    while li < lines.len {
+        let parts = lines[li].split('|')
+        var cells: List<str> = []
+        var c = 0
+        while c < nc {
+            if c < parts.len {
+                cells.push(parts[c].trim())
+            } else {
+                cells.push("")
+            }
+            c += 1
+        }
+        rows.push(cells)
+        li += 1
+    }
+
+    // the lines of every cell
+    var wrapped: List<List<List<str>>> = []
+    var r = 0
+    while r < rows.len {
+        var rowl: List<List<str>> = []
+        var c = 0
+        while c < nc {
+            rowl.push(wrap(rows[r][c], widths[c]))
+            c += 1
+        }
+        wrapped.push(rowl)
+        r += 1
+    }
+
+    // each column is as wide as its longest line
+    var cw: List<i64> = []
+    var c = 0
+    while c < nc {
+        var m: i64 = 0
+        for rw in wrapped {
+            for ln in rw[c] {
+                if ln.len > m { m = ln.len }
+            }
+        }
+        cw.push(m)
+        c += 1
+    }
+
+    var rule = "+"
+    var c2 = 0
+    while c2 < nc {
+        rule = rule + "-".repeat(cw[c2] + 2) + "+"
+        c2 += 1
+    }
+
+    print(rule)
+    print_row(wrapped[0], aligns, cw)
+    print(rule)
+    var q = 1
+    while q < wrapped.len {
+        print_row(wrapped[q], aligns, cw)
+        q += 1
+    }
+    if wrapped.len > 1 { print(rule) }
+}

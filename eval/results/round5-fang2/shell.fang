@@ -1,0 +1,312 @@
+// A simulated file system with directories and files that only have a size.
+
+struct Entry { dir: bool, size: i64 }
+
+fn words(line: str) -> List<str> {
+    var out: List<str> = []
+    for p in line.split(' ') {
+        if p != "" { out.push(p) }
+    }
+    return out
+}
+
+// absolute path of a list of names; the root is ""
+fn key_of(comps: List<str>) -> str {
+    return "/" + comps.join("/")
+}
+
+// the path as a list of names, resolved as text
+fn resolve(cwd: List<str>, p: str) -> List<str> {
+    var comps: List<str> = []
+    if not p.starts_with("/") {
+        for c in cwd { comps.push(c) }
+    }
+    for part in p.split('/') {
+        if part == "" or part == "." { continue }
+        if part == ".." {
+            if comps.len > 0 { comps.truncate(comps.len - 1) }
+        } else {
+            comps.push(part)
+        }
+    }
+    return comps
+}
+
+fn parent_of(c: List<str>) -> List<str> {
+    var p: List<str> = []
+    var i = 0
+    while i + 1 < c.len {
+        p.push(c[i])
+        i += 1
+    }
+    return p
+}
+
+fn last_name(c: List<str>) -> str {
+    if c.len == 0 { return "" }
+    return c[c.len - 1]
+}
+
+fn is_prefix(a: List<str>, b: List<str>) -> bool {
+    if a.len > b.len { return false }
+    var i = 0
+    while i < a.len {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+// k itself or anything below it
+fn under(kk: str, k: str) -> bool {
+    if kk == k { return true }
+    if k == "/" { return true }
+    if kk.len > k.len and kk[k.len] == '/' {
+        return kk[0..k.len] == k
+    }
+    return false
+}
+
+fn join_key(k: str, nm: str) -> str {
+    if k == "/" { return "/" + nm }
+    return k + "/" + nm
+}
+
+// the name of k's direct child kk, or "" if kk is not one
+fn child_name(kk: str, k: str) -> str {
+    var prefix = k + "/"
+    if k == "/" { prefix = "/" }
+    if kk.len <= prefix.len or not kk.starts_with(prefix) { return "" }
+    let rest = kk[prefix.len..]
+    var i = 0
+    while i < rest.len {
+        if rest[i] == '/' { return "" }
+        i += 1
+    }
+    return rest
+}
+
+fn is_dir(m: Map<str, Entry>, k: str) -> bool {
+    if let e = m.get(k) { return e.dir }
+    return false
+}
+
+fn children(m: Map<str, Entry>, k: str) -> List<str> {
+    var names: List<str> = []
+    for kk in m {
+        let nm = child_name(kk, k)
+        if nm != "" { names.push(nm) }
+    }
+    sort(mut names)
+    return names
+}
+
+fn cmd_mkdir(mut m: Map<str, Entry>, target: List<str>) {
+    let k = key_of(target)
+    if m.has(k) {
+        print("mkdir: exists")
+        return
+    }
+    if not is_dir(m, key_of(parent_of(target))) {
+        print("mkdir: no parent")
+        return
+    }
+    m.set(k, Entry{dir: true, size: 0})
+}
+
+fn cmd_write(mut m: Map<str, Entry>, target: List<str>, size: i64) {
+    let k = key_of(target)
+    if is_dir(m, k) {
+        print("write: is a directory")
+        return
+    }
+    if not is_dir(m, key_of(parent_of(target))) {
+        print("write: no parent")
+        return
+    }
+    m.set(k, Entry{dir: false, size: size})
+}
+
+fn cmd_ls(m: Map<str, Entry>, target: List<str>) {
+    let k = key_of(target)
+    if not m.has(k) {
+        print("ls: not found")
+        return
+    }
+    if let e = m.get(k) {
+        if not e.dir {
+            print("{last_name(target)} {e.size}")
+            return
+        }
+    }
+    let names = children(m, k)
+    if names.len == 0 {
+        print("(empty)")
+        return
+    }
+    var shown: List<str> = []
+    for nm in names {
+        if is_dir(m, join_key(k, nm)) {
+            shown.push(nm + "/")
+        } else {
+            shown.push(nm)
+        }
+    }
+    print(shown.join(" "))
+}
+
+fn cmd_du(m: Map<str, Entry>, target: List<str>) {
+    let k = key_of(target)
+    if not m.has(k) {
+        print("du: not found")
+        return
+    }
+    var total: i64 = 0
+    for kk, v in m {
+        if under(kk, k) and not v.dir { total += v.size }
+    }
+    print("{total}")
+}
+
+fn cmd_rm(mut m: Map<str, Entry>, cwd: List<str>, target: List<str>) {
+    let k = key_of(target)
+    if not m.has(k) {
+        print("rm: not found")
+        return
+    }
+    if is_prefix(target, cwd) {
+        print("rm: in use")
+        return
+    }
+    var dead: List<str> = []
+    for kk in m {
+        if under(kk, k) { dead.push(kk) }
+    }
+    for d in dead {
+        m.remove(d)
+    }
+}
+
+fn cmd_mv(mut m: Map<str, Entry>, cwd: List<str>, a: List<str>, b: List<str>) {
+    let ka = key_of(a)
+    if not m.has(ka) {
+        print("mv: not found")
+        return
+    }
+    var t = b
+    if is_dir(m, key_of(b)) {
+        t.push(last_name(a))
+    }
+    if is_prefix(a, t) or is_prefix(a, cwd) {
+        print("mv: in use")
+        return
+    }
+    if not is_dir(m, key_of(parent_of(t))) {
+        print("mv: no parent")
+        return
+    }
+    let kt = key_of(t)
+    if m.has(kt) {
+        print("mv: exists")
+        return
+    }
+    var olds: List<str> = []
+    var news: List<str> = []
+    var vals: List<Entry> = []
+    for k, v in m {
+        if under(k, ka) {
+            olds.push(k)
+            news.push(kt + k[ka.len..])
+            vals.push(v)
+        }
+    }
+    for old in olds {
+        m.remove(old)
+    }
+    var i = 0
+    while i < news.len {
+        m.set(news[i], vals[i])
+        i += 1
+    }
+}
+
+fn find_rec(m: Map<str, Entry>, k: str, text: str, mut out: List<str>) {
+    for nm in children(m, k) {
+        let ck = join_key(k, nm)
+        if nm.contains(text) { out.push(ck) }
+        if is_dir(m, ck) {
+            find_rec(m, ck, text, mut out)
+        }
+    }
+}
+
+fn run_cmd(w: List<str>, mut m: Map<str, Entry>, mut cwd: List<str>) {
+    let cmd = w[0]
+    if cmd == "pwd" {
+        print(key_of(cwd))
+        return
+    }
+    if cmd == "cd" {
+        let t = resolve(cwd, w[1])
+        if is_dir(m, key_of(t)) {
+            cwd = t
+        } else {
+            print("cd: no such directory")
+        }
+        return
+    }
+    if cmd == "mkdir" {
+        cmd_mkdir(mut m, resolve(cwd, w[1]))
+        return
+    }
+    if cmd == "write" {
+        let size = w[2].parse_int() ?? 0
+        cmd_write(mut m, resolve(cwd, w[1]), size)
+        return
+    }
+    if cmd == "ls" {
+        var t = cwd
+        if w.len > 1 { t = resolve(cwd, w[1]) }
+        cmd_ls(m, t)
+        return
+    }
+    if cmd == "du" {
+        var t = cwd
+        if w.len > 1 { t = resolve(cwd, w[1]) }
+        cmd_du(m, t)
+        return
+    }
+    if cmd == "rm" {
+        cmd_rm(mut m, cwd, resolve(cwd, w[1]))
+        return
+    }
+    if cmd == "mv" {
+        cmd_mv(mut m, cwd, resolve(cwd, w[1]), resolve(cwd, w[2]))
+        return
+    }
+    if cmd == "find" {
+        let t = resolve(cwd, w[1])
+        let k = key_of(t)
+        if not is_dir(m, k) {
+            print("find: no such directory")
+            return
+        }
+        var found: List<str> = []
+        find_rec(m, k, w[2], mut found)
+        for p in found {
+            print(p)
+        }
+        return
+    }
+}
+
+fn main() {
+    var m: Map<str, Entry> = Map<str, Entry>{}
+    m.set("/", Entry{dir: true, size: 0})
+    var cwd: List<str> = []
+    for line in read_stdin().lines() {
+        let w = words(line)
+        if w.len == 0 { continue }
+        run_cmd(w, mut m, mut cwd)
+    }
+}

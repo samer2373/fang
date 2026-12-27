@@ -1062,3 +1062,7 @@ fn main() {
     xs = [1]
     prove xs.len == 3
 }
+### needs-mut
+fn norm(mut d: List<i64>) -> i64 { d.push(1); return d.len }
+fn count(a: List<i64>) -> i64 { return norm(a) }
+fn main() { print(count([1])) }
