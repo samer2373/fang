@@ -55,7 +55,7 @@ struct LocalV {
     taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
-    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool }
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, source: i32 }
 // par-for and scratch bodies restrict what may be done to captured variables.
 struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
 // how a par body touches a captured slice: `path` is the slice expression
@@ -63,6 +63,8 @@ struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
 // a `let` that looks into another variable's lists; becomes a copy if that variable changes while it is in scope
 // `loop`: how deep the loop over it is, 0 for a variable; `quits`: how many there were
 struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32 }
+// a change: where the statement that made it begins, in how many loops, and the variable that was handed over by it
+struct Changed { at: i32, depth: i32, by: i32 }
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)
@@ -96,7 +98,7 @@ struct Comp {
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
     params: List<Param>, tpsyms: List<i32>,
     fns: List<FnDecl>, tdecls: List<TypeDecl>, consts: List<ConstDecl>, insts: List<FnInst>,
-    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, quits: List<Quit>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
+    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
     rt: List<i32>, main_inst: i64, tests: List<i32>, intrin: List<i32>,
     // symbol -> declaration maps (indexed by symbol id)
     sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,

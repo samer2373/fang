@@ -154,7 +154,7 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 757 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 771 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.

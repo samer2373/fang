@@ -49,7 +49,9 @@ showing the old elements once the list has grown. A `for x in list` goes over th
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
 Nothing is copied when a variable hands its list over for good: where it is not mentioned again, or gets a new value next, as in
-`rows.push(row)` followed by `row = []`, in `let old = self.items` followed by `self.items = []`, or in a swap with `let t = a`. So `row = []` is
+`rows.push(row)` followed by `row = []`, in `let old = self.items` followed by `self.items = []`, in a swap with `let t = a`, or in taking
+something out of a `List` or a field, changing it and putting it back at once: `var u = users[i]`, `u.posts.push(p)`, `users[i] = u`, and the same with what `match` or `if let` took out. Two elements
+of a list change places without a copy with `rows.swap(i, j)`. So `row = []` is
 better than `row.clear()` after a push.
 
 Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole

@@ -95,7 +95,10 @@ fn Comp.tmp_let(mut self, init0: i64) -> i64 {
     let n = self.tnode(NK.Let, self.nodes[init].pos, 0, init, self.t_void)
     self.nodes[n].x = l
     self.locals[l].owned = self.is_new(init)
-    if o > 0 { self.locals[l].origin = o as i32 }
+    if o > 0 {
+        self.locals[l].origin = o as i32
+        self.locals[l].source = self.source_of(init) as i32
+    }
     return n
 }
 
@@ -223,6 +226,8 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
         return
     }
     self.locals[l].origin = r as i32
+    self.locals[l].source = self.source_of(init) as i32
+    self.names_now()
     self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
 }
 // Does the loop end right after change `i`?
@@ -237,7 +242,7 @@ fn Comp.unseen(self, v: View, i: i64) -> bool {
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
     var hit = false
-    for i in v.from as i64..self.changed.len { if self.changed[i] == v.root and not self.unseen(v, i) { hit = true } }
+    for i in v.from as i64..self.changed.len { if self.changed[i] == v.root and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } }
     if not hit { return }
     let nd = self.nodes[v.node]
     let depth = self.loop_depth
@@ -568,7 +573,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
     match nd.kind {
         .Local => {
             let l = self.locals[nd.x]
-            if not self.in_std { self.changed.push((if l.origin != 0 { l.origin as i64 } else { nd.x }) as i32) }
+            if not self.in_std { self.change(if l.origin != 0 { l.origin as i64 } else { nd.x }, 0) }
             if self.moving and l.moved {
                 self.err(nd.pos, "changed-in-return", "`{self.syms[l.name]}` is changed here after it was already used in this `return`", "do this in a statement before the `return`")
                 return false
@@ -594,7 +599,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
         .Deref => {
             if self.types[self.nodes[nd.a].ty].mutable {
                 let o = self.origin(nd.a)
-                if o > 0 and not self.in_std { self.changed.push(o as i32) }
+                if o > 0 and not self.in_std { self.change(o, 0) }
                 return true
             }
             self.err(nd.pos, "immutable", "cannot {why} through a read-only reference `&T`", "use `&mut T`")
@@ -606,7 +611,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
             if k == TyK.Slice {
                 if self.types[bt].mutable {
                     let o = self.origin(nd.a)
-                    if o > 0 and not self.in_std { self.changed.push(o as i32) }
+                    if o > 0 and not self.in_std { self.change(o, 0) }
                     return true
                 }
                 self.err(nd.pos, "immutable", "cannot {why} an element of a read-only slice", "use `[mut]T`")
@@ -2692,7 +2697,11 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                             let sn = self.local_node(bd.pos, sl)
                             let pl = self.tnode(NK.Payload, bd.pos, sn, 0, pt)
                             self.nodes[pl].x = v * 65536 + i
+                            // the name is known in this arm alone
+                            let outer = self.scope_to
+                            if self.nodes[self.nodes[arm].b].kind == NK.Block and self.nodes[self.nodes[arm].b].x > 0 { self.scope_to = self.nodes[self.nodes[arm].b].x }
                             let l = self.new_local(bd.sym, pt, false, bd.pos)
+                            self.scope_to = outer
                             let ln = self.tnode(NK.Let, bd.pos, 0, pl, self.t_void)
                             self.nodes[ln].x = l
                             self.look(l, pl, ln, false)
@@ -3217,7 +3226,11 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let base = self.locals.len
             var et = self.t_err
             if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err { self.err(nd.pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
+            let outer = self.scope_to
+            if self.nodes[nd.b].kind == NK.Block and self.nodes[nd.b].x > 0 { self.scope_to = self.nodes[nd.b].x }
             self.nodes[n].x = self.new_local(nd.sym, et, false, nd.pos)
+            self.scope_to = outer
+            self.locals[self.nodes[n].x].got = self.loop_depth > 0 and self.listy(et) and self.from_map(nd.a)
             self.look(self.nodes[n].x, nd.a, n, true)
             self.check_block(nd.b)
             self.pop_scope(base)
@@ -3344,7 +3357,7 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         self.nodes[e].ty = self.t_err as i32
     }
     self.nodes[n].x = self.new_local(nd.sym, self.nodes[e].ty, nd.flag == 1, nd.pos)
-    self.locals[self.nodes[n].x].got = nd.flag == 1 and self.loop_depth > 0 and self.listy(t) and self.from_map(e)
+    self.locals[self.nodes[n].x].got = nd.flag == 1 and self.loop_depth > 0 and self.listy(t) and (self.from_map(e) or self.nodes[e].kind == NK.Local and self.locals[self.nodes[e].x].got)
     if nd.flag == 2 {
         self.nodes[n].flag = 0
         self.locals[self.nodes[n].x].taken = true
@@ -3742,6 +3755,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.cur_ret = fi.ret
     self.views.clear()
     self.changed.clear()
+    self.change_at.clear()
     self.quits.clear()
     self.cur_region = 0
     self.loop_depth = 0

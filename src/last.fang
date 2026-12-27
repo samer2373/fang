@@ -7,48 +7,157 @@
 //
 // Then the memory changes hands instead. All of this goes by names and places in the source: when in doubt, copy.
 
+// The same holds for what somebody took a look at:
+//
+//     match self.state {
+//         .Run(l) => {
+//             var k = l              // `l` is not mentioned again, and next `self.state` gets a new value
+//             k.push(x)
+//             self.state = .Run(k)
+
 // Can `n`, a list or something that holds lists, be handed over instead of copied?
 fn Comp.can_take(mut self, n: i64) -> bool {
     if self.in_std or self.guess != 0 or self.cur_stmt == 0 or self.cur_body == 0 { return false }
     var x = n
     while self.nodes[x].kind == NK.Wrap or self.nodes[x].kind == NK.Retype { x = self.nodes[x].a }
-    var root = x
-    while self.nodes[root].kind == NK.Field { root = self.nodes[root].a }
-    if self.nodes[root].kind != NK.Local { return false }
+    let root = self.place_root(x)
+    if root == 0 { return false }
     let l = self.nodes[root].x
     let v = self.locals[l]
     let sym = v.name as i64
-    if sym == 0 or l < self.first_own or v.taken or v.region != self.cur_region as i32 { return false }
+    if not self.may_give(l) { return false }
     let st = self.nodes[self.cur_stmt]
     if st.kind == NK.While or st.kind == NK.ForRange or st.kind == NK.ForIn or st.kind == NK.ParFor { return false }
     // the statement must not mention it a second time: not before, in a place that is worked out after the value ...
     let at = self.nodes[root].pos as i64
-    var line = min(st.pos as i64, at)
-    // (an assignment's own place is that of its `=`)
-    if st.kind == NK.Assign or st.kind == NK.ExprStmt { line = min(line, self.begins(st.a)) }
-    while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+    let line = self.line_begins(self.cur_stmt, at)
+    var from = line
     if st.kind == NK.ExprStmt and st.x >> 32 > line {
         // keys, which are worked out before
         if self.mentioned(sym, line, st.x >> 32) { return false }
-        line = st.x & 0xFFFFFFFF
+        from = st.x & 0xFFFFFFFF
     }
-    if self.mentioned(sym, line, at) { return false }
+    if self.mentioned(sym, from, at) { return false }
     // ... and nothing after it may
-    if root == x and v.owned and v.depth == self.loop_depth as i32 and not self.mentioned(sym, at + 1, v.until) { return not self.slices_about(l, self.nodes[x].ty) }
+    let ty = self.nodes[x].ty as i64
+    if root == x and v.depth == self.loop_depth as i32 and not self.mentioned(sym, at + 1, v.until) {
+        if v.owned { return not self.slices_about(l, ty, false) }
+        // a look at something that gets a new value now
+        let from2 = v.source as i64
+        if from2 != 0 {
+            let r = self.place_root(from2)
+            let o = self.locals[self.nodes[r].x]
+            return self.may_give(self.nodes[r].x) and not self.mentioned(o.name, line, at) and self.renewed(from2, at) and not self.slices_about(l, ty, false) and not self.slices_about(self.nodes[r].x, ty, false)
+        }
+    }
     // or it gets a new value before anybody looks
+    return self.renewed(x, at) and not self.slices_about(l, ty, false)
+}
+fn Comp.may_give(self, l: i64) -> bool {
+    let v = self.locals[l]
+    return v.name != 0 and l >= self.first_own and not v.taken and v.region == self.cur_region as i32
+}
+// The variable that the place `n` is in, if it lies in fields and lists of it; else 0.
+fn Comp.place_root(self, n: i64) -> i64 {
+    var x = n
+    while true {
+        let nd = self.nodes[x]
+        if nd.kind == NK.Local { return x }
+        if nd.kind == NK.Index {
+            // the same number has to mean the same element later on
+            if not self.is_list(self.nodes[nd.a].ty) or not self.steady(nd.b) { return 0 }
+        } else if nd.kind != NK.Field { return 0 }
+        x = nd.a
+    }
+    return 0
+}
+fn Comp.steady(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Bin { return self.steady(nd.a) and self.steady(nd.b) }
+    return nd.kind == NK.Int or nd.kind == NK.Local and not self.locals[nd.x].mutable and self.locals[nd.x].name != 0
+}
+// Is the next statement behind this one that mentions the variable of the place `x` one that gives `x`, or something around it, a new value?
+fn Comp.renewed(mut self, x: i64, at: i64) -> bool {
+    let root = self.nodes[self.place_root(x)]
+    let v = self.locals[root.x]
+    let sym = v.name as i64
     if not v.mutable or self.leaves(self.cur_stmt) { return false }
-    var s = st.next as i64
+    var s = self.nodes[self.cur_stmt].next as i64
+    if s == 0 or self.mentioned(sym, at + 1, self.line_begins(s, self.nodes[s].pos)) { return false }
     while s != 0 {
         let nd = self.nodes[s]
-        if self.speaks_of(s, sym) {
-            var to = nd.pos as i64
-            while to > 0 and self.src[to - 1] != '\n' { to -= 1 }
-            return nd.kind == NK.Assign and nd.op == Op.None and not self.leaves(s) and not self.slices_about(l, self.nodes[x].ty) and not self.mentions_all(nd.b, sym) and self.same_place(nd.a, x) and not self.mentioned(sym, at + 1, to)
+        // `u.name` may be looked at when it is `u.posts` that goes away
+        if self.touches(s, sym, x) {
+            if nd.kind != NK.Assign or nd.op != Op.None or self.leaves(s) or self.touches(nd.b, sym, x) { return false }
+            var y = x
+            while not self.same_place(nd.a, y) {
+                if self.nodes[y].kind == NK.Local { return false }
+                y = self.nodes[y].a
+            }
+            return true
         }
         if self.leaves(s) { return false }
         s = nd.next
     }
     return false
+}
+// Does `n`, which nobody has looked at yet, use the place `x` in the variable `sym`, or something around or inside of it?
+fn Comp.touches(self, n: i64, sym: i64, x: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Name { return nd.sym as i64 == sym }
+    if nd.kind == NK.Field and self.other_field(n, sym, x) { return false }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            if self.touches(s, sym, x) { return true }
+            s = self.nodes[s].next
+        }
+    }
+    return false
+}
+// Is `n` a field of `sym` other than the one that `x` is or lies in?
+fn Comp.other_field(self, n: i64, sym: i64, x: i64) -> bool {
+    var a = n
+    while self.nodes[self.nodes[a].a].kind == NK.Field { a = self.nodes[a].a }
+    let var_a = self.nodes[self.nodes[a].a]
+    if var_a.kind != NK.Name or var_a.sym as i64 != sym or self.nodes[x].kind == NK.Local { return false }
+    var b = x
+    while self.nodes[self.nodes[b].a].kind != NK.Local { b = self.nodes[b].a }
+    return self.nodes[b].kind == NK.Field and self.nodes[b].sym != self.nodes[a].sym
+}
+// Where a look at `init` looks into: a place, or 0.
+fn Comp.source_of(self, init: i64) -> i64 {
+    var x = init
+    while true {
+        let nd = self.nodes[x]
+        if nd.kind == NK.Payload or nd.kind == NK.Unwrap or nd.kind == NK.Retype { x = nd.a } else if nd.kind == NK.Local and self.locals[nd.x].name == 0 {
+            // what is matched
+            x = self.locals[nd.x].source
+            if x == 0 { return 0 }
+        } else { return if self.place_root(x) != 0 { x } else { 0 } }
+    }
+    return 0
+}
+fn Comp.line_begins(self, stmt: i64, at: i64) -> i64 {
+    let st = self.nodes[stmt]
+    var line = min(st.pos as i64, at)
+    // (an assignment's own place is that of its `=`)
+    if st.kind == NK.Assign or st.kind == NK.ExprStmt { line = min(line, self.begins(st.a)) }
+    while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+    return line
+}
+// Something in the variable `root` changes, or goes away by handing over the variable `by`.
+fn Comp.change(mut self, root: i64, by: i64) {
+    self.changed.push(root as i32)
+    self.change_at.push(Changed{at: (if self.cur_stmt == 0 { 0 } else { self.line_begins(self.cur_stmt, self.nodes[self.cur_stmt].pos) }) as i32, depth: self.loop_depth as i32, by: by as i32})
+}
+// Nobody uses the look `v` any more when change `i` begins.
+fn Comp.too_late(mut self, v: View, i: i64) -> bool {
+    let c = self.change_at[i]
+    let l = self.locals[v.local]
+    if c.by == v.local { return true }
+    return c.at > 0 and v.loop == 0 and c.depth == l.depth and l.name != 0 and l.name as i64 != self.s_it and self.cur_body != 0 and self.guess == 0 and l.region == self.cur_region as i32 and not self.mentioned(l.name, c.at, l.until) and not self.slices_about(v.local, l.ty, true)
 }
 // Where the text of `n` begins, at the latest.
 fn Comp.begins(self, n: i64) -> i64 {
@@ -64,13 +173,20 @@ fn Comp.begins(self, n: i64) -> i64 {
 // The value `n` was handed over: whoever still looks into it needs a copy.
 fn Comp.took(mut self, n: i64) {
     let o = self.origin(n)
-    if o > 0 { self.changed.push(o as i32) }
+    if o > 0 {
+        var x = n
+        while self.nodes[x].kind == NK.Wrap or self.nodes[x].kind == NK.Retype { x = self.nodes[x].a }
+        self.change(o, if self.nodes[x].kind == NK.Local and self.nodes[x].x != o { self.nodes[x].x } else { 0 })
+    }
 }
 // `a` is not looked at yet, `b` is.
 fn Comp.same_place(self, a: i64, b: i64) -> bool {
     let x = self.nodes[a]
     let y = self.nodes[b]
     if x.kind == NK.Name { return y.kind == NK.Local and self.locals[y.x].name == x.sym }
+    if x.kind == NK.Int { return y.kind == NK.Int and x.x == y.x }
+    if x.kind == NK.Bin { return y.kind == NK.Bin and x.op == y.op and self.same_place(x.a, y.a) and self.same_place(x.b, y.b) }
+    if x.kind == NK.Index { return y.kind == NK.Index and x.c == 0 and self.same_place(x.b, y.b) and self.same_place(x.a, y.a) }
     return x.kind == NK.Field and y.kind == NK.Field and x.sym == y.sym and self.same_place(x.a, y.a)
 }
 // Is there a variable called `sym` in `n`, which nobody has looked at yet, or in anything linked behind it?
@@ -99,12 +215,15 @@ fn Comp.find_names(mut self, n: i64) {
         s = nd.next
     }
 }
+// This has to happen before the names are looked at one by one, and turned into variables.
+fn Comp.names_now(mut self) {
+    if self.named.len != 0 or self.cur_body == 0 { return }
+    self.find_names(self.cur_body)
+    sort(self.named)
+}
 // Is `sym` written in the function between these places in the source?
 fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool {
-    if self.named.len == 0 {
-        self.find_names(self.cur_body)
-        sort(self.named)
-    }
+    self.names_now()
     var lo = 0
     var hi = self.named.len
     while lo < hi {
@@ -127,14 +246,15 @@ fn Comp.leaves(self, n: i64) -> bool {
     return false
 }
 // A slice looks at the memory of a list without a trace of which one. Could there be one that looks at `l`'s?
-fn Comp.slices_about(mut self, l: i64, t: i64) -> bool {
+// `gone`: or was there one, in a scope that is over?
+fn Comp.slices_about(mut self, l: i64, t: i64, gone: bool) -> bool {
     // a list of plain things can only be looked at as a slice of these
     var of = -1
     if self.is_list(t) and not self.listy(self.tylist[self.types[t].args]) { of = self.tylist[self.types[t].args] }
     for o in self.slice_out { if self.holds_slice(o, of) { return true } }
     for i in self.first_own..self.locals.len {
         let v = self.locals[i]
-        if i == l or v.sym == 0 or not self.holds_slice(v.ty, of) { continue }
+        if i == l or v.sym == 0 and not (gone and i > l) or not self.holds_slice(v.ty, of) { continue }
         // a loop's own view of the list it goes over is looked after elsewhere
         if v.watched { continue }
         // a slice that came in cannot look at a list that was made in here

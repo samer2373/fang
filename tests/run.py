@@ -175,6 +175,8 @@ for m in ("--dev", "--release"):          # stops at the limit instead of taking
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.returncode != 101 or "out of memory" not in r.stderr: bad.append(f"memory limit {m}: {r}")
+    n += 1; r = subprocess.run([fang, "build", m, "--quiet", f"{here}/no_copies.fang", "-o", f"{tmp}/w"]); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
+    if r.stdout != "40000 40000 40000 20000 40000\n": bad.append(f"no copies {m}: {r}")
 import glob
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)
 open(f"{tmp}/f.fang", "w", encoding="utf-8").write("fn main() {\nif true {\n\t\tprint(\"{ if true { 1 } else { 2 } }\")   \n\n\n\n}\n  }\n")

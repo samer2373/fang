@@ -320,3 +320,118 @@ test "a loop over a slice from a function, and a place on several lines" {
     ] = x
     assert rows[0][0] == 1
 }
+enum Job { Idle, Run(done: List<i64>) }
+struct User { name: str, posts: List<i64>, job: Job, note: ?List<i64> }
+fn User.count(self) -> i64 { return self.posts.len }
+fn a_user() -> User { return User{name: "a", posts: [1, 2], job: .Run([1, 2]), note: [1, 2]} }
+test "what a match took out goes back in" {
+    var j: Job = .Run([1])
+    var kept: List<Job> = []
+    for i in 0..3 {
+        match j {
+            .Run(l) => {
+                var k = l
+                k.push(i)
+                if i == 1 { kept.push(j) }
+                j = .Run(k)
+            }
+            .Idle => {}
+        }
+    }
+    assert "{j} {kept}" == "Run([1, 0, 1, 2]) [Run([1, 0])]"
+    match j {
+        .Run(l) => {
+            var k = l
+            k[0] = 9
+            assert "{l}" == "[1, 0, 1, 2]"
+            j = .Run(k)
+            assert l[0] == 1 and k[0] == 9
+        }
+        .Idle => {}
+    }
+    match j {
+        .Run(l) => {
+            var k = l
+            k[0] = 7
+            // `j` is looked at once more
+            assert "{j}" == "Run([9, 0, 1, 2])"
+            j = .Run(k)
+        }
+        .Idle => {}
+    }
+    assert "{j}" == "Run([7, 0, 1, 2])"
+}
+test "an optional list, taken out and put back" {
+    var u = a_user()
+    let before = u
+    if let l = u.note {
+        var k = l
+        k[0] = 5
+        u.note = k
+    }
+    if let l = u.note {
+        var k = l
+        k[0] = 6
+        assert u.note![0] == 5
+    }
+    assert "{u.note!} {before.note!}" == "[5, 2] [1, 2]"
+}
+test "an element out and in again" {
+    var us = [a_user(), a_user()]
+    var u = us[0]
+    u.posts.push(3)
+    us[0] = u
+    var v = us[1]
+    v.posts[0] = 9
+    assert us[1].posts[0] == 1
+    us[1] = v
+    assert "{us[0].posts} {us[1].posts}" == "[1, 2, 3] [9, 2]"
+    // the number changes in between
+    var i = 0
+    var w = us[i]
+    w.posts[0] = 40
+    i = 1
+    us[i] = w
+    assert "{us[0].posts} {us[1].posts}" == "[1, 2, 3] [40, 2, 3]"
+}
+test "a field goes into the new value of all" {
+    var u = a_user()
+    var p = u.posts
+    p[0] = 9
+    u = User{name: u.name, posts: p, job: u.job, note: none}
+    assert "{u.posts}" == "[9, 2]"
+    var q = u.posts
+    q[0] = 8
+    let n = u.count() + u.posts[0]
+    u = User{name: "{u.posts}", posts: q, job: .Idle, note: none}
+    assert n == 11 and u.name == "[9, 2]" and u.posts[0] == 8
+}
+test "looks that are over when the change comes" {
+    var u = a_user()
+    let l = u.posts
+    let s = "{l}"
+    u.posts[0] = 9
+    let m = u.posts
+    u.posts[0] = 10
+    assert "{s} {m} {u.posts}" == "[1, 2] [9, 2] [10, 2]"
+    for i in 0..2 {
+        let o = u.posts
+        if i == 1 { assert o[0] == 10 }
+        u.posts[1] = i
+        if i == 1 { assert o[1] == 0 }
+    }
+}
+fn first(xs: []i64) -> []i64 { return xs[0..1] }
+test "a slice of a look" {
+    var u = a_user()
+    let k = u.posts
+    if u.count() > 0 {
+        let z = Part{part: first(k)}
+        u.posts[0] = 9
+        assert z.part[0] == 1
+    }
+    let m = u.posts
+    let z = Part{part: first(m)}
+    u.posts[0] = 10
+    assert z.part[0] == 9
+}

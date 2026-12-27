@@ -1,0 +1,42 @@
+// The plain way to change what is inside of something else: take it out, change it, put it back.
+// run.py gives this little memory: a copy a round would need many GB.
+struct User { name: str, posts: List<i64> }
+struct Page { note: ?List<i64> }
+enum Job { Idle, Run(done: List<i64>) }
+fn main() {
+    let n = 40_000
+    var j: Job = .Run([])
+    var u = User{name: "a"}
+    var page = Page{note: []}
+    var us: List<User> = [u, u]
+    var rows: List<List<i64>> = [[], []]
+    for i in 0..n {
+        match j {
+            .Run(l) => {
+                var k = l
+                k.push(i)
+                j = .Run(k)
+            }
+            .Idle => {}
+        }
+        if let l = page.note {
+            var k = l
+            k.push(i)
+            page.note = k
+        }
+        var p = u.posts
+        p.push(i)
+        u = User{name: u.name, posts: p}
+        var e = us[i % 2]
+        e.posts.push(i)
+        us[i % 2] = e
+        rows[i % 2].push(i)
+        rows.swap(0, 1)
+    }
+    var done = 0
+    match j {
+        .Run(l) => { done = l.len }
+        .Idle => {}
+    }
+    print("{done} {u.posts.len} {page.note!.len} {us[1].posts.len} {rows[0].len + rows[1].len}")
+}
