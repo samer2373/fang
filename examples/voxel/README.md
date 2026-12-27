@@ -37,10 +37,21 @@ Release build, time for one picture:
 | 960 x 540 | 26 to 32 ms | 13 ms |
 | 1920 x 1080 | 124 to 133 ms | 47 ms |
 
+In a browser on the laptop, while other programs kept it busy (27 December 2026, Chrome 159 and Firefox 161, five pictures each, the best):
+
+| size | one thread | 16 threads | installed program |
+|---|---|---|---|
+| 480 x 270 | 71 to 74 ms | 10.5 to 11.8 ms | 7.1 ms |
+| 960 x 540 | 283 to 287 ms | 39 to 40 ms | 27 ms |
+
+The pictures are the same to the last bit. In the game that made 462 x 237 points at 60 pictures a second in Chrome out of 206 x 105 at 38, and in Firefox
+489 x 243 at 58 out of 277 x 138 at 38. Threads need a page that may share memory; `sw.js` sees to that on the site. Without it, one thread does the work.
+Safari and real phones have not been tried.
+
 The world is made in under 0.1 s. The program is one file of 256 KB on Linux, 310 KB on Windows.
 
 This is slow next to a graphics card, which does the same thing hundreds of times faster: at 60 pictures a second this laptop manages
-about 640 x 360 points and the Mac about 780 x 440, so pictures look soft in a large window. In the browser there is one core only, and it is softer still. There is no
+about 640 x 360 points and the Mac about 780 x 440, so pictures look soft in a large window. There is no
 sound, no multiplayer and no other creature.
 
 `fang test main.fang` compares the fast ray with one that walks slowly, the empty room with a full search, and checks that the player does not

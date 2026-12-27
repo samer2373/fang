@@ -29,4 +29,6 @@ Programs that compiled with 0.2.0 may be refused now. Each error says what to wr
 - `fang profile --memory` says who makes the memory grow.
 - A warning (`twice`) where a request changes a store and then calls `req.work`, which handles the request again from the top.
 - An error inside a generic function says which call, with which types, led there.
+- `par for` uses all processor cores in the browser, too (`--target web`), if the page is sent with two headers; see "Other systems" in the guide.
+- What a program had printed is no longer lost if it stops inside a `par for`.
 - `std/growing`: text that grows and is handed out in between without a copy.

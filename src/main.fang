@@ -818,6 +818,10 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         if wasm { cc.push("-Wl,-z,stack-size=8388608") }
         if target != "macos-arm64" and target != "macos-x64" and not c.debug and not c.notes_for_trace { cc.push("-s") }
         if target == "web" { cc.push("-DFANG_WEB") }
+        if target == "web" and zig and c.has_par {
+            // zig builds the C library anew for these, others have one that cannot share memory
+            for a in ["-DFANG_THREADS", "-mcpu=generic+atomics+bulk_memory", "-Wl,--shared-memory", "-Wl,--import-memory", "-Wl,--max-memory=4294901760"] { cc.push(a) }
+        }
         if strict { cc.push("-DFANG_STRICT") }
         cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
         if target == own and not generic { cc.push(if target.ends_with("x64") { "-march=native" } else { "-mcpu=native" }) } else if target.ends_with("x64") {

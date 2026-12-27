@@ -164,9 +164,9 @@ fn play(file: str, seed0: i64) {
     var w = must(open_window("Voxel, made in Fang", 1280, 720))
     var hour = (db.get("hour") ?? "").parse_float() ?? 9.0
     // the picture is made smaller than the window and stretched; how much smaller follows the speed of this machine
-    // (in a browser there is one core: 30 pictures a second there, so that they are not too coarse)
-    let budget = if platform() == "wasm" { 0.030 } else { 0.015 }
-    var part = if platform() == "wasm" { 0.3 } else { 0.5 }
+    // (where 60 pictures a second would be too coarse, as in a browser that gives one core, it is 30)
+    var budget = 0.015
+    var part = 0.5
     var room = [0 as u32; 0]
     var last = w.seconds
     var spent = 0.016
@@ -264,6 +264,7 @@ fn play(file: str, seed0: i64) {
             w.show()
         }
         spent += ((clock_ns() - start) as f64 / 1e9 - spent) * 0.1
+        if part < 0.27 { budget = 0.030 }
         if spent > budget and part > 0.15 { part *= 0.985 } else if spent < budget * 0.73 and part < 1.0 { part = min(part * 1.01, 1.0) }
     }
     keep(db, me, hour)

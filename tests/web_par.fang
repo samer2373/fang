@@ -1,0 +1,44 @@
+// `par for` in the browser: the same with one thread and with many. See web_par_test.py.
+struct Row { name: str, parts: List<i64> }
+fn weigh(i: i64) -> f64 {
+    var s = 0.0
+    for k in 1..20000 { s += sqrt((i * k) as f64) / k as f64 }
+    return s
+}
+fn main() {
+    let a = args()
+    let n = 600
+    var out = [0.0; n]
+    par for i in 0..n { out[i] = weigh(i) }
+    var total = 0.0
+    var most = 0.0
+    par for i in 0..n {
+        total += out[i] * 1.1
+        most = max(most, out[i])
+    }
+    print("{total} {most} {out[7]}")
+    // each thread needs memory of its own, and gives it back
+    var marks = [0; 400]
+    par for i in 0..400 {
+        scratch {
+            var row = Row{name: "row {i}"}
+            for k in 0..20000 { row.parts.push(k * i) }
+            let text = "{row.name}: {row.parts[19999]}"
+            marks[i] = sum(row.parts) + text.len
+        }
+    }
+    print("{sum(marks)} {marks[399]}")
+    var img = [0 as u8; 300 * 200]
+    for round in 0..200 { par for y, row in rows(img, 300) { for x in 0..300 { row[x] = (x * y + round + row[x] as i64) as u8 } } }
+    print(hash_of(img))
+    if a.len > 1 {
+        let at = a[1].parse_int()!
+        par for i in 0..400 { if weigh(i) > 0.0 { marks[i] = 1000 / (i - at) } }
+        print("not reached")
+    }
+}
+fn hash_of(b: List<u8>) -> i64 {
+    var h = 7
+    for x in b { h = h *% 31 +% x as i64 }
+    return h
+}

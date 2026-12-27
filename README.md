@@ -151,7 +151,7 @@ compiles its own 17,700 lines in about 68 ms (debug build); the optimized build 
 | macOS arm64 | the same, there and on a real M5 Mac, where windows, the spreadsheet and the voxel world were tried too |
 | macOS x64 | the same on GitHub's Intel Macs; the notes app opened there once |
 | Windows x64 | the same on GitHub's Windows machines; the notes app opened there once, the others only in Wine |
-| WebAssembly | the language, library and trap tests in Node, and a page with files, storage and input in Chrome |
+| WebAssembly | the language, library and trap tests in Node, and a page with files, storage, input and threads in Chrome; threads and the voxel world in Firefox, too |
 | Linux riscv64 | those tests in an emulator |
 | Windows arm64 | crash reports and the tools, once, on GitHub's machines; no windows yet |
 | FreeBSD x64 | it builds; nobody has run it yet |

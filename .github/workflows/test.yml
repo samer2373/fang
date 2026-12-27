@@ -60,3 +60,4 @@ jobs:
       - run: python3 -m venv /tmp/z && /tmp/z/bin/pip install -q ziglang==0.17.1 && echo $(dirname $(/tmp/z/bin/python -c "import ziglang; print(ziglang.__file__)")) >> "$GITHUB_PATH"
       - run: ./build.sh
       - run: python3 tests/platform_test.py ./fang wasm /tmp/fang-work node --no-warnings tests/wasi.mjs
+      - run: python3 tests/web_par_test.py ./fang $(which google-chrome)

@@ -815,9 +815,11 @@ The language and `std/` are the same everywhere, except:
 - The kernel lock behind `--allow` is Linux only. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
   functions that touch files, programs or the network there.
 - Making room in a store on a full disk works on Linux only.
-- `wasm` is WASI preview 1, for node, wasmtime and others; `web` keeps files in memory until the page closes. Neither has threads (`par for`
-  runs on one, with the same results), a web server, other programs or `fetch`, and memory ends at about 1 GB. A store does not notice a second
+- `wasm` is WASI preview 1, for node, wasmtime and others; `web` keeps files in memory until the page closes. Neither has a web server, other programs or `fetch`, and memory ends at about 1 GB. A store does not notice a second
   program that has it open.
+- `par for` runs on one thread for `wasm`. For `web` it uses up to 16, if the server sends the page with the headers `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`: browsers share memory between threads only then. The threads share another 1 GB. Without the headers, from a file, or if
+  the page was not built with zig, one thread does it, with the same results. Where headers cannot be set, a service worker can add them, see `examples/voxel/sw.js`.
 - Paths may use `/` on Windows too. `serve_file`, `make_dir` and the rest take both.
 
 ## Packages

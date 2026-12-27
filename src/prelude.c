@@ -241,7 +241,7 @@ INL void rt_set(i64 i, i64 v) { ((i64 __seg_fs *)8)[i] = v; }
 #else
 #define rt_become(t) __asm__ volatile("mv tp, %0" :: "r"(t))
 #endif
-#elif defined(FANG_PAR) && !defined(__wasi__)
+#elif defined(FANG_PAR) && (!defined(__wasi__) || defined(FANG_THREADS))
 static __thread rt_thread *rt_me;
 #define rt_become(t) (rt_me = (t))
 #else
@@ -332,6 +332,9 @@ static i32 rt_active; // workers currently inside a job
 static SRWLOCK rt_lock = SRWLOCK_INIT; static CONDITION_VARIABLE rt_cond = CONDITION_VARIABLE_INIT;
 static void rt_sleep(i32 seen) { AcquireSRWLockExclusive(&rt_lock); while (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == seen) SleepConditionVariableSRW(&rt_cond, &rt_lock, INFINITE, 0); ReleaseSRWLockExclusive(&rt_lock); }
 static void rt_wake(void) { AcquireSRWLockExclusive(&rt_lock); ReleaseSRWLockExclusive(&rt_lock); WakeAllConditionVariable(&rt_cond); }
+#elif defined(FANG_THREADS) // in a browser: src/web.html has threads ready before the program begins
+#define rt_sleep(seen) __builtin_wasm_memory_atomic_wait32(&rt_epoch, seen, -1)
+#define rt_wake() __builtin_wasm_memory_atomic_notify(&rt_epoch, -1)
 #elif defined(__wasi__)
 #define rt_sleep(seen) (void)0
 #define rt_wake() (void)0
@@ -356,7 +359,8 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
     }
     seen = e;
     __atomic_fetch_add(&rt_active, 1, __ATOMIC_SEQ_CST);
-    t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know
+    t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know,
+    t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; // and what was printed before and has not gone out yet
     if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) rt_drain();
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
   }
@@ -387,6 +391,19 @@ static b8 rt_thread_start(i64 i) {
 #elif defined(_WIN32)
 static DWORD WINAPI rt_worker_entry(void *id) { rt_worker((i64)id); }
 static b8 rt_thread_start(i64 i) { HANDLE h = CreateThread(0, 64 << 20, rt_worker_entry, (void *)i, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (h) CloseHandle(h); return h != 0; }
+#elif defined(FANG_THREADS)
+// A thread is another instance of the same program over the same memory. It gets a stack, and room for what each thread has of its own.
+__attribute__((import_module("threads"), import_name("start"))) i32 rt_web_start(i32 id, i32 stack);
+__attribute__((import_module("threads"), import_name("count"))) i32 rt_web_count(void);
+__asm__(".globaltype __stack_pointer, i32\n.functype rt_worker_entry (i32, i32) -> ()\n"
+        ".globl fang_thread\n.type fang_thread, @function\n.export_name fang_thread, fang_thread\n"
+        "fang_thread:\n.functype fang_thread (i32, i32) -> ()\nlocal.get 1\nglobal.set __stack_pointer\nlocal.get 0\nlocal.get 1\ncall rt_worker_entry\nend_function\n");
+void __wasm_init_tls(void *);
+__attribute__((used, visibility("hidden"))) void rt_worker_entry(i32 id, i32 stack) { __wasm_init_tls((void *)stack); rt_worker(id); }
+static b8 rt_thread_start(i64 i) {
+  i64 own = (__builtin_wasm_tls_size() + 1023) & -1024, m = rt_pages(8 << 20); if (m < 0) return 0;
+  return rt_web_start(i, m + (8 << 20) - own);
+}
 #elif defined(__wasi__)
 static b8 rt_thread_start(i64 i) { return 0; }
 #else
@@ -397,6 +414,9 @@ static void rt_pool_start(void) {
   rt_started = 1;
   u64 mask[16] = {0}; i64 r = rt_syscall(204, 0, sizeof mask, (i64)mask, 0, 0, 0), n = 0;
   for (i64 i = 0; i < r / 8; i++) n += __builtin_popcountll(mask[i]);
+#ifdef FANG_THREADS
+  n = rt_web_count(); // a page that may not share memory has one
+#endif
   i64 v = rt_env("FANG_THREADS=", 0); if (v > 0) n = v;
   if (n < 1) n = 1;
   if (n > RT_MAXT) n = RT_MAXT;

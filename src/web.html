@@ -25,12 +25,12 @@ const happened = []; let clip = new Uint8Array(0), wake = () => {}, opened;
 const tick = new MessageChannel; // lets waiting messages in, without the pause of a timer
 onmessage = async ({ data }) => {
   if (data.clip !== undefined) { clip = enc.encode(data.clip); return; } if (data.event) { happened.push(data.event); wake(); return; } if (data.opened) { opened(data); return; }
-  const { code, args, input } = data;
+  const { code, args, input, thread } = data;
   let mem; const view = () => new DataView(mem.buffer), bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
   const enc = new TextEncoder, dec = new TextDecoder, files = new Map, fds = new Map, OK = 0, BADF = 8, EXIST = 20, INVAL = 28, ISDIR = 31, NOENT = 44, NOTEMPTY = 55;
   files.set('', { dir: true, t: Date.now() });
   const stdin = { data: enc.encode(input), at: 0 }; let nextFd = 4;
-  const name = (p, n) => dec.decode(bytes(p, n)).split('/').filter(x => x && x != '.').join('/');
+  const name = (p, n) => dec.decode(bytes(p, n).slice()).split('/').filter(x => x && x != '.').join('/');
   const lists = (p, n, f) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true), r = f(q, k); sum += r; if (r < k) break; } return sum; };
   const strings = (list, ptrs, buf) => { for (const s of list) { view().setUint32(ptrs, buf, true); ptrs += 4; const b = enc.encode(s + '\0'); bytes(buf, b.length).set(b); buf += b.length; } return OK; };
   const sizes = (list, n, size) => { view().setUint32(n, list.length, true); view().setUint32(size, list.reduce((a, s) => a + enc.encode(s).length + 1, 0), true); return OK; };
@@ -81,7 +81,7 @@ onmessage = async ({ data }) => {
   };
   let paper, image, words;
   const fang = {
-    window: async (title, w, h, size) => { let e = title; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title)), w, h } });
+    window: async (title, w, h, size) => { let e = title; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title).slice()), w, h } });
       const { opened: got, canvas } = await reply; paper = canvas.getContext('2d', { alpha: false }); new Int32Array(mem.buffer, size, 3).set(got); return 0; },
     capture: on => postMessage({ capture: !!on }),
     copy: (p, n) => { clip = bytes(p, n).slice(); postMessage({ copy: dec.decode(clip) }); },
@@ -91,13 +91,45 @@ onmessage = async ({ data }) => {
     events: async (out, most, ms) => { if (ms > 0 && !happened.length) await new Promise(r => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }); else await new Promise(r => { tick.port1.onmessage = r; tick.port2.postMessage(0); });
       const now = happened.splice(0, most), f = new Float64Array(mem.buffer, out, now.length * 4); now.forEach((e, i) => f.set(e, i * 4)); return now.length; },
   };
+  // Threads for `par for`, where the page may share memory (see the guide, "Other systems"): workers with the same program and the same memory,
+  // ready before it begins, because a worker cannot start others while it computes.
+  const crew = [], ready = async (module, memory) => {
+    const n = Math.min(navigator.hardwareConcurrency || 1, 16), url = URL.createObjectURL(new Blob([thread], { type: 'text/javascript' }));
+    const all = Array.from({ length: n - 1 }, () => new Promise(ok => {
+      const go = new Int32Array(new SharedArrayBuffer(12)), { port1, port2 } = new MessageChannel, t = new Worker(url);
+      t.onmessage = () => { crew.push(go); ok(); }; t.onerror = ok; postMessage({ port: port1 }, [port1]); t.postMessage({ module, memory, go, port: port2 }, [port2]);
+    }));
+    await Promise.race([Promise.all(all), new Promise(r => setTimeout(r, 3000))]);
+  };
+  const threads = { count: () => crew.length + 1, start: (id, stack) => { const go = crew[id - 1]; if (!go) return 0; go[1] = id; go[2] = stack; Atomics.store(go, 0, 1); Atomics.notify(go, 0); return 1; } };
+  // How much memory the program begins with is written in its imports.
+  const begins = b => { let at = 8; const num = () => { let v = 0, s = 0, x; do { x = b[at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; }, skip = () => { const n = num(); at += n; };
+    for (;;) { const id = b[at++], size = num(); if (id != 2) { at += size; continue; } for (let n = num(); n--;) { skip(); skip(); if (b[at++] == 2) { at++; return num(); } num(); } } };
   const other = new Proxy(sys, { get: (t, k) => t[k] || (() => 52) });
   try {
-    const m = await WebAssembly.compile(Uint8Array.from(atob(code), c => c.charCodeAt(0))), use = {};
+    const raw = Uint8Array.from(atob(code), c => c.charCodeAt(0)), m = await WebAssembly.compile(raw), use = {};
+    const shares = WebAssembly.Module.imports(m).some(i => i.kind == 'memory');
+    if (shares) {
+      for (let maximum = 65535; !mem; maximum >>= 1) try { mem = new WebAssembly.Memory({ initial: begins(raw), maximum, shared: true }); } catch (e) { if (maximum < 4096) throw e; }
+      if (self.crossOriginIsolated) await ready(m, mem);
+    }
     if (WebAssembly.Module.imports(m).some(i => i.module == 'fang') && !WebAssembly.Suspending) throw 'This program opens a window. That needs a newer browser (WebAssembly promise integration: Chrome or Edge 137 and later).';
-    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = i.module == 'fang' ? ['show', 'capture', 'copy', 'paste'].includes(i.name) ? fang[i.name] : new WebAssembly.Suspending(fang[i.name]) : other[i.name];
-    const i = await WebAssembly.instantiate(m, use); mem = i.exports.memory; await (use.fang ? WebAssembly.promising(i.exports._start) : i.exports._start)(); postMessage({ exit: 0 });
+    for (const i of WebAssembly.Module.imports(m)) (use[i.module] ??= {})[i.name] = i.kind == 'memory' ? mem : i.module == 'threads' ? threads[i.name] : i.module == 'fang' ? ['show', 'capture', 'copy', 'paste'].includes(i.name) ? fang[i.name] : new WebAssembly.Suspending(fang[i.name]) : other[i.name];
+    const i = await WebAssembly.instantiate(m, use); mem ??= i.exports.memory; await (use.fang ? WebAssembly.promising(i.exports._start) : i.exports._start)(); postMessage({ exit: 0 });
   } catch (e) { if (e && e.exit !== undefined) postMessage({ exit: e.exit }); else { postMessage({ fd: 2, data: enc.encode(`${e}\n`) }); postMessage({ exit: 1 }); } }
+};
+</script>
+<script id="thread" type="text/plain">
+// One thread of `par for`. It only computes: what it can ask for is the time, and to say why the program stops.
+onmessage = async ({ data: { module, memory, go, port } }) => {
+  const view = () => new DataView(memory.buffer), use = {}, sys = {
+    clock_time_get: (_, __, p) => { view().setBigUint64(p, BigInt(Math.round(performance.now() * 1e6)), true); return 0; },
+    fd_write: (fd, p, n, out) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true); port.postMessage({ fd, data: new Uint8Array(memory.buffer, q, k).slice() }); sum += k; } view().setUint32(out, sum, true); return 0; },
+    proc_exit: exit => { port.postMessage({ exit }); for (;;) Atomics.wait(go, 0, 1); },
+  };
+  for (const i of WebAssembly.Module.imports(module)) (use[i.module] ??= {})[i.name] = i.kind == 'memory' ? memory : i.module == 'wasi_snapshot_preview1' && sys[i.name] || (() => 52);
+  const { exports } = await WebAssembly.instantiate(module, use); postMessage('ready'); Atomics.wait(go, 0, 0);
+  try { exports.fang_thread(go[1], go[2]); } catch (e) { port.postMessage({ fd: 2, data: new TextEncoder().encode(`${e}\n`) }); port.postMessage({ exit: 1 }); }
 };
 </script>
 <script>
@@ -105,14 +137,15 @@ const code = "PROGRAM", $ = id => document.getElementById(id); let w;
 function run() {
   if (w) w.terminate(); $('out').textContent = ''; $('state').textContent = 'running';
   w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }))); const dec = [, new TextDecoder, new TextDecoder];
-  w.onmessage = ({ data }) => {
+  let threads = 1; $('state').title = ''; const me = w, take = ({ data }) => {
+    if (me != w) return; if (data.port) { data.port.onmessage = take; $('state').title = `${++threads} threads`; return; }
     if (data.open) return show(w, data.open);
     if ('copy' in data) return void navigator.clipboard?.writeText(data.copy).catch(() => { });
     if ('capture' in data) return void (data.capture ? document.querySelector('canvas')?.requestPointerLock()?.catch?.(() => w.postMessage({ event: [12, 0, 0, 0] })) : document.exitPointerLock());
-    if (data.exit !== undefined) { document.querySelector('canvas')?.remove(); $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
+    if (data.exit !== undefined) { me.terminate(); w = undefined; document.querySelector('canvas')?.remove(); $('state').textContent = data.exit ? `stopped with code ${data.exit}` : 'finished'; return; }
     const s = document.createElement('span'); if (data.fd == 2) s.className = 'err'; s.textContent = dec[data.fd].decode(data.data, { stream: true }).replace(/\x1b\[[0-9;]*m/g, ''); $('out').append(s);
   };
-  w.postMessage({ code, args: $('args').value.split(' ').filter(Boolean), input: $('in').value });
+  w.onmessage = take; w.postMessage({ code, thread: $('thread').textContent, args: $('args').value.split(' ').filter(Boolean), input: $('in').value });
 }
 // A window of the program: a canvas over the whole page, and what happens on it. Kinds of events: see std/window.
 const KEYS = { Enter: 13, Escape: 27, Backspace: 8, Tab: 9, ArrowLeft: 1001, ArrowRight: 1002, ArrowUp: 1003, ArrowDown: 1004, Home: 1005, End: 1006, PageUp: 1007, PageDown: 1008, Delete: 1009, Shift: 1010, Control: 1011, Meta: 1011, Alt: 1012 };

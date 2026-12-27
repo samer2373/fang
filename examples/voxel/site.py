@@ -4,7 +4,7 @@
     python3 examples/voxel/site.py          from the top of the repository; needs ./fang and zig (or FANG_CC="/path/to/zig cc")
 
 It is the page of `fang build --target web`, with fewer points to fill, buttons for touch screens, and rest while out of sight."""
-import os, subprocess, tempfile
+import os, shutil, subprocess, tempfile
 
 with tempfile.TemporaryDirectory() as d:
     out = os.path.join(d, "voxel.html")
@@ -34,6 +34,16 @@ header, details { display: none; } #out { border: 0; } #out:empty::before { cont
 #stick { position: absolute; width: 96px; height: 96px; margin: -48px; border: 2px solid #f6f6eea0; border-radius: 50%; pointer-events: none; }
 #stick i { position: absolute; left: 28px; top: 28px; width: 36px; height: 36px; border-radius: 50%; background: #f6f6eec0; }
 </style>""")
+# All cores need two headers that come from sw.js. The first visit loads the page a second time for them; where that does not help, one core does it.
+swap("$('go').onclick = run; run();", """$('go').onclick = run;
+(async () => {
+  const sw = navigator.serviceWorker;
+  if (!crossOriginIsolated && sw) try {
+    const had = sw.controller, taken = new Promise(r => { sw.addEventListener('controllerchange', r); setTimeout(r, 2000); });
+    await sw.register('sw.js'); if (!had) { await taken; if (sw.controller) return location.reload(); }
+  } catch { }
+  run();
+})();""")
 page += """<script>
 addEventListener('message', e => { if (e.source == parent && e.data && 'rest' in e.data) w.postMessage({ rest: !!e.data.rest }); });
 // Touch screens: the left half walks, the right half looks around, and there are buttons for the rest.
@@ -70,4 +80,5 @@ if (matchMedia('(pointer: coarse)').matches) new MutationObserver((_, seen) => {
 """
 os.makedirs("site/voxel", exist_ok=True)
 open("site/voxel/index.html", "w").write(page)
+shutil.copy("examples/voxel/sw.js", "site/voxel/sw.js")
 print(f"site/voxel/index.html: {len(page) // 1000} KB")

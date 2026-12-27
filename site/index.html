@@ -155,7 +155,7 @@ and nothing else: no other files, programs or network, no foreign code, no syste
         <button type="button" class="button play" hidden>Play it here</button>
       </div>
       <figcaption><h3>A 3D world</h3><p>Shadows and reflections come from following light, on the processor alone. Dig in it, build on it.</p>
-        <p class="note" id="world-note" role="status">In your browser it runs on one processor core, so the picture is coarser than the one shown. The installed program uses them all.</p>
+        <p class="note" id="world-note" role="status">In Chrome and Edge on a computer it uses all processor cores. Firefox gives it one here, so the picture is coarser, and all of them <a href="voxel/">on a page of its own</a>.</p>
         <div class="controls" hidden><button type="button" data-full>Full screen</button><button type="button" data-stop>Stop</button></div><a href="https://github.com/samer2373/fang/tree/main/examples/voxel">Source of the 3D world</a></figcaption>
     </figure>
     <div class="pair">
@@ -210,7 +210,7 @@ cd fang
   {
     const world = document.querySelector('#world'), stage = world.querySelector('.stage'), play = world.querySelector('.play');
     const note = world.querySelector('#world-note'), controls = world.querySelector('.controls'), full = world.querySelector('[data-full]');
-    const about = note.textContent, touch = matchMedia('(pointer: coarse)').matches;
+    const about = note.innerHTML, touch = matchMedia('(pointer: coarse)').matches;
     let frame;
     play.hidden = false;
     play.onclick = () => {
@@ -238,7 +238,7 @@ cd fang
       frame = undefined;
       world.classList.remove('playing');
       controls.hidden = true;
-      note.textContent = about;
+      note.innerHTML = about;
       play.focus();
     };
   }
