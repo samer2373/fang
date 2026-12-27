@@ -1552,7 +1552,7 @@ fn Comp.can_write(mut self, t: i64, x: i64) -> bool {
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
                 // what the library keeps for itself never lies in the variables of a program
-                if self.syms[f.sym].starts_with("__") { continue }
+                if self.syms[f.sym].starts_with("__") and self.in_library(f.pos) { continue }
                 if self.can_write(f.ty, x) { return true }
             }
             return false
@@ -1613,11 +1613,36 @@ fn Comp.shared_place(self, n: i64) -> bool {
     }
     return false
 }
-// The variable whose own memory `n` is in or looks at, or -1 when others may share it.
-fn Comp.own_root(self, n: i64) -> i64 {
-    var r = self.path_root(n)
-    if r < 0 { r = self.origin(n) }
-    return if r > 0 and (self.locals[r].owned or self.locals[r].fresh) and not self.locals[r].is_param { r } else { -1 }
+// The variable in whose own memory the place `n` is, or into which the slice `n` looks; -1 when others may share it.
+// What an element refers to is not the memory of the variable: in `ws = [base.view_mut()]` that of `ws[0][0]` belongs to `base`.
+fn Comp.own_root(self, n: i64, place: bool) -> i64 {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        // `ws[0]`, given as a slice
+        if not place and (nd.kind == NK.Field or nd.kind == NK.Index) and self.types[nd.ty].kind == TyK.Slice { return -1 }
+        if nd.kind == NK.Local {
+            let l = self.locals[nd.x]
+            return if (l.owned or l.fresh) and not l.is_param { nd.x } else { -1 }
+        }
+        if nd.kind == NK.Call {
+            // `xs.view_mut()`
+            if nd.flag == 4 or nd.b == 0 or not self.raw(self.fns[self.insts[nd.x].decl]) or self.types[nd.ty].kind != TyK.Slice { return -1 }
+            cur = nd.b
+            if self.types[nd.ty].elem as i64 != self.elem_of(self.nodes[cur].ty) { return -1 }
+        } else if nd.kind == NK.Field or nd.kind == NK.Index or nd.kind == NK.Slice {
+            cur = nd.a
+            let k = self.types[self.nodes[cur].ty].kind
+            // (a variable that is a slice, made by `= [1, 2]`)
+            if k != TyK.Struct and k != TyK.Array and not (k == TyK.Slice and self.nodes[cur].kind == NK.Local) { return -1 }
+        } else if nd.kind == NK.Retype or nd.kind == NK.Wrap { cur = nd.a } else { return -1 }
+    }
+    return -1
+}
+// Can the function write to a `x` through what lies in the argument `n`, further than the memory that `own_root` speaks of?
+fn Comp.writes_beyond(mut self, n: i64, place: bool, x: i64) -> bool {
+    let t = self.nodes[n].ty as i64
+    return self.may_write(if not place and self.types[t].kind == TyK.Slice { self.types[t].elem as i64 } else { t }, x)
 }
 // The variable that a slice was taken from. (One that only shares its memory so far is another one.)
 fn Comp.taken_from(mut self, n: i64) -> i64 {
@@ -1665,14 +1690,14 @@ fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
             // `f(mut xs[0], ys)`: if `ys` can write to the same memory, the function would see its parameter change by itself
             if not self.in_std and self.shared_place(args[i]) and not self.only_moves(args, d) {
                 let t = self.nodes[args[i]].ty as i64
-                let mine = self.own_root(args[i])
+                let mine = self.own_root(args[i], true)
                 for j in 0..args.len {
                     if j == i { continue }
                     let u = self.nodes[args[j]].ty as i64
                     let place = self.params[d.params + j].mutable and self.shared_place(args[j]) and not self.places_apart(args[i], args[j]) and (self.has_inside(t, u, 0) or self.has_inside(u, t, 0))
                     if place or self.may_write(u, t) {
-                        let other = self.own_root(args[j])
-                        if mine > 0 and other > 0 and mine != other {
+                        let other = self.own_root(args[j], self.params[d.params + j].mutable)
+                        if mine > 0 and other > 0 and mine != other and not self.writes_beyond(args[j], self.params[d.params + j].mutable, t) {
                             if self.locals[mine].fresh { self.locals[mine].relied = true }
                             if self.locals[other].fresh { self.locals[other].relied = true }
                             continue
@@ -4791,6 +4816,21 @@ fn Comp.in_own(mut self, u: ParUse, w: i64, r: Region) -> bool {
     }
     return false
 }
+// Two lists, one of which lies in a variable and not behind a slice or reference: everybody has their own, so these are the same only in the same
+// place. The other one may lie behind a reference (that never leads to a variable), but not in a slice.
+fn Comp.lists_apart(self, a: i64, b: i64) -> bool {
+    if self.nodes[b].kind != NK.Index or not self.is_list(self.nodes[a].ty) or not self.is_list(self.nodes[b].ty) { return false }
+    let p = self.steps_of(a)
+    let q = self.steps_of(b)
+    if self.nodes[p[0]].kind != NK.Local or self.nodes[q[0]].kind != NK.Local { return false }
+    let mine = self.owned_from(p, 1)
+    if not mine or not self.owned_from(q, 1) { return (mine or self.owned_from(q, 1)) and self.no_slice(p) and self.no_slice(q) }
+    return self.nodes[p[0]].x != self.nodes[q[0]].x or self.places_apart(a, b)
+}
+fn Comp.no_slice(self, steps: List<i64>) -> bool {
+    for i in 1..steps.len { if self.types[self.nodes[self.nodes[steps[i]].a].ty].kind == TyK.Slice { return false } }
+    return true
+}
 // Can `p` not reach the lists inside the elements of `w`? True for variables that own their memory.
 fn Comp.apart(mut self, p: i64, w: i64) -> bool {
     let a = self.path_root(p)
@@ -4861,6 +4901,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
     } }
     // written slices must not overlap anything else the body touches
     var checks = 0
+    var told = false
     for i in 0..self.paruses.len {
         let w = self.paruses[i]
         if w.region == rg and w.wr {
@@ -4871,7 +4912,8 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                         self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", "build the new lists in a separate variable, then assign them to `[i]`")
                         continue
                     }
-                    let own = self.nodes[r.path].kind == NK.Index and r.ty == w.ty
+                    // `xs[i]`, noted as the element; not `rows[0]` of `rows[0][k]`, which is a list or slice itself
+                    let own = self.nodes[r.path].kind == NK.Index and r.ty == w.ty and self.nodes[r.path].ty == r.ty
                     let rp = if own { self.nodes[r.path].a as i64 } else { r.path as i64 }
                     if r.ty < 0 {
                         if self.has_ptr(0 - r.ty, 3) { self.valued.push(ValueUse{pos: self.nodes[r.path].pos, ty: 0 - r.ty, elem: w.ty}) }
@@ -4879,14 +4921,19 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     } else if r.ty == w.ty {
                         if self.stable_path(rp) and self.same_path(w.path, rp) {
                             if not own and not r.wr { self.err(self.nodes[r.path].pos, "data-race", "this reads elements that other iterations write", "read from a separate copy, or only use `[i]`") }
+                        } else if self.lists_apart(w.path, rp) {
                         } else if not self.stable_path(rp) {
                             self.err(self.nodes[r.path].pos, "par-alias", "cannot rule out overlap with the slice being written", "bind this slice to a `let` before the loop")
+                            told = true
                         } else if not r.wr or i < j {
                             let a = self.clone1(w.path)
                             self.nodes[a].next = self.clone1(rp) as i32
                             let c = self.tnode(NK.Require, nd.pos, a, 0, self.t_void)
                             checks = self.link(checks, c)
                         }
+                    } else if not told and self.holds_slice(r.ty, w.ty) {
+                        told = true
+                        self.err(self.nodes[r.path].pos, "par-alias", "a slice in here may look into the list being written", "bind the slices the loop needs to a `let` each before it, or keep lists instead of slices in there")
                     }
                 }
             }

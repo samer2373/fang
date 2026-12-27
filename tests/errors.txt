@@ -1610,3 +1610,89 @@ fn main() {
     let t = Two{a: x, b: x}
     two(mut t.a.n, mut t.b.n)
 }
+### aliased-mut
+fn put(mut a: i64, ws: List<[mut]i64>, xs: []i64) -> i64 {
+    if a >= 0 and a < xs.len {
+        ws[0][0] = 1000000
+        return xs[a]
+    }
+    return 0
+}
+fn main() {
+    var base = [1, 1]
+    let ws = [base.view_mut()]
+    print(put(mut base[0], ws, [1, 2, 3]))
+}
+### contract-effect
+fn ok(x: [mut]i64) -> bool {
+    var ws = [x]
+    ws[0][0] = 9
+    return true
+}
+fn f(x: [mut]i64) -> i64 requires ok(x) { return x[0] }
+fn main() {
+    var b = [1]
+    print(f(b.view_mut()))
+}
+### contract-effect
+struct K { c: [mut]i64 }
+fn ok(x: [mut]i64) -> bool {
+    let k = K{c: x}
+    k.c[0] = 9
+    return true
+}
+fn f(x: [mut]i64) -> i64 requires ok(x) { return x[0] }
+fn main() {
+    var b = [1]
+    print(f(b.view_mut()))
+}
+### contract-effect
+fn ok(x: [mut]i64) -> bool {
+    var ws = [x]
+    for y in ws { y[0] = 9 }
+    return true
+}
+fn f(x: [mut]i64) -> i64 requires ok(x) { return x[0] }
+fn main() {
+    var b = [1]
+    print(f(b.view_mut()))
+}
+### contract-effect
+fn ok(x: [mut]i64) -> bool {
+    var y: [mut]i64 = [1]
+    y = x
+    y[0] = 9
+    return true
+}
+fn f(x: [mut]i64) -> i64 requires ok(x) { return x[0] }
+fn main() {
+    var b = [1]
+    print(f(b.view_mut()))
+}
+### par-alias
+fn main() {
+    var base: List<i64> = []
+    for i in 0..100 { base.push(1) }
+    let vs = [base[0..]]
+    var out = [0; 100]
+    par for i in 0..100 {
+        base[i] = 2
+        out[i] = vs[0][(i + 7) % 100]
+    }
+    print(out[0])
+}
+### contract-effect
+struct K { c: [mut]i64 }
+fn set(k: &mut K, ws: List<[mut]i64>) {
+    k.c[0] = 9
+    ws[0][0] = 9
+}
+fn ok(x: [mut]i64) -> bool {
+    set(new K{c: x}, [])
+    return true
+}
+fn f(x: [mut]i64) -> i64 requires ok(x) { return x[0] }
+fn main() {
+    var b = [1]
+    print(f(b.view_mut()))
+}

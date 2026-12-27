@@ -1765,7 +1765,12 @@ fn Comp.writes_out(mut self, n0: i64, does: List<bool>, mut made: List<i64>) -> 
     var n = n0
     while n != 0 {
         let nd = self.nodes[n]
-        if nd.kind == NK.Let and nd.b != 0 and self.is_made(nd.b, made) { made.push(nd.x) }
+        if nd.kind == NK.Let and nd.b != 0 and self.is_made(nd.b, made) {
+            // (a `var` may be something else later)
+            let v = self.locals[nd.x]
+            let k = self.types[v.ty].kind
+            if not v.mutable or v.fresh or k != TyK.Slice and k != TyK.Ref { made.push(nd.x) }
+        }
         if nd.kind == NK.Assign and self.lies_out(nd.a, made) { return true }
         if nd.kind == NK.Call {
             var does_it = false
@@ -1776,7 +1781,10 @@ fn Comp.writes_out(mut self, n0: i64, does: List<bool>, mut made: List<i64>) -> 
             while a != 0 {
                 let ty = self.types[self.nodes[a].ty]
                 if self.nodes[a].flag == 1 and self.lies_out(a, made) { return true }
-                if does_it and (ty.kind == TyK.Ref or ty.kind == TyK.Slice) and ty.mutable and not self.is_made(a, made) { return true }
+                if does_it and self.has_ptr(self.nodes[a].ty, 1) {
+                    // what is in something that was made here may have come from outside
+                    if ty.kind != TyK.Ref and ty.kind != TyK.Slice or self.has_ptr(ty.elem, 1) or not self.is_made(a, made) { return true }
+                }
                 a = self.nodes[a].next
             }
         }
@@ -1796,7 +1804,13 @@ fn Comp.is_made(self, n0: i64, made: List<i64>) -> bool {
                 let l = self.locals[nd.x]
                 return made.has(nd.x) or l.owned or l.fresh or not l.is_param and self.types[l.ty].kind != TyK.Ref and self.types[l.ty].kind != TyK.Slice
             }
-            .Retype, .Unwrap, .Wrap, .Slice, .Field, .Index => { n = nd.a }
+            // a slice or reference in something that was made here may have come from outside
+            .Field, .Index, .Unwrap => {
+                let k = self.types[nd.ty].kind
+                if k == TyK.Slice or k == TyK.Ref { return false }
+                n = nd.a
+            }
+            .Retype, .Wrap, .Slice => { n = nd.a }
             .Seq => { n = nd.b }
             else => { return false }
         }

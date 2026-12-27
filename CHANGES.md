@@ -2,6 +2,17 @@
 
 ## 0.4.1
 
+**Please update: 0.4.0 and older versions have two holes that this one closes.** Found by the reviewers and by the tests made after their finding.
+
+- Memory safety: a function got an element as `mut`, and next to it a list, map, struct or enum in a variable, holding a writable slice of the same list
+  (`let ws = [base.view_mut()]`, `put(mut base[0], ws, mut xs)`). The compiler took them to be apart and left out a check: a release build could read and write outside of a list.
+  It is an `aliased-mut` now, whatever holds the slice.
+- A race: a `par for` that wrote to a list and read it through a slice kept in another list or map (`vs[0][k]`). The result changed from run to run. It is a `par-alias` now.
+- `contract-effect` also when a contract changes something through a slice or reference that it first puts into a list or struct of its own.
+
+These rules go by what could be, so some harmless programs are refused, too: when the slices in the list look into something else altogether. Bind the slice to a `let` before
+the call or loop, or keep lists instead of slices in there.
+
 **No longer refused**
 
 - `scratch { users[0].touch() }` with `users` from outside, when `touch` (and what it hands `self` on to) only writes numbers and the like. It was a `scratch-escape` whenever the
