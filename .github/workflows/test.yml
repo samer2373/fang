@@ -1,5 +1,5 @@
 name: test
-on: { push: { branches: [main, all-platforms] }, pull_request: {}, workflow_dispatch: {} }
+on: { push: { branches: [main, all-platforms, better] }, pull_request: {}, workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
   linux-x64:
