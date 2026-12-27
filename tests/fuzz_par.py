@@ -86,6 +86,27 @@ def batch(ks):
         got = [(m, t, o[j] if j < len(o) else "nothing") for m, t, o in res]
         if len({g[2] for g in got}) != 1: bad.append((k, "\n".join(map(str, got)) + "\n" + p))
     return bad
+def edge(k):
+    """totals close to the limits of their types: both builds stop at the same place, or give the same"""
+    r = random.Random(SEED * 7000003 + k); t, lo, hi = r.choice([("i8", -128, 127), ("u8", 0, 255), ("i16", -32768, 32767), ("i32", -2**31, 2**31 - 1), ("u32", 0, 2**32 - 1), ("i64", -2**63 + 1, 2**63 - 1)])
+    n = r.choice([1, 2, 3, 200, 256, 257, 600]); few = r.randint(1, 6); big = lambda: r.choice([lo * 2 // 3, hi * 2 // 3, lo * 2 // 3, hi * 2 // 3, hi // 3, lo // 3, 1])
+    xs = [big() if r.random() < few / n else r.choice([0, 0, 1]) for _ in range(n)]; op = r.choice(["+=", "+=", "+=", "*="]); start = r.choice([0, big(), big(), 1])
+    if op == "*=": xs = [r.choice([1, 1, 1, 1, 2, 3, 0 if r.random() < .1 else 1]) if x else 1 for x in xs]
+    at = {i: x for i, x in enumerate(xs) if x != (1 if op == "*=" else 0)}
+    body = r.choice([f"t {op} xs[i]", f"par for j in 0..1 {{ t {op} xs[i] }}", f"scratch {{ t {op} xs[i] }}", f"t {op} xs[i]\n        n += 1"])
+    return f"fn edge{k}() {{\n    var xs: List<{t}> = []\n    for i in 0..{n} {{ xs.push({1 if op == '*=' else 0}) }}\n" + "".join(f"    xs[{i}] = {x}\n" for i, x in at.items()) + f"    var n = 0\n    var t: {t} = {start}\n    par for i in 0..{n} {{\n        {body}\n    }}\n    print(\"{{t}} {{n}}\")\n}}\n"
+def edges(count):
+    f = os.path.join(TMP, "edges.fang"); open(f, "w").write("".join(edge(k) for k in range(count)) + "fn main() {\n    let k = args()[1].parse_int()!\n" + "".join(f"    if k == {k} {{ edge{k}() }}\n" for k in range(count)) + "}\n")
+    for mode in ("--dev", "--release"):
+        b = subprocess.run([FANG, "build", mode, f, "-o", f + mode], capture_output=True, text=True, timeout=300)
+        if b.returncode != 0: return [(0, "does not build: " + (b.stderr + b.stdout)[-900:])], 0
+    def runs(k):
+        got = []
+        for mode, threads in (("--dev", 1), ("--release", 1), ("--release", 8)):
+            r = subprocess.run([f + mode, str(k)], capture_output=True, text=True, timeout=60, env={**os.environ, "FANG_THREADS": str(threads)}); got.append((r.returncode, r.stdout))
+        return got
+    with ThreadPoolExecutor(6) as ex: got = list(ex.map(runs, range(count)))
+    return [(k, f"{g}\n{edge(k)}") for k, g in enumerate(got) if len(set(g)) != 1], sum(g[0][0] != 0 for g in got)
 with tempfile.TemporaryDirectory() as TMP:
     with ThreadPoolExecutor(6) as ex:
         made = list(ex.map(make, range(N)))
@@ -95,6 +116,7 @@ with tempfile.TemporaryDirectory() as TMP:
             if code != 0:
                 for c in cs or {"?"}: why[c] = why.get(c, 0) + 1
         bad = [b for bs in ThreadPoolExecutor(3).map(batch, [ok[i:i + 25] for i in range(0, len(ok), 25)]) for b in bs]
+    count = min(max(N // 4, 40), 400); more, stopped = edges(count); bad += more
     for k, what in bad[:int(os.environ.get("SHOW", "2"))]: print(f"--- {k}: {what}")
-    print(f"par: {len(ok)} of {N} accepted, {len(bad)} of them give different results; refused: {', '.join(f'{c} {n}' for c, n in sorted(why.items(), key=lambda x: -x[1]))}")
+    print(f"par: {len(ok)} of {N} accepted, {len(bad)} of them give different results (with {count} totals near the limits of their types, {stopped} of which stop); refused: {', '.join(f'{c} {n}' for c, n in sorted(why.items(), key=lambda x: -x[1]))}")
     sys.exit(1 if bad or len(ok) < N / 20 else 0)

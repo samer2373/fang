@@ -259,7 +259,8 @@ par for i in 0..n { scratch { let t = big(i); total += t.len } }
 An iteration may write only to its own element, its own row, or a reduction variable. Anything else is a
 compile error (`data-race`). If two slices might overlap, that is checked once when the loop starts.
 Results are bit-identical for any number of threads, including floating-point sums. `--release` may round such a sum
-differently from `--dev`; `--strict-fp` makes them the same. `print` is not
+differently from `--dev`; `--strict-fp` makes them the same. A total is added up in at most 256 parts, each from zero, and then put together:
+a whole number stops the program if one of these parts leaves its type, in both builds alike. `print` is not
 allowed inside; reading files is. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
 pages, which are faster to use; it asks only for as many as lie ready.
 

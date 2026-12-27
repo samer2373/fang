@@ -1521,3 +1521,35 @@ fn main() {
     var b = Win{xs: [1, 2, 3], v: []}
     print(show(mut b))
 }
+### stale-view
+struct User { name: str, visits: i64 }
+fn User.touch(mut self) { self.visits += 1 }
+fn main() {
+    var users = [User{name: "a", visits: 1}]
+    let page = users[0..1]
+    users.push(User{name: "b", visits: 1})
+    users[0].touch()
+    print(page[0].visits)
+}
+### stale-view
+fn inc(mut n: i64) { n += 1 }
+fn main() {
+    var xs = [1, 2]
+    let v = xs[0..1]
+    xs.push(0)
+    inc(mut xs[0])
+    print(v[0])
+}
+### aliased-mut
+struct Job { xs: List<i64>, f: fn() -> i64 }
+fn feed(mut b: Job) -> i64 {
+    b.xs.push(0)
+    b.xs[0] = 42
+    return b.f()
+}
+fn main() {
+    var b = Job{xs: [1, 2], f: || 0}
+    let v = b.xs[0..1]
+    b.f = || v[0]
+    print(feed(mut b))
+}

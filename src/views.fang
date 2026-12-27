@@ -37,6 +37,8 @@ struct Views {
     cands: List<List<Look>>, renewed: List<List<Look>>, still: List<Look>,
     // what this function is about to find out about its parameters, and what each one does that goes wrong if the guess is right
     guesses: List<Guess>, clashes: List<List<Guess>>,
+    // `let b = a` with references that stay what they are: `b` is another name for `a`
+    names: Map<i64, i64>,
     // which types' slices matter at all, by number
     want: List<bool>,
     // the functions of the core library, see `raw`
@@ -200,6 +202,8 @@ fn Comp.parts(mut self, v: Views, n: i64, at: i64, flat: bool, mut out: List<Par
             }
             if nd.flag != 4 and v.core[self.insts[nd.x].decl] {
                 let nm = " {self.syms[self.fns[self.insts[nd.x].decl].sym]} "
+                // a copy of everything, down to the last list
+                if nm == " __dup " { return }
                 if nm == " __list_of " {
                     self.parts(v, nd.b, at, flat, mut out)
                     return
@@ -669,6 +673,8 @@ fn Views.got_new(self, p: Look) -> bool {
     for c in self.cands[self.inst] { if c.root == p.root and steps_len(p.path) >= steps_len(c.path) and steps_match(c.path, p.path) and not self.st.has(c) { return true } }
     return false
 }
+// Which variable stands for all those that are sure to have the same reference as `l`?
+fn Views.name_of(self, l: i64) -> i64 { return self.names.get(l) ?? l }
 // The variable `l` may have another reference from now on.
 fn Views.turned(mut self, l: i64) { for i in 0..self.st.len { if self.st[i].by as i64 == l { self.st[i].by = 0 } } }
 // Which places of the caller have new lists after the call `n`?
@@ -701,6 +707,7 @@ fn Comp.bound(mut self, mut v: Views, l: i64, init: i64, fresh: bool) {
     // what looked into the old value goes on looking at that alone
     if fresh or self.listy(t) or self.holds_slice(t, -1) { self.replaced(mut v, l, 0, from) }
     v.turned(l)
+    if init != 0 and self.nodes[init].kind == NK.Local and self.types[t].kind == TyK.Ref and not self.locals[l].mutable and not self.locals[self.nodes[init].x].mutable { v.names.set(l, v.name_of(self.nodes[init].x)) }
     if init != 0 and self.nodes[init].kind == NK.New { for i in 0..v.st.len { if v.st[i].by as i64 == -10 - init { v.st[i].by = l as i32 } } }
     v.drop(l)
     if self.locals[l].watched { return }
@@ -908,6 +915,14 @@ fn Comp.vw_call(mut self, mut v: Views, n: i64) {
         if self.nodes[a].flag == 1 and self.nodes[a].kind == NK.Local { v.turned(self.nodes[a].x) }
         a = self.nodes[a].next
     }
+    // `f(mut xs[0])`, `xs[0].f()`: the element is written to, whatever else the function does. (The library's are looked at one by one.)
+    if nd.flag == 4 or not v.core[self.insts[nd.x].decl] {
+        a = nd.b
+        while a != 0 {
+            if self.nodes[a].flag == 1 { self.store_in(mut v, a) }
+            a = self.nodes[a].next
+        }
+    }
     var result: List<Look> = []
     if nd.flag == 4 {
         for i in 0..self.fnvals.len { if self.fntys[i] == self.nodes[nd.a].ty { self.vw_effects(mut v, nd, self.fnvals[i], false) } }
@@ -1032,7 +1047,7 @@ fn Comp.put_into(mut self, mut v: Views, place: i64, all: List<Look>, flat: bool
                 if self.types[self.nodes[nd.a].ty].kind == TyK.Slice { self.kept_in_lists(mut v, nd.a, t, looks) }
             }
             .Deref => {
-                if not far { self.kept_behind(mut v, t, looks, steps, if self.nodes[nd.a].kind == NK.Local { self.nodes[nd.a].x } else { 0 }) }
+                if not far { self.kept_behind(mut v, t, looks, steps, if self.nodes[nd.a].kind == NK.Local { v.name_of(self.nodes[nd.a].x) } else { 0 }) }
                 far = true
                 steps = 0
             }
@@ -1070,7 +1085,7 @@ fn Comp.anew_behind(self, mut v: Views, n: i64) {
         cur = self.nodes[cur].a
     }
     if self.nodes[cur].kind != NK.Deref or self.nodes[self.nodes[cur].a].kind != NK.Local or steps == 0 or steps_len(steps) == 60 { return }
-    let by = self.nodes[self.nodes[cur].a].x
+    let by = v.name_of(self.nodes[self.nodes[cur].a].x)
     var k = 0
     for i in 0..v.st.len {
         let o = v.st[i]
@@ -1102,7 +1117,6 @@ fn Comp.vw_effects(mut self, mut v: Views, nd: Node, inst: i64, known: bool) {
         let a = if e.from >= 0 { self.arg_of(nd, e.from) } else { 0 }
         if a != 0 { if e.seed { self.held_by(v, a, mut at) } else { self.places(v, a, if e.far { 0 } else { e.path }, mut at) } }
         if a == 0 and e.far { at.push(Look{far: true, path: e.path}) }
-        if a != 0 and self.nodes[a].flag == 1 and not e.seed and not e.far { self.store_in(mut v, a) }
         for p0 in at {
             var p = p0
             if e.far and not e.seed { p.path = e.path }
@@ -1156,6 +1170,8 @@ fn Comp.spots_in(mut self, v: Views, t: i64, at: i64, far: bool, depth: i64, mut
     let ty = self.types[t]
     match ty.kind {
         .Slice => { if v.want[ty.elem] { slices.push(Guess{at: at, elem: ty.elem, far: far}) } }
+        // a lambda can hold any
+        .Fn => { for e in 1..v.want.len { if v.want[e] { slices.push(Guess{at: at, elem: e as i32, far: far}) } } }
         .Opt, .Array => { self.spots_in(v, ty.elem, at, far, depth + 1, mut slices, mut lists) }
         .Ref => { self.spots_in(v, ty.elem, 0, true, depth + 1, mut slices, mut lists) }
         .Struct, .Enum => {
@@ -1514,6 +1530,16 @@ fn Comp.keeps_slices(mut self, n0: i64, mut seen: List<bool>, mut want: List<boo
     }
     return yes
 }
+// Does the place `n` lie in an element of a list that matters?
+fn Comp.in_wanted(self, v: Views, n: i64) -> bool {
+    var x = n
+    while x != 0 {
+        let p = self.nodes[x]
+        if p.kind == NK.Index and v.want[max(self.elem_of(self.nodes[p.a].ty), 0)] { return true }
+        x = if p.kind == NK.Local { 0 } else { p.a }
+    }
+    return false
+}
 // Does the function itself do anything that matters? `calls`: which ones it calls.
 fn Comp.matters(mut self, v: Views, n0: i64, mut calls: List<i64>) -> bool {
     var n = n0
@@ -1525,12 +1551,7 @@ fn Comp.matters(mut self, v: Views, n0: i64, mut calls: List<i64>) -> bool {
             if self.holds_slice(t, -1) or nd.kind == NK.Return and self.listy(t) and self.wanted_in(v, t) { yes = true }
         }
         if nd.kind == NK.Assign and not yes {
-            var x = nd.a as i64
-            while x != 0 and not yes {
-                let p = self.nodes[x]
-                if p.kind == NK.Index and v.want[max(self.elem_of(self.nodes[p.a].ty), 0)] { yes = true }
-                x = if p.kind == NK.Local { 0 } else { p.a }
-            }
+            if self.in_wanted(v, nd.a) { yes = true }
             if self.holds_slice(self.nodes[nd.a].ty, -1) or self.listy(self.nodes[nd.a].ty) and self.wanted_in(v, self.nodes[nd.a].ty) { yes = true }
         }
         if nd.kind == NK.Call {
@@ -1539,6 +1560,7 @@ fn Comp.matters(mut self, v: Views, n0: i64, mut calls: List<i64>) -> bool {
             while f != 0 {
                 let t = self.nodes[f].ty as i64
                 if self.types[t].kind == TyK.Fn { for i in 0..self.fnvals.len { if self.fntys[i] as i64 == t { calls.push(self.fnvals[i]) } } }
+                if self.nodes[f].flag == 1 and self.in_wanted(v, f) { yes = true }
                 f = self.nodes[f].next
             }
             if nd.flag == 4 { for i in 0..self.fnvals.len { if self.fntys[i] == self.nodes[nd.a].ty { calls.push(self.fnvals[i]) } } } else {

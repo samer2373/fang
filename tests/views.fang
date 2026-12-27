@@ -228,3 +228,22 @@ test "one variable, two loops" {
     }
     assert n == 499
 }
+test "a copy is a copy, and one thing with two names" {
+    var b = Buf{data: [1, 2], unread: []}
+    b.unread = b.data[..]
+    var c = b
+    c.data.push(3)
+    c.data[0] = 9
+    b.data[0] = 7
+    assert c.unread[0] == 7 and b.unread[0] == 7 and c.data[0] == 9
+    c.unread = c.data[..]
+    assert c.unread[0] == 9 and b.unread[0] == 7
+    var xs = [1, 2, 3]
+    let one = new Slot{}
+    let two = one
+    one.data = xs[0..1]
+    xs.push(8)
+    xs[0] = 9
+    two.data = xs[0..1]
+    assert one.data[0] == 9
+}

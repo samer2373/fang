@@ -2143,30 +2143,30 @@ fn Comp.for_x(mut self, iv: i64, a: i64, b: i64, body: i64, row: i64, base: i64,
     self.cont.truncate(self.cont.len - 1)
     self.frame = save
 }
-// Floating-point totals of a `par for` depend on the order of adding. The release build adds in at most 256 parts,
-// so this one does the same: the variable holds the total of the current part, `off` that of the parts before it.
-struct SumX { local: i64, off: i64 }
+// Floating-point totals of a `par for` depend on the order of adding, and whether a whole number leaves its type on the way, too.
+// The release build adds in at most 256 parts, so this one does the same: the variable holds the total of the current part, `off` that of the parts before it.
+struct SumX { local: i64, off: i64, pos: i64 }
 fn Comp.sums_x(mut self, rg: i64) -> List<SumX> {
     var out = List<SumX>{}
     if rg < 0 { return out }
     for o in self.reds {
         let l = o.local as i64
-        if o.region != rg or not self.is_fl(self.locals[l].ty) { continue }
+        if o.region != rg { continue }
         self.locals[l].red = o.op
         if self.locals[l].red != Op.Add and self.locals[l].red != Op.Mul { continue }
         var seen = false
         for o in out { if o.local == l { seen = true } }
-        if not seen { out.push(SumX{local: l, off: self.slot(8)}) }
+        if not seen { out.push(SumX{local: l, off: self.slot(8), pos: self.nodes[self.regions[rg].node].pos}) }
     }
     return out
 }
 fn Comp.sum_get(mut self, r: i64, l: i64) {
     let v = self.locals[l]
-    if v.reg >= 0 and not v.by_ref { self.movf(r, v.reg) } else { self.load_ty(v.ty, r, self.local_mode(l)) }
+    if v.reg >= 0 and not v.by_ref and not self.is_fl(v.ty) { self.mov(r, v.reg) } else if v.reg >= 0 and not v.by_ref { self.movf(r, v.reg) } else { self.load_ty(v.ty, r, self.local_mode(l)) }
 }
 fn Comp.sum_set(mut self, l: i64) {
     let v = self.locals[l]
-    if v.reg >= 0 and not v.by_ref { self.movf(v.reg, 0) } else { self.store_ty(v.ty, self.local_mode(l), 0) }
+    if v.reg >= 0 and not v.by_ref and not self.is_fl(v.ty) { self.mov(v.reg, 0) } else if v.reg >= 0 and not v.by_ref { self.movf(v.reg, 0) } else { self.store_ty(v.ty, self.local_mode(l), 0) }
 }
 fn Comp.sum_begin(mut self, s: SumX) {
     self.sum_get(0, s.local)
@@ -2174,6 +2174,11 @@ fn Comp.sum_begin(mut self, s: SumX) {
     self.sum_none(s.local)
 }
 fn Comp.sum_none(mut self, l: i64) {
+    if not self.is_fl(self.locals[l].ty) {
+        self.movi(RAX, if self.locals[l].red == Op.Mul { 1 } else { 0 })
+        self.sum_set(l)
+        return
+    }
     // -0.0 or 1.0: adds or multiplies to nothing
     let small = self.types[self.locals[l].ty].bits == 32
     let one = self.locals[l].red == Op.Mul
@@ -2182,7 +2187,15 @@ fn Comp.sum_none(mut self, l: i64) {
     self.sum_set(l)
 }
 fn Comp.sum_fold(mut self, s: SumX) {
-    let ty = self.locals[s.local].ty
+    let ty = self.locals[s.local].ty as i64
+    if not self.is_fl(ty) {
+        self.sum_get(RCX, s.local)
+        self.load_ty(ty, RAX, mem(RBP, s.off))
+        self.int_op(self.locals[s.local].red, ty, 0, 0, s.pos, false)
+        self.store_ty(ty, mem(RBP, s.off), RAX)
+        self.sum_none(s.local)
+        return
+    }
     self.sum_get(1, s.local)
     self.load_ty(ty, 0, mem(RBP, s.off))
     self.rr(if self.types[ty].bits == 32 { 0xF3 } else { 0xF2 }, 0, fl_op(self.locals[s.local].red), 0, 1)

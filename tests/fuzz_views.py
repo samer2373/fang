@@ -27,6 +27,7 @@ fn both(mut xs: List<i64>, x: i64) { xs.push(x); xs[0] = x }
 fn early(mut xs: List<i64>, x: i64) { xs[0] = x; xs.push(x) }
 fn sum(v: []i64) -> i64 { var t = 0; for x in v { t = t * 3 + x }; return t }
 fn grow_sum(mut xs: List<i64>, v: []i64) -> i64 { xs.push(5); xs[1] = 77; return sum(v) }
+fn inc(mut n: i64) { n += 100 }
 fn grow_v(mut xs: List<i64>, h: V) -> i64 { xs.push(5); xs[1] = 78; return sum(h.v) }
 fn set0(v: [mut]i64, x: i64) { v[0] = x }
 fn keep(mut h: V, xs: List<i64>) { h.v = xs[0..2] }
@@ -205,6 +206,7 @@ class G:
             elif c == 10:
                 to = [j for j in range(k) if self.fars[j] == far]
                 out.append(f"n += w{r.choice(to)}({'' if far else 'mut '}b, room, t)" if to else r.choice(["b.xs.push(3)", "b = open(room)"] if not far else ["b.xs.push(4)"]))
+            elif c == 11 and r.random() < .3: out.append(f"inc(mut b.xs[0])")
             elif c == 11: out.append(f"if t {{ {r.choice([f'b.xs[0] = {self.num()}', 'b.v = b.xs[0..2]', f'b.xs.push({self.num()})', 'return n'])} }}")
         self.fars.append(far)
         return f"fn w{k}({'b: &mut Win' if far else 'mut b: Win'}, room: i64, t: bool) -> i64 {{\n    var n = 0\n" + "".join(f"    {x}\n" for x in out) + "    return n\n}\n"
@@ -224,6 +226,7 @@ class G:
             elif c == 6: self.w(f"{x}.v = {x}.xs[0..2]")
             elif c == 7: self.w(r.choice([f"print(sum({x}.v))", f"print(sum({x}.w))"]))
             elif c == 8: self.w("print(d.left(room, t))")
+            elif r.random() < .4: self.w(f"inc(mut {x}.xs[0])")
             else: self.w(r.choice(["d.l = d.r", "d.r = p", "p.w = p.v", "f.w = f.v", "p = d.l"] + [f"{y} = p" for y in places] + [f"p = {y}" for y in places]))
         for x in ["p", "f", "d.l", "d.r"] + places:
             if r.random() < .3: self.w(f"print(sum({x}.v))")
@@ -241,7 +244,7 @@ class G:
             elif c == 6: self.w(f"var z{i} = " + r.choice([x, f"[{row()}, {row()}]", f"{x}.map(|q| q)", f"{x}.filter(|q| q.len > 0)", f"nest({row()})", f"{x}[0..2].to_list()", f"[{row()}; 2]"])); two.append(f"z{i}"); self.w(f"while z{i}.len < 2 {{ z{i}.push([1, 2, 3, 4]) }}")
             elif c == 7: self.w(r.choice([f"{x}.push({row()})", f"{x}[0] = {row()}", f"{m}[1] = {row()}", f"{x}.swap(0, 1)", f"{x}.reverse()", f"into(mut {x}, {row()})", f"{x}.insert(0, {row()})"]))
             elif c == 8: self.w(f"var m{i} = {m}"); maps.append(f"m{i}")
-            else: l = row(); self.w(f"{l}.push({self.num()})"); self.w(f"{l}[0] = {self.num()}")
+            else: l = row(); self.w(f"{l}.push({self.num()})"); self.w(r.choice([f"{l}[0] = {self.num()}", f"inc(mut {l}[0])"]))
             if vs and r.random() < .3: self.w(f"print(sum({r.choice(vs)}))")
             if r.random() < .15: k = r.choice(one); self.w(f"{k}.push({self.num()})"); self.w(f"{k}[1] = {self.num()}")
         for v in vs: self.w(f"print(sum({v}))")

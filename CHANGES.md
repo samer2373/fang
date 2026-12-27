@@ -11,6 +11,7 @@ Three language experts attacked 0.3.0 (one Fable, two Astra models, each with it
   The compiler follows lists through functions: taken out of a struct, handed from one place to another, returned together with a slice of themselves.
   Also a struct that holds a list and a slice of it, such as a buffer with a window into what is not read yet: a function that gets one is looked at
   together with what its callers put in there.
+  Methods count, too: `users[0].touch()` writes to an element of `users`.
 - `aliased-mut` also when the slice comes in a struct, from a function, or in a variable: `f(mut xs, V{v: xs[..]})`.
 - A contract that changes something through a reference or a slice it is given.
 - Methods and enum variants whose names begin with `__`, outside of the file that declares them. Until now only fields and functions were private.
@@ -27,6 +28,7 @@ Three language experts attacked 0.3.0 (one Fable, two Astra models, each with it
 **Mended**
 
 - `par for` in a browser: loops that read files got nothing on all threads but the first, silently. They run on the first now.
+- Whole-number totals of a `par for`: near the limits of their type, a release build could stop where `--dev` went on. Both add in the same parts now and stop at the same place.
 - `now()` in a `par for` in a browser gave the time since the page was opened, not the time of day.
 - `par for` in a browser stopped with a `RangeError` once a page used more than 2 GB of memory.
 - A call that can never fulfil `requires` was refused by `fang check` and in release builds, but `fang run` started the program. All refuse it now.
