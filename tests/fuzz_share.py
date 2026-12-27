@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random functions that hand lists around: parameters that change, slices that come in and go out, ways out in the middle, maps, loops.
-The answers come from the same compiler built with `can_take` and `too_late` (src/last.fang) switched off, which copies whenever it is in doubt.
+The answers come from the same compiler built with `can_take` and `too_late` (src/last.fang) switched off, and every look at a list a copy, which copies whenever it is in doubt.
 usage: fuzz_share.py FANG COUNT [SEED]"""
 import random, subprocess, sys, os, tempfile, concurrent.futures as cf
 fang, count = os.path.abspath(sys.argv[1]), int(sys.argv[2]); seed0 = int(sys.argv[3]) if len(sys.argv) > 3 else 1
@@ -12,6 +12,17 @@ struct U { name: List<i64>, posts: List<i64>, e: E, o: ?List<i64>, h: H }
 fn bump(mut xs: List<i64>, v: i64) -> List<i64> {
     set(mut xs, v)
     return xs
+}
+fn poke(r: &mut U, v: i64) { set(mut r.posts, v) }
+fn over(r: &mut U, s: List<i64>) { r.posts = s }
+fn both(xs: List<i64>, r: &mut U, v: i64) -> List<i64> {
+    set(mut r.posts, v)
+    set(mut r.name, v)
+    return xs
+}
+fn grow(mut rs: List<List<i64>>, v: i64) -> i64 {
+    if v % 3 == 0 and rs.len > 1 { rs.pop() } else { for i in 0..9 { rs.push([i]) } }
+    return v
 }
 fn U.count(self) -> i64 { return self.posts.len }
 fn count(e: E) -> i64 { return match e { .On(l) => l.len, .Two(l, m) => l.len + m.len, else => 0 } }
@@ -45,6 +56,21 @@ def alias(r, k):
     def looks(d, p, i):
         # something is looked at, changed under another name, and stored back; now and then with a use too much
         def noise(l, x=[]): return p + "    " + r.choice([f"print(\"{{{r.choice(x + full + ['u.name', 'u.posts', 'u.count()', 'us[0].posts', l])}}}\")", f"n += {r.choice(['u.count()', 'us[1].count()', 'count(e)', 'u.name.len'])} % 3", f"if n % 3 == {i % 3} {{ return .Ok({i}) }}", f"set(mut {r.choice(L)}, {i})"]) + "\n" if r.random() < .22 else ""
+        if r.random() < .3:
+            # the same thing under two references, and as a value beside one
+            g = r.choice(["g1", "g1", "g2", "gs[0]", "gs[n % 2]"]); g2 = r.choice(["g1", "g2", "gs[1]"]); k = f"k{i}"; f = r.choice(["posts", "posts", "name", "h.x"]); y = r.random(); l = r.choice(L)
+            ch = r.choice([f"poke({g2}, {i})", f"poke({g2}, {i})", f"over({g2}, {r.choice([l, g + '.name', g + '.' + f, '[6]'])})", f"set(mut {g2}.{f}, {i})", f"{g2}.{f} = {lst()}", f"{g2}.{f} = {g}.{f}"])
+            if y < .35: return [p + f"{r.choice(['let', 'var'])} {k} = {g}.{f}", p + ch, p + f"print(\"{{{k}}}\")" if r.random() < .8 else p + f"{l} = {k}"]
+            if y < .5: return [p + f"{r.choice([l + ' =', 'let ' + k + ' ='])} both({r.choice([g + '.' + f, l, g + '.name'])}, {g2}, {i})", p + f"poke({g}, {i})"]
+            if y < .62: return [p + f"for x{i} in {g}.{f} {{", p + f"    n = (n + x{i} + 1) % 40", p + f"    print(\"{{x{i}}}\")", p + "    " + ch, p + f"    if n > {r.choice([12, 25])} {{ break }}", p + "}"]
+            if y < .74: return [p + f"match {g}.e {{", p + "    .On(l) => {", p + "        " + r.choice([ch, f"{g2}.e = {r.choice(['.On([3])', '.Off', '.On(' + l + ')'])}"]), p + "        " + r.choice([f"print(\"{{l}}\")", f"{l} = l"]), p + "    }", p + "    else => {}", p + "}"]
+            if y < .84: return [p + f"rows.push({g}.{f})", p + ch]
+            return [p + f"if rows.len > 0 {{ rows[{r.choice(['0', 'rows.len - 1', 'n % rows.len'])}].push(grow(mut {r.choice(['rows', 'q', 'rows'])}, {r.choice([i // 3 * 3 + 1, i])})) }}"] if r.random() < .3 else [p + f"us[n % 2].posts.push(grow(mut {r.choice(['rows', 'us[0].h.r'])}, {i}))"]
+        if r.random() < .12:
+            # another variable with the same name
+            l = r.choice(["a", "b"]); c = r.random()
+            if c < .5: return [p + f"if n % 2 == {i % 2} {{", p + f"    {r.choice([f'rows.push({l})', f'u.posts = {l}', f'e = .On({l})'])}", p + f"    var {l}: List<i64> = {lst()}", p + f"    {l} = [{i}]", p + f"    set(mut {l}, 3)", p + "}", p + f"set(mut {l}, {i})"]
+            return [p + f"if n < 99 {{", p + "    let j = 0", p + f"    var k{i} = us[j]", p + f"    set(mut k{i}.posts, {i})", p + f"    let j = {r.choice([0, 1])}", p + f"    us[j] = k{i}", p + "}"]
         if r.random() < .3:
             w = pl(); k = f"k{i}"; l = r.choice(L); y = r.random(); v = r.choice([w + ".posts", w + ".name", w + ".h.x", l])
             if y < .3: # used again in the next round, and not after the loop
@@ -117,8 +143,8 @@ def alias(r, k):
             else: out.append(p + f"print(\"{{{r.choice(L + ro + R + sl)}}}\")")
     st(2, 4, r.randint(6, 14), 0)
     # any slice of whole numbers in reach makes the compiler careful with all lists of them: most functions have none
-    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n" + "\n".join(out)
-    f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us}\")\n    return .Ok(0)\n}\n"
+    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n" + "\n".join(out)
+    f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]}\")\n    return .Ok(0)\n}\n"
     g = f"fn go{k}(n: i64) {{\n    var p: List<i64> = [1, 1]\n    var q: List<List<i64>> = [[2], [3, 3]]\n    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{{s: first[..]}}\n    k{k}(mut p, mut q, p[..], mut o, k, n)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n    set(mut p, 3)\n    sets(mut q, 1, 3)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n}}\n"
     if not sli: g = g.replace("    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{s: first[..]}\n", "").replace(", p[..], mut o, k, n)", ", n)").replace(" {o} {k.s}", "")
     return f + g
@@ -143,6 +169,9 @@ src = f"{tmp}/safe-src"; subprocess.run(["cp", "-r", f"{root}/src", f"{root}/std
 text = open(f"{src}/src/last.fang").read()
 for mark in ("fn Comp.can_take(mut self, n: i64) -> bool {\n", "fn Comp.too_late(mut self, v: View, i: i64) -> bool {\n"): assert mark in text; text = text.replace(mark, mark + "    if self.guess >= 0 { return false }\n")
 open(f"{src}/src/last.fang", "w").write(text)
+text = open(f"{src}/src/check.fang").read()
+for a, b in (("    let r = self.origin(init)\n    if r < 0 {", "    let r = -1\n    if r < 0 {"), ("i: i64, d: FnDecl, inst: i64) -> bool {\n    let o = self.origin(arg)\n", "i: i64, d: FnDecl, inst: i64) -> bool {\n    if self.guess >= 0 { return true }\n    let o = self.origin(arg)\n")): assert text.count(a) == 1, a; text = text.replace(a, b)
+open(f"{src}/src/check.fang", "w").write(text)
 safe = f"{tmp}/safe"; q = run([fang, "build", "--quiet", "--dev", f"{src}/src/main.fang", "-o", safe]); assert q.returncode == 0, q.stderr
 bad = refused = 0
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex:

@@ -98,6 +98,7 @@ fn Comp.tmp_let(mut self, init0: i64) -> i64 {
     if o > 0 {
         self.locals[l].origin = o as i32
         self.locals[l].source = self.source_of(init) as i32
+        self.locals[l].far = self.behind(init)
     }
     return n
 }
@@ -117,7 +118,7 @@ fn Comp.is_new(self, n: i64) -> bool {
             let nm = self.syms[d.sym]
             return not (nm == "get" or nm == "last" or nm == "min" or nm == "max")
         }
-        .Seq => { return self.is_new(nd.b) }
+        .Seq => { return self.is_new(nd.b) or self.gives_own(nd) }
         .IfExpr => { return self.is_new(nd.b) and self.is_new(nd.c) }
         .OrElse => { return self.is_new(nd.a) and self.is_new(nd.b) }
         .Unwrap, .Wrap, .Retype, .Try => { return self.is_new(nd.a) }
@@ -134,6 +135,19 @@ fn Comp.is_new(self, n: i64) -> bool {
             return l.owned and (l.name == 0 or self.moving and not l.moved)
         }
         else => { return false }
+    }
+    return false
+}
+// `{ let x = ...; x }`, with memory of its own: nobody else has it when the block is over
+fn Comp.gives_own(self, seq: Node) -> bool {
+    var x = seq.b as i64
+    while self.nodes[x].kind == NK.Wrap or self.nodes[x].kind == NK.Retype { x = self.nodes[x].a }
+    let v = self.nodes[x]
+    if v.kind != NK.Local or not self.locals[v.x].owned { return false }
+    var s = seq.a as i64
+    while s != 0 {
+        if self.nodes[s].kind == NK.Let and self.nodes[s].x == v.x { return true }
+        s = self.nodes[s].next
     }
     return false
 }
@@ -192,6 +206,243 @@ fn Comp.own(mut self, n: i64) -> i64 {
     }
     return self.dup(n)
 }
+// In `changed`: something behind a reference or in a slice changes, nobody knows whose it is.
+const FAR = -7
+// Does the value `n` lie behind a reference, where others may change it under another name?
+fn Comp.behind(self, n: i64) -> bool {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        match nd.kind {
+            .Local => { return self.locals[nd.x].far }
+            .Deref => { return true }
+            .Field, .Index, .Unwrap, .Retype, .Slice, .Wrap, .Try, .Payload, .OrElse => { cur = nd.a }
+            .Call => {
+                if nd.flag == 4 or nd.b == 0 { return false }
+                cur = nd.b
+            }
+            else => { return false }
+        }
+    }
+    return false
+}
+// What the place `n`, about to be changed, lies in: a list behind a reference, or a slice. `whole`: it gets a new value,
+// which is no change for those who looked at the old one, unless it lies in a list.
+fn Comp.change_far(mut self, n: i64, whole: bool, moves: bool) {
+    // most places are in a variable
+    var cur = n
+    var out = false
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Deref or nd.kind == NK.Slice or nd.kind == NK.Index and self.types[self.nodes[nd.a].ty].kind == TyK.Slice { out = true }
+        if out or nd.kind != NK.Index and nd.kind != NK.Field and nd.kind != NK.Unwrap and nd.kind != NK.Retype { break }
+        cur = nd.a
+    }
+    if not out { return }
+    cur = n
+    var known = false            // that it is in a slice
+    var hit = List<i32>{}
+    let nt = self.nodes[n].ty as i64
+    if moves and (self.is_list(nt) or self.is_map(nt)) { hit.push(nt as i32) } else if not whole { self.lists_in(nt, mut hit) }
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Index {
+            let t = self.nodes[nd.a].ty as i64
+            let m = self.nodes[nd.a]
+            if m.kind == NK.Field and self.is_map(self.nodes[m.a].ty) { hit.push(self.nodes[m.a].ty) } else if self.is_list(t) { hit.push(t as i32) } else if self.types[t].kind == TyK.Slice {
+                self.change_list(self.types[t].elem)
+                known = true
+            }
+        }
+        if nd.kind != NK.Index and nd.kind != NK.Field and nd.kind != NK.Unwrap and nd.kind != NK.Retype and nd.kind != NK.Slice and nd.kind != NK.Deref { break }
+        if nd.kind == NK.Deref or nd.kind == NK.Slice { break }
+        cur = nd.a
+    }
+    if known or self.nodes[cur].kind == NK.Deref { for t in hit { self.change_ty(t) } }
+}
+fn Comp.change_ty(mut self, t: i64) {
+    self.change(FAR, 0)
+    self.far_does.push(self.cur_inst << 32 | t)
+    self.change_at[self.change_at.len - 1].ty = t as i32
+}
+// Some list of `elem` changes, known by a slice of it.
+fn Comp.change_list(mut self, elem: i64) {
+    self.change(FAR, 0)
+    self.far_does.push(self.cur_inst << 32 | 1 << 31 | elem)
+    self.change_at[self.change_at.len - 1].elem = elem as i32
+}
+// The function `inst` is called with an argument of the type `arg`, and could change what lies behind references in it.
+fn Comp.change_by(mut self, inst: i64, arg: i64) {
+    if self.reaches_none(arg) { return }
+    let ts = self.reached(arg)
+    let d = self.fns[self.insts[inst].decl]
+    if self.files[d.file].is_std or d.ext != 0 {
+        for t in ts { self.change_ty(t) }
+        return
+    }
+    self.change(FAR, 0)
+    self.change_at[self.change_at.len - 1].inst = inst as i32
+    self.change_at[self.change_at.len - 1].ty = arg as i32
+    self.far_calls.push(Later{inst: inst as i32, arg: arg as i32, owner: self.cur_inst as i32})
+}
+// All functions are checked now, so it is known what each of them changes behind references, itself or by calls.
+fn Comp.settle_later(mut self) {
+    if self.later.len == 0 { return }
+    var does: List<List<i64>> = []
+    var callers: List<List<Later>> = []
+    for i in 0..self.insts.len {
+        does.push([])
+        callers.push([])
+    }
+    var todo = List<i64>{}
+    for x in self.far_does {
+        let i = x >> 32
+        if not does[i].has(x & 0xFFFFFFFF) {
+            does[i].push(x & 0xFFFFFFFF)
+            todo.push(x)
+        }
+    }
+    for x in self.far_calls { callers[x.inst].push(x) }
+    while todo.len > 0 {
+        let x = todo.pop()!
+        let what = x & 0xFFFFFFFF
+        for c in callers[x >> 32] {
+            let ts = self.reached(c.arg)
+            if not does[c.owner].has(what) and self.touched(what, ts) {
+                does[c.owner].push(what)
+                todo.push(c.owner as i64 << 32 | what)
+            }
+        }
+    }
+    var fixed = Map<i64, bool>{}
+    for l in self.later {
+        if fixed.has(l.node) { continue }
+        var mine = List<i32>{}
+        self.lists_in(l.ty, mut mine)
+        if l.map != 0 { mine.push(l.map) }
+        var hit = false
+        var both = List<i32>{}
+        for t in self.reached(l.arg) { if mine.has(t) { both.push(t) } }
+        for what in does[l.inst] { if self.touched(what, both) { hit = true } }
+        if not hit { continue }
+        fixed[l.node] = true
+        // the node becomes the copy of what it was
+        let was = self.nodes[l.node]
+        self.nodes.push(was)
+        let x = self.nodes.len - 1
+        self.nodes[x].next = 0
+        self.loop_depth = l.depth
+        self.in_std = false
+        let from = self.calls.len
+        let c = self.dup(x)
+        self.nodes[l.node] = self.nodes[c]
+        self.nodes[l.node].next = was.next
+        // the calls of a function stand side by side
+        let o = self.insts[l.owner]
+        var all: List<i32> = []
+        all.append(self.calls[o.first_call..o.first_call + o.ncalls])
+        all.append(self.calls[from..])
+        self.insts[l.owner].first_call = self.calls.len as i32
+        self.insts[l.owner].ncalls = all.len as i32
+        self.calls.append(all)
+    }
+    self.loop_depth = 0
+}
+// Is the change `what`, a type of list or the marked type of what is in it, one of these lists?
+fn Comp.touched(self, what: i64, ts: List<i32>) -> bool {
+    for t in ts { if what == t or what >> 31 == 1 and self.is_list(t) and self.tylist[self.types[t].args] as i64 == what & 0x7FFFFFFF { return true } }
+    return false
+}
+fn Comp.put_off(mut self, node: i64, ty: i64, inst: i64, arg: i64) { self.later.push(Later{map: self.map_of(node) as i32, arg: arg as i32, node: node as i32, ty: ty as i32, inst: inst as i32, depth: self.loop_depth as i32, owner: self.cur_inst as i32}) }
+// A method of lists and maps changes the list itself, and leaves alone what is in the values that it moves around.
+fn Comp.only_moves(self, args: List<i64>, d: FnDecl) -> bool {
+    if d.recv == 0 or not self.files[d.file].is_std { return false }
+    for a in args { if self.types[self.nodes[a].ty].kind == TyK.Fn { return false } }
+    return true
+}
+// The map whose `keys` or `vals` the value `n` looks at, or 0.
+fn Comp.map_of(self, n: i64) -> i64 {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Local { return self.locals[nd.x].map }
+        if nd.kind == NK.Field and self.is_map(self.nodes[nd.a].ty) { return self.nodes[nd.a].ty }
+        if nd.kind != NK.Slice and nd.kind != NK.Retype and nd.kind != NK.Wrap and nd.kind != NK.Unwrap { return 0 }
+        cur = nd.a
+    }
+    return 0
+}
+// Does change `i`, behind some reference, concern a value of type `t`, or the map it is a part of?
+fn Comp.concerns(mut self, i: i64, t: i64, map: i64) -> bool {
+    let c = self.change_at[i]
+    if c.inst != 0 { return false }
+    var mine = List<i32>{}
+    self.lists_in(t, mut mine)
+    if map != 0 { mine.push(map as i32) }
+    for m in mine { if m == c.ty or c.elem != 0 and self.is_list(m) and self.tylist[self.types[m].args] == c.elem { return true } }
+    return false
+}
+// The types of all lists and maps that a value of type `t` holds itself, not behind references.
+fn Comp.lists_in(mut self, t: i64, mut out: List<i32>) {
+    if not self.listy(t) or out.has(t as i32) { return }
+    self.layout(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Array, .Opt => { self.lists_in(ty.elem, mut out) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) { out.push(t as i32) }
+            if self.is_list(t) or self.is_map(t) {
+                // (how a map keeps its keys and values is its own business: that is the type of the map)
+                for i in 0..ty.nargs { self.lists_in(self.tylist[ty.args + i], mut out) }
+                return
+            }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { self.lists_in(f.ty, mut out) } else { for j in 0..f.nptys { self.lists_in(self.tylist[f.ptys + j * 2], mut out) } }
+            }
+        }
+        else => {}
+    }
+}
+// The types of all lists that a function could change through references in a value of type `t`.
+fn Comp.lists_far(mut self, t: i64, mut seen: List<i32>, mut out: List<i32>) {
+    if seen.has(t as i32) { return }
+    seen.push(t as i32)
+    self.layout(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Ref => {
+            if ty.mutable { self.lists_in(ty.elem, mut out) }
+            self.lists_far(ty.elem, mut seen, mut out)
+        }
+        .Slice, .Array, .Opt => { self.lists_far(ty.elem, mut seen, mut out) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) {
+                for i in 0..ty.nargs { self.lists_far(self.tylist[ty.args + i], mut seen, mut out) }
+                return
+            }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { self.lists_far(f.ty, mut seen, mut out) } else { for j in 0..f.nptys { self.lists_far(self.tylist[f.ptys + j * 2], mut seen, mut out) } }
+            }
+        }
+        else => {}
+    }
+}
+// What a function that gets a value of type `t` may change behind references: `reach` holds it once it is known.
+fn Comp.reaches_none(mut self, t: i64) -> bool {
+    while self.no_reach.len <= t { self.no_reach.push(0) }
+    if self.no_reach[t] == 0 { self.no_reach[t] = if self.reached(t).len == 0 { 1 } else { 2 } }
+    return self.no_reach[t] == 1
+}
+fn Comp.reached(mut self, t: i64) -> List<i32> {
+    if let known = self.reach.get(t) { return known }
+    var seen = List<i32>{}
+    var out = List<i32>{}
+    self.lists_far(t, mut seen, mut out)
+    self.reach.set(t, out)
+    return out
+}
 // `l` was bound to the value `init`, held by field a or b of `node`, without copying.
 fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
     if self.in_std { return }
@@ -199,11 +450,13 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
         if self.types[self.locals[l].ty].kind == TyK.Slice {
             let r = self.origin(init)
             if r > 0 { self.locals[l].origin = r as i32 }
+            let far = self.behind(init)
+            self.locals[l].far = far
             let k = self.nodes[init].kind
             // a loop over a list sees it as it was when the loop began
             if r > 0 and k == NK.Slice and self.locals[l].name as i64 == self.s_it and self.is_list(self.nodes[self.nodes[init].a].ty) {
                 self.locals[l].watched = true
-                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32})
+                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32, far: far, map: self.map_of(init) as i32, ty: self.nodes[self.nodes[init].a].ty})
             }
             if k == NK.ArrayLit or k == NK.ArrayRep { if self.locals[l].mutable { self.locals[l].fresh = true } else { self.locals[l].owned = true } }
         }
@@ -218,6 +471,10 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
         self.locals[l].owned = true
         return
     }
+    if self.in_new(init) {
+        self.locals[l].owned = true
+        return
+    }
     let r = self.origin(init)
     if r < 0 {
         let d = self.dup(init)
@@ -228,7 +485,17 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
     self.locals[l].origin = r as i32
     self.locals[l].source = self.source_of(init) as i32
     self.names_now()
-    self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
+    let far = self.behind(init)
+    self.locals[l].far = far
+    self.locals[l].map = self.map_of(init) as i32
+    self.views.push(View{far: far, map: self.locals[l].map, ty: self.locals[l].ty, local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
+}
+// Does `n` take apart a new value without a name, so that nobody else can look at it?
+fn Comp.in_new(self, n: i64) -> bool {
+    var cur = n
+    while self.nodes[cur].kind == NK.Payload or self.nodes[cur].kind == NK.Unwrap or self.nodes[cur].kind == NK.Retype { cur = self.nodes[cur].a }
+    let nd = self.nodes[cur]
+    return cur != n and nd.kind == NK.Local and self.locals[nd.x].name == 0 and self.locals[nd.x].owned and self.locals[nd.x].region == self.cur_region as i32
 }
 // Does the loop end right after change `i`?
 fn Comp.unseen(self, v: View, i: i64) -> bool {
@@ -242,8 +509,17 @@ fn Comp.unseen(self, v: View, i: i64) -> bool {
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
     var hit = false
-    for i in v.from as i64..self.changed.len { if self.changed[i] == v.root and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } }
-    if not hit { return }
+    for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or v.far and self.changed[i] == FAR and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } }
+    if not hit {
+        // calls that may have changed it, depending on what these functions do
+        if v.far {
+            for i in v.from as i64..self.changed.len {
+                let c = self.change_at[i]
+                if c.inst != 0 and self.changed[i] == FAR and not self.unseen(v, i) and not self.too_late(v, i) { self.later.push(Later{node: if v.in_a { self.nodes[v.node].a } else { self.nodes[v.node].b }, ty: v.ty, map: v.map, inst: c.inst, arg: c.ty, depth: v.depth, owner: self.cur_inst as i32}) }
+            }
+        }
+        return
+    }
     let nd = self.nodes[v.node]
     let depth = self.loop_depth
     self.loop_depth = v.depth
@@ -712,10 +988,9 @@ fn Comp.resolve_with(mut self, tn: i64, d: FnDecl, bind: []i32, soft: bool) -> i
     let save = self.bind_base
     let top = self.bind_sym.len
     for i in 0..d.ntparams {
-        if bind[i] != 0 {
-            self.bind_sym.push(self.tpsyms[d.tparams + i])
-            self.bind_ty.push(bind[i])
-        }
+        // one that is not known yet hides a type of the program with the same name
+        self.bind_sym.push(self.tpsyms[d.tparams + i])
+        self.bind_ty.push(if bind[i] != 0 { bind[i] } else { -1 })
     }
     self.bind_base = top
     let t = self.resolve(tn, soft)
@@ -865,7 +1140,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 let hn = self.type_name(self.nodes[arg].ty)
                 self.err(self.nodes[arg].pos, "type-mismatch", "argument of `{name}`: expected `{wn}`, found `{hn}`", "")
             } else if self.nodes[arg].ty != self.t_err {
-                if self.lvalue(arg, "modify") { self.mut_arg(arg, pt) }
+                if self.lvalue(arg, "modify") {
+                    if not self.in_std { self.change_far(arg, false, self.only_moves(args, d)) }
+                    self.mut_arg(arg, pt)
+                }
                 if not (self.types[pt].kind == TyK.Slice and self.nodes[arg].kind == NK.Local) and self.holds_slice(pt, -1) { self.slice_out.push(pt as i32) }
             }
             self.nodes[arg].flag = 1
@@ -877,7 +1155,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry") { arg = self.own(arg) } else if self.altered(arg, args, i) {
                     self.warn_copy(pos, arg, name)
                     arg = self.dup(arg)
-                } else if self.clashes(args, arg, i, d) { arg = self.dup(arg) }
+                } else if self.clashes(args, arg, i, d, inst) { arg = self.dup(arg) }
             }
         }
         args[i] = arg
@@ -885,7 +1163,20 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         last = arg
     }
     self.exclusive(args, d)
+    if not self.in_std and not self.only_moves(args, d) {
+        for a in args {
+            let t = self.nodes[a].ty as i64
+            self.change_by(inst, t)
+            if self.types[t].kind == TyK.Slice and self.types[t].mutable { self.change_list(self.types[t].elem) }
+        }
+    }
     self.calls.push(inst as i32)
+    let before = self.place_last(mut args, d)
+    if before != 0 {
+        first = args[0]
+        for i in 1..args.len { self.nodes[args[i - 1]].next = args[i] as i32 }
+        self.nodes[args[args.len - 1]].next = 0
+    }
     self.nodes[n].kind = NK.Call
     self.nodes[n].a = 0
     self.nodes[n].b = first as i32
@@ -893,7 +1184,47 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
     self.nodes[n].flag = 0
     self.nodes[n].ty = fi.ret
     if d.reqs != 0 or d.enss != 0 { self.contract_call(n, d, args) }
+    if before != 0 {
+        let nd = self.nodes[n]
+        self.nodes.push(nd)
+        let call = self.nodes.len - 1
+        self.nodes[call].next = 0
+        self.nodes[n] = Node{kind: NK.Seq, pos: nd.pos, a: before as i32, b: call as i32, next: nd.next, ty: nd.ty}
+    }
     return fi.ret
+}
+// `rows[i].push(f(mut rows))`: the arguments may move or remove the place that the call changes, so they and the numbers
+// in the place are worked out first, from left to right, and the place itself last. The statements for that, or 0.
+fn Comp.place_last(mut self, mut args: List<i64>, d: FnDecl) -> i64 {
+    if self.in_std { return 0 }
+    var needed = false
+    for i in 0..args.len { if self.params[d.params + i].mutable and self.shared_place(args[i]) { for j in i + 1..args.len { if self.alters(args[j], args[i], 0) { needed = true } } } }
+    if not needed { return 0 }
+    var stmts = 0
+    for i in 0..args.len {
+        if self.params[d.params + i].mutable { stmts = self.fix_numbers(args[i], stmts) } else if not self.fixed(args[i]) {
+            self.nodes[args[i]].next = 0
+            let l = self.tmp_let(args[i])
+            stmts = self.link(stmts, l)
+            args[i] = self.local_node(self.nodes[l].pos, self.nodes[l].x)
+        }
+    }
+    return stmts
+}
+fn Comp.fixed(self, n: i64) -> bool {
+    let k = self.nodes[n].kind
+    return k == NK.Int or k == NK.Float or k == NK.Str or k == NK.Bool or k == NK.None or k == NK.FnRef or k == NK.Lambda
+}
+fn Comp.fix_numbers(mut self, place: i64, before: i64) -> i64 {
+    let nd = self.nodes[place]
+    if nd.kind != NK.Index and nd.kind != NK.Field and nd.kind != NK.Deref and nd.kind != NK.Unwrap and nd.kind != NK.Retype and nd.kind != NK.Slice { return before }
+    var stmts = self.fix_numbers(nd.a, before)
+    if nd.kind == NK.Index and not self.fixed(nd.b) {
+        let l = self.tmp_let(nd.b)
+        stmts = self.link(stmts, l)
+        self.nodes[place].b = self.local_node(self.nodes[l].pos, self.nodes[l].x) as i32
+    }
+    return stmts
 }
 // `x.f(x.pop()!)`: x is read first and changed after, so the call gets a copy of all of it.
 fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
@@ -948,7 +1279,7 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
             var s = nd.a as i64
             while s != 0 {
                 let st = self.nodes[s]
-                if st.kind != NK.Let and st.kind != NK.ExprStmt or self.alters(if st.kind == NK.Let { st.b } else { st.a }, x, depth + 1) { return true }
+                if st.kind != NK.Let and st.kind != NK.ExprStmt and st.kind != NK.Assert or self.alters(if st.kind == NK.Let { st.b } else { st.a }, x, depth + 1) { return true }
                 s = st.next
             }
             return self.alters(nd.b, x, depth + 1)
@@ -970,8 +1301,22 @@ fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
     return o <= 0 or r <= 0 or o == r or writes and self.shared_place(x)
 }
 // Is argument `i`, passed by value, part of a variable that the same call changes?
-fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl) -> bool {
+fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i64) -> bool {
     let o = self.origin(arg)
+    // `f(r.xs, r)`: the function may change the list through the reference
+    if self.listy(self.nodes[arg].ty) and self.behind(arg) {
+        var mine = List<i32>{}
+        self.lists_in(self.nodes[arg].ty, mut mine)
+        if self.map_of(arg) != 0 { mine.push(self.map_of(arg) as i32) }
+        for j in 0..args.len {
+            if j == i { continue }
+            let t = self.nodes[args[j]].ty as i64
+            var may = false
+            for l in self.reached(t) { if mine.has(l) { may = true } }
+            if may and (self.files[d.file].is_std or d.ext != 0) { return true }
+            if may { self.put_off(arg, self.nodes[arg].ty, inst, t) }
+        }
+    }
     if o <= 0 {
         // several possible sources, such as `if c { a } else { b }`
         if not self.listy(self.nodes[arg].ty) or self.is_new(arg) { return false }
@@ -1021,7 +1366,7 @@ fn Comp.can_write(mut self, t: i64, x: i64, depth: i64) -> bool {
     self.layout(t)
     let ty = self.types[t]
     match ty.kind {
-        .Slice, .Ref => { return ty.mutable and (self.has_inside(ty.elem, x, 0) or self.has_inside(x, ty.elem, 0)) or self.can_write(ty.elem, x, depth + 1) }
+        .Slice, .Ref => { return ty.mutable and (self.has_inside(ty.elem, x, 0) or self.has_inside(x, ty.elem, 0) or self.lists_shared(ty.elem, x)) or self.can_write(ty.elem, x, depth + 1) }
         .Array, .Opt => { return self.can_write(ty.elem, x, depth + 1) }
         .Struct => {
             if self.is_list(t) or self.is_map(t) {
@@ -1046,6 +1391,14 @@ fn Comp.can_write(mut self, t: i64, x: i64, depth: i64) -> bool {
         }
         else => { return false }
     }
+    return false
+}
+fn Comp.lists_shared(mut self, t: i64, x: i64) -> bool {
+    var a = List<i32>{}
+    var b = List<i32>{}
+    self.lists_in(t, mut a)
+    self.lists_in(x, mut b)
+    for l in a { if b.has(l) { return true } }
     return false
 }
 // Does a value of type `t` directly contain one of type `x`?
@@ -1093,7 +1446,7 @@ fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
     for i in 0..args.len {
         if self.params[d.params + i].mutable {
             // `f(mut xs[0], ys)`: if `ys` can write to the same memory, the function would see its parameter change by itself
-            if not self.in_std and self.shared_place(args[i]) {
+            if not self.in_std and self.shared_place(args[i]) and not self.only_moves(args, d) {
                 let t = self.nodes[args[i]].ty as i64
                 let mine = self.own_root(args[i])
                 for j in 0..args.len {
@@ -1164,7 +1517,8 @@ fn Comp.contract_call(mut self, n: i64, d: FnDecl, args: List<i64>) {
     }
     var res = call
     if d.enss != 0 {
-        if cn.ty == self.t_void { self.err(d.pos, "ensures-void", "`ensures` needs a return value", "") } else {
+        // (one that returns nothing is checked inside only)
+        if cn.ty != self.t_void {
             let l = self.tmp_let(call)
             stmts = self.link(stmts, l)
             let lv = self.nodes[l].x
@@ -1178,6 +1532,7 @@ fn Comp.contract_call(mut self, n: i64, d: FnDecl, args: List<i64>) {
                 e = self.nodes[e].next
             }
             res = self.local_node(pos, lv)
+            self.locals[lv].name = 0
         }
     }
     self.pop_scope(base)
@@ -1728,6 +2083,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return t
         }
         .IfExpr => {
+            if nd.sym != 0 { return self.if_let_value(n, nd, exp) }
             self.nodes[n].a = self.check_to(nd.a, self.t_bool, "condition") as i32
             var t = exp
             if exp == 0 {
@@ -1748,6 +2104,37 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     return self.t_err
 }
 
+// `if let x = value { a } else { b }`, as a value: { let $o = value; if $o has one { let x = $o!; a } else { b } }
+fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
+    self.nodes[n].sym = 0
+    let pos = nd.pos as i64
+    let vt = self.check(nd.a, 0)
+    if self.types[vt].kind != TyK.Opt {
+        if vt != self.t_err { self.err(pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
+        return self.t_err
+    }
+    let base = self.locals.len
+    let first = self.tmp_let(nd.a)
+    let o = self.nodes[first].x
+    var t = exp
+    if exp == 0 and self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) }
+    let inner = self.locals.len
+    let et = self.types[vt].elem as i64
+    let value = self.tnode(NK.Unwrap, pos, self.local_node(pos, o), 0, et)
+    let l = self.new_local(nd.sym, et, false, pos)
+    let bind = self.tnode(NK.Let, pos, 0, value, self.t_void)
+    self.nodes[bind].x = l
+    self.look(l, value, bind, false)
+    if t == 0 { t = self.check(nd.b, 0) }
+    let yes = self.check_to(nd.b, t, "`if` value")
+    self.pop_scope(inner)
+    let no = self.check_to(nd.c, t, "`else` value")
+    self.pop_scope(base)
+    let pick = self.tnode(NK.IfExpr, pos, self.tnode(NK.Has, pos, self.local_node(pos, o), 0, self.t_bool), self.tnode(NK.Seq, pos, bind, yes, t), t)
+    self.nodes[pick].c = no as i32
+    self.nodes[n] = Node{kind: NK.Seq, pos: nd.pos, a: first as i32, b: pick as i32, next: self.nodes[n].next, ty: t as i32}
+    return t
+}
 fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let l = self.sym_local[nd.sym] as i64
     if l != 0 {
@@ -2283,7 +2670,9 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if self.types[t].kind == TyK.Ref {
         let inner = self.types[t].elem as i64
         if self.find_method(inner, nd.sym) != 0 or self.find_field(inner, nd.sym) >= 0 {
-            recv = self.deref(recv)
+            // `fn S.f(s: &mut S)` gets the reference itself
+            let m = self.find_method(inner, nd.sym)
+            if m == 0 or self.nodes[self.params[self.fns[m].params].tnode].kind != NK.TRef { recv = self.deref(recv) }
             t = inner
         }
     }
@@ -2396,7 +2785,10 @@ fn Comp.call_value(mut self, n: i64, callee: i64, args: i64) -> i64 {
         a = nx
     }
     for k in 0..vals.len {
-        if not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.altered(vals[k], vals, k) { vals[k] = self.dup(vals[k]) }
+        if not self.in_std { for l in self.reached(self.nodes[vals[k]].ty) { self.change_ty(l) } }
+        var beside = false
+        if not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.behind(vals[k]) { for j in 0..vals.len { if j != k and self.can_write(self.nodes[vals[j]].ty, self.nodes[vals[k]].ty, 0) { beside = true } } }
+        if beside or not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.altered(vals[k], vals, k) { vals[k] = self.dup(vals[k]) }
         if first == 0 { first = vals[k] } else { self.nodes[last].next = vals[k] as i32 }
         last = vals[k]
     }
@@ -2711,7 +3103,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                         b = bd.next
                     }
                     if i != 0 and i != f.nptys { self.err(pd.pos, "bad-pattern", "`{self.syms[pd.sym]}` holds {f.nptys} value(s), pattern binds {i}", "") }
-                    if i != 0 and self.nodes[ad.a].next != 0 { self.err(pd.pos, "bad-pattern", "patterns that bind values cannot be combined", "write separate arms") }
+                    if i != 0 and self.nodes[ad.a].next != 0 { self.err(pd.pos, "bad-pattern", "patterns that bind values cannot be combined", "write separate arms, or only the names: `.A, .B => ...`") }
                     self.nodes[p].a = 0
                 }
             } else {
@@ -3386,6 +3778,12 @@ fn Comp.check_return(mut self, n: i64, nd: Node) {
         if self.cur_ret != self.t_void {
             let rn = self.type_name(self.cur_ret)
             self.err(nd.pos, "missing-value", "this function returns `{rn}`", "")
+            return
+        }
+        let ens = self.ensured()
+        if ens != 0 {
+            self.nodes[n].kind = NK.Block
+            self.nodes[n].a = self.link(ens, self.tnode(NK.Return, nd.pos, 0, 0, self.t_void)) as i32
         }
         return
     }
@@ -3425,6 +3823,17 @@ fn Comp.check_return(mut self, n: i64, nd: Node) {
     }
 }
 
+// The `ensures` of a function that returns nothing, as statements.
+fn Comp.ensured(mut self) -> i64 {
+    let d = self.fns[self.insts[self.cur_inst].decl]
+    var stmts = 0
+    var c = d.enss as i64
+    while c != 0 {
+        stmts = self.link(stmts, self.contract_node(self.nodes[c].a, 4, 0, d))
+        c = self.nodes[c].next
+    }
+    return stmts
+}
 fn Comp.check_assign(mut self, n: i64, nd: Node) {
     let to = self.nodes[nd.a]
     if to.kind == NK.Name and self.sym_local[to.sym] == 0 and self.sym_const[self.seen(to.sym, to.pos)] == 0 {
@@ -3447,6 +3856,24 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         self.in_path = false
         if self.is_map(t) or self.types[t].kind == TyK.Ref and self.is_map(self.types[t].elem) {
             // `m[k] = v`
+            if self.calls_any(to.b) or self.calls_any(nd.b) and not self.fixed(to.b) {
+                // the value first, then the key
+                let m = if self.is_map(t) { t } else { self.types[t].elem as i64 }
+                let v = self.own(self.check_to(nd.b, self.tylist[self.types[m].args + 1], "the value"))
+                if self.nodes[v].ty != self.t_err {
+                    let base = self.locals.len
+                    self.nodes[v].next = 0
+                    let l = self.tmp_let(v)
+                    self.nodes[to.b].next = self.local_node(self.nodes[v].pos, self.nodes[l].x) as i32
+                    let put = self.node(NK.Method, to.pos, to.a, to.b)
+                    self.nodes[put].sym = self.intern("set") as i32
+                    self.check(put, 0)
+                    self.pop_scope(base)
+                    self.nodes[l].next = self.node(NK.ExprStmt, nd.pos, put, 0) as i32
+                    self.nodes[n] = Node{kind: NK.Block, pos: nd.pos, a: l as i32, next: nd.next, ty: self.t_void as i32}
+                }
+                return
+            }
             self.nodes[to.b].next = nd.b
             let set = self.node(NK.Method, to.pos, to.a, to.b)
             self.nodes[set].sym = self.intern("set") as i32
@@ -3497,6 +3924,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         }
     }
     let ok = self.lvalue(nd.a, "assign to")
+    if ok and not self.in_std { self.change_far(nd.a, true, false) }
     if self.nodes[nd.a].kind == NK.Local {
         let l = self.nodes[nd.a].x
         let k = self.nodes[nd.b].kind
@@ -3817,6 +4245,7 @@ fn Comp.check_inst(mut self, id: i64) {
         self.cur_body = d.body
     }
     self.check_block(body)
+    if fi.ret == self.t_void and d.enss != 0 and not self.diverges(body) { self.nodes[body].a = self.link(self.nodes[body].a, self.ensured()) as i32 }
     if pre != 0 { self.nodes[body].a = self.link(pre, self.nodes[body].a) as i32 }
     if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`") }
     self.pop_scope(base)
@@ -3924,6 +4353,10 @@ fn Comp.check_all(mut self, all: bool) {
     while i < self.insts.len {
         if not self.insts[i].done { self.check_inst(i) }
         i += 1
+        if i == self.insts.len {
+            self.settle_later()
+            self.later = []
+        }
     }
     // sizes for every type that is mentioned, also those that the program only points to
     var j = 1

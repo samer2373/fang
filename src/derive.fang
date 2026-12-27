@@ -98,7 +98,7 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
         }
         .Struct => {
             if self.is_list(t) {
-                o.add("var v: __type_{t} = __zero_of()\nr.open('[')\nwhile r.item() \{ v.push(__from_json(mut r)) \}\nreturn v\n")
+                o.add("var v: __type_{t} = __zero_of()\nr.open('[')\nwhile r.item() \{\nv.push(__from_json(mut r))\nr.in_item(v.len - 1)\n\}\nreturn v\n")
             } else if self.is_map(t) {
                 let kt = self.tylist[ty.args] as i64
                 let k = self.types[kt].kind
@@ -107,7 +107,7 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
                 if k == TyK.Str { o.add("let k = r.key\n") } else {
                     o.add("let q = r.key.parse_int() ?? 0\nif \"\{q as {self.type_name(kt)}\}\" != r.key \{ r.fail(\"the key is not a {self.type_name(kt)}\") \}\nlet k = q as {self.type_name(kt)}\n")
                 }
-                o.add("v.set(k, __from_json(mut r))\n\}\nreturn v\n")
+                o.add("v.set(k, __from_json(mut r))\nr.in_field(\"\{k\}\")\n\}\nreturn v\n")
             } else {
                 if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
                 if not self.zeroable(t) { return self.json_err(pos, t, "it has a field without a zero value") }
@@ -117,7 +117,7 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]
                     let nm = self.syms[f.sym]
-                    o.add("\"{nm}\" => \{\nv.{nm} = __from_json(mut r)\n")
+                    o.add("\"{nm}\" => \{\nv.{nm} = __from_json(mut r)\nr.in_field(\"{nm}\")\n")
                     if self.types[f.ty].kind != TyK.Opt { o.add("got{i} = true\n") }
                     o.add("\}\n")
                 }

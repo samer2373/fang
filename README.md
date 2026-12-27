@@ -154,7 +154,7 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 771 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 802 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -189,9 +189,16 @@ unsigned constants wrong, a loop over a list that it also changed could depend o
 the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
 would point elsewhere. Constants and structs from 935 headers of a Linux system were compared with the C compiler.
 
-The last attacker so far, another Claude, went for what version 0.2 does to be fast: handing lists over instead of copying them, and loops that
+Another Claude went for what version 0.2 does to be fast: handing lists over instead of copying them, and loops that
 look for overflow at their end. It found eight mistakes, five of them in the first. A function that gave a list away and returned before
 the variable got a new value left two lists sharing memory. All are fixed; the two fuzzers above would find them again.
+
+The last attacker so far, Claude Fable 5.2, found six more mistakes, most of them silent wrong results, and two of the worst in every version so far: a list read through a
+reference changed when a function changed it under another reference, a second variable with the same name confused the hand-over, and
+`rows[i].push(f(mut rows))` lost the new value in development builds when `f` moved the row. All are fixed, with tests in
+`tests/behind.fang`, and `tests/fuzz_share.py` now makes such programs. Its own first version had a blind spot, which planted bugs showed.
+After that round four Claude agents wrote an app each (a job engine, a booking service, an interpreter with a VM, a container library).
+Their notes decided what was added next: patterns in `if let`, `if let` as a value, text between backticks, and the field name in JSON errors.
 
 ## Limits
 

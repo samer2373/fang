@@ -194,6 +194,12 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         }
     }
     var k = 0
+    for d in self.fns {
+        if d.pos == 0 or self.files[d.file].is_std or self.files[d.file].unit != 0 or (d.reqs == 0 and d.enss == 0) or d.ntparams == 0 { continue }
+        let title = self.fn_title(d)
+        if only.len > 0 and only != title { continue }
+        calls.add("    h.s[2] = 0\n    h.s[3] = 0\n    h.say(\"unclear\", \"{title}\", \"{self.locate(d.pos)}\", \"not hunted: it is generic. A function that uses it with a certain type can be hunted\", \"\")\n")
+    }
     let count = self.insts.len
     for i in 1..count {
         let fi = self.insts[i]

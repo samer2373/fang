@@ -84,7 +84,8 @@ match shape {                     // must cover every case
 }
 ```
 
-`match` works on enums, integers and strings, and can be used as an expression. Integers and strings may also be the names of constants.
+`match` works on enums, integers and strings, and can be used as an expression. For a single case there is a shorter way, in the four
+forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
 
 ## Functions
 
@@ -94,6 +95,8 @@ fn bump(mut n: i64) { n += 1 }    // `mut` parameters change the caller's variab
 bump(mut count)                   // and are marked at the call
 fn largest<T>(xs: []T) -> T { ... }
 sort_by(xs, |a, b| a.score > b.score)
+fn Point.move(mut self, dx: i64) { self.x += dx }        // a method
+fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
 
 `x.f(y)` calls a method, or any function `f(x, y)`.
@@ -151,13 +154,15 @@ Strings compare with `==` and `<` (byte order). A list passed to a function can 
 let n = text.parse_int() else { return }     // unwrap or leave
 if let n = text.parse_int() { ... }
 while let x = list.pop() { ... }             // until there is none
+let s = if let n = text.parse_int() { "{n + 1}" } else { "-" }
 let n = text.parse_int() ?? 0
 let n = text.parse_int()!                    // trap if none
 let n = try text.parse_int()                 // return none (or Err) from this function
 ```
 
 A function that can fail with a reason returns a `Result`: `fn half(n: i64) -> Result<i64, str>` with `return .Ok(n / 2)` and
-`return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)` or a `match` on `.Ok(x)` and `.Err(why)`.
+`return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)`,
+`let .Ok(x) = half(4) else { return }`, `if let .Err(why) = half(3) { ... }` or a `match`.
 
 ## Memory
 
@@ -223,7 +228,7 @@ program the same way.
 fn search(xs: []i64, want: i64) -> i64
     requires xs.len > 0
     ensures result >= -1 and result < xs.len
-{ ... }
+{ ... }                                    // without a result, `ensures` can speak of `mut` parameters
 
 assert x > 0       // proven at compile time if possible, else checked
 prove i < xs.len   // compile error unless proven
@@ -262,14 +267,15 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 `"{expr}"` interpolates; `{x:8}` pads to 8, `{x:.3}` prints 3 decimals. `a + b` joins two texts; there is no `+=` for text, because
 in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
-will do. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
+will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
+of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
 text that reads back exactly.
 
 ## Standard library
 
 Always there:
 
-- `print write eprint panic exit args env flush clock_ns` (`print` ends the line, `write` does not); `must(result)` unwraps or stops with the error.
+- `print write eprint panic exit args env flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
@@ -289,9 +295,9 @@ repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes;
 ```
 struct Item { id: i64, name: str, tags: List<str>, note: ?str }
 let text = to_json(item)                      // any struct, list, map, optional or enum
-match read_json<Item>(text) { .Ok(x) => use_it(x), .Err(e) => print(e) }   // e says what is wrong and where
+match read_json<Item>(text) { .Ok(x) => use_it(x), .Err(e) => print(e) }   // e: line, column, what, and in which field
 let maybe = from_json<Item>(text)             // ?Item, without the reason
-let any = from_json<Json>(text)!              // when the shape is not known
+let any = from_json<Json>(text)!              // when the shape is not known: Null Bool(b) Int(i) Num(f) Str(s) Arr(list) Obj(map)
 let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_bool len
 ```
 
@@ -494,10 +500,10 @@ data that is not text. Signs of life are asked for and given while you wait. Mes
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
-- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` prints as `2026-12-25T23:59:59Z`; all in UTC
+- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()`, and prints as `2026-12-25T23:59:59Z`; all in UTC
 - fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`, and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
-- csv: `parse_csv(text)`, `csv_row(fields)`
+- csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`
 
 ### std/net
 

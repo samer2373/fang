@@ -5,6 +5,7 @@
     "code": { "patterns": [
       { "name": "comment.line.double-slash.fang", "match": "//.*$" },
       { "include": "#string" },
+      { "name": "string.quoted.other.fang", "begin": "`", "end": "`" },
       { "name": "string.quoted.single.fang", "match": "'(\\\\.|[^'\\\\])'" },
       { "match": "\\b(fn)\\s+([A-Za-z_][\\w<>, ]*\\.)?([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.fang" }, "2": { "name": "entity.name.type.fang" }, "3": { "name": "entity.name.function.fang" } } },
       { "name": "keyword.control.fang", "match": "\\b(if|else|while|for|par|in|return|break|continue|match|scratch|try|assert|prove|requires|ensures)\\b" },

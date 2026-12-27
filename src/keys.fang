@@ -29,6 +29,16 @@ fn Comp.plain_place(self, n: i64) -> bool {
         else => { return false }
     }
 }
+// Is there a call in `n`, which nobody has looked at yet?
+fn Comp.calls_any(self, n: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Call or nd.kind == NK.Method or self.calls_any(nd.a) or self.calls_any(nd.b) or self.calls_any(nd.c) or self.calls_any(nd.d) { return true }
+        s = nd.next
+    }
+    return false
+}
 fn Comp.need_place(mut self, n: i64) -> bool {
     if self.plain_place(n) { return true }
     self.err(self.nodes[n].pos, "map-place", "only a map in a variable or a field can be used with `[key]`", "put it into a variable before: `let m = ...`")
@@ -78,7 +88,8 @@ fn Comp.keys_first(mut self, n: i64, to: i64) {
             return
         }
         // the value comes before the place
-        if not self.plain_place(was.b) {
+        let vk = self.nodes[was.b].kind
+        if vk != NK.Name and vk != NK.Int and vk != NK.Str and vk != NK.Bool and vk != NK.DotName {
             let name = self.intern("$value")
             first = self.node(NK.Let, self.nodes[was.b].pos, 0, was.b)
             self.nodes[first].sym = name as i32

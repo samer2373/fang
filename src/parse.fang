@@ -51,6 +51,8 @@ fn Comp.want(mut self, p: P, what: str) {
 fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
     let was = if self.p > 0 { self.toks[self.p - 1].sym as i64 } else { 0 }
+    if self.tok_text() == "else" and want == P.Zero { return "a new value cannot come with `else \{ ... \}`, only `let` can: `let y = x else \{ return \}`, then `z = y`. An `else` of an `if` belongs on the line of the brace before it" }
+    if self.at(P.Comma) and want == P.Zero { return "put each statement on its own line; `assert` takes only the condition, and shows its text when it fails" }
     if self.tok_text() == "else" { return "`else` belongs on the line of the brace before it: `\} else \{`" }
     if self.at(P.Assign) {
         if was == P.DotDot as i64 { return "a range stops before its end: write `a..b + 1` to include `b`" }
@@ -71,7 +73,6 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
     if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }
     if self.at(P.LBrace) and want == P.Zero { return "a map starts empty: `var m = Map<str, i64>\{\}`, then `m.set(key, value)`" }
-    if self.at(P.Let) and was == P.If as i64 { return "`if let` cannot be used as a value: use `x ?? other` or `match`" }
     if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "a list with elements is `var xs: List<i64> = [1, 2]`" } }
     if self.p == 0 or self.toks[self.p - 1].kind == TK.Newline {
         let w = self.tok_text()
@@ -395,6 +396,14 @@ fn is_type_name(s: str) -> bool {
 
 // Parses the text of a string literal, splitting out `{expr}` parts.
 fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
+    if self.src[start] == '`' {
+        // a line break right at the start only makes it look better
+        var from = start + 1
+        if self.src[from] == '\r' { from += 1 }
+        if self.src[from] == '\n' { from += 1 }
+        let text = self.src[from..max(from, end - 1)]
+        return self.str_node(start, if text.contains("\r") { text.replace("\r\n", "\n") } else { text })
+    }
     var buf = List<u8>{}
     var first = 0
     var last = 0
@@ -577,8 +586,17 @@ fn Comp.primary(mut self) -> i64 {
     }
     if self.eat(P.If) {
         let ns = self.nostruct
+        var name = 0
+        var w = 0
+        var c = 0
         self.nostruct = true
-        let c = self.expr()
+        if self.eat(P.Let) {
+            if self.at(P.Dot) { w = self.let_pattern(pos, true) } else {
+                name = self.ident("a name")
+                self.want(P.Assign, "in `if let`")
+                c = self.expr()
+            }
+        } else { c = self.expr() }
         self.nostruct = ns
         self.want(P.LBrace, "after `if` condition")
         self.skip_nl()
@@ -594,8 +612,13 @@ fn Comp.primary(mut self) -> i64 {
             self.skip_nl()
             self.want(P.RBrace, "after `else` value")
         }
+        if w != 0 {
+            self.arms(w, a, b)
+            return w
+        }
         let n = self.node(NK.IfExpr, pos, c, a)
         self.nodes[n].c = b as i32
+        self.nodes[n].sym = name as i32          // `if let name = c`
         return n
     }
     if self.at(P.Match) { return self.match_expr() }
@@ -676,6 +699,51 @@ fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
     return self.node(NK.StructLit, pos, tn, first)
 }
 
+fn Comp.pattern(mut self) -> i64 {
+    let ppos = self.pos()
+    var pat = 0
+    if self.eat(P.Else) {
+        pat = self.node(NK.Pat, ppos, 0, 0)
+        self.nodes[pat].sym = self.s_wild as i32
+    } else if self.eat(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
+        var name = self.ident("a variant name")
+        if self.eat(P.Dot) { name = self.ident("a variant name") }
+        pat = self.node(NK.Pat, ppos, 0, 0)
+        self.nodes[pat].sym = name as i32
+        if self.eat(P.LParen) {
+            var bf = 0
+            var bl = 0
+            while not self.at(P.RParen) and self.toks[self.p].kind == TK.Ident {
+                let b = self.name_node(self.pos(), self.ident("a name to bind"))
+                if bf == 0 { bf = b } else { self.nodes[bl].next = b as i32 }
+                bl = b
+                if not self.eat(P.Comma) { break }
+            }
+            self.want(P.RParen, "after pattern bindings")
+            self.nodes[pat].a = bf as i32
+        }
+    } else {
+        let lit = self.unary()
+        pat = self.node(NK.Pat, ppos, 0, lit)
+    }
+    return pat
+}
+// `if let .Ok(x) = value`, at the dot: a `match` with one pattern, whose arms are added by the caller
+fn Comp.let_pattern(mut self, pos: i64, head: bool) -> i64 {
+    let pat = self.pattern()
+    self.want(P.Assign, "after the pattern")
+    let e = if head { self.header() } else { self.expr() }
+    return self.node(NK.Match, pos, e, self.node(NK.Arm, pos, pat, 0))
+}
+// Fills in what happens when the pattern fits, and when it does not.
+fn Comp.arms(mut self, m: i64, yes: i64, no: i64) {
+    let first = self.nodes[m].b as i64
+    self.nodes[first].b = yes as i32
+    let pos = self.nodes[m].pos as i64
+    let other = self.node(NK.Pat, pos, 0, 0)
+    self.nodes[other].sym = self.s_wild as i32
+    self.nodes[first].next = self.node(NK.Arm, pos, other, if no != 0 { no } else { self.node(NK.Block, pos, 0, 0) }) as i32
+}
 fn Comp.match_expr(mut self) -> i64 {
     let pos = self.pos()
     self.p += 1
@@ -693,32 +761,7 @@ fn Comp.match_expr(mut self) -> i64 {
         var pf = 0
         var pl = 0
         while true {
-            let ppos = self.pos()
-            var pat = 0
-            if self.eat(P.Else) {
-                pat = self.node(NK.Pat, ppos, 0, 0)
-                self.nodes[pat].sym = self.s_wild as i32
-            } else if self.eat(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
-                var name = self.ident("a variant name")
-                if self.eat(P.Dot) { name = self.ident("a variant name") }
-                pat = self.node(NK.Pat, ppos, 0, 0)
-                self.nodes[pat].sym = name as i32
-                if self.eat(P.LParen) {
-                    var bf = 0
-                    var bl = 0
-                    while not self.at(P.RParen) and self.toks[self.p].kind == TK.Ident {
-                        let b = self.name_node(self.pos(), self.ident("a name to bind"))
-                        if bf == 0 { bf = b } else { self.nodes[bl].next = b as i32 }
-                        bl = b
-                        if not self.eat(P.Comma) { break }
-                    }
-                    self.want(P.RParen, "after pattern bindings")
-                    self.nodes[pat].a = bf as i32
-                }
-            } else {
-                let lit = self.unary()
-                pat = self.node(NK.Pat, ppos, 0, lit)
-            }
+            let pat = self.pattern()
             if pf == 0 { pf = pat } else { self.nodes[pl].next = pat as i32 }
             pl = pat
             if not self.eat(P.Comma) { break }
@@ -829,6 +872,14 @@ fn Comp.if_in(mut self) -> i64 {
     let pos = self.pos()
     self.want(P.If, "")
     if self.eat(P.Let) {
+        if self.at(P.Dot) {
+            let w = self.let_pattern(pos, true)
+            let yes = self.block()
+            var no = 0
+            if self.eat(P.Else) { no = if self.at(P.If) { self.node(NK.Block, self.pos(), self.if_stmt(), 0) } else { self.block() } }
+            self.arms(w, yes, no)
+            return self.node(NK.ExprStmt, pos, w, 0)
+        }
         let name = self.ident("a name")
         self.want(P.Assign, "in `if let`")
         let e = self.header()
@@ -906,6 +957,20 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.at(P.Let) or self.at(P.Var) {
         let m = self.at(P.Var)
         self.p += 1
+        if self.at(P.Dot) {
+            // let x = match value { .Ok(x) => x, else => { ... } }
+            let w = self.let_pattern(pos, false)
+            let binds = self.nodes[self.nodes[self.nodes[w].b].a].a as i64
+            if binds == 0 or self.nodes[binds].next != 0 { self.err(pos, "bad-pattern", "`let` with a pattern takes out exactly one value", "use `match`, or `if let` with this pattern") }
+            self.want(P.Else, "and a block for the case that the pattern does not fit")
+            let no = self.block()
+            let sym = if binds != 0 { self.nodes[binds].sym as i64 } else { 0 }
+            self.arms(w, self.name_node(pos, sym), no)
+            let n = self.node(NK.Let, pos, 0, w)
+            self.nodes[n].sym = sym as i32
+            if m { self.nodes[n].flag = 1 }
+            return n
+        }
         let name = self.ident("a variable name")
         var t = 0
         if self.eat(P.Colon) { t = self.parse_type() }
@@ -922,6 +987,13 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.eat(P.While) {
         if self.eat(P.Let) {
             // while true { if let v = x { ... } else { break } }
+            if self.at(P.Dot) {
+                let w = self.let_pattern(pos, true)
+                self.arms(w, self.block(), self.node(NK.Block, pos, self.node(NK.Break, pos, 0, 0), 0))
+                let always = self.node(NK.Bool, pos, 0, 0)
+                self.nodes[always].x = 1
+                return self.node(NK.While, pos, always, self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, w, 0), 0))
+            }
             let name = self.ident("a name")
             self.want(P.Assign, "in `while let`")
             let e = self.header()

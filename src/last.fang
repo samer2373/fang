@@ -86,6 +86,8 @@ fn Comp.renewed(mut self, x: i64, at: i64) -> bool {
     if s == 0 or self.mentioned(sym, at + 1, self.line_begins(s, self.nodes[s].pos)) { return false }
     while s != 0 {
         let nd = self.nodes[s]
+        // from here on, a name in the place means something else
+        if self.hides(s, x) { return false }
         // `u.name` may be looked at when it is `u.posts` that goes away
         if self.touches(s, sym, x) {
             if nd.kind != NK.Assign or nd.op != Op.None or self.leaves(s) or self.touches(nd.b, sym, x) { return false }
@@ -98,6 +100,27 @@ fn Comp.renewed(mut self, x: i64, at: i64) -> bool {
         }
         if self.leaves(s) { return false }
         s = nd.next
+    }
+    return false
+}
+// Does the statement `s` declare a variable called like one that the place `x` names?
+fn Comp.hides(self, s: i64, x: i64) -> bool {
+    let nd = self.nodes[x]
+    if nd.kind == NK.Local { return self.declares(s, self.locals[nd.x].name) }
+    return nd.a != 0 and self.hides(s, nd.a) or (nd.kind == NK.Index or nd.kind == NK.Bin) and self.hides(s, nd.b)
+}
+fn Comp.declares(self, n: i64, sym: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.sym as i64 == sym and nd.kind != NK.Name and nd.kind != NK.Field and nd.kind != NK.Method and nd.kind != NK.FieldInit { return true }
+    // what a pattern binds
+    if nd.kind == NK.Pat and self.mentions_all(nd.a, sym) { return true }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            if self.declares(s, sym) { return true }
+            s = self.nodes[s].next
+        }
     }
     return false
 }

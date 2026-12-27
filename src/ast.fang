@@ -55,16 +55,19 @@ struct LocalV {
     taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
-    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, source: i32 }
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, far: bool, map: i32, source: i32 }
 // par-for and scratch bodies restrict what may be done to captured variables.
 struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
 // how a par body touches a captured slice: `path` is the slice expression
 struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
 // a `let` that looks into another variable's lists; becomes a copy if that variable changes while it is in scope
 // `loop`: how deep the loop over it is, 0 for a variable; `quits`: how many there were
-struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32 }
-// a change: where the statement that made it begins, in how many loops, and the variable that was handed over by it
-struct Changed { at: i32, depth: i32, by: i32 }
+struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32, far: bool, map: i32, ty: i32 }
+// a change: where the statement that made it begins, in how many loops, the variable that was handed over by it,
+// and for one behind a reference the type of the list, or of what is in it
+struct Changed { at: i32, depth: i32, by: i32, ty: i32, elem: i32, inst: i32 }
+// a copy that is needed only if the function `inst`, given an `arg`, changes a list that a value of type `ty` holds, or a `map` it is a part of; both decided when all is checked
+struct Later { node: i32, ty: i32, map: i32, inst: i32, arg: i32, depth: i32, owner: i32 }
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)
@@ -112,7 +115,7 @@ struct Comp {
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
-    cur_stmt: i64, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, sliced: Map<i64, bool>, scope_to: i64,
+    cur_stmt: i64, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
     quick: i64, plans: Quick, level: i64, levels: i64, debug: bool, notes_for_trace: bool, in_expr: i64,
     has_par: bool, test_mode: bool, entry: str,
     // code generation

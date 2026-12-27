@@ -6,7 +6,16 @@ fn format(src: str) -> str {
     var opened = List<i64>{}          // indentation of the line each open bracket is on
     var blank = false
     var prev = 0
+    var inside = false                // of text between two `, which stays as it is
     for raw in src.split('\n') {
+        if inside {
+            out.add(raw)
+            out.push('\n')
+            let end = raw.index('`') else { continue }
+            blank = false
+            inside = brackets(raw, end + 1, prev, mut opened)
+            continue
+        }
         let line = raw.trim()
         if line.len == 0 {
             blank = out.len > 0
@@ -29,19 +38,28 @@ fn format(src: str) -> str {
         out.push('\n')
         prev = at
         if k == 0 and (line.starts_with("requires ") or line.starts_with("ensures ")) { prev -= 4 }
-        var i = 0
-        while i < line.len {
-            let c = line[i]
-            if c == '/' and i + 1 < line.len and line[i + 1] == '/' { break }
-            if c == '"' {
-                var open = false
-                i = string_end(line, i, line.len, mut open)
-                if i < 0 { break }
-            } else if c == '\'' { i += if i + 1 < line.len and line[i + 1] == '\\' { 3 } else { 2 } } else if c == '(' or c == '[' or c == '{' { opened.push(prev) } else if (c == ')' or c == ']' or c == '}') and opened.len > 0 { opened.truncate(opened.len - 1) }
-            i += 1
-        }
+        inside = brackets(line, 0, prev, mut opened)
     }
     return out.str()
+}
+// Notes the brackets of a line, from `i0` on, that begins at column `prev`. Does the line end within ` text?
+fn brackets(line: str, i0: i64, prev: i64, mut opened: List<i64>) -> bool {
+    var i = i0
+    while i < line.len {
+        let c = line[i]
+        if c == '/' and i + 1 < line.len and line[i + 1] == '/' { break }
+        if c == '`' {
+            i += 1
+            while i < line.len and line[i] != '`' { i += 1 }
+            if i >= line.len { return true }
+        } else if c == '"' {
+            var open = false
+            i = string_end(line, i, line.len, mut open)
+            if i < 0 { break }
+        } else if c == '\'' { i += if i + 1 < line.len and line[i + 1] == '\\' { 3 } else { 2 } } else if c == '(' or c == '[' or c == '{' { opened.push(prev) } else if (c == ')' or c == ']' or c == '}') and opened.len > 0 { opened.truncate(opened.len - 1) }
+        i += 1
+    }
+    return false
 }
 
 fn format_files(files: []str, only_check: bool) {

@@ -885,3 +885,32 @@ fn main() {
     m[0] = 1
     par for i in 0..1 { m[i] += 1 }
 }
+### unterminated-string
+fn main() { print(`abc) }
+### bad-pattern
+enum R { Ok(a: i64, b: i64), Off }
+fn main() {
+    let .Ok(a, b) = R.Off else { return }
+}
+### match-value
+enum R { Ok(a: i64), Off }
+fn main() {
+    let .Ok(a) = R.Off else { print(1) }
+}
+### not-optional
+fn main() { let x = if let y = 5 { 1 } else { 2 } }
+### unknown-variant
+enum R { Ok(a: i64), Off }
+fn main() { if let .No(a) = R.Off { print(a) } }
+### syntax
+fn main() {
+    var n = 1
+    n = "4".parse_int() else { return }
+}
+### aliased-mut
+struct S { rows: List<List<i64>> }
+fn f(mut xs: List<i64>, s: &mut S) { s.rows[0][0] = xs.len }
+fn main() {
+    let s = new S{rows: [[1]]}
+    f(mut s.rows[0], s)
+}

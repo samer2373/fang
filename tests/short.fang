@@ -1,0 +1,85 @@
+// Patterns in `if let`, `while let` and `let ... else`, `if let` as a value, text between two `, `ensures` without a result.
+use "std/json"
+use "std/csv"
+enum R { Ok(v: List<i64>), Err(e: str), Two(a: i64, b: str), Off }
+fn mk(n: i64) -> R { return if n == 0 { .Ok([1, 2]) } else if n == 1 { .Err("bad") } else { .Two(n, "z") } }
+fn size(n: i64) -> i64 {
+    let .Ok(v) = mk(n) else { return -1 }
+    return v.len
+}
+fn opt(n: i64) -> ?i64 { return if n > 0 { n } else { none } }
+fn grown(n: i64) -> Result<List<i64>, str> {
+    var .Ok(v) = mk(n) else { return .Err("not a list") }
+    v.push(n)
+    return .Ok(v)
+}
+test "patterns" {
+    var out = List<str>{}
+    for i in 0..3 {
+        if let .Ok(v) = mk(i) { out.push("ok {v}") } else if let .Two(a, b) = mk(i) { out.push("two {a} {b}") } else { out.push("other") }
+        if let .Err(e) = mk(i) { out.push(e) }
+        out.push("{size(i)}")
+    }
+    assert out.join("|") == "ok [1, 2]|2|other|bad|-1|two 2 z|-1"
+    if let .Off = mk(1) { assert false }
+    assert "{grown(0)} {grown(1)}" == "Ok([1, 2, 0]) Err(not a list)"
+    var q: List<R> = [.Two(1, "a"), .Two(2, "b"), .Off, .Two(3, "c")]
+    var i = 0
+    while let .Two(a, b) = q[i] { i += a / a }
+    assert i == 2
+}
+test "if let as a value" {
+    var out = List<str>{}
+    for i in 0..3 {
+        let s = if let .Err(e) = mk(i) { e } else { "-" }
+        let t = if let x = opt(i) { "has {x}" } else { "none" }
+        let u: u8 = if let x = opt(i) { 1 } else if i == 0 { 2 } else { 3 }
+        let v = if let x = opt(i) { if let y = opt(x - 1) { y } else { 10 } } else { 20 }
+        out.push("{s} {t} {u} {v}")
+    }
+    assert out.join("|") == "- none 2 20|bad has 1 1 10|- has 2 1 1"
+    var o: ?List<i64> = [1, 2]
+    var l = if let x = o { x } else { [] }
+    l[0] = 9
+    assert o![0] == 1 and l[0] == 9
+}
+test "text as it stands" {
+    let text = `
+{"jobs": ["a\n"]}
+    second "line" {x}`
+    assert text == "\{\"jobs\": [\"a\\n\"]}\n    second \"line\" \{x}"
+    assert `` == "" and `one` + `{}` == "one\{}" and `//`.len == 2
+}
+struct S { x: i64, log: List<i64> }
+fn S.set(mut self, v: i64)
+    ensures self.x == v and self.log.len > 0
+{
+    self.log.push(v)
+    if self.x == v { return }
+    self.x = v
+}
+struct O { x: i64, l: List<?&mut O> }
+fn O.bump(o: &mut O) { o.x += 1 }
+fn O.twice(self) -> i64 { return self.x * 2 }
+test "methods and contracts" {
+    var s = S{x: 1}
+    s.set(1)
+    s.set(4)
+    assert "{s.log}" == "[1, 4]"
+    let o = new O{x: 1, l: []}
+    o.bump()
+    o.l.push(none)
+    o.l.push(o)
+    assert o.x == 2 and o.l.len == 2 and o.twice() == 4
+}
+struct Room { name: str, size: i64 }
+struct House { rooms: List<Room>, m: Map<str, Room> }
+fn why(text: str) -> str { return if let .Err(e) = read_json<House>(text) { e } else { "fine" } }
+test "where the data is wrong" {
+    assert why(`{"rooms":[{"name":"a","size":1},{"name":"b","size":"x"}],"m":{}}`) == "line 1, column 52: expected a number (in `rooms[1].size`)"
+    assert why(`{"rooms":[],"m":{"q":{"name":"a"}}}`).ends_with("missing field `size` of Room (in `m.q`)")
+    assert why(`{"rooms":[],"m":{}} 1`) == "line 1, column 21: unexpected text after the value"
+    if let .Ok(x) = read_csv("a,\"b\nc,d\n") { assert false }
+    let .Err(e) = read_csv("x\na,\"b\nc,d\n") else { panic("no error") }
+    assert e.starts_with("line 2:") and must(read_csv("a,\"b\"\nc,d\n")).len == 2
+}
