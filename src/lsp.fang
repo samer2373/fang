@@ -50,6 +50,7 @@ fn look(root: str, file: str, at: i64, what: str) {
         exit(0)
     }
     if not broken or what != "check" { c.check_all(true) }
+    if what == "check" and c.diags.len == 0 { c.check_views() }
     if what == "check" and c.diags.len == 0 { c.prove_all() }
     match what {
         "check" => {

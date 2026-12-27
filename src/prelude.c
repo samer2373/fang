@@ -470,6 +470,14 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   *cheap = rt_ticks() - t0 < 200000;
   return k;
 }
+// A loop that may read files: in a browser only the first thread has them.
+#ifdef FANG_THREADS
+static i64 rt_par_here(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
+  i64 was = rt_get(11); rt_set(11, 1); i64 k = rt_par(fn, ctx, lo, hi, maxchunks); rt_set(11, was); return k;
+}
+#else
+#define rt_par_here rt_par
+#endif
 #endif
 COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0, 0); rt_syscall(231, 1, 0, 0, 0, 0, 0); __builtin_unreachable(); }
 #if RT_ASKS

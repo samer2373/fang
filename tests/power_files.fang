@@ -5,7 +5,7 @@ use "std/random"
 use "std/time"
 
 fn main() {
-    let dir = "/tmp/fang-power-{random_token(8)}"
+    let dir = "{env("TMPDIR") ?? "/tmp"}/fang-power-{random_token(8)}"
     assert make_dir(dir)
     assert write_file("{dir}/a", "one\n") and append_file("{dir}/a", "two\n") and read_file("{dir}/a") == "one\ntwo\n"
     assert replace_file("{dir}/a", "three") and rename("{dir}/a", "{dir}/b") and exists("{dir}/b") and list_dir(dir)!.len == 1

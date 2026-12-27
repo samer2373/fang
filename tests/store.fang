@@ -3,7 +3,7 @@ use "std/fs"
 use "std/random"
 
 struct Note { title: str, tags: List<str>, stars: i64, due: ?str }
-fn path(n: str) -> str { return "/tmp/fang-store-{process_id()}-{n}" }
+fn path(n: str) -> str { return "{env("TMPDIR") ?? "/tmp"}/fang-store-{process_id()}-{n}" }
 
 test "save and load" {
     let p = path("a")
@@ -88,7 +88,7 @@ test "memory store" {
     assert b.len() == 0
 }
 test "damage and links" {
-    let dir = "/tmp/fang-store-{process_id()}"
+    let dir = "{env("TMPDIR") ?? "/tmp"}/fang-store-{process_id()}"
     assert make_dir(dir)
     let p = "{dir}/a.db"
     let db = must(open_store(p))

@@ -166,6 +166,24 @@ fn Comp.layout(mut self, t: i64) {
         align = 8
     } else if ty.kind == TyK.Struct or ty.kind == TyK.Enum {
         let td = self.tdecls[ty.decl]
+        // a type that mentions itself with ever larger types would never be done
+        if td.ntparams > 0 and self.type_depth(t, 0) > 30 {
+            // the library's own types are only what it is written with
+            var by = ty.decl as i64
+            var x = t
+            while self.in_library(self.tdecls[by].pos) and self.types[x].nargs > 0 {
+                x = self.tylist[self.types[x].args]
+                while self.types[x].elem != 0 { x = self.types[x].elem }
+                if self.types[x].decl == 0 { break }
+                by = self.types[x].decl
+            }
+            self.err(self.tdecls[by].pos, "endless-types", "`{self.syms[self.tdecls[by].sym]}` is used with ever larger types: `{self.short_name(t)}`", "a generic type may mention itself only with the types it was given")
+            self.bad_layout = true
+            self.types[t].size = 8
+            self.types[t].align = 8
+            self.types[t].done = true
+            return
+        }
         let save = self.bind_base
         let top = self.bind_sym.len
         for i in 0..td.ntparams {

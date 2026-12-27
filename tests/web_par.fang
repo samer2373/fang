@@ -1,3 +1,4 @@
+use "std/fs"
 // `par for` in the browser: the same with one thread and with many. See web_par_test.py.
 struct Row { name: str, parts: List<i64> }
 fn weigh(i: i64) -> f64 {
@@ -5,6 +6,7 @@ fn weigh(i: i64) -> f64 {
     for k in 1..20000 { s += sqrt((i * k) as f64) / k as f64 }
     return s
 }
+fn reads_it(i: i64) -> bool { return read_file("web_par.txt") == "hello" }
 fn main() {
     let a = args()
     let n = 600
@@ -31,6 +33,25 @@ fn main() {
     var img = [0 as u8; 300 * 200]
     for round in 0..200 { par for y, row in rows(img, 300) { for x in 0..300 { row[x] = (x * y + round + row[x] as i64) as u8 } } }
     print(hash_of(img))
+    // files belong to the first thread there: what reads them has to stay on it, by whatever way it gets there
+    assert write_file("web_par.txt", "hello")
+    var same = 0
+    let reads: fn(i64) -> bool = |i| reads_it(i)
+    par for i in 0..1024 { if weigh(i % 8) >= 0.0 and reads_it(i) { same += 1 } }
+    par for i in 0..1024 { if weigh(i % 8) >= 0.0 and reads(i) { same += 1 } }
+    par for i in 0..64 { if file_info("web_par.txt") != none { same += 1 } }
+    assert remove_file("web_par.txt")
+    print("read {same}")
+    // so much memory that addresses beyond 2 GB come up, and then a question to the page from there
+    var times = [0; 64]
+    par for i in 0..64 {
+        scratch {
+            var big: List<i64> = []
+            for k in 0..1000000 { big.push(k + i) }
+            times[i] = big.len + min(clock_ns(), 0)
+        }
+    }
+    print("large {sum(times)}")
     if a.len > 1 {
         let at = a[1].parse_int()!
         par for i in 0..400 { if weigh(i) > 0.0 { marks[i] = 1000 / (i - at) } }

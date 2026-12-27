@@ -1,0 +1,1105 @@
+// Slices that look into a list that grew.
+//
+//     let old = xs[0..1]
+//     xs.push(2)             // moves the elements to a bigger place, if there is no room left
+//     xs[0] = 9
+//     print(old[0])          // 9 if there was room, else what stood there before
+//
+// What a program does must not depend on how much room a list happened to have. So wherever that could show, it is an error:
+// reading a slice whose list may have grown and was written to after that, and writing through one whose list may have grown.
+// Until then a slice is as good as ever, and after it a new one is.
+//
+// This goes over the checked functions in the order in which they run. `Look`: the variable `to` holds a slice of a list of
+// `elem` that lies in the variable `root`, behind its fields `path` (for one behind a reference: the fields from there on). What functions do with what they are given, and which
+// slices of it they hand on, is found out first, for all of them, until nothing new turns up.
+
+// `level`: 1 the list may have grown since, 2 and been written to after that. `far`: it lies behind a reference; then nobody
+// knows which one. `share`: no slice, but a list whose memory `to` shares. `seed`: whatever the parameter `root` looked at when it came.
+struct Look { to: i32, root: i32, path: i64, elem: i32, level: i32, far: bool, share: bool, seed: bool, grew: i32 }
+// What a function does to the lists it gets by its parameter `from`, or behind references. bits: 1 grows, 2 writes, 4 writes after growing
+struct Effect { from: i32, path: i64, elem: i32, bits: i32, far: bool, seed: bool }
+// What it hands on: `to` is a parameter, or BACK for its result
+struct Hands { to: i32, from: i32, look: Look }
+struct Views {
+    st: List<Look>, dead: bool, effects: List<List<Effect>>, hands: List<List<Hands>>, news: bool, tell: bool, inst: i64,
+    outs: List<List<Look>>, ons: List<List<Look>>, first: i64, nparams: i64,
+    // which types' slices matter at all, by number
+    want: List<bool>,
+    // the functions of the core library, see `raw`
+    core: List<bool>,
+}
+const BACK = -1
+const BEHIND = -2           // held by something behind a reference
+const DOES = -3             // not a slice: the function itself has let this list grow
+const GROWS = " push append str add add_int add_u64 add_char add_base add_special add_fixed add_float add_f32 add_shortest pad_right pad_zero "
+const WRITES = " pop pop_front truncate clear remove "
+
+fn steps_match(a: i64, b: i64) -> bool {
+    var x = a
+    var y = b
+    while x != 0 and y != 0 {
+        if x & 0xFFFFF != y & 0xFFFFF { return false }
+        x >>= 20
+        y >>= 20
+    }
+    return true
+}
+// Can it be the same list? Two references may lead to the same thing, but in it a list has its fixed place.
+fn same_list(a: Look, b: Look) -> bool { return a.seed == b.seed and a.far == b.far and (a.far or a.root == b.root) and steps_match(a.path, b.path) }
+// Which parameter is the variable `l`? Or -1.
+fn Views.param(self, l: i64) -> i64 { return if l >= self.first and l < self.first + self.nparams { l - self.first } else { -1 } }
+fn Views.add(mut self, l: Look) {
+    for i in 0..self.st.len {
+        let o = self.st[i]
+        if o.to == l.to and o.root == l.root and o.path == l.path and o.elem == l.elem and o.far == l.far and o.share == l.share and o.seed == l.seed {
+            if l.level > o.level { self.st[i] = l }
+            return
+        }
+    }
+    self.st.push(l)
+}
+fn Views.drop(mut self, to: i64) {
+    var k = 0
+    for i in 0..self.st.len {
+        if self.st[i].to as i64 != to {
+            self.st[k] = self.st[i]
+            k += 1
+        }
+    }
+    self.st.truncate(k)
+}
+// Here two ways meet.
+fn Views.join(mut self, other: List<Look>, dead: bool) {
+    if dead { return }
+    if self.dead {
+        self.st = other
+        self.dead = false
+        return
+    }
+    for l in other { self.add(l) }
+}
+fn Views.end(mut self) {
+    self.st = []
+    self.dead = true
+}
+
+// The places of the list (or of what holds lists) `n`: `steps` leads from there to what is asked about.
+fn Comp.places(mut self, v: Views, n0: i64, steps0: i64, mut out: List<Look>) {
+    var n = n0
+    var steps = steps0
+    var far = false
+    var within = 0              // the way from the last reference on
+    while n != 0 {
+        let nd = self.nodes[n]
+        match nd.kind {
+            .Local => {
+                out.push(Look{root: nd.x as i32, path: if far { within } else { steps }, far: far})
+                for l in v.st { if l.share and l.to as i64 == nd.x { out.push(Look{root: l.root, path: if far { within } else { l.path }, far: l.far or far, seed: l.seed}) } }
+                return
+            }
+            .Field => { steps = (steps & 0xFFFFFFFFFF) << 20 | (nd.x + 1 & 0xFFFFF) }
+            .Index, .Slice => {
+                steps = 0
+                if self.types[self.nodes[nd.a].ty].kind == TyK.Slice {
+                    var looks: List<Look> = []
+                    self.held_by(v, nd.a, mut looks)
+                    for l in looks { out.push(Look{root: l.root, path: if far { within } else { l.path }, far: l.far or far, seed: l.seed}) }
+                    return
+                }
+            }
+            .Deref => {
+                if not far { within = steps }
+                far = true
+                steps = 0
+            }
+            .Unwrap, .Retype, .Payload, .Wrap, .Try => {}
+            .Call => {
+                // what the core library looks up in what it is given
+                if nd.flag == 4 or nd.b == 0 or not v.core[self.insts[nd.x].decl] or MAKES_NEW.contains(" {self.syms[self.fns[self.insts[nd.x].decl].sym]} ") { return }
+                steps = 0
+                n = nd.b
+                continue
+            }
+            .IfExpr => {
+                self.places(v, nd.b, steps, mut out)
+                self.places(v, nd.c, steps, mut out)
+                return
+            }
+            .OrElse => { self.places(v, nd.b, steps, mut out) }
+            .Seq => {
+                n = nd.b
+                continue
+            }
+            else => { return }
+        }
+        n = nd.a
+    }
+}
+// Which lists do the slices in the value `n` look into?
+fn Comp.held_by(mut self, v: Views, n: i64, mut out: List<Look>) {
+    if n == 0 or not self.holds_slice(self.nodes[n].ty, -1) { return }
+    let nd = self.nodes[n]
+    var known = false
+    for l in v.st { if l.to as i64 == -10 - n {
+        known = true
+        out.push(l)
+    } }
+    if known { return }
+    match nd.kind {
+        .Local => { for l in v.st { if l.to as i64 == nd.x and not l.share { out.push(l) } } }
+        .Slice => {
+            if self.types[self.nodes[nd.a].ty].kind == TyK.Slice {
+                self.held_by(v, nd.a, mut out)
+                return
+            }
+            var at: List<Look> = []
+            self.places(v, nd.a, 0, mut at)
+            for p in at { out.push(Look{root: p.root, path: p.path, far: p.far, seed: p.seed, elem: self.types[nd.ty].elem}) }
+            self.held_by(v, nd.a, mut out)
+        }
+        .Deref => {
+            for l in v.st { if l.to == BEHIND { out.push(l) } }
+            self.held_by(v, nd.a, mut out)
+        }
+        .Call => {
+            if nd.flag == 4 { self.held_by(v, nd.a, mut out) }
+            var d = FnDecl{}
+            if nd.flag != 4 { d = self.fns[self.insts[nd.x].decl] }
+            if nd.flag != 4 and not v.core[self.insts[nd.x].decl] and d.ext == 0 {
+                self.handed(v, nd, BACK, mut out)
+                return
+            }
+            let nm = if nd.flag == 4 { "" } else { self.syms[d.sym] }
+            if nm == "view" or nm == "view_mut" {
+                var at: List<Look> = []
+                self.places(v, nd.b, 0, mut at)
+                for p in at { out.push(Look{root: p.root, path: p.path, far: p.far, seed: p.seed, elem: self.types[nd.ty].elem}) }
+            }
+            // an array made anew has slices only in its elements
+            if nm == "copy" and not self.holds_slice(self.types[nd.ty].elem, -1) { return }
+            self.held_in(v, nd.b, mut out)
+        }
+        .StructLit => {
+            var f = nd.b as i64
+            while f != 0 {
+                self.held_by(v, self.nodes[f].a, mut out)
+                f = self.nodes[f].next
+            }
+        }
+        .Ctor => { self.held_in(v, nd.b, mut out) }
+        .ArrayLit, .Intrin => { self.held_in(v, nd.a, mut out) }
+        .Seq => { self.held_by(v, nd.b, mut out) }
+        .IfExpr, .OrElse => {
+            if nd.kind == NK.OrElse { self.held_by(v, nd.a, mut out) }
+            self.held_by(v, nd.b, mut out)
+            self.held_by(v, nd.c, mut out)
+        }
+        .Match => {
+            var arm = nd.b as i64
+            while arm != 0 {
+                self.held_by(v, self.nodes[arm].b, mut out)
+                arm = self.nodes[arm].next
+            }
+        }
+        .Int, .Float, .Str, .Bool, .None, .FnRef, .Default, .Block => {}
+        else => { self.held_by(v, nd.a, mut out) }
+    }
+}
+fn Comp.held_in(mut self, v: Views, first: i64, mut out: List<Look>) {
+    var a = first
+    while a != 0 {
+        self.held_by(v, a, mut out)
+        a = self.nodes[a].next
+    }
+}
+fn Comp.arg_of(self, call: Node, i: i64) -> i64 {
+    var a = call.b as i64
+    for k in 0..i { if a != 0 { a = self.nodes[a].next } }
+    return a
+}
+// The slices that the function called by `nd` puts into `to`.
+fn Comp.handed(mut self, v: Views, nd: Node, to: i64, mut out: List<Look>) {
+    for h in v.hands[nd.x] {
+        if h.to as i64 != to { continue }
+        let a = self.arg_of(nd, h.from)
+        if a == 0 { continue }
+        var at: List<Look> = []
+        if h.look.seed { self.held_by(v, a, mut at) } else { self.places(v, a, if h.look.far { 0 } else { h.look.path }, mut at) }
+        for p in at {
+            var l = p
+            if h.look.far and not h.look.seed { l.path = h.look.path }
+            l.level = max(p.level, h.look.level)
+            if h.look.grew != 0 { l.grew = self.nodes[a].pos }
+            l.far = p.far or h.look.far
+            if not h.look.seed { l.elem = h.look.elem }
+            out.push(l)
+        }
+    }
+}
+// The variable or whatever else `to` holds these from now on, as far as something of the type `t` can.
+fn Comp.holds_now_too(mut self, mut v: Views, to: i64, t: i64, looks: List<Look>) {
+    for l in looks {
+        if l.elem != 0 and not self.holds_slice(t, l.elem) { continue }
+        var m = l
+        m.to = to as i32
+        m.share = false
+        v.add(m)
+    }
+}
+// Something happens to a list of `elem` at the place `p`.
+fn Comp.happens(mut self, mut v: Views, p: Look, elem: i64, bits: i64, pos: i64) {
+    if not v.want[elem] { return }
+    for i in 0..v.st.len {
+        let l = v.st[i]
+        if l.share or l.elem as i64 != elem or not same_list(l, p) { continue }
+        if l.level == 0 and (bits & 5) != 0 {
+            v.st[i].level = if (bits & 4) != 0 { 2 } else { 1 }
+            v.st[i].grew = pos as i32
+        } else if l.level == 1 and (bits & 6) != 0 { v.st[i].level = 2 }
+    }
+    // those who call this function want to know, too
+    let of = v.param(p.root)
+    if of < 0 and not p.far { return }
+    var at = -1
+    for i in 0..v.effects[v.inst].len {
+        let o = v.effects[v.inst][i]
+        if o.elem as i64 == elem and o.from as i64 == of and o.path == p.path and o.far == p.far and o.seed == p.seed {
+            if (o.bits & 4) != 0 { return }         // more cannot be said
+            at = i
+            break
+        }
+    }
+    var b = bits
+    if (bits & 2) != 0 { for l in v.st { if l.to == DOES and l.elem as i64 == elem and l.root == p.root and l.far == p.far and steps_match(l.path, p.path) { b |= 4 } } }
+    if (b & 5) == 1 { v.add(Look{to: DOES, root: p.root, path: p.path, elem: elem as i32, far: p.far}) }
+    if at < 0 {
+        v.effects[v.inst].push(Effect{from: of as i32, path: p.path, elem: elem as i32, far: p.far, seed: p.seed, bits: b as i32})
+        v.news = true
+    } else if (v.effects[v.inst][at].bits as i64 | b) != v.effects[v.inst][at].bits as i64 {
+        v.effects[v.inst][at].bits |= b as i32
+        v.news = true
+    }
+}
+// The place `n` gets a new value: which list or slice is that in?
+fn Comp.store_in(mut self, mut v: Views, n: i64) {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Index or nd.kind == NK.Slice {
+            let t = self.nodes[nd.a].ty as i64
+            if self.is_list(t) {
+                if not v.want[self.elem_of(t)] { return }
+                var at: List<Look> = []
+                self.places(v, nd.a, 0, mut at)
+                for p in at { self.happens(mut v, p, self.elem_of(t), 2, nd.pos) }
+                return
+            }
+            if self.types[t].kind == TyK.Slice {
+                self.written_by(mut v, nd.a)
+                return
+            }
+        } else if nd.kind != NK.Field and nd.kind != NK.Unwrap and nd.kind != NK.Retype and nd.kind != NK.Payload { return }
+        cur = nd.a
+    }
+}
+// Something is written through the slices in `n`.
+fn Comp.written_by(mut self, mut v: Views, n: i64) {
+    var looks: List<Look> = []
+    self.held_by(v, n, mut looks)
+    for l in looks {
+        if l.level > 0 { self.stale(v, l, n, true) }
+        self.happens(mut v, l, if l.elem != 0 { l.elem as i64 } else { self.types[self.nodes[n].ty].elem }, 2, self.nodes[n].pos)
+    }
+}
+fn Comp.stale(mut self, v: Views, l: Look, n: i64, writes: bool) {
+    let at = self.nodes[n].pos as i64
+    if not v.tell or self.in_library(at) { return }
+    var x = n
+    while self.nodes[x].kind != NK.Local and self.nodes[x].a != 0 { x = self.nodes[x].a }
+    let nx = self.nodes[x]
+    let who = if nx.kind == NK.Local and self.locals[nx.x].name != 0 and not self.syms[self.locals[nx.x].name].starts_with("$") { "`{self.syms[self.locals[nx.x].name]}`" } else { "this slice" }
+    let whose = if self.locals[l.root].name != 0 { "`{self.syms[self.locals[l.root].name]}`" } else { "a list" }
+    let line = if l.grew != 0 and not self.in_library(l.grew) { " (line {self.line_no(l.grew)})" } else { "" }
+    self.err(at, "stale-view", if writes { "{who} looks into {whose}, which may have grown since{line}: whether what is written here is in the list depends on how much room that had" } else { "{who} looks into {whose}, which may have grown since{line} and was written to after that: whether that shows here depends on how much room the list had" }, "take the slice again after the list has grown, or a copy of the old elements before: `copy(...)`")
+}
+fn Comp.line_no(self, pos: i64) -> i64 {
+    var lo = 0
+    var hi = self.lines.len
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if self.lines[mid] <= pos { lo = mid } else { hi = mid }
+    }
+    // the libraries come first in the text
+    for f in self.files { if pos >= f.start and pos <= f.start + f.len {
+        var first = 0
+        for i in 0..self.lines.len { if self.lines[i] <= f.start { first = i } }
+        return lo - first + 1
+    } }
+    return lo
+}
+
+fn Comp.vw_list(mut self, mut v: Views, first: i64) {
+    var a = first
+    while a != 0 {
+        self.vw(mut v, a)
+        // what comes after it may change what it looks at
+        if self.nodes[a].next != 0 { self.hold(mut v, a) }
+        a = self.nodes[a].next
+    }
+}
+// The value `n` has been worked out and is used later.
+fn Comp.hold(mut self, mut v: Views, n: i64) {
+    if self.nodes[n].kind == NK.FieldInit {
+        self.hold(mut v, self.nodes[n].a)
+        return
+    }
+    if self.nodes[n].kind == NK.Local or not self.holds_slice(self.nodes[n].ty, -1) { return }
+    var looks: List<Look> = []
+    self.held_by(v, n, mut looks)
+    v.drop(-10 - n)
+    self.holds_now_too(mut v, -10 - n, self.nodes[n].ty, looks)
+}
+fn Comp.vw_block(mut self, mut v: Views, first: i64) {
+    var s = first
+    while s != 0 {
+        self.vw(mut v, s)
+        // what was held within the statement
+        var k = 0
+        for i in 0..v.st.len {
+            if v.st[i].to > -10 {
+                v.st[k] = v.st[i]
+                k += 1
+            }
+        }
+        v.st.truncate(k)
+        s = self.nodes[s].next
+    }
+}
+// The variable `l` gets the value `init`.
+fn Comp.bound(mut self, mut v: Views, l: i64, init: i64, fresh: bool) {
+    let t = self.locals[l].ty as i64
+    var looks: List<Look> = []
+    if init != 0 { self.held_by(v, init, mut looks) }
+    var at: List<Look> = []
+    if init != 0 and self.listy(t) and not self.is_new(init) { self.places(v, init, 0, mut at) }
+    // what looked into the old value goes on looking at that alone
+    if fresh or self.listy(t) { self.replaced(mut v, l, 0) }
+    v.drop(l)
+    if self.locals[l].watched { return }
+    self.holds_now_too(mut v, l, t, looks)
+    for p in at { if p.root as i64 != l { v.add(Look{to: l as i32, root: p.root, path: p.path, far: p.far, seed: p.seed, share: true}) } }
+}
+fn Comp.replaced(self, mut v: Views, l: i64, steps: i64) {
+    var k = 0
+    for i in 0..v.st.len {
+        let o = v.st[i]
+        var in_it = o.root as i64 == l and not o.far and not o.seed and o.to != DOES and o.level < 2
+        var a = steps
+        var b = o.path
+        while in_it and a != 0 {
+            if a & 0xFFFFF != b & 0xFFFFF { in_it = false }
+            a >>= 20
+            b >>= 20
+        }
+        if not in_it {
+            v.st[k] = o
+            k += 1
+        }
+    }
+    v.st.truncate(k)
+}
+fn Comp.vw_loop(mut self, mut v: Views, cond: i64, body: i64, always: bool) {
+    let outs = v.outs
+    let ons = v.ons
+    var after: List<Look> = []
+    var ends = false
+    for round in 0..4 {
+        v.outs = []
+        v.ons = []
+        let before = v.st
+        let was = v.dead
+        self.vw(mut v, cond)
+        after = v.st
+        ends = v.dead
+        self.vw(mut v, body)
+        for o in v.ons { v.join(o, false) }
+        let end = v.st
+        let dead = v.dead
+        v.st = before
+        v.dead = was
+        v.join(end, dead)
+        for o in v.outs {
+            var w = Views{st: after, dead: ends or always and round == 0}
+            w.join(o, false)
+            after = w.st
+            ends = w.dead
+        }
+        if v.st == before { break }
+    }
+    v.outs = outs
+    v.ons = ons
+    v.st = after
+    v.dead = ends
+}
+// Leaves the function: what do its parameters and its result look at now?
+fn Comp.vw_leave(mut self, mut v: Views, value: i64) {
+    var looks: List<Look> = []
+    if value != 0 { self.held_by(v, value, mut looks) }
+    for l in looks { self.hands_on(mut v, BACK, l) }
+    for l in v.st {
+        if l.share or l.to == DOES or l.to < BEHIND { continue }
+        if l.to == BEHIND { self.hands_on(mut v, BEHIND, l) } else if v.param(l.to) >= 0 and not (l.seed and l.root == l.to) { self.hands_on(mut v, v.param(l.to), l) }
+    }
+}
+fn Comp.hands_on(self, mut v: Views, to: i64, l: Look) {
+    let from = v.param(l.root)
+    if from < 0 { return }
+    var h = Hands{to: to as i32, from: from as i32, look: Look{path: l.path, elem: l.elem, level: l.level, far: l.far, seed: l.seed, grew: if l.level > 0 { 1 } else { 0 }}}
+    for i in 0..v.hands[v.inst].len {
+        let o = v.hands[v.inst][i]
+        if o.to == h.to and o.from == h.from and o.look.path == l.path and o.look.elem == l.elem and o.look.far == l.far and o.look.seed == l.seed {
+            if l.level > o.look.level {
+                v.hands[v.inst][i] = h
+                v.news = true
+            }
+            return
+        }
+    }
+    v.hands[v.inst].push(h)
+    v.news = true
+}
+// Reading a place: only what lies in a slice, or is one, can be out of date.
+fn Comp.vw_path(mut self, mut v: Views, n: i64) {
+    var cur = n
+    var slices = self.holds_slice(self.nodes[n].ty, -1)
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Index or nd.kind == NK.Slice {
+            self.vw(mut v, nd.b)
+            self.vw(mut v, nd.c)
+            if self.types[self.nodes[nd.a].ty].kind == TyK.Slice { slices = true }
+        } else if nd.kind != NK.Field and nd.kind != NK.Deref and nd.kind != NK.Unwrap and nd.kind != NK.Retype and nd.kind != NK.Payload { break }
+        cur = nd.a
+    }
+    if self.nodes[cur].kind != NK.Local {
+        self.vw(mut v, cur)
+        return
+    }
+    if slices { self.fresh_enough(v, cur) }
+}
+fn Comp.fresh_enough(mut self, v: Views, n: i64) {
+    let l = self.nodes[n].x
+    for o in v.st { if o.to as i64 == l and o.level == 2 and not o.share {
+        self.stale(v, o, n, false)
+        return
+    } }
+}
+fn Comp.vw_call(mut self, mut v: Views, n: i64) {
+    let nd = self.nodes[n]
+    if nd.flag == 4 { self.vw(mut v, nd.a) }
+    var a = nd.b as i64
+    while a != 0 {
+        self.vw(mut v, a)
+        self.hold(mut v, a)
+        a = self.nodes[a].next
+    }
+    // what is out of date by now was so before it could be used
+    a = nd.b
+    while a != 0 {
+        if self.nodes[a].kind != NK.Local { for o in v.st { if o.to as i64 == -10 - a and o.level == 2 { self.stale(v, o, a, false) } } }
+        a = self.nodes[a].next
+    }
+    var result: List<Look> = []
+    if nd.flag == 4 {
+        for i in 0..self.fnvals.len { if self.fntys[i] == self.nodes[nd.a].ty { self.vw_effects(mut v, nd, self.fnvals[i], false) } }
+    } else {
+        let d = self.fns[self.insts[nd.x].decl]
+        if v.core[self.insts[nd.x].decl] or d.ext != 0 { self.vw_library(mut v, nd, d) } else {
+            self.vw_effects(mut v, nd, nd.x, true)
+            for i in 0..d.nparams {
+                a = self.arg_of(nd, i)
+                if a == 0 { break }
+                var looks: List<Look> = []
+                self.handed(v, nd, i, mut looks)
+                if looks.len > 0 { self.put_into(mut v, a, looks) }
+            }
+            var looks: List<Look> = []
+            self.handed(v, nd, BEHIND, mut looks)
+            for l in looks {
+                var m = l
+                m.to = BEHIND
+                v.add(m)
+            }
+        }
+    }
+    if self.holds_slice(nd.ty, -1) {
+        self.held_by(v, n, mut result)
+        v.drop(-10 - n)
+        self.holds_now_too(mut v, -10 - n, nd.ty, result)
+    }
+}
+fn Comp.put_into(mut self, mut v: Views, place: i64, all: List<Look>) {
+    var looks: List<Look> = []
+    for l in all { if l.elem == 0 or self.holds_slice(self.nodes[place].ty, l.elem) { looks.push(l) } }
+    if self.behind(place) or self.types[self.nodes[place].ty].kind == TyK.Ref { self.holds_now_too(mut v, BEHIND, self.nodes[place].ty, looks) }
+    let r = self.path_root(place)
+    if r > 0 { self.holds_now_too(mut v, r, self.locals[r].ty, looks) }
+}
+// The function called by `nd` does this to what it is given.
+fn Comp.vw_effects(mut self, mut v: Views, nd: Node, inst: i64, known: bool) {
+    for i in 0..v.effects[inst].len {
+        let e = v.effects[inst][i]
+        var at: List<Look> = []
+        let a = if e.from >= 0 { self.arg_of(nd, e.from) } else { 0 }
+        if a != 0 { if e.seed { self.held_by(v, a, mut at) } else { self.places(v, a, if e.far { 0 } else { e.path }, mut at) } }
+        if a == 0 and e.far { at.push(Look{far: true, path: e.path}) }
+        if a != 0 and self.nodes[a].flag == 1 and not e.seed and not e.far { self.store_in(mut v, a) }
+        for p0 in at {
+            var p = p0
+            if e.far and not e.seed { p.path = e.path }
+            if e.far { p.far = true }
+            let elem = if e.seed and p.elem != 0 { p.elem } else { e.elem }
+            if e.seed and p.level > 0 { self.stale(v, p, a, true) }
+            if known and v.tell and (e.bits as i64 & 5) != 0 { self.beside(v, nd, a, p, e) }
+            self.happens(mut v, p, elem, e.bits, nd.pos)
+        }
+    }
+}
+// `f(mut xs, V{v: xs[..]})`: does another argument look into the list at `p` that `f` changes?
+fn Comp.beside(mut self, v: Views, nd: Node, a: i64, p: Look, e: Effect) {
+    var b = nd.b as i64
+    while b != 0 {
+        if b != a and not self.in_library(nd.pos) {
+            var looks: List<Look> = []
+            self.held_by(v, b, mut looks)
+            for l in looks {
+                if l.elem != e.elem or not same_list(l, p) { continue }
+                if (e.bits as i64 & 4) == 0 and not self.may_write(self.nodes[b].ty, e.elem) { continue }
+                self.err(self.nodes[b].pos, "aliased-mut", "this looks into {if self.locals[l.root].name != 0 { "`{self.syms[self.locals[l.root].name]}`" } else { "a list" }}, which `{self.syms[self.fns[self.insts[nd.x].decl].sym]}` lets grow and writes to: what it sees would depend on how much room the list had", "hand over a copy: `copy(...)`, or pass the places instead of the slice")
+                return
+            }
+        }
+        b = self.nodes[b].next
+    }
+}
+fn Comp.vw_library(mut self, mut v: Views, nd: Node, d: FnDecl) {
+    var a = nd.b as i64
+    var i = 0
+    let nm = " {self.syms[d.sym]} "
+    while a != 0 {
+        let t = self.nodes[a].ty as i64
+        if self.nodes[a].flag == 1 and self.listy(t) and nm != " view_mut " {
+            var bits = if GROWS.contains(nm) { 1 } else if WRITES.contains(nm) { 2 } else { 7 }
+            // text is moved about in place
+            if nm == " str " { bits = 0 }
+            self.store_in(mut v, a)
+            if not self.wanted_in(v, t) {
+                i += 1
+                a = self.nodes[a].next
+                continue
+            }
+            var at: List<Look> = []
+            self.places(v, a, 0, mut at)
+            var lists: List<i32> = []
+            self.lists_in(t, mut lists)
+            if self.is_list(t) { lists = [t as i32] }
+            for l in lists { for k in 0..self.types[l].nargs { for p in at { if bits != 0 { self.happens(mut v, p, self.tylist[self.types[l].args + k], bits, nd.pos) } } } }
+            var looks: List<Look> = []
+            var b = nd.b as i64
+            while b != 0 {
+                if b != a { self.held_by(v, b, mut looks) }
+                b = self.nodes[b].next
+            }
+            if looks.len > 0 { self.put_into(mut v, a, looks) }
+        } else if self.types[t].kind == TyK.Slice and self.types[t].mutable and nm != " __list_of " and i < d.nparams and self.nodes[self.params[d.params + i].tnode].kind == NK.TSlice and self.nodes[self.params[d.params + i].tnode].flag == 1 { self.written_by(mut v, a) }
+        i += 1
+        a = self.nodes[a].next
+    }
+}
+fn Comp.vw(mut self, mut v: Views, n: i64) {
+    if n == 0 { return }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Str, .Bool, .None, .FnRef => {}
+        .Local => { if self.holds_slice(nd.ty, -1) { self.fresh_enough(v, n) } }
+        .Len => {
+            // how long it is does not change
+            var x = nd.a as i64
+            while self.nodes[x].kind == NK.Field or self.nodes[x].kind == NK.Retype { x = self.nodes[x].a }
+            if self.nodes[x].kind != NK.Local { self.vw(mut v, nd.a) }
+        }
+        .Field, .Index, .Slice, .Deref, .Unwrap, .Retype, .Payload => { self.vw_path(mut v, n) }
+        .Bin => {
+            self.vw(mut v, nd.a)
+            if nd.op == Op.LAnd or nd.op == Op.LOr {
+                let st = v.st
+                let dead = v.dead
+                self.vw(mut v, nd.b)
+                v.join(st, dead)
+            } else {
+                self.hold(mut v, nd.a)
+                self.vw(mut v, nd.b)
+            }
+        }
+        .OrElse => {
+            self.vw(mut v, nd.a)
+            let st = v.st
+            let dead = v.dead
+            self.vw(mut v, nd.b)
+            v.join(st, dead)
+        }
+        .IfExpr, .If, .IfLet => {
+            self.vw(mut v, nd.a)
+            let st = v.st
+            let dead = v.dead
+            if nd.kind == NK.IfLet { self.bound(mut v, nd.x, nd.a, true) }
+            self.vw(mut v, nd.b)
+            if nd.kind == NK.IfExpr { self.hold(mut v, nd.b) }
+            let st2 = v.st
+            let dead2 = v.dead
+            v.st = st
+            v.dead = dead
+            self.vw(mut v, nd.c)
+            if nd.kind == NK.IfExpr { self.hold(mut v, nd.c) }
+            v.join(st2, dead2)
+        }
+        .Match => {
+            self.vw(mut v, nd.a)
+            let st = v.st
+            let dead = v.dead
+            var arm = nd.b as i64
+            var all: List<Look> = []
+            var none_left = true
+            while arm != 0 {
+                v.st = st
+                v.dead = dead
+                self.vw(mut v, self.nodes[arm].b)
+                if not v.dead {
+                    if none_left { all = v.st } else {
+                        var w = Views{st: all}
+                        w.join(v.st, false)
+                        all = w.st
+                    }
+                    none_left = false
+                }
+                arm = self.nodes[arm].next
+            }
+            v.st = all
+            v.dead = none_left
+        }
+        .Call => { self.vw_call(mut v, n) }
+        .Seq => {
+            var s = nd.a as i64
+            while s != 0 {
+                self.vw(mut v, s)
+                s = self.nodes[s].next
+            }
+            self.vw(mut v, nd.b)
+        }
+        .StructLit, .Ctor => { self.vw_list(mut v, nd.b) }
+        .FieldInit => { self.vw(mut v, nd.a) }
+        .ArrayLit, .Intrin => { self.vw_list(mut v, nd.a) }
+        .Try => {
+            self.vw(mut v, nd.a)
+            self.vw_leave(mut v, 0)
+        }
+        .Block => { self.vw_block(mut v, nd.a) }
+        .Let => {
+            self.vw(mut v, nd.b)
+            if nd.c != 0 {
+                let st = v.st
+                let dead = v.dead
+                self.vw(mut v, nd.c)
+                v.st = st
+                v.dead = dead
+            }
+            self.bound(mut v, nd.x, nd.b, true)
+        }
+        .Assign => {
+            self.vw(mut v, nd.b)
+            let to = self.nodes[nd.a]
+            if to.kind == NK.Local {
+                if nd.op == Op.None { self.bound(mut v, to.x, nd.b, false) }
+                return
+            }
+            // the indices, and what stands there if it is added to
+            var cur = nd.a as i64
+            var fields = true
+            var steps = 0
+            while true {
+                let x = self.nodes[cur]
+                if x.kind == NK.Index or x.kind == NK.Slice {
+                    self.vw(mut v, x.b)
+                    self.vw(mut v, x.c)
+                }
+                if x.kind == NK.Field { steps = (steps & 0xFFFFFFFFFF) << 20 | (x.x + 1 & 0xFFFFF) } else if x.kind == NK.Local { break } else if x.kind == NK.Index or x.kind == NK.Slice or x.kind == NK.Deref or x.kind == NK.Unwrap or x.kind == NK.Retype or x.kind == NK.Payload { fields = false } else {
+                    self.vw(mut v, cur)
+                    fields = false
+                    break
+                }
+                cur = x.a
+            }
+            var looks: List<Look> = []
+            self.held_by(v, nd.b, mut looks)
+            if fields and nd.op == Op.None and self.listy(to.ty) { self.replaced(mut v, self.nodes[cur].x, steps) }
+            if not fields { self.store_in(mut v, nd.a) }
+            if looks.len > 0 { self.put_into(mut v, nd.a, looks) }
+        }
+        .While => { self.vw_loop(mut v, nd.a, nd.b, nd.flag == 0 and self.nodes[nd.a].kind == NK.Bool and self.nodes[nd.a].x == 1) }
+        .ForRange, .ParFor => {
+            self.vw(mut v, nd.a)
+            self.vw(mut v, nd.b)
+            if nd.kind == NK.ParFor and nd.x >> 32 != 0 {
+                var looks: List<Look> = []
+                self.held_by(v, nd.a, mut looks)
+                self.holds_now_too(mut v, nd.x >> 32, self.locals[nd.x >> 32].ty, looks)
+            }
+            self.vw_loop(mut v, 0, nd.c, false)
+        }
+        .Break => {
+            v.outs.push(v.st)
+            v.end()
+        }
+        .Continue => {
+            v.ons.push(v.st)
+            v.end()
+        }
+        .Return => {
+            self.vw(mut v, nd.a)
+            self.vw_leave(mut v, nd.a)
+            v.end()
+        }
+        else => {
+            self.vw(mut v, nd.a)
+            self.vw(mut v, nd.b)
+            self.vw(mut v, nd.c)
+            if nd.kind == NK.ExprStmt and self.is_panic(nd.a) { v.end() }
+        }
+    }
+}
+// Does something in lists inside of `t` matter?
+fn Comp.wanted_in(mut self, v: Views, t: i64) -> bool {
+    if self.is_list(t) { return v.want[self.elem_of(t)] or self.holds_slice(t, -1) }
+    if self.holds_slice(t, -1) { return true }
+    var lists: List<i32> = []
+    self.lists_in(t, mut lists)
+    for l in lists { for k in 0..self.types[l].nargs { if v.want[self.tylist[self.types[l].args + k]] { return true } } }
+    return false
+}
+// The slices that a value of the type `t` can hold: of what?
+fn Comp.slices_of(self, t: i64, mut seen: List<bool>, mut want: List<bool>) {
+    if seen[t] { return }
+    seen[t] = true
+    let ty = self.types[t]
+    match ty.kind {
+        .Slice => {
+            want[ty.elem] = true
+            self.slices_of(ty.elem, mut seen, mut want)
+        }
+        .Ref, .Array, .Opt => { self.slices_of(ty.elem, mut seen, mut want) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) {
+                for i in 0..ty.nargs { self.slices_of(self.tylist[ty.args + i], mut seen, mut want) }
+                return
+            }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { self.slices_of(f.ty, mut seen, mut want) } else { for j in 0..f.nptys { self.slices_of(self.tylist[f.ptys + j * 2], mut seen, mut want) } }
+            }
+        }
+        else => {}
+    }
+}
+// Does the function keep slices of lists anywhere, or hand them to one that changes something? Then `want` learns which.
+fn Comp.keeps_slices(mut self, n0: i64, mut seen: List<bool>, mut want: List<bool>) -> bool {
+    var n = n0
+    var yes = false
+    while n != 0 {
+        let nd = self.nodes[n]
+        if (nd.kind == NK.Let or nd.kind == NK.IfLet) and nd.x > 0 and not self.locals[nd.x].watched and self.holds_slice(self.locals[nd.x].ty, -1) {
+            self.slices_of(self.locals[nd.x].ty, mut seen, mut want)
+            yes = true
+        }
+        if nd.kind == NK.Call {
+            var changes = nd.flag == 4
+            for round in 0..2 {
+                var a = nd.b as i64
+                while a != 0 {
+                    let t = self.nodes[a].ty as i64
+                    if self.nodes[a].flag == 1 or self.types[t].kind == TyK.Ref { changes = true }
+                    if round == 1 and self.holds_slice(t, -1) {
+                        self.slices_of(t, mut seen, mut want)
+                        yes = true
+                    }
+                    a = self.nodes[a].next
+                }
+                if not changes { break }
+            }
+        }
+        for k in [nd.a, nd.b, nd.c, nd.d] { if self.keeps_slices(k, mut seen, mut want) { yes = true } }
+        n = nd.next
+    }
+    return yes
+}
+// Does the function itself do anything that matters? `calls`: which ones it calls.
+fn Comp.matters(mut self, v: Views, n0: i64, mut calls: List<i64>) -> bool {
+    var n = n0
+    var yes = false
+    while n != 0 {
+        let nd = self.nodes[n]
+        if (nd.kind == NK.Let or nd.kind == NK.IfLet or nd.kind == NK.Return) and not yes {
+            let t = if nd.kind != NK.Return { self.locals[nd.x].ty as i64 } else if nd.a != 0 { self.nodes[nd.a].ty as i64 } else { 0 }
+            if self.holds_slice(t, -1) { yes = true }
+        }
+        if nd.kind == NK.Assign and not yes {
+            var x = nd.a as i64
+            while x != 0 and not yes {
+                let p = self.nodes[x]
+                if p.kind == NK.Index and v.want[max(self.elem_of(self.nodes[p.a].ty), 0)] { yes = true }
+                x = if p.kind == NK.Local { 0 } else { p.a }
+            }
+            if self.holds_slice(self.nodes[nd.a].ty, -1) { yes = true }
+        }
+        if nd.kind == NK.Call {
+            if nd.flag == 4 { for i in 0..self.fnvals.len { if self.fntys[i] == self.nodes[nd.a].ty { calls.push(self.fnvals[i]) } } } else {
+                calls.push(nd.x)
+                if not yes and (v.core[self.insts[nd.x].decl] or self.fns[self.insts[nd.x].decl].ext != 0) {
+                    var a = nd.b as i64
+                    while a != 0 {
+                        let t = self.nodes[a].ty as i64
+                        if self.nodes[a].flag == 1 and self.wanted_in(v, t) or self.types[t].kind == TyK.Slice and self.types[t].mutable and v.want[self.types[t].elem] { yes = true }
+                        a = self.nodes[a].next
+                    }
+                }
+            }
+        }
+        for k in [nd.a, nd.b, nd.c, nd.d] { if k != 0 and self.matters(v, k, mut calls) { yes = true } }
+        n = nd.next
+    }
+    return yes
+}
+fn Comp.vw_fn(mut self, mut v: Views, i: i64) {
+    let f = self.insts[i]
+    v.inst = i
+    v.st = []
+    v.dead = false
+    v.first = f.first_local
+    v.nparams = f.nparams
+    for p in 0..f.nparams {
+        let l = f.first_local + p
+        if self.holds_slice(self.locals[l].ty, -1) { v.st.push(Look{to: l as i32, root: l as i32, seed: true}) }
+    }
+    self.vw(mut v, f.body)
+    if not v.dead { self.vw_leave(mut v, 0) }
+}
+fn Comp.check_views(mut self) {
+    var mine: List<i64> = []
+    var v = Views{}
+    var seen: List<bool> = []
+    for i in 0..self.types.len {
+        v.want.push(false)
+        seen.push(false)
+    }
+    for i in 1..self.insts.len {
+        let d = self.fns[self.insts[i].decl]
+        if self.insts[i].body != 0 and d.ext == 0 and not self.files[d.file].is_std and self.keeps_slices(self.insts[i].body, mut seen, mut v.want) { mine.push(i) }
+    }
+    if mine.len == 0 { return }
+    for d in self.fns { v.core.push(self.raw(d)) }
+    // all that they call, one way or another
+    var known: List<bool> = []
+    var yes: List<bool> = []
+    var callers: List<List<i64>> = []
+    for i in 0..self.insts.len {
+        v.effects.push([])
+        v.hands.push([])
+        callers.push([])
+        known.push(false)
+        yes.push(false)
+    }
+    var todo = mine
+    for i in todo { known[i] = true }
+    var at = 0
+    var ask: List<i64> = []
+    while at < todo.len {
+        let i = todo[at]
+        at += 1
+        if self.insts[i].body == 0 or v.core[self.insts[i].decl] { continue }
+        var calls: List<i64> = []
+        if self.matters(v, self.insts[i].body, mut calls) {
+            yes[i] = true
+            ask.push(i)
+        }
+        for c in calls {
+            callers[c].push(i)
+            if not known[c] {
+                known[c] = true
+                todo.push(c)
+            }
+        }
+    }
+    // and of these the ones that do something, or call one that does
+    at = 0
+    while at < ask.len {
+        for c in callers[ask[at]] { if not yes[c] {
+            yes[c] = true
+            ask.push(c)
+        } }
+        at += 1
+    }
+    // those called come first; then again whoever calls one that turned out to do more
+    var again = yes
+    for round in 0..12 {
+        var more = false
+        at = todo.len - 1
+        while at >= 0 {
+            let i = todo[at]
+            at -= 1
+            if not again[i] { continue }
+            again[i] = false
+            v.news = false
+            self.vw_fn(mut v, i)
+            if v.news { for c in callers[i] {
+                again[c] = true
+                more = true
+            } }
+        }
+        if not more { break }
+    }
+    v.tell = true
+    let cur = self.cur_inst
+    for i in mine {
+        if not yes[i] { continue }
+        self.cur_inst = i
+        self.vw_fn(mut v, i)
+    }
+    self.cur_inst = cur
+}
+
+// ---- contracts that change something ----
+// A contract may only look. What it calls must not write to what others can see: through a reference or a slice that came in.
+
+fn Comp.contracts_look(mut self) {
+    var todo: List<i64> = []
+    var known: List<bool> = []
+    var does: List<bool> = []
+    for s in self.sites { if s.contract { for j in s.first..s.last { todo.push(self.calls[j]) } } }
+    if todo.len == 0 { return }
+    for i in 0..self.insts.len {
+        known.push(false)
+        does.push(false)
+    }
+    var all: List<i64> = []
+    while todo.len > 0 {
+        let c = todo.pop()!
+        if c < 0 {
+            for i in 0..self.fnvals.len { if self.fntys[i] as i64 == 0 - c { todo.push(self.fnvals[i]) } }
+            continue
+        }
+        if known[c] { continue }
+        known[c] = true
+        all.push(c)
+        for k in 0..self.insts[c].ncalls { todo.push(self.calls[self.insts[c].first_call + k]) }
+    }
+    var more = true
+    while more {
+        more = false
+        for i in all {
+            if does[i] or self.insts[i].body == 0 { continue }
+            var made: List<i64> = []
+            if self.writes_out(self.insts[i].body, does, mut made) {
+                does[i] = true
+                more = true
+            }
+        }
+    }
+    for s in self.sites {
+        if not s.contract { continue }
+        for j in s.first..s.last {
+            let c = self.calls[j] as i64
+            if c > 0 and does[c] and not self.files[self.fns[self.insts[c].decl].file].is_std {
+                self.err(s.pos, "contract-effect", "`{self.syms[self.fns[self.insts[c].decl].sym]}` changes what it is given a reference or a slice of, and a contract may only look at values", "give it a function that changes nothing")
+                break
+            }
+        }
+    }
+}
+// `made`: variables that refer to something made in the function itself
+fn Comp.writes_out(mut self, n0: i64, does: List<bool>, mut made: List<i64>) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Let and nd.b != 0 and self.is_made(nd.b, made) { made.push(nd.x) }
+        if nd.kind == NK.Assign and self.lies_out(nd.a, made) { return true }
+        if nd.kind == NK.Call {
+            var does_it = false
+            if nd.flag == 4 {
+                for i in 0..self.fnvals.len { if self.fntys[i] == self.nodes[nd.a].ty and does[self.fnvals[i]] { return true } }
+            } else { does_it = does[nd.x] or self.fns[self.insts[nd.x].decl].ext != 0 }
+            var a = nd.b as i64
+            while a != 0 {
+                let ty = self.types[self.nodes[a].ty]
+                if self.nodes[a].flag == 1 and self.lies_out(a, made) { return true }
+                if does_it and (ty.kind == TyK.Ref or ty.kind == TyK.Slice) and ty.mutable and not self.is_made(a, made) { return true }
+                a = self.nodes[a].next
+            }
+        }
+        for k in [nd.a, nd.b, nd.c, nd.d] { if k != 0 and self.writes_out(k, does, mut made) { return true } }
+        n = nd.next
+    }
+    return false
+}
+fn Comp.is_made(self, n0: i64, made: List<i64>) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        match nd.kind {
+            .New, .ArrayLit, .ArrayRep, .Intrin, .StructLit => { return true }
+            .Call => { return nd.flag != 4 and self.files[self.fns[self.insts[nd.x].decl].file].is_std and self.syms[self.fns[self.insts[nd.x].decl].sym] != "view_mut" }
+            .Local => {
+                let l = self.locals[nd.x]
+                return made.has(nd.x) or l.owned or l.fresh or not l.is_param and self.types[l.ty].kind != TyK.Ref and self.types[l.ty].kind != TyK.Slice
+            }
+            .Retype, .Unwrap, .Wrap, .Slice, .Field, .Index => { n = nd.a }
+            .Seq => { n = nd.b }
+            else => { return false }
+        }
+    }
+    return false
+}
+// Does the place `n` lie behind a reference or in a slice that the function got from outside?
+fn Comp.lies_out(self, n0: i64, made: List<i64>) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Deref or (nd.kind == NK.Index or nd.kind == NK.Slice) and self.types[self.nodes[nd.a].ty].kind == TyK.Slice { return not self.is_made(nd.a, made) }
+        if nd.kind != NK.Field and nd.kind != NK.Index and nd.kind != NK.Slice and nd.kind != NK.Unwrap and nd.kind != NK.Retype { return false }
+        n = nd.a
+    }
+    return false
+}
+// ---- defaults that need themselves ----
+fn Comp.defaults_end(mut self) {
+    var of = Map<i64, i64>{}
+    for d in self.tdecls { for i in 0..d.nfields { if self.fields[d.fields + i].init > 0 and not d.is_enum { of[self.sym_fn[self.fields[d.fields + i].init] as i64] = d.fields + i } } }
+    for fi, field in of {
+        let first = self.fns[fi].insts as i64
+        if first == 0 or self.in_library(self.fields[field].pos) { continue }
+        var todo = [first]
+        var at = 0
+        while at < todo.len {
+            let f = self.insts[todo[at]]
+            at += 1
+            for k in 0..f.ncalls {
+                let c = self.calls[f.first_call + k] as i64
+                if c <= 0 or not of.has(self.insts[c].decl) { continue }
+                if c == first {
+                    self.err(self.fields[field].pos, "endless-default", "the default of `{self.syms[self.fields[field].sym]}` needs this default itself, so it would never be done", "give it a value that does not build the same struct without `{self.syms[self.fields[field].sym]}`")
+                    at = todo.len
+                    break
+                }
+                if not todo.has(c) { todo.push(c) }
+            }
+        }
+    }
+}

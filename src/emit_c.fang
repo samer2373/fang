@@ -1445,7 +1445,7 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.w("; ")
         q = self.nodes[q].next
     }
-    self.w("i64 n{id}=rt_par(p{id},&c{id},a{id},b{id},RT_CHUNKS); (void)n{id}; ")
+    self.w("i64 n{id}={if self.par_reads.has(nd.pos) { "rt_par_here" } else { "rt_par" }}(p{id},&c{id},a{id},b{id},RT_CHUNKS); (void)n{id}; ")
     for l in reds.keys {
         let t = self.locals[l].ty as i64
         let op = self.locals[l].red

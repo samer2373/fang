@@ -55,7 +55,7 @@ test "text" {
     assert "aBc".upper() == "ABC" and "aBc".lower() == "abc" and "abcabc".rfind("bc")! == 4
 }
 test "files" {
-    let d = "/tmp/fang-std-{process_id()}"
+    let d = "{env("TMPDIR") ?? "/tmp"}/fang-std-{process_id()}"
     assert make_dir("{d}/a/b") and exists("{d}/a")
     assert write_file("{d}/a/x", "one") and append_file("{d}/a/x", "two") and read_file("{d}/a/x")! == "onetwo"
     assert replace_file("{d}/a/x", "three") and file_info("{d}/a/x")!.size == 5

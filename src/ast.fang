@@ -47,6 +47,7 @@ struct ConstDecl { lit: i32, known: i32, known_for: i32, sym: i32, pos: i32, nod
 struct FnInst {
     from: i32, at: i32, decl: i32, targs: i32, ptys: i32, nparams: i32, ret: i32, body: i32, first_local: i32, nlocals: i32,
     reqs: i32, enss: i32, next_inst: i32, io: bool, first_call: i32, ncalls: i32, ret_local: i32, done: bool,
+    asks: bool,         // it asks the system for more than the time, memory or to write: for files, say
 }
 struct LocalV {
     sym: i32, ty: i32, mutable: bool, is_param: bool, by_ref: bool, depth: i32, uses: i32, pos: i32, region: i32,
@@ -113,6 +114,10 @@ struct Comp {
     methods: Map<i64, i64>, tymap: Map<i64, i64>, uses: Map<str, i64>,
     // per-function checker state
     cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, head_at: i64, scope_base: i64, in_std: bool, trusted: bool, gen: Growing, work: i64, quiet: bool, guess: i64, trace: i64, traced: List<i64>, trace_at: i64, rt_panic: i64,
+    // functions that call something with a `requires`
+    asking: List<i64>,
+    // loops that may read files: in a browser only the first thread has them
+    par_reads: List<i32>,
     // statistics
     checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
     // interned ids used by name

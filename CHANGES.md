@@ -1,5 +1,31 @@
 # Changes that may concern your programs
 
+## 0.4.0
+
+Three language experts attacked 0.3.0 (one Fable, two Astra models, each with its own copy). What they proved is fixed here. Some programs may be refused now.
+
+**Refused now**
+
+- `stale-view`: reading a slice whose list may have grown and was written to after that, and writing through one whose list may have grown. What the slice showed
+  depended on how much room the list happened to have, so even a line that only made a text for a log could change a result. Take the slice again, or copy it before.
+- `aliased-mut` also when the slice comes in a struct, from a function, or in a variable: `f(mut xs, V{v: xs[..]})`.
+- A contract that changes something through a reference or a slice it is given.
+- Methods and enum variants whose names begin with `__`, outside of the file that declares them. Until now only fields and functions were private.
+- A field's default that needs itself: `struct R { r: i64 = R{}.r }`.
+
+**New**
+
+- `xs[a..b].to_list()`: a list of its own from a slice. (The notes for 0.3.0 already advised it, wrongly: it did not exist.)
+- `fang test --json`: one object per test. What the tests print goes to standard error.
+
+**Mended**
+
+- `par for` in a browser: loops that read files got nothing on all threads but the first, silently. They run on the first now.
+- `par for` in a browser stopped with a `RangeError` once a page used more than 2 GB of memory.
+- A call that can never fulfil `requires` was refused by `fang check` and in release builds, but `fang run` started the program. All refuse it now.
+- The compiler crashed on generic functions that call themselves with ever larger optionals, and never ended on structs that mention themselves with ever larger types.
+- `fang hunt` wrote tests that did not compile for functions that return a `Result`.
+
 ## 0.3.0
 
 Programs that compiled with 0.2.0 may be refused now. Each error says what to write instead.

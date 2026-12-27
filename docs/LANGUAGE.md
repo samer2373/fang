@@ -40,7 +40,7 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | `struct`, `enum` (with payloads), `fn(A) -> B` | |
 
 A field may have a default, which is worked out anew for each value. Fields that are left out are `0`, `""`, `false`, `none`, or empty; an enum has no such
-value, so it needs a default or must be given. Fields and methods whose names begin with `__` can only be used in the file that declares the type:
+value, so it needs a default or must be given. Fields, methods and enum variants whose names begin with `__` can only be used in the file that declares the type (`print` shows them, for whoever looks for a mistake):
 
 ```
 struct Account { name: str, level: Level = .User, limit: i64 = 10, __seen: i64 }
@@ -55,8 +55,9 @@ compared by content (not-a-number is not equal to itself, as everywhere, so a st
 
 **Everything is a value.** After `var b = a`, changing `b` never changes `a`. That includes lists and maps, inside
 structs too. The compiler shares memory where nobody can notice and copies where somebody could. Only slices
-(`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list keeps
-showing the old elements once the list has grown, and not what is written into the list from then on: take a new slice after a `push`.
+(`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list shows
+what is written into the list, until the list grows: whether it still does then would depend on how much room the list had. So reading a slice whose list may have grown
+and was written to after that is an error (`stale-view`), and so is writing through one whose list may have grown: take the slice again, or `copy(xs[a..b])` before.
 `[1, 2]` is a list, a value like any other; it becomes a slice only where a type asks for one (`let xs: []i64 = [1, 2]`). A `for x in list` goes over the list as it was when the loop began, whatever the
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
@@ -171,7 +172,7 @@ sort(mut order)                   // in place; sort_by(mut order, |a, b| a > b) 
 
 Strings compare with `==` and `<` (byte order). A list passed to a function can be changed only through a
 `mut` parameter, and the call says so: `add_row(mut page, x)`, `sort(mut order)`. A parameter `[mut]T` lets the function write elements but not make the list longer.
-A function that changes a list cannot get a slice of the same list beside it: `f(mut xs, xs[1..])` is an error, `f(mut xs, xs[1..].to_list())` is not.
+A function that changes a list cannot get a slice of the same list beside it: `f(mut xs, xs[1..])` is an error, also if the slice comes in a struct or from a function; `f(mut xs, xs[1..].to_list())` is not.
 
 ## Optional values and errors
 
@@ -295,7 +296,7 @@ The compiler tries to prove every bounds check and contract, and removes the one
 `fang prove FILE` lists what is left. It understands comparisons, `+` and `-` with constants, loop
 bounds, midpoints, `%`, `/`, scaled indices like `i * 8 + k`, and finds simple loop invariants by itself.
 
-A contract only looks: one that prints, writes a file or changes its arguments is an error. So is a call that can never fulfil `requires`,
+A contract only looks: one that prints, writes a file or changes its arguments, or what they refer to, is an error. So is a call that can never fulfil `requires`,
 as `search([], 3)`. Contracts are checked in release builds too, wherever they are not proven, so an expensive one (`is_sorted(xs)` before a
 binary search) costs its time at every call; put it into `ensures` of the function that sorts, or into a test.
 
@@ -348,7 +349,7 @@ Always there:
 - `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
-`pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
+`pop last first index_of` give an optional. `has index_of join` also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
@@ -401,6 +402,7 @@ encrypted ones and a wrong checksum. `fetch` unpacks gzip by itself.
 ### std/http
 
 ```
+use "std/http"
 fn main() {
     let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone, "::" with IPv6
     while true {
@@ -819,7 +821,7 @@ The language and `std/` are the same everywhere, except:
   program that has it open.
 - `par for` runs on one thread for `wasm`. For `web` it uses up to 16, if the server sends the page with the headers `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`: browsers share memory between threads only then. The threads share another 1 GB. Without the headers, from a file, or if
-  the page was not built with zig, one thread does it, with the same results. Where headers cannot be set, a service worker can add them, see `examples/voxel/sw.js`.
+  the page was not built with zig, one thread does it, with the same results. One thread also does the loops that may read files, because only the first one has them. Where headers cannot be set, a service worker can add them, see `examples/voxel/sw.js`.
 - Paths may use `/` on Windows too. `serve_file`, `make_dir` and the rest take both.
 
 ## Packages
@@ -888,16 +890,18 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 | `List<i64>{1, 2}` | `var xs = [1, 2]` |
 | `sort(xs)` with `let xs` | `var xs = ...` and `sort(mut xs)` |
 | `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
+| a slice of a list, used after `push` and `xs[i] = x` | take the slice again after them |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
 | `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
 | a lambda that changes a variable around it | a loop, or return the new value |
 
-`fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`.
+`fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`. `fang test FILE --json` prints one per test: `test` and `status` (`passed`,
+`failed`, `ended` if the test ended the program, `unknown` if the program was killed before); what the tests print themselves goes to standard error.
 
 ## What you can rely on
 
-- A program that compiled goes on doing the same with the next compiler as long as the first two numbers of `fang version` are the same (0.3.x). Until 1.0 a
+- A program that compiled goes on doing the same with the next compiler as long as the first two numbers of `fang version` are the same (0.4.x). Until 1.0 a
   change of the second number may refuse programs that compiled before; the error then says what to write. If something that still
   compiles has to mean something else, because it was wrong, [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) says so.
 - A trap (index, overflow, `none!`, a broken contract, `panic`) always ends the program with exit code 101 and never goes on with a wrong value; `std/http`

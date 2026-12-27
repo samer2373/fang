@@ -287,7 +287,9 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         let types = if d.ntparams > 0 and not method { "<{"i64, ".repeat(d.ntparams - 1)}i64>" } else { "" }
         let shown = if method { "it." } else { callee }
         body.add("        if __h.show \{\n            __h.b.add(\"test \\\"{title}\\\" \\\{\\n\")\n{show.str()}")
-        body.add("            __h.b.add(\"    {shown}{self.syms[d.sym]}{types}({args.str()})\\n\\\}\\n\")\n            return\n        \}\n")
+        // a result has to be looked at
+        let looks = if self.types[fi.ret].kind == TyK.Enum and self.tdecls[self.types[fi.ret].decl].sym == self.s_Result { "let _ = " } else { "" }
+        body.add("            __h.b.add(\"    {looks}{shown}{self.syms[d.sym]}{types}({args.str()})\\n\\\}\\n\")\n            return\n        \}\n")
         var r = d.reqs as i64
         while r != 0 {
             let x = self.nodes[r].x

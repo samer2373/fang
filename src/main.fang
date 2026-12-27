@@ -8,6 +8,7 @@ use "parse"
 use "types"
 use "check"
 use "last"
+use "views"
 use "keys"
 use "prove"
 use "emit_c"
@@ -21,7 +22,7 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.3.0"
+const VERSION = "0.4.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
@@ -657,7 +658,8 @@ fn main() {
     }
     // dev builds keep every check instead of spending time on proofs, unless the program asks for one
     if (not release or slow and not asked) and not doprove and not c.has_prove and (cmd == "run" or cmd == "test" or cmd == "build") { noprove = true }
-    if c.diags.len == 0 and not noprove { c.prove_all() }
+    if c.diags.len == 0 { c.check_views() }
+    if c.diags.len == 0 { if noprove { c.find_broken() } else { c.prove_all() } }
     let t3 = clock_ns()
     if c.diags.len > 0 {
         report(c, c.diags, json)
@@ -730,7 +732,17 @@ fn main() {
     av.push(if out.starts_with("/") or out.contains(":") { out } else { "./{out}" })
     for a in rest { av.push(a) }
     if cmd == "test" {
-        let r = run_tests(av.view(), names.len)
+        let r = run_tests(av.view(), names.len, json)
+        if json {
+            for i, name in names {
+                var b = List<u8>{}
+                b.add("\{\"test\":")
+                json_str(mut b, name)
+                b.add(",\"status\":\"{if r.ended.has(i) { "ended" } else if r.failed.has(i) { "failed" } else if i < r.known { "passed" } else { "unknown" }}\"\}")
+                print(b.str())
+            }
+            exit(r.code)
+        }
         for i in r.ended { eprint("fang: test \"{names[i]}\" ended the program, so it does not count as passed") }
         let good = names.len - r.failed.len
         if r.failed.len > 0 {
@@ -937,25 +949,31 @@ fn prove_report(mut c: Comp) {
     // only user code is interesting here
     var total = 0
     var proven = 0
+    var open = Map<str, i64>{}
     for i in 1..c.insts.len {
         let d = c.fns[c.insts[i].decl]
-        if not c.files[d.file].is_std { count_checks(mut c, c.insts[i].body, mut total, mut proven) }
+        if not c.files[d.file].is_std { count_checks(mut c, c.insts[i].body, mut total, mut proven, mut open) }
     }
+    // one line per place, however many versions of a generic function or accesses in it there are
+    for at, n in open { print("  \e[33mchecked\e[0m {at}{if n > 1 { "  ({n} checks)" } else { "" }}") }
     print("\e[1mbounds checks\e[0m   {proven} of {total} proven safe and removed; {total - proven} stay as run-time checks")
     print("\e[1mcontracts\e[0m       {c.contracts_proven} of {c.contracts_total} proven; {c.contracts_total - c.contracts_proven} checked at run time")
 }
-fn count_checks(mut c: Comp, n: i64, mut total: i64, mut proven: i64) {
+fn count_checks(mut c: Comp, n: i64, mut total: i64, mut proven: i64, mut open: Map<str, i64>) {
     var s = n
     while s != 0 {
         let nd = c.nodes[s]
         if nd.kind == NK.Index or nd.kind == NK.Slice {
             total += 1
-            if nd.x == 1 { proven += 1 } else { print("  \e[33mchecked\e[0m {c.locate(nd.pos)}  {c.line_text(nd.pos).trim()}") }
+            if nd.x == 1 { proven += 1 } else {
+                let at = "{c.locate(nd.pos)}  {c.line_text(nd.pos).trim()}"
+                open.set(at, (open.get(at) ?? 0) + 1)
+            }
         }
-        count_checks(mut c, nd.a, mut total, mut proven)
-        count_checks(mut c, nd.b, mut total, mut proven)
-        count_checks(mut c, nd.c, mut total, mut proven)
-        if nd.kind == NK.ParFor { count_checks(mut c, nd.d, mut total, mut proven) }
+        count_checks(mut c, nd.a, mut total, mut proven, mut open)
+        count_checks(mut c, nd.b, mut total, mut proven, mut open)
+        count_checks(mut c, nd.c, mut total, mut proven, mut open)
+        if nd.kind == NK.ParFor { count_checks(mut c, nd.d, mut total, mut proven, mut open) }
         s = nd.next
     }
 }

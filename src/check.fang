@@ -115,7 +115,7 @@ fn Comp.raw(self, d: FnDecl) -> bool {
 }
 // Does this function of the library put its argument, of type `t`, into something? Then it needs one of its own.
 fn Comp.keeps(self, d: FnDecl, t: i64) -> bool { return self.raw(d) and d.recv != 0 and self.params[d.params].mutable and self.types[t].kind != TyK.Slice }
-const MAKES_NEW = " __list_rep pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
+const MAKES_NEW = " __list_rep __slice_to_list pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -1078,6 +1078,10 @@ fn Comp.type_depth(self, t: i64, depth: i64) -> i64 {
     if ty.kind == TyK.Struct or ty.kind == TyK.Enum { for i in 0..ty.nargs { most = max(most, self.type_depth(self.tylist[ty.args + i], depth + 1)) } } else if ty.elem != 0 { most = self.type_depth(ty.elem, depth + 1) }
     return most
 }
+fn Comp.short_name(self, t: i64) -> str {
+    let s = self.type_name(t)
+    return if s.len > 60 { "{s[0..60]}..." } else { s }
+}
 fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
     let d = self.fns[di]
     var e = d.insts as i64
@@ -1090,7 +1094,7 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
     }
     // a function that calls itself with ever larger types would never be done
     for i in 0..d.ntparams { if e == 0 and self.type_depth(bind[i], 0) > 30 {
-        self.err(self.call_pos, "endless-types", "`{self.syms[d.sym]}` is used with ever larger types: `{self.type_name(bind[i])[0..60]}...`", "a generic function may call itself only with the types it was given")
+        self.err(self.call_pos, "endless-types", "`{self.syms[d.sym]}` is used with ever larger types: `{self.short_name(bind[i])}`", "a generic function may call itself only with the types it was given")
         return d.insts
     } }
     var inst = FnInst{from: self.cur_inst as i32, at: self.call_pos as i32, decl: di as i32, nparams: d.nparams, next_inst: d.insts}
@@ -1236,7 +1240,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             let fills = self.types[pt].kind == TyK.Slice and self.types[pt].mutable
             if marked and not fills and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", "`{name}` does not modify this argument", "remove `mut`") }
             // a slice is a window anyway, but the elements of a list are the caller's own value
-            if fills and not marked and not (recv and i == 0) and not self.in_std and self.is_list(self.nodes[arg].ty) and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` writes to the elements of this list", "write `mut` before it at the call") }
+            if fills and not marked and not (recv and i == 0) and not self.in_std and self.is_list(self.nodes[arg].ty) and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` writes to the elements of this list", if self.may_change(arg) { "write `mut` before it at the call" } else { "declare it with `var` and write `mut` before it at the call" }) }
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             let stale = not self.in_std and self.nodes[arg].kind == NK.Local and self.warn_before(args, arg, i, name)
             if not self.in_std and self.listy(pt) {
@@ -1687,7 +1691,10 @@ fn Comp.contract_call(mut self, n: i64, d: FnDecl, args: List<i64>) {
     let pos = self.nodes[n].pos as i64
     var r = d.reqs as i64
     while r != 0 {
-        if not self.on_mut(self.nodes[r].a, d) { stmts = self.link(stmts, self.contract_node(self.nodes[r].a, 3, pos, d)) }
+        if not self.on_mut(self.nodes[r].a, d) {
+            if not self.in_library(pos) and (self.asking.len == 0 or self.asking[self.asking.len - 1] != self.cur_inst) { self.asking.push(self.cur_inst) }
+            stmts = self.link(stmts, self.contract_node(self.nodes[r].a, 3, pos, d))
+        }
         r = self.nodes[r].next
     }
     var res = call
@@ -2756,7 +2763,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.t_err
         }
         if self.syms[nd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[f].pos, nd.pos) {
-            self.err(nd.pos, "private", "`{self.syms[nd.sym]}` is internal to the standard library", "use the functions that come with this type")
+            self.err(nd.pos, "private", if self.in_library(self.fields[f].pos) { "`{self.syms[nd.sym]}` is internal to the standard library" } else { "`{self.syms[nd.sym]}` can only be used in the file that declares it" }, "use the functions that come with this type")
             return self.t_err
         }
         self.nodes[n].x = f
@@ -2802,6 +2809,10 @@ fn Comp.find_variant(self, t: i64, sym: i64) -> i64 {
     for i in 0..ty.nfields { if self.fields[ty.fields + i].sym == sym { return i } }
     return -1
 }
+// What starts with `__` can only be used in the file that declares it.
+fn Comp.not_private(mut self, sym: i64, declared: i64, used: i64) {
+    if self.syms[sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(declared, used) { self.err(used, "private", "`{self.syms[sym]}` can only be used in the file that declares it", "") }
+}
 fn Comp.check_dot(mut self, n: i64, nd: Node, t: i64) -> i64 {
     let vn = self.syms[nd.sym]
     if t == 0 or self.types[t].kind != TyK.Enum {
@@ -2817,6 +2828,7 @@ fn Comp.check_dot(mut self, n: i64, nd: Node, t: i64) -> i64 {
         return self.t_err
     }
     let f = self.fields[self.types[t].fields + v]
+    self.not_private(nd.sym, f.pos, nd.pos)
     if self.noting { self.note(nd.pos, f.pos, 'v', t, 0) }
     var a = nd.b as i64
     var first = 0
@@ -3043,6 +3055,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     self.layout(t)
     if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
     let m = self.find_method(t, nd.sym)
+    if m != 0 { self.not_private(nd.sym, self.fns[m].pos, nd.pos) }
     if m != 0 and self.is_list(t) and self.elem_of(t) != self.t_u8 and self.files[self.fns[m].file].is_std {
         // building text works on bytes; on other elements it would overwrite them with something else
         let mn = self.syms[nd.sym]
@@ -3071,9 +3084,9 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         // the program's own `sum` does not take `xs.sum()` away, unless it is for such a value
         if self.own.has(nd.sym) and di != 0 and self.sym_fn[nd.sym] != 0 and not self.fits_first(di, t) { di = self.sym_fn[nd.sym] }
         let k = self.types[t].kind
-        if di == 0 and (k == TyK.Slice or k == TyK.Array) {
+        if di == 0 and k == TyK.Slice {
             let mn = self.syms[nd.sym]
-            if mn == "has" or mn == "index_of" or mn == "join" { di = self.sym_fn[self.intern("__slice_{mn}")] }
+            if mn == "has" or mn == "index_of" or mn == "join" or mn == "to_list" { di = self.sym_fn[self.intern("__slice_{mn}")] }
         }
     }
     if di == 0 or (m == 0 and self.fns[di].nparams == 0) {
@@ -3259,6 +3272,10 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     if k == IN.Syscall or k == IN.Store {
         let nm = self.syms[self.fns[self.insts[self.cur_inst].decl].sym]
         if nm != "clock_ns" and nm != "__clock" and nm != "process_id" and nm != "__init" and nm != "panic" and not nm.starts_with("__trap") { self.insts[self.cur_inst].io = true }
+    }
+    if k == IN.Syscall and nd.b != 0 {
+        let nr = self.nodes[nd.b]
+        if nr.kind != NK.Int or not [1, 7, 9, 10, 11, 35, 39, 228, 231].has(nr.x) { self.insts[self.cur_inst].asks = true }
     }
     self.nodes[n].kind = NK.Intrin
     self.nodes[n].x = k as i64
@@ -3458,6 +3475,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                     let tn = self.type_name(st)
                     self.err(pd.pos, "unknown-variant", "`{tn}` has no variant `{self.syms[pd.sym]}`", self.variants_of(st))
                 } else {
+                    self.not_private(pd.sym, self.fields[sty.fields + v].pos, pd.pos)
                     if self.noting { self.note(pd.pos, self.fields[sty.fields + v].pos, 'v', st, 0) }
                     if covered[v] { self.err(pd.pos, "duplicate", "variant is already handled above", "remove this pattern") }
                     covered[v] = true
@@ -4977,6 +4995,27 @@ fn Comp.gen_body(mut self, text: str) -> i64 {
     self.lex(from, self.src.len, true)
     return self.block()
 }
+// Does the loop call something that asks the system for files and the like, by whatever way?
+fn Comp.may_ask(self, s: ParSite) -> bool {
+    var todo: List<i64> = []
+    var seen: List<bool> = [false; self.insts.len]
+    for j in s.first..s.last { todo.push(self.calls[j]) }
+    while todo.len > 0 {
+        let c = todo.pop()!
+        if c < 0 {
+            for i in 0..self.fnvals.len { if self.fntys[i] as i64 == 0 - c { todo.push(self.fnvals[i]) } }
+            continue
+        }
+        if seen[c] { continue }
+        seen[c] = true
+        let f = self.insts[c]
+        if f.asks and not self.syms[self.fns[f.decl].sym].starts_with("__trap") { return true }
+        // running out of memory and the like ends the program: nothing is read there that matters
+        if self.files[self.fns[f.decl].file].is_std and (self.syms[self.fns[f.decl].sym].starts_with("__alloc") or self.syms[self.fns[f.decl].sym] == "panic") { continue }
+        for k in 0..f.ncalls { todo.push(self.calls[f.first_call + k]) }
+    }
+    return false
+}
 fn Comp.root_fn(mut self, name: str) {
     let f = self.sym_fn[self.intern(name)] as i64
     self.rt.push(self.instantiate(f, [0 as i32]) as i32)
@@ -5035,6 +5074,8 @@ fn Comp.check_all(mut self, all: bool) {
     }
     self.value_check()
     self.io_check()
+    self.contracts_look()
+    self.defaults_end()
     // what nobody calls cannot be checked with its types, but it can only use names that exist
     if all { for i in 1..self.fns.len { if self.fns[i].insts == 0 and self.fns[i].ntparams > 0 and not self.files[self.fns[i].file].is_std { self.names_exist(self.fns[i]) } } }
 }
@@ -5158,6 +5199,7 @@ fn Comp.io_check(mut self) {
         }
     }
     self.insts[self.rt[0]].io = true
+    for s in self.sites { if not s.contract and self.may_ask(s) { self.par_reads.push(s.pos) } }
     for s in self.sites {
         for j in s.first..s.last {
             if self.call_io(self.calls[j]) {

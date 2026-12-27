@@ -1066,3 +1066,122 @@ fn main() {
 fn norm(mut d: List<i64>) -> i64 { d.push(1); return d.len }
 fn count(a: List<i64>) -> i64 { return norm(a) }
 fn main() { print(count([1])) }
+### stale-view
+fn main() {
+    var xs = [1, 2, 3]
+    let old = xs[0..1]
+    xs.push(2)
+    xs[0] = 9
+    print(old[0])
+}
+### stale-view
+struct V { v: []i64 }
+fn main() {
+    var xs = [1, 2, 3]
+    let old = V{v: xs.view()}
+    xs.push(2)
+    sort(mut xs)
+    print(old.v[0])
+}
+### stale-view
+fn head(xs: List<i64>) -> []i64 { return xs[..1] }
+fn more(mut xs: List<i64>) { xs.push(1); xs[0] = 5 }
+fn main() {
+    var xs = [1, 2, 3]
+    let old = head(xs)
+    more(mut xs)
+    print(old[0])
+}
+### stale-view
+fn main() {
+    var xs = [1, 2, 3]
+    let v = xs[..]
+    let f: fn(i64) -> i64 = |i| v[i]
+    xs.push(1)
+    xs[0] = 9
+    print(f(0))
+}
+### stale-view
+fn main() {
+    var xs = [1, 2, 3]
+    let v = xs.view_mut()
+    xs.push(1)
+    v[0] = 9
+    print(xs[0])
+}
+### stale-view
+struct C { items: List<i64> }
+fn work(c: &mut C) { c.items.push(1); c.items[0] = 9 }
+fn main() {
+    let c = new C{items: [1, 2]}
+    let d = c
+    let v = c.items[0..1]
+    work(d)
+    print(v[0])
+}
+### stale-view
+fn main() {
+    var xs = [1, 2, 3]
+    let v = xs[..]
+    for i in 0..3 {
+        print(v[0])
+        xs.push(i)
+        xs[0] = i
+    }
+}
+### stale-view
+fn main() {
+    var xs = [1, 2, 3]
+    let v = xs[..]
+    if args().len > 1 { xs.push(4) }
+    xs[0] = 7
+    print(sum(v))
+}
+### aliased-mut
+struct V { v: []i64 }
+fn pokev(mut xs: List<i64>, h: V) -> i64 { xs.push(0); xs[0] = 42; return h.v[0] }
+fn main() {
+    var a = [1, 2]
+    print(pokev(mut a, V{v: a.view()}))
+}
+### aliased-mut
+fn head(xs: []i64) -> []i64 { return xs[0..1] }
+fn poke(mut xs: List<i64>, v: []i64) -> i64 { xs.push(0); xs[0] = 42; return v[0] }
+fn main() {
+    var a = [1, 2]
+    print(poke(mut a, head(a)))
+}
+### contract-effect
+struct Cell { n: i64 }
+fn counted(c: &mut Cell) -> bool { c.n += 1; return true }
+fn read(c: &mut Cell) -> i64 requires counted(c) { return c.n }
+fn main() { print(read(new Cell{n: 0})) }
+### contract-effect
+fn first(xs: [mut]i64) -> bool { xs[0] = 1; return true }
+fn by(xs: [mut]i64) -> bool { return first(xs) }
+fn read(xs: [mut]i64) -> i64 requires by(xs) { return xs[0] }
+fn main() {
+    var xs = [5]
+    print(read(mut xs))
+}
+### endless-types
+struct Wrap<T> { x: T }
+struct Node<T> { v: T, next: List<Node<Wrap<T>>> }
+fn main() {
+    let n = Node<i64>{v: 1, next: []}
+    print(n.next.len)
+}
+### endless-types
+fn opt<T>(x: T, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    let o: ?T = x
+    return opt(o, n - 1) + 1
+}
+fn main() { print(opt(1, 3)) }
+### endless-default
+struct R { r: i64 = R{}.r }
+fn main() { print(R{}) }
+### endless-default
+struct A { n: i64 = B{}.m + 1 }
+struct B { m: i64 = A{}.n }
+fn main() { print(A{}) }

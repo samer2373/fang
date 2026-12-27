@@ -162,12 +162,13 @@ compiles its own 17,700 lines in about 68 ms (debug build); the optimized build 
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 1042 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs about 1100 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
 - `tests/fuzz_values.py`: random programs that copy, share and change nested lists and maps, compared with Python.
 - `tests/fuzz_share.py`: random functions that hand lists around, compared with a compiler that copies whenever in doubt.
+- `tests/fuzz_views.py`: programs that keep slices while lists grow; whatever is accepted must not depend on how much room the lists have.
 - `tests/fuzz_sums.py`: loops with numbers close to the limits of their types; both backends must stop, or give the same.
 - `tests/fuzz_math.py`: `exp ln pow` and others against exact arithmetic.
 - `tests/store_full_test.py`: the store on a real 3 MB disk that is full, killed at random. `tests/store_power_test.py`: the same file as a

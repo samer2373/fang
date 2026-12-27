@@ -66,6 +66,16 @@ tool("allow files release", ["run", "--release", "--allow", "read,write", "power
 tool("server not allowed", ["run", "--allow", "read,write,run", "http_server.fang"], 1, "not-allowed", "use the network")
 tool("audit server", ["audit", "http_server.fang"], 0, "accept network connections", "read files", no=("run other",))
 tool("no lock", ["run", "power.fang"], 0, "locked false")
+# a call that can never be right is refused by whatever is asked, not only by `check`
+broken = f"{tmp}/broken.fang"; open(broken, "w").write('fn pos(x: i64) -> i64 requires x > 0 { return x }\nfn main() { print("{6 * 7} begins"); print(pos(0)) }\n')
+for how in (["check"], ["run"], ["run", "--release"], ["build", "--dev", "-o", f"{tmp}/b"], ["run", "--no-prove"]): tool("broken contract, " + " ".join(how[:2]), [*how, broken], 1, "contract-broken", no=("42 begins",))
+# what begins with `__` belongs to its file, whatever it is
+open(f"{tmp}/acct.fang", "w").write("struct Acct { __n: i64, name: str }\nenum Tok { __Hidden(i64), Open }\nfn acct() -> Acct { return Acct{__n: 1, name: \"a\"} }\nfn Acct.__secret(self) -> i64 { return self.__n }\nfn Acct.open(self) -> i64 { return self.__secret() }\nfn tok() -> Tok { return .__Hidden(3) }\n")
+for i, (use, code, say) in enumerate((("acct().open()", 0, "1"), ("acct().__secret()", 1, "`__"), ("acct().__n", 1, "can only be used in the file"), ("Tok.__Hidden(3)", 1, "`__"), ("match tok() { .__Hidden(n) => n, .Open => 0 }", 1, "`__"), ("match tok() { .Open => 0, else => 5 }", 0, "5"))):
+    f = f"{tmp}/uses{i}.fang"; open(f, "w").write(f'use "acct"\nfn main() {{ print({use}) }}\n'); tool("private " + use[:12], ["run", f], code, say)
+# the test that `hunt` writes compiles
+f = f"{tmp}/hunted.fang"; open(f, "w").write("fn parse(x: i64) -> Result<i64, str> ensures x != 0 { .Ok(x) }\nfn main() { }\n")
+tool("hunt a result", ["hunt", f, "--runs", "100"], 1, "let _ = parse(x)")
 # what a crash says: the way there, once, whatever fails and however many threads
 crash = f"{tmp}/crash.fang"; open(crash, "w", encoding="utf-8").write('''use "std/json"
 struct Cart { items: List<i64> }
@@ -133,6 +143,9 @@ tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", 
 import shutil; shutil.copy(f"{here}/failing.txt", f"{tmp}/failing.fang")
 for m in ("--dev", "--release"):
     tool("several failing tests " + m, ["test", m, f"{tmp}/failing.fang"], 101, "3 passed, \033[31m4 failed\033[0m:\n  call\n  both\n  deep\n  leaves\n", "add(1, 2) == 4 }\n    left:  3\n", "    left:  hello\\nworld\n    right: hello 3\n", 'fang: test "leaves" ended the program', "last \033[32mok")
+r = subprocess.run([fang, "test", "--json", f"{tmp}/failing.fang"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+n += 1; got = [json.loads(l) for l in r.stdout.splitlines()]
+if r.returncode != 101 or [g["status"] for g in got].count("passed") != 3 or {"test": "leaves", "status": "ended"} not in got or len(got) != 7: bad.append(f"test --json: {r.returncode} {r.stdout}")
 tool("some of the tests", ["test", "--only", "one", f"{tmp}/failing.fang"], 0, "one \033[32mok\033[0m\n1 passed\n")
 tool("none of the tests", ["test", "--only", "nine", f"{tmp}/failing.fang"], 2, "has `nine` in its name")
 open(f"{tmp}/cmd.fang", "w", encoding="utf-8").write('use "std/args"\nstruct Serve { port: i64 }       // options\nstruct Add { kind: str, rest: List<str> }\nfn main() {\n    match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A queue of jobs.") {\n        "serve" => { print(read_args(Serve{port: 8080}, "Runs the server.")) }\n        else => { print(read_args(Add{kind: "sum"}, "Adds a job.")) }\n    }\n}\n')
@@ -148,7 +161,7 @@ def script(name, *a):
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
     took.append((time.time() - t, " ".join([name, *a])))
 scripts = [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect"),
-    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]
+    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]
 # many at once, but never more than half of the processors: some of them measure time
 n += len(scripts)
 with cf.ThreadPoolExecutor(max(4, min(10, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))

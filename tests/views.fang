@@ -1,0 +1,109 @@
+// Slices of lists that change: what stays allowed. (What is refused is in errors.txt; tests/fuzz_views.py tries many more.)
+struct V { v: []i64, n: i64 = 0 }
+struct Box { items: List<i64>, other: List<i64> }
+fn Box.add(mut self, x: i64) { self.other.push(x); self.other[0] = x }
+fn fresh(xs: List<i64>) -> []i64 { return copy(xs[0..2]) }
+fn total(xs: []i64) -> i64 { return sum(xs) }
+fn sorted_sum(xs: []i64) -> bool {
+    // a contract may change what it made itself
+    var ys = xs.to_list()
+    sort(mut ys)
+    ys.push(1)
+    ys[0] = ys[0]
+    return ys.len > 0
+}
+fn asks(xs: []i64) -> i64 requires sorted_sum(xs) { return xs.len }
+
+test "reading after it grew" {
+    var xs = [1, 2, 3]
+    let v = xs[0..2]
+    xs.push(4)
+    assert total(v) == 3
+}
+test "written, then grown" {
+    var xs = [1, 2, 3]
+    let v = xs[0..2]
+    xs[0] = 5
+    assert v[0] == 5
+    xs.push(4)
+    assert v[0] == 5
+}
+test "taken again" {
+    var xs = [1, 2, 3]
+    var v = xs[0..2]
+    for i in 0..20 {
+        xs.push(i)
+        xs[0] = i
+        v = xs[0..2]
+        assert v[0] == i
+    }
+}
+test "a copy" {
+    var xs = [1, 2, 3]
+    let v = copy(xs[0..2])
+    let w = fresh(xs)
+    xs.push(1)
+    xs[0] = 9
+    assert v[0] == 1 and w[0] == 1
+}
+test "another list" {
+    var b = Box{items: [1, 2], other: []}
+    let v = b.items[..]
+    var c = [7]
+    b.add(5)
+    b.add(6)
+    c.push(1)
+    c[0] = 2
+    assert v[0] == 1
+}
+test "a new list in the same variable" {
+    var rows: List<[]i64> = []
+    var row: List<i64> = []
+    for i in 0..5 {
+        row = []
+        row.push(i)
+        row.push(i + 1)
+        row[0] = i * 10
+        rows.push(row[..])
+    }
+    assert rows[1][0] == 10 and rows[4][1] == 5
+}
+test "on ways that do not meet" {
+    var xs = [1, 2, 3]
+    let v = xs[..]
+    if xs.len > 5 {
+        xs.push(4)
+        xs[0] = 7
+        return
+    }
+    assert v[0] == 1
+}
+test "how long it is" {
+    var xs = [1, 2, 3]
+    let v = V{v: xs[..], n: 4}
+    xs.push(4)
+    xs[0] = 7
+    assert v.v.len == 3 and v.n == 4
+}
+test "text" {
+    var b: List<u8> = []
+    b.add("hello")
+    let s = b.str()
+    b.clear()
+    b.add("other text, longer")
+    assert s == "hello"
+}
+test "contracts" { assert asks([3, 1]) == 2 }
+struct Row { name: str, marks: List<i64> }
+test "to a list" {
+    var xs = [1, 2, 3]
+    var ys = xs[1..].to_list()
+    ys.push(9)
+    ys[0] = 5
+    assert xs == [1, 2, 3] and ys == [5, 3, 9]
+    var rows = [Row{name: "a", marks: [1]}, Row{name: "b", marks: [2]}]
+    var some = rows[1..].to_list()
+    some[0].marks.push(7)
+    rows[1].marks[0] = 4
+    assert some[0].marks == [2, 7] and rows[1].marks == [4]
+}

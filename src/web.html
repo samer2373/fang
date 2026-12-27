@@ -26,7 +26,8 @@ const tick = new MessageChannel; // lets waiting messages in, without the pause 
 onmessage = async ({ data }) => {
   if (data.clip !== undefined) { clip = enc.encode(data.clip); return; } if (data.event) { happened.push(data.event); wake(); return; } if (data.opened) { opened(data); return; }
   const { code, args, input, thread } = data;
-  let mem; const view = () => new DataView(mem.buffer), bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
+  // Memory that another thread made larger is seen in full only after asking for it: growing by nothing does that.
+  let mem, shared = false; const now = () => { if (shared) mem.grow(0); return mem.buffer; }, view = () => new DataView(now()), bytes = (p, n) => new Uint8Array(now(), p >>> 0, n);
   const enc = new TextEncoder, dec = new TextDecoder, files = new Map, fds = new Map, OK = 0, BADF = 8, EXIST = 20, INVAL = 28, ISDIR = 31, NOENT = 44, NOTEMPTY = 55;
   files.set('', { dir: true, t: Date.now() });
   const stdin = { data: enc.encode(input), at: 0 }; let nextFd = 4;
@@ -81,15 +82,15 @@ onmessage = async ({ data }) => {
   };
   let paper, image, words;
   const fang = {
-    window: async (title, w, h, size) => { let e = title; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title).slice()), w, h } });
-      const { opened: got, canvas } = await reply; paper = canvas.getContext('2d', { alpha: false }); new Int32Array(mem.buffer, size, 3).set(got); return 0; },
+    window: async (title, w, h, size) => { let e = title >>>= 0; while (bytes(e, 1)[0]) e++; const reply = new Promise(r => opened = r); postMessage({ open: { title: dec.decode(bytes(title, e - title).slice()), w, h } });
+      const { opened: got, canvas } = await reply; paper = canvas.getContext('2d', { alpha: false }); new Int32Array(now(), size >>> 0, 3).set(got); return 0; },
     capture: on => postMessage({ capture: !!on }),
     copy: (p, n) => { clip = bytes(p, n).slice(); postMessage({ copy: dec.decode(clip) }); },
     paste: (p, most) => { const n = most ? Math.min(most, clip.length) : clip.length; if (most) bytes(p, n).set(clip.subarray(0, n)); return n; },
     show: (p, w, h) => { if (!image || image.width != w || image.height != h) { image = new ImageData(w, h); words = new Uint32Array(image.data.buffer); paper.canvas.width = w; paper.canvas.height = h; }
-      const from = new Uint32Array(mem.buffer, p, w * h); for (let i = 0; i < from.length; i++) { const v = from[i]; words[i] = 0xff000000 | (v & 255) << 16 | v & 0xff00 | v >> 16 & 255; } paper.putImageData(image, 0, 0); },
+      const from = new Uint32Array(now(), p >>> 0, w * h); for (let i = 0; i < from.length; i++) { const v = from[i]; words[i] = 0xff000000 | (v & 255) << 16 | v & 0xff00 | v >> 16 & 255; } paper.putImageData(image, 0, 0); },
     events: async (out, most, ms) => { if (ms > 0 && !happened.length) await new Promise(r => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }); else await new Promise(r => { tick.port1.onmessage = r; tick.port2.postMessage(0); });
-      const now = happened.splice(0, most), f = new Float64Array(mem.buffer, out, now.length * 4); now.forEach((e, i) => f.set(e, i * 4)); return now.length; },
+      const all = happened.splice(0, most), f = new Float64Array(now(), out >>> 0, all.length * 4); all.forEach((e, i) => f.set(e, i * 4)); return all.length; },
   };
   // Threads for `par for`, where the page may share memory (see the guide, "Other systems"): workers with the same program and the same memory,
   // ready before it begins, because a worker cannot start others while it computes.
@@ -105,12 +106,13 @@ onmessage = async ({ data }) => {
   // How much memory the program begins with is written in its imports.
   const begins = b => { let at = 8; const num = () => { let v = 0, s = 0, x; do { x = b[at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; }, skip = () => { const n = num(); at += n; };
     for (;;) { const id = b[at++], size = num(); if (id != 2) { at += size; continue; } for (let n = num(); n--;) { skip(); skip(); if (b[at++] == 2) { at++; return num(); } num(); } } };
-  const other = new Proxy(sys, { get: (t, k) => t[k] || (() => 52) });
+  // (addresses beyond 2 GB, where threads have their memory, come as negative numbers)
+  const other = new Proxy(sys, { get: (t, k) => t[k] ? (...a) => t[k](...a.map(x => typeof x == 'number' ? x >>> 0 : x)) : () => 52 });
   try {
     const raw = Uint8Array.from(atob(code), c => c.charCodeAt(0)), m = await WebAssembly.compile(raw), use = {};
     const shares = WebAssembly.Module.imports(m).some(i => i.kind == 'memory');
     if (shares) {
-      for (let maximum = 65535; !mem; maximum >>= 1) try { mem = new WebAssembly.Memory({ initial: begins(raw), maximum, shared: true }); } catch (e) { if (maximum < 4096) throw e; }
+      for (let maximum = 65535; !mem; maximum >>= 1) try { mem = new WebAssembly.Memory({ initial: begins(raw), maximum, shared: true }); shared = true; } catch (e) { if (maximum < 4096) throw e; }
       if (self.crossOriginIsolated) await ready(m, mem);
     }
     if (WebAssembly.Module.imports(m).some(i => i.module == 'fang') && !WebAssembly.Suspending) throw 'This program opens a window. That needs a newer browser (WebAssembly promise integration: Chrome or Edge 137 and later).';
@@ -122,12 +124,12 @@ onmessage = async ({ data }) => {
 <script id="thread" type="text/plain">
 // One thread of `par for`. It only computes: what it can ask for is the time, and to say why the program stops.
 onmessage = async ({ data: { module, memory, go, port } }) => {
-  const view = () => new DataView(memory.buffer), use = {}, sys = {
+  const now = () => { memory.grow(0); return memory.buffer; }, view = () => new DataView(now()), use = {}, sys = { // (see `now` above)
     clock_time_get: (_, __, p) => { view().setBigUint64(p, BigInt(Math.round(performance.now() * 1e6)), true); return 0; },
-    fd_write: (fd, p, n, out) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true); port.postMessage({ fd, data: new Uint8Array(memory.buffer, q, k).slice() }); sum += k; } view().setUint32(out, sum, true); return 0; },
+    fd_write: (fd, p, n, out) => { let sum = 0; for (let i = 0; i < n; i++) { const q = view().getUint32(p + i * 8, true), k = view().getUint32(p + i * 8 + 4, true); port.postMessage({ fd, data: new Uint8Array(now(), q, k).slice() }); sum += k; } view().setUint32(out, sum, true); return 0; },
     proc_exit: exit => { port.postMessage({ exit }); for (;;) Atomics.wait(go, 0, 1); },
   };
-  for (const i of WebAssembly.Module.imports(module)) (use[i.module] ??= {})[i.name] = i.kind == 'memory' ? memory : i.module == 'wasi_snapshot_preview1' && sys[i.name] || (() => 52);
+  for (const i of WebAssembly.Module.imports(module)) (use[i.module] ??= {})[i.name] = i.kind == 'memory' ? memory : i.module == 'wasi_snapshot_preview1' && sys[i.name] ? (...a) => sys[i.name](...a.map(x => typeof x == 'number' ? x >>> 0 : x)) : () => 52;
   const { exports } = await WebAssembly.instantiate(module, use); postMessage('ready'); Atomics.wait(go, 0, 0);
   try { exports.fang_thread(go[1], go[2]); } catch (e) { port.postMessage({ fd: 2, data: new TextEncoder().encode(`${e}\n`) }); port.postMessage({ exit: 1 }); }
 };

@@ -1363,6 +1363,11 @@ fn __slice_index_of<T>(xs: []T, x: T) -> ?i64 {
     for i in 0..xs.len { if xs[i] == x { return i } }
     return none
 }
+fn __slice_to_list<T>(xs: []T) -> List<T> {
+    var out = List<T>{}
+    out.append(xs)
+    return out
+}
 fn __slice_join<T>(xs: []T, sep: str) -> str {
     var b = List<u8>{}
     for i in 0..xs.len {
@@ -2383,17 +2388,19 @@ fn run_patiently(argv: []str) -> i64 {
     if pid > 0 { __wait(pid, mut code) }
     return code
 }
-struct TestRun { code: i64, failed: List<i64>, ended: List<i64> }
+struct TestRun { code: i64, failed: List<i64>, ended: List<i64>, known: i64 }
 // Runs a program of `count` tests that is not needed afterwards, again after each test that failed. `ended`: those that ended the
-// program although nothing failed. `code`: how the first one ended.
-fn run_tests(argv: []str, count: i64) -> TestRun {
+// program although nothing failed. `code`: how the first one ended. Of the tests from number `known` on, nobody knows how they went.
+// `aside`: what they print goes to standard error.
+fn run_tests(argv: []str, count: i64, aside: bool) -> TestRun {
     let dir = argv[0][0..argv[0].rfind("/") ?? 0]
     var t = TestRun{code: 0}
     var note = "{dir}/at"
     write_file(note, "")
     var av = List<str>{}
     av.append(argv)
-    var files = [0, 1, 2]
+    let said_to = if aside { 2 } else { 1 }
+    var files = [0, said_to, 2]
     let linux = __host() >> 4 == 0
     var fd = -1
     var log = -1
@@ -2408,7 +2415,7 @@ fn run_tests(argv: []str, count: i64) -> TestRun {
         if fd < 0 or log < 0 { return TestRun{code: -1} }
         av[0] = "/proc/self/fd/{fd}"
         note = "/proc/{me}/fd/{log}"
-        files = [0, 1, 2, me]
+        files = [0, said_to, 2, me]
     }
     var from = 0
     while from < count {
@@ -2419,12 +2426,16 @@ fn run_tests(argv: []str, count: i64) -> TestRun {
         if linux { __syscall(8, log, 0, 0, 0, 0, 0) }
         let said = (if linux { __read_fd(log) } else { read_file(note) }) ?? ""
         let at = said.parse_int() ?? -1
-        if at == count and code == 0 { break }
+        if at == count and code == 0 {
+            t.known = count
+            break
+        }
         if t.code == 0 { t.code = if code != 0 { code } else { 1 } }
         if at < from or at >= count { break }
         if code == 0 { t.ended.push(at) }
         t.failed.push(at)
         from = at + 1
+        t.known = from
     }
     if linux {
         __syscall(3, fd, 0, 0, 0, 0, 0)
