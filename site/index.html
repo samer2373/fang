@@ -9,13 +9,14 @@
   <meta property="og:title" content="Fang — Code review, compiled.">
   <meta property="og:description" content="A memory-safe programming language that moves review of AI-written code into the compiler.">
   <meta property="og:type" content="website">
-  <!-- At publication, make the social image URLs absolute and add og:url. -->
-  <meta property="og:image" content="social.png">
+  <meta property="og:url" content="https://samer2373.github.io/fang/">
+  <meta property="og:image" content="https://samer2373.github.io/fang/social.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Fang. Code review, compiled.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="social.png">
+  <meta name="twitter:image" content="https://samer2373.github.io/fang/social.png">
+  <link rel="canonical" href="https://samer2373.github.io/fang/">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="app-icon.png">
   <link rel="stylesheet" href="style.css">
@@ -108,7 +109,7 @@ and nothing else: no other files, programs or network, no foreign code, no syste
   <section class="night" id="build">
     <div class="wrap split">
       <div>
-        <h2>Built in three milliseconds.</h2>
+        <h2>Built in under<br>4 milliseconds.</h2>
         <p>Checking a change has to be cheap enough to do every time. Fang writes a debug build of a small program in 3.6 ms, and its compiler compiles its own 17,700 lines in about 68 ms.</p>
         <p class="note">Most of the gap is start-up, linking and standard-library work that Fang doesn’t have.</p>
       </div>
@@ -137,7 +138,7 @@ and nothing else: no other files, programs or network, no foreign code, no syste
       <div>
         <h3>Where it runs</h3>
         <p>Linux, Windows, macOS, FreeBSD and WebAssembly. Build for any of them with <code>--target</code>.</p>
-        <p class="note">Tested on real Linux, macOS and Windows machines, on x64 and Apple and ARM processors. Windows on the screen: Linux, an M5 Mac and Wine. WebAssembly ran in Node and Chrome, RISC-V in an emulator. FreeBSD and Windows on ARM build but haven't been run yet.</p>
+        <p class="note">Tested on real Linux, macOS and Windows machines, on x64 and Apple and ARM processors. Programs with windows ran on Linux, an M5 Mac and Wine. WebAssembly ran in Node and Chrome, RISC-V in an emulator. FreeBSD and Windows on ARM build but haven't been run yet.</p>
       </div>
     </div>
   </section>
