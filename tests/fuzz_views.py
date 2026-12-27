@@ -183,6 +183,70 @@ class G:
             elif c == 9 and k > 0: out.append("    " * d + f"let _ = m{r.randint(0, k - 1)}(mut b, mut x, room, t)")
         for _ in range(r.randint(1, 5)): step(1)
         return f"fn m{k}(mut b: Box, mut x: List<i64>, room: i64, t: bool) -> List<i64> {{\n" + "\n".join(out) + f"\n    return {r.choice(here + olds + ['[5, 6, 7]'])}\n}}\n"
+    # a list and a slice of it in one struct, in functions that know nothing of that
+    def window(self, k):
+        r = self.r; out = []; far = r.random() < .3; vs = []
+        for _ in range(r.randint(1, 5)):
+            c = r.randint(0, 17)
+            if c >= 12:         # the slice in an optional, in an enum; round and round
+                x = r.choice(["b.xs[0..2]", "b.xs[0..2]", "b.ys[0..2]", "b.v"])
+                if c <= 13: out.append(r.choice([f"b.o = {x}", f"b.e = Seen.View({x})", "b.o = none"]))
+                elif c == 14: out.append("if let z = b.o { n += sum(z) }")
+                elif c == 15: out.append("match b.e {\n        .View(z) => { n += sum(z) }\n        .No => {}\n    }")
+                elif c == 16 and len(out) > 1: k0 = r.randint(0, len(out) - 1); out[k0:] = [f"for i{len(out)} in 0..{r.randint(1, 3)} {{ " + "\n    ".join(out[k0:]) + "\n    }"]; vs = [v for v in vs if v not in "\n".join(out[k0:])]
+                else: out.append(r.choice(["let ok = b.ys", f"for z in b.{r.choice(['v', 'w'])} {{ n += z }}", f"b.xs.push({self.num()})"]))
+            elif c <= 1: out.append(r.choice([f"b.xs.push({self.num()})", f"b.ys.push({self.num()})"]))
+            elif c <= 3: out.append(r.choice([f"b.xs[0] = {self.num()}", f"b.xs[0] = {self.num()}", f"b.ys[0] = {self.num()}"]))
+            elif c <= 5: out.append(f"n += sum({r.choice(['b.v', 'b.v', 'b.w'] + vs)})")
+            elif c == 6: out.append(f"{r.choice(['b.v', 'b.v', 'b.w'])} = {r.choice(['b.xs[0..2]', 'b.xs[0..2]', 'b.ys[0..2]', 'b.w', 'b.v'] + vs)}")
+            elif c == 7: n = f"u{len(out)}"; out.append(f"let {n} = {r.choice(['b.v', 'b.w', 'b.xs[0..2]'])}"); vs.append(n)
+            elif c == 8: out.append(r.choice(["b.xs = mk(4, room)", "b.xs = b.ys", "let o = b.xs; b.xs = b.ys; b.ys = o"]))
+            elif c == 9: out.append(f"n += grow_sum(mut b.{r.choice(['xs', 'ys'])}, {r.choice(['b.v', 'b.w'])})")
+            elif c == 10:
+                to = [j for j in range(k) if self.fars[j] == far]
+                out.append(f"n += w{r.choice(to)}({'' if far else 'mut '}b, room, t)" if to else r.choice(["b.xs.push(3)", "b = open(room)"] if not far else ["b.xs.push(4)"]))
+            elif c == 11: out.append(f"if t {{ {r.choice([f'b.xs[0] = {self.num()}', 'b.v = b.xs[0..2]', f'b.xs.push({self.num()})', 'return n'])} }}")
+        self.fars.append(far)
+        return f"fn w{k}({'b: &mut Win' if far else 'mut b: Win'}, room: i64, t: bool) -> i64 {{\n    var n = 0\n" + "".join(f"    {x}\n" for x in out) + "    return n\n}\n"
+    def windows(self):
+        r = self.r; self.fars = []; self.more = "struct Win { xs: List<i64>, ys: List<i64>, v: []i64, w: []i64, o: ?[]i64 = none, e: Seen = .No }\nenum Seen { View([]i64), No }\nfn open(room: i64) -> Win { let xs = mk(4, room); return Win{xs: xs, ys: mk(4, room), v: xs[0..2], w: [5, 6]} }\nfn open_far(room: i64) -> &mut Win { let b = new Win{xs: mk(4, room), ys: mk(4, room), v: [], w: [5, 6]}; b.v = b.xs[0..2]; return b }\nstruct Two { l: Win, r: Win }\nfn Two.left(mut self, room: i64, t: bool) -> i64 { return w0(MUTself.l, room, t) }\n" + "".join(self.window(k) for k in range(3))
+        self.more = self.more.replace("w0(MUTself.l, room, t)", "sum(self.l.v)" if self.fars[0] else "w0(mut self.l, room, t)")
+        self.w("var p = open(room)"); self.w(r.choice(["let f = open_far(room)", "let f = new Win{xs: a, ys: b, v: b[0..2], w: a[0..2]}", "let f = new Win{xs: mk(4, room), ys: b, v: b[0..2], w: [1, 2]}"])); self.w("var d = Two{l: open(room), r: open(room)}")
+        if r.random() < .5: self.w("var ws = [open(room), open(room)]"); places = ["ws[0]", "ws[1]", "ws[0]"]
+        else: self.w("var ws = Map<i64, Win>{}"); self.w("ws[0] = open(room)"); self.w("ws[1] = open(room)"); places = ["ws[0]", "ws[1]"]
+        if r.random() < .5: places = []
+        if r.random() < .3: self.w("p = Win{xs: a, ys: a, v: a[0..2], w: b[0..2]}")
+        for _ in range(r.randint(2, 5)):
+            c = r.randint(0, 9); k = r.randint(0, 2); x = r.choice(["p", "f", "p", "d.l", "d.r"] + places * 2)
+            if c <= 3: self.w(f"print(w{k}({'f' if self.fars[k] else 'mut ' + (x if x != 'f' else 'p')}, room, t))")
+            elif c == 4: self.w(f"{x}.xs.push({self.num()})")
+            elif c == 5: self.w(f"{x}.xs[0] = {self.num()}")
+            elif c == 6: self.w(f"{x}.v = {x}.xs[0..2]")
+            elif c == 7: self.w(r.choice([f"print(sum({x}.v))", f"print(sum({x}.w))"]))
+            elif c == 8: self.w("print(d.left(room, t))")
+            else: self.w(r.choice(["d.l = d.r", "d.r = p", "p.w = p.v", "f.w = f.v", "p = d.l"] + [f"{y} = p" for y in places] + [f"p = {y}" for y in places]))
+        for x in ["p", "f", "d.l", "d.r"] + places:
+            if r.random() < .3: self.w(f"print(sum({x}.v))")
+            if r.random() < .3: self.w(f"print(sum({x}.xs[..]))")
+    # rows taken out of lists and maps, put into others, and slices of them
+    def rows(self):
+        r = self.r; two = ["n"]; one = ["a"]; maps = ["mp"]; vs = []; self.w("var mp = Map<i64, List<i64>>{}"); self.w("mp[0] = b"); self.w("mp[1] = n[0]")
+        def row(): x = r.choice(two); return r.choice([f"{x}[0]", f"{x}[0]", f"{x}[1]", f"{r.choice(maps)}[{r.randint(0, 1)}]", r.choice(one)])
+        for i in range(r.randint(5, 12)):
+            c = r.randint(0, 11); x = r.choice(two); m = r.choice(maps)
+            if c <= 2: self.w(f"let v{i} = {row()}[0..2]"); vs.append(f"v{i}")
+            elif c <= 5:
+                self.w(f"var y{i} = " + r.choice([row(), f"if {x}.len > 2 {{ {x}.pop()! }} else {{ [4, 5, 6] }}", f"{x}.pop() ?? [4, 5, 6]", f"last_of(mut {x})", f"{m}.get(0) ?? [7, 8, 9]", f"{x}.find(|q| q.len > 3) ?? [1, 2, 3]", f"{m}.remove(5) ?? [1, 2, 3]"])); one.append(f"y{i}")
+                self.w(f"while {x}.len < 2 {{ {x}.push([1, 2, 3, 4]) }}")
+            elif c == 6: self.w(f"var z{i} = " + r.choice([x, f"[{row()}, {row()}]", f"{x}.map(|q| q)", f"{x}.filter(|q| q.len > 0)", f"nest({row()})", f"{x}[0..2].to_list()", f"[{row()}; 2]"])); two.append(f"z{i}"); self.w(f"while z{i}.len < 2 {{ z{i}.push([1, 2, 3, 4]) }}")
+            elif c == 7: self.w(r.choice([f"{x}.push({row()})", f"{x}[0] = {row()}", f"{m}[1] = {row()}", f"{x}.swap(0, 1)", f"{x}.reverse()", f"into(mut {x}, {row()})", f"{x}.insert(0, {row()})"]))
+            elif c == 8: self.w(f"var m{i} = {m}"); maps.append(f"m{i}")
+            else: l = row(); self.w(f"{l}.push({self.num()})"); self.w(f"{l}[0] = {self.num()}")
+            if vs and r.random() < .3: self.w(f"print(sum({r.choice(vs)}))")
+            if r.random() < .15: k = r.choice(one); self.w(f"{k}.push({self.num()})"); self.w(f"{k}[1] = {self.num()}")
+        for v in vs: self.w(f"print(sum({v}))")
+        for x in two + one:
+            if r.random() < .3: self.w(f"print({x})")
     def focused(self):
         r = self.r; self.more = "".join(self.helper(k) for k in range(3)); lists = ["g.items", "g.other", "a"]
         if r.random() < .25:            # a list, and a slice of it, from the same function
@@ -203,7 +267,10 @@ class G:
             if r.random() < .3: self.w(f"print(sum({l}[..]))")
     def program(self):
         self.more = ""
-        if self.r.random() < .5: self.focused(); return self.whole()
+        kind = self.r.random()
+        if kind < .3: self.focused(); return self.whole()
+        if kind < .55: self.windows(); return self.whole()
+        if kind < .75: self.rows(); return self.whole()
         for _ in range(self.r.randint(4, 14)): self.stmt()
         for l in self.lists:          # what is not used any more may be handed on without a copy
             if self.r.random() < .5: self.w(f"print(sum({l}[..]))")

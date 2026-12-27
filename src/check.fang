@@ -855,7 +855,7 @@ fn Comp.region_check(mut self, n: i64, t: i64, exp: i64) {
                     self.err(self.nodes[n].pos, "scratch-escape", "`{nm}` can hold pointers and comes from outside this `scratch` block", "copy out plain values, or move the variable inside the block")
                 }
             } else {
-                self.locals[root].read_in_par = true
+                if r.kind == 1 { self.par_seen.push(ParSeen{region: ri as i32, local: root as i32}) }
                 let elem = self.elem_of(t)
                 if self.has_ptr(t, 1) and not (ro and elem != 0 and not self.has_ptr(elem, 1)) {
                     let nm = self.syms[self.locals[root].name]
@@ -2522,6 +2522,11 @@ fn is_cmp(o: Op) -> bool { return o == Op.Eq or o == Op.Ne or o == Op.Lt or o ==
 fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let op = nd.op
     if op == Op.LAnd or op == Op.LOr {
+        if op == Op.LOr and self.types[self.check(nd.a, self.t_bool)].kind == TyK.Opt {
+            self.err(nd.pos, "type-mismatch", "`or` is for conditions, and this may be a value or `none`", "for a value to use instead: `x ?? other`")
+            self.check(nd.b, 0)
+            return self.t_bool
+        }
         self.nodes[n].a = self.check_to(nd.a, self.t_bool, "operand of `and`/`or`") as i32
         self.nodes[n].b = self.check_to(nd.b, self.t_bool, "operand of `and`/`or`") as i32
         return self.t_bool
@@ -4526,16 +4531,17 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
             let bit = (op == Op.And or op == Op.Or or op == Op.Xor) and self.types[t].kind == TyK.Int
             if op == Op.Add or op == Op.Mul or op == Op.Min or op == Op.Max or bit {
                 if not self.lvalue(nd.a, "assign to") { return }
-                if self.locals[l].red != Op.None and self.locals[l].red != op { self.err(nd.pos, "mixed-reduction", "a reduction must use one operator", "") }
-                self.locals[l].red = op
                 self.nodes[n].op = op
                 self.nodes[n].flag = 1
                 self.nodes[n].b = self.check_to(rhs, t, "assignment") as i32
                 var ri = self.cur_region
                 while ri != 0 {
                     if self.regions[ri].kind == 1 and l < self.regions[ri].first_local {
-                        self.reds.push(ri as i32)
-                        self.reds.push(l as i32)
+                        for o in self.reds { if o.region == ri and o.local == l and o.op != op {
+                            self.err(nd.pos, "mixed-reduction", "a reduction must use one operator", "")
+                            return
+                        } }
+                        self.reds.push(Red{region: ri as i32, local: l as i32, op: op})
                     }
                     ri = self.regions[ri].parent
                 }
@@ -4787,6 +4793,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
         self.nodes[n].b = self.check_to(nd.b, self.t_i64, "range end") as i32
     }
     let first_call = self.calls.len
+    let first_seen = self.par_seen.len
     let save = self.open_region(1, n)
     let rg = self.cur_region
     let l = self.new_local(nd.sym, self.t_i64, false, nd.pos)
@@ -4813,13 +4820,15 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
     self.nodes[n].flag = rg as i32
     self.sites.push(ParSite{pos: nd.pos, first: first_call as i32, last: self.calls.len as i32})
     // reductions may not be read inside the loop
-    for i in 0..self.reds.len / 2 {
-        if self.reds[i * 2] == rg {
-            let v = self.reds[i * 2 + 1] as i64
-            if self.locals[v].read_in_par { self.err(nd.pos, "reduction-read", "`{self.syms[self.locals[v].name]}` is a reduction, so its value is not known inside the loop", "accumulate into it without reading it") }
+    // (what is read in a loop inside this one was noted for this one as well)
+    for o in self.reds { if o.region == rg {
+        for i in first_seen..self.par_seen.len {
+            if self.par_seen[i].region == rg and self.par_seen[i].local == o.local {
+                self.err(nd.pos, "reduction-read", "`{self.syms[self.locals[o.local].name]}` is a reduction, so its value is not known inside the loop", "accumulate into it without reading it")
+                break
+            }
         }
-    }
-    for i in 1..self.locals.len { self.locals[i].read_in_par = false }
+    } }
     // written slices must not overlap anything else the body touches
     var checks = 0
     for i in 0..self.paruses.len {

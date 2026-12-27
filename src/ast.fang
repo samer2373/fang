@@ -56,7 +56,7 @@ struct LocalV {
     // `fresh`: a `var` slice that so far only held arrays made for it; `relied`: a `par for` was accepted because of that
     fresh: bool, relied: bool,
     taken: bool,          // a lambda's copy of a variable outside it
-    red: Op = .None, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
+    red: Op = .None, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
     reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, far: bool, map: i32, source: i32,
     // a `var` that looks into `origin` and only ever moves on, see `cursor` in last.fang: 1 + the number of changes when it began
@@ -76,6 +76,9 @@ struct Later { node: i32, ty: i32, map: i32, inst: i32, arg: i32, depth: i32, ow
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)
+// `local` is a reduction of the loop `region`; `ParSeen`: its value is read in there
+struct Red { region: i32, local: i32, op: Op }
+struct ParSeen { region: i32, local: i32 }
 struct ParSite { contract: bool, pos: i32, first: i32, last: i32 }
 
 // `module`: a standard module, written in ordinary Fang but allowed to use the private parts of the library
@@ -106,7 +109,7 @@ struct Comp {
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
     params: List<Param>, tpsyms: List<i32>,
     fns: List<FnDecl>, tdecls: List<TypeDecl>, consts: List<ConstDecl>, insts: List<FnInst>,
-    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, turns: List<View>, harms: List<u8>, harms_of: i64, ret_end: i64, on_way: List<i64>, other_ways: List<i64>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
+    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<Red>, par_seen: List<ParSeen>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, turns: List<View>, harms: List<u8>, harms_of: i64, ret_end: i64, on_way: List<i64>, other_ways: List<i64>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
     rt: List<i32>, main_inst: i64, tests: List<i32>, intrin: List<i32>,
     // symbol -> declaration maps (indexed by symbol id)
     sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,

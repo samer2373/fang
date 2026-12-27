@@ -169,6 +169,7 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/fuzz_values.py`: random programs that copy, share and change nested lists and maps, compared with Python.
 - `tests/fuzz_share.py`: random functions that hand lists around, compared with a compiler that copies whenever in doubt.
 - `tests/fuzz_views.py`: programs that keep slices while lists grow; whatever is accepted must not depend on how much room the lists have.
+- `tests/fuzz_par.py`: nested `par for` loops with totals; what is accepted must give the same on one core, on eight, and in the build without threads.
 - `tests/fuzz_sums.py`: loops with numbers close to the limits of their types; both backends must stop, or give the same.
 - `tests/fuzz_math.py`: `exp ln pow` and others against exact arithmetic.
 - `tests/store_full_test.py`: the store on a real 3 MB disk that is full, killed at random. `tests/store_power_test.py`: the same file as a

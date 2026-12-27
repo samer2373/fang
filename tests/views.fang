@@ -182,3 +182,49 @@ test "one list in many places, changed in a loop" {
     for i in 0..1000 { assert xs[i][0] == i and ys[i][0] == i and zs[i][0] == 0 }
     assert c[0] == 0
 }
+struct Buf { data: List<i64>, unread: []i64 }
+fn Buf.feed(mut self, x: i64) {
+    self.data.push(x)
+    self.data[0] = 42
+    self.unread = self.data[..]
+}
+fn Buf.next(mut self) -> i64 {
+    let x = self.unread[0]
+    self.unread = self.unread[1..]
+    return x
+}
+fn mark(b: &mut Buf) -> i64 {
+    b.data[1] = 7
+    return b.unread[0]
+}
+test "a list and a window into it, in one struct" {
+    var b = Buf{data: [1, 2], unread: []}
+    b.feed(3)
+    b.feed(4)
+    assert b.next() == 42 and b.next() == 2 and b.unread.len == 2
+    b.data.push(5)
+    b.data[0] = 1
+    b.unread = b.data[1..]
+    assert b.next() == 2
+    let far = new Buf{data: [1, 2], unread: []}
+    far.feed(3)
+    far.unread = far.data[1..]
+    assert mark(far) == 7
+}
+test "one variable, two loops" {
+    var n = 0
+    par for i in 0..500 { n += i }
+    assert n == 124750
+    n = 0
+    par for i in 0..500 { n = max(n, i) }
+    assert n == 499
+    par for i in 0..20 {
+        var part = 1
+        par for j in 0..5 { part += j }
+        assert part == 11
+        part = 9
+        par for j in 0..5 { part = min(part, j) }
+        n += part
+    }
+    assert n == 499
+}

@@ -1346,3 +1346,178 @@ fn main() {
     xs[0] = 9
     print(seen[0].data[0])
 }
+### aliased-mut
+struct Buf { data: List<i64>, unread: []i64 }
+fn Buf.feed(mut self, x: i64) -> i64 {
+    self.data.push(x)
+    self.data[0] = 42
+    return self.unread[0]
+}
+fn main() {
+    var b = Buf{data: [1, 2], unread: []}
+    b.unread = b.data[..]
+    print(b.feed(3))
+}
+### aliased-mut
+struct Both { xs: List<i64>, v: []i64 }
+fn feed(mut xs: List<i64>, v: []i64) -> i64 {
+    xs.push(0)
+    xs[0] = 42
+    return v[0]
+}
+fn outer(mut b: Both) -> i64 { return feed(mut b.xs, b.v) }
+fn main() {
+    var b = Both{xs: [1, 2], v: []}
+    b.v = b.xs[0..1]
+    print(outer(mut b))
+}
+### stale-view
+struct Both { xs: List<i64>, v: []i64 }
+fn make() -> &mut Both {
+    let b = new Both{xs: [1, 2], v: []}
+    b.v = b.xs[0..1]
+    return b
+}
+fn main() {
+    let b = make()
+    b.xs.push(0)
+    b.xs[0] = 42
+    print(b.v[0])
+}
+### stale-view
+struct Both { xs: List<i64>, v: []i64 }
+fn mark(mut b: Both) -> i64 {
+    b.xs[0] = 42
+    return b.v[0]
+}
+fn main() {
+    var b = Both{xs: [1, 2], v: []}
+    b.v = b.xs[0..1]
+    b.xs.push(0)
+    print(mark(mut b))
+}
+### stale-view
+struct Buf { data: List<i64>, unread: []i64 }
+fn Buf.skip(mut self) { self.unread = self.unread[1..] }
+fn main() {
+    var b = Buf{data: [1, 2, 3], unread: []}
+    b.unread = b.data[..]
+    b.data.push(4)
+    b.skip()
+    b.data[1] = 9
+    print(b.unread[0])
+}
+### stale-view
+struct Box { items: List<i64> }
+fn swap(mut b: Box) -> List<i64> {
+    let old = b.items
+    b.items = [6, 7]
+    let new_one = b.items
+    b.items = new_one
+    return old
+}
+fn clear(mut b: Box) { b.items = [6, 7] }
+fn main() {
+    var b = Box{items: [1, 2, 3]}
+    let v = b.items[0..2]
+    var old = swap(mut b)
+    clear(mut b)
+    old.push(4)
+    old[0] = 9
+    print(v[0])
+}
+### reduction-read
+fn main() {
+    var total = 0
+    var seen = [0; 100]
+    par for i in 0..100 {
+        total += 1
+        seen[i] = total
+        var part = 0
+        par for j in 0..5 { part += j }
+        seen[i] += part
+    }
+    print(seen[99])
+}
+### reduction-read
+fn main() {
+    var total = 0
+    var seen = [0; 100]
+    par for i in 0..100 {
+        scratch {
+            par for j in 0..5 { total += j }
+            par for j in 0..5 { let twice = total * 2 }
+        }
+    }
+}
+### mixed-reduction
+fn main() {
+    var n = 0
+    par for i in 0..10 {
+        par for j in 0..5 { n += j }
+        par for j in 0..5 { n = max(n, j) }
+    }
+}
+### type-mismatch
+fn main() {
+    let xs = [1, 2]
+    let n = xs.find(|x| x > 5) or 7
+}
+### stale-view
+fn main() {
+    var rows = [[1, 2], [3, 4]]
+    let v = rows[1][..]
+    var last = rows.pop()!
+    last.push(5)
+    last[1] = 78
+    print(v[1])
+}
+### stale-view
+struct Win { xs: List<i64>, v: []i64 }
+fn open() -> Win {
+    let xs = [1, 2, 3]
+    return Win{xs: xs, v: xs[0..2]}
+}
+fn main() {
+    var all = [open()]
+    all[0].xs.push(5)
+    all[0].xs[0] = 9
+    print(all[0].v[0])
+}
+### stale-view
+struct Win { xs: List<i64>, v: []i64 }
+fn open() -> Win {
+    let xs = [1, 2, 3]
+    return Win{xs: xs, v: xs[0..2]}
+}
+fn main() {
+    var all = [1, 2].map(|x| open())
+    all[0].xs.push(5)
+    all[0].xs[0] = 9
+    print(all[0].v[0])
+}
+### stale-view
+struct Win { xs: List<i64>, v: []i64 }
+fn open() -> Win {
+    let xs = [1, 2, 3]
+    return Win{xs: xs, v: xs[0..2]}
+}
+fn main() {
+    var all = Map<str, Win>{}
+    all["a"] = open()
+    all["a"].xs.push(5)
+    all["a"].xs[0] = 9
+    print(all["a"].v[0])
+}
+### stale-view
+struct Win { xs: List<i64>, v: []i64 }
+fn show(mut b: Win) -> i64 {
+    b.v = b.xs[0..2]
+    b.xs.push(562)
+    b.xs[0] = 717
+    return b.v[0]
+}
+fn main() {
+    var b = Win{xs: [1, 2, 3], v: []}
+    print(show(mut b))
+}

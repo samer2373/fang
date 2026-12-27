@@ -2149,9 +2149,10 @@ struct SumX { local: i64, off: i64 }
 fn Comp.sums_x(mut self, rg: i64) -> List<SumX> {
     var out = List<SumX>{}
     if rg < 0 { return out }
-    for i in 0..self.reds.len / 2 {
-        let l = self.reds[i * 2 + 1] as i64
-        if self.reds[i * 2] != rg or not self.is_fl(self.locals[l].ty) { continue }
+    for o in self.reds {
+        let l = o.local as i64
+        if o.region != rg or not self.is_fl(self.locals[l].ty) { continue }
+        self.locals[l].red = o.op
         if self.locals[l].red != Op.Add and self.locals[l].red != Op.Mul { continue }
         var seen = false
         for o in out { if o.local == l { seen = true } }

@@ -9,9 +9,12 @@ Three language experts attacked 0.3.0 (one Fable, two Astra models, each with it
 - `stale-view`: reading a slice whose list may have grown and was written to after that, and writing through one whose list may have grown. What the slice showed
   depended on how much room the list happened to have, so even a line that only made a text for a log could change a result. Take the slice again, or copy it before.
   The compiler follows lists through functions: taken out of a struct, handed from one place to another, returned together with a slice of themselves.
+  Also a struct that holds a list and a slice of it, such as a buffer with a window into what is not read yet: a function that gets one is looked at
+  together with what its callers put in there.
 - `aliased-mut` also when the slice comes in a struct, from a function, or in a variable: `f(mut xs, V{v: xs[..]})`.
 - A contract that changes something through a reference or a slice it is given.
 - Methods and enum variants whose names begin with `__`, outside of the file that declares them. Until now only fields and functions were private.
+- `par for`: reading a running total inside the loop, also when another `par for` follows in the body. That hid the mistake, and the value depended on the number of cores.
 - `par for`: handing on `mut rs[i].list` together with a slice that is kept in `rs[i]` and may look into another element's list. It was a race.
 - A field's default that needs itself: `struct R { r: i64 = R{}.r }`.
 

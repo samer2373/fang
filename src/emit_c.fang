@@ -1325,7 +1325,10 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
     var caps = Map<i64, i64>{}
     self.captures(nd.c, r.first_local, mut caps)
     var reds = Map<i64, i64>{}
-    for i in 0..self.reds.len / 2 { if self.reds[i * 2] == rg { reds.set(self.reds[i * 2 + 1], 1) } }
+    for o in self.reds { if o.region == rg {
+        reds.set(o.local, 1)
+        self.locals[o.local].red = o.op
+    } }
     // body function, written to the prelude buffer
     let saved = self.out
     let marks = self.marks
