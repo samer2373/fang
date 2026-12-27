@@ -161,7 +161,7 @@ fn Comp.type_in(mut self) -> i64 {
     let name = self.ident("a type")
     let n = self.node(NK.TName, pos, 0, 0)
     self.nodes[n].sym = name as i32
-    if self.at(P.Lt) { self.nodes[n].a = self.type_args() as i32 }
+    if self.at(P.Lt) and self.syms[name][0] >= 'A' and self.syms[name][0] <= 'Z' { self.nodes[n].a = self.type_args() as i32 }
     return n
 }
 fn Comp.type_args(mut self) -> i64 {

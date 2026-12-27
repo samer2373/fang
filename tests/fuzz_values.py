@@ -95,6 +95,7 @@ class G:
         return INIT[ty] if ty != "OL" else "nothing()", ZERO[ty]()
     def st(g, d=2):
         r = g.r; k = r.random(); x = r.randint(0, 9)
+        if r.random() < .12: return g.hand_over()
         if k < .22:
             ty = r.choice(list(TY)); e, v = g.ex(ty); m = r.random() < .6; g.n += 1
             g.w(f"{'var' if m else 'let'} v{g.n}: {TY[ty]} = {e}"); g.v.append((f"v{g.n}", ty, m, [v])); return
@@ -166,6 +167,27 @@ class G:
             base = len(g.v); old = g.ind; g.w("scratch {" if scratch and r.random() < .7 else "if one == 1 {"); g.ind += "    "
             for _ in range(r.randint(1, 5)): g.st(d - 1)
             g.show(base); g.v = g.v[:base]; g.ind = old; g.w("}")
+    # a value goes somewhere and its place gets a new one at once, which the compiler may do without a copy
+    def hand_over(g):
+        r = g.r; ty = r.choice(["L", "L", "B", "D", "LL", "LB", "M", "OL"]); p = g.place(ty, True)
+        if not p or "[" in p[0] and r.random() < .5: return
+        v = p[1][p[2]]; k = r.random(); fresh = (INIT[ty] if ty != "OL" else "nothing()", ZERO[ty]())
+        if k < .35:
+            g.n += 1; name = f"v{g.n}"; m = r.random() < .6; g.w(f"{'var' if m else 'let'} {name}: {TY[ty]} = {p[0]}"); h = [cp(v)]
+            if r.random() < .2: g.st(0)
+            if g.place_value(p) is not None or ty == "OL": e = g.ex(ty, 0) if r.random() < .2 else fresh; g.w(f"{p[0]} = {e[0]}"); p[1][p[2]] = e[1]
+            g.v.append((name, ty, m, h)); return
+        if k < .7 and ty in "LB":
+            q = g.place("L" + ty, True)
+            if q and q[0].split(".")[0].split("[")[0] != p[0].split(".")[0].split("[")[0]:
+                g.w(f"{q[0]}.push({p[0]})"); q[1][q[2]].append(v); g.w(f"{p[0]} = {fresh[0]}"); p[1][p[2]] = fresh[1]
+            return
+        q = g.place(ty, True)
+        if q and q[0].split(".")[0].split("[")[0] != p[0].split(".")[0].split("[")[0]:
+            g.n += 1; g.w(f"let t{g.n} = {p[0]}"); g.w(f"{p[0]} = {q[0]}"); g.w(f"{q[0]} = t{g.n}"); p[1][p[2]], q[1][q[2]] = q[1][q[2]], v
+    def place_value(g, p):
+        try: return p[1][p[2]]
+        except (KeyError, IndexError): return None
     def show(g, base=0):
         for name, ty, m, h in g.v[base:]: g.w(f"show_{ty}({name})"); g.exp.append(js(ty, h[0]))
     def program(g):
@@ -173,6 +195,8 @@ class G:
         for i in range(g.r.randint(8, 40)):
             g.st()
             if g.r.random() < .08: g.show()
+        # half of the programs do not look at everything in the end, so that other lines are the last to use a variable
+        if g.r.random() < .5: g.v = [v for v in g.v if g.r.random() < .4]; g.r.shuffle(g.v)
         g.show(); g.w("print(acc)"); g.exp.append(str(g.acc))
         shows = "".join(f"fn show_{t}(x: {n}) {{ print(to_json(x)) }}\n" for t, n in TY.items() if t not in ("T", "MB"))
         shows += 'fn show_MB(x: Map<i64, Box>) { for k, v in x { write("{k}={to_json(v)} ") }; print("") }\nfn show_T(x: Tag) { match x { .Many(l) => print("Many {to_json(l)}"), .One(i) => print("One {i}"), .Boxed(b) => print("Boxed {to_json(b)}") } }\n'

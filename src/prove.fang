@@ -10,6 +10,8 @@ struct Fact { x: i64, y: i64, c: i64 }
 // term + constant; term -1 = not linear, 0 = zero
 struct Lin { t: i64, c: i64 }
 
+struct Reach { lo: i64, hi: i64 }
+
 struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: [mut]i64, stamp: [mut]i64, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, loose: Map<i64, i64> }
 
 const INF = 4611686018427387904
@@ -691,6 +693,61 @@ fn Comp.prove_index(mut self, mut p: Prover, n: i64) {
     }
 }
 
+// What `n`, an integer, can be at least and at most.
+fn Comp.reach(mut self, mut p: Prover, n: i64) -> Reach {
+    let ty = self.types[self.nodes[n].ty]
+    var r = Reach{lo: -9223372036854775807 - 1, hi: 9223372036854775807}
+    if not ty.signed { r.lo = 0 }
+    if ty.bits < 64 { r = if ty.signed { Reach{lo: 0 - (1 << (ty.bits - 1)), hi: (1 << (ty.bits - 1)) - 1} } else { Reach{lo: 0, hi: (1 << ty.bits) - 1} } }
+    let l = self.lin(mut p, n)
+    if l.t < 0 or abs(l.c) > INF / 4 { return r }
+    let hi = p.bound(l.t, 0)
+    let lo = p.bound(0, l.t)
+    if hi < INF / 2 and hi > 0 - INF / 2 { r.hi = min(r.hi, hi + l.c) }
+    if lo < INF / 2 and lo > 0 - INF / 2 { r.lo = max(r.lo, l.c - lo) }
+    return r
+}
+// Does `a + b`, `a - b` or `a * b` always fit its type? Then the program need not check it.
+fn Comp.in_range(mut self, mut p: Prover, nd: Node, t: i64) -> bool {
+    let ty = self.types[t]
+    if ty.kind != TyK.Int or nd.op != Op.Add and nd.op != Op.Sub and nd.op != Op.Mul or self.mutates(nd.b) { return false }
+    if ty.bits == 64 and not ty.signed { return false }
+    let x = self.reach(mut p, nd.a)
+    let y = self.reach(mut p, nd.b)
+    if x.lo > x.hi or y.lo > y.hi { return false }
+    let most = if ty.bits == 64 { 9223372036854775807 } else if ty.signed { (1 << (ty.bits - 1)) - 1 } else { (1 << ty.bits) - 1 }
+    let least = if ty.signed { -1 - most } else { 0 }
+    if nd.op == Op.Mul {
+        let big = 1 << 31
+        if x.lo <= 0 - big or x.hi >= big or y.lo <= 0 - big or y.hi >= big { return false }
+        let a = min(min(x.lo * y.lo, x.lo * y.hi), min(x.hi * y.lo, x.hi * y.hi))
+        let b = max(max(x.lo * y.lo, x.lo * y.hi), max(x.hi * y.lo, x.hi * y.hi))
+        return a >= least and b <= most
+    }
+    let a = self.lin(mut p, nd.a)
+    let b = self.lin(mut p, nd.b)
+    var up = false
+    var down = false
+    if nd.op == Op.Add {
+        up = y.hi <= 0 or x.hi <= 0 or x.hi <= most - y.hi
+        down = y.lo >= 0 or x.lo >= 0 or x.lo >= least - y.lo
+        if t == self.t_i64 and y.lo == y.hi and a.t > 0 and abs(y.lo) < INF / 4 and abs(a.c) < INF / 4 {
+            // i < n leaves room for i + 1, whatever n is
+            if not up and y.lo + a.c > 0 { up = self.headroom(mut p, a.t, y.lo + a.c, true) }
+            if not down and y.lo + a.c < 0 { down = self.headroom(mut p, a.t, 0 - y.lo - a.c, false) }
+        }
+        return up and down
+    }
+    // x - y: neither limit can be passed when y has the right sign
+    up = y.lo >= 0 or x.hi <= most + y.lo
+    down = y.hi <= 0 or x.lo >= least + y.hi
+    if not ty.signed { down = x.lo >= y.hi }
+    if t == self.t_i64 and y.lo == y.hi and a.t > 0 and abs(y.lo) < INF / 4 and abs(a.c) < INF / 4 {
+        if not down and a.c - y.lo < 0 { down = self.headroom(mut p, a.t, y.lo - a.c, false) }
+    }
+    return up and down
+}
+
 // Walk an expression in evaluation order.
 fn Comp.pv(mut self, mut p: Prover, n: i64) {
     if n == 0 { return }
@@ -715,6 +772,7 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
                     if not p.trial { self.nodes[n].flag = 1 }
                 }
             }
+            if p.spec == 0 and not p.trial and self.in_range(mut p, nd, nd.ty) { self.nodes[n].flag = 3 }
         }
         .IfExpr => {
             self.pv(mut p, nd.a)
@@ -937,10 +995,11 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
         .Assign => {
             self.pv(mut p, nd.b)
             self.pv(mut p, nd.a)
+            if p.spec == 0 and not p.trial and nd.flag == 0 and self.nodes[nd.a].kind == NK.Local and self.in_range(mut p, nd, self.nodes[nd.a].ty) { self.nodes[n].flag = 3 }
             let r = if self.via_element(nd.a) { -1 } else { self.path_root(nd.a) }
             if r < 0 { return }
             let lhs = self.nodes[nd.a]
-            if lhs.kind == NK.Local and self.types[lhs.ty].kind == TyK.Int and (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag == 0 and lhs.ty == self.t_i64 {
+            if lhs.kind == NK.Local and self.types[lhs.ty].kind == TyK.Int and (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag != 1 and lhs.ty == self.t_i64 {
                 let k = self.nodes[nd.b]
                 let t = p.term(lhs.x * 65536)
                 if k.kind == NK.Int and k.x > -1048576 and k.x < 1048576 {

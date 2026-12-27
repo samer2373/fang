@@ -1,0 +1,213 @@
+// Lists and maps change hands without a copy where nobody can look at the old variable again (src/last.fang).
+// Each of these would show the wrong elements if the compiler took such a case for safe when it is not.
+struct Box { xs: List<i64>, name: str }
+struct Holder { out: List<i64>, other: List<i64>, boxes: List<Box> }
+struct Keeper { part: []i64 }
+
+fn Holder.swap(mut self) -> List<i64> {
+    let saved = self.out
+    self.out = List<i64>{}
+    self.out.push(1)
+    let r = self.out
+    self.out = saved
+    self.out.push(99)
+    return r
+}
+fn Holder.not_taken(mut self) -> List<i64> {
+    let saved = self.out
+    self.out.push(7)
+    self.out = List<i64>{}
+    return saved
+}
+fn Holder.wrong_field(mut self) -> List<i64> {
+    let saved = self.out
+    self.other = List<i64>{}
+    self.out[0] = 50
+    return saved
+}
+fn three() -> List<i64> { return [1, 2, 3] }
+fn first_two(xs: []i64) -> []i64 { return xs[0..2] }
+fn at(mut xs: List<i64>) -> i64 {
+    xs[0] = 40
+    return 0
+}
+
+test "a row goes into a table and starts again" {
+    var rows: List<List<i64>> = []
+    var row: List<i64> = []
+    for i in 0..9 {
+        row.push(i)
+        if i % 3 == 2 {
+            rows.push(row)
+            row = []
+        }
+    }
+    row.push(5)
+    rows[0].push(77)
+    assert rows.len == 3 and rows[0] == [0, 1, 2, 77] and rows[1] == [3, 4, 5] and rows[2] == [6, 7, 8] and row == [5]
+}
+test "the same list goes in again and again" {
+    var rows: List<List<i64>> = []
+    let row = three()
+    for i in 0..3 {
+        rows.push(row)
+        rows[i][0] = i * 10
+    }
+    assert rows[0][0] == 0 and rows[1][0] == 10 and rows[2] == [20, 2, 3]
+}
+test "a loop leaves before the list gets its new value" {
+    var rows: List<List<i64>> = []
+    var row = three()
+    for i in 0..3 {
+        rows.push(row)
+        if i < 2 { continue }
+        row = []
+    }
+    rows[0][0] = 9
+    rows[1].push(4)
+    assert rows[1] == [1, 2, 3, 4] and rows[2] == [1, 2, 3] and row.len == 0
+}
+test "the new value is made from the old one" {
+    var rows: List<List<i64>> = []
+    var row = three()
+    rows.push(row)
+    row = same(row)
+    row[0] = 8
+    assert rows[0] == [1, 2, 3] and row == [8, 2, 3]
+    var b = Box{xs: three()}
+    var c = b
+    b = Box{xs: b.xs, name: "b"}
+    b.xs[1] = 6
+    assert c.xs == [1, 2, 3] and b.xs == [1, 6, 3]
+}
+fn same(xs: List<i64>) -> List<i64> { return xs }
+test "the call that makes the new value changes the old one" {
+    var rows: List<List<i64>> = []
+    var row = three()
+    rows.push(row)
+    row = spoil(mut row)
+    assert rows[0] == [1, 2, 3] and row == [5]
+}
+fn spoil(mut xs: List<i64>) -> List<i64> {
+    xs[0] = 40
+    return [5]
+}
+test "somebody still looks at the variable" {
+    var x = three()
+    let v = x
+    var y = x
+    y[0] = 9
+    assert v == [1, 2, 3] and y[0] == 9
+    var p = Box{xs: three()}
+    let q = p.xs
+    var r = p
+    r.xs[2] = 0
+    assert q == [1, 2, 3]
+}
+test "a slice still looks at the variable" {
+    var x = three()
+    let s = x[0..2]
+    var y = x
+    y[0] = 9
+    assert s == [1, 2] and y[0] == 9
+    var z = three()
+    let t = first_two(z)
+    var w = z
+    w[1] = 9
+    assert t[1] == 2 and w[1] == 9
+    var a = three()
+    let k = Keeper{part: a[..]}
+    var b = a
+    b[0] = 9
+    assert k.part[0] == 1 and b[0] == 9
+}
+test "the place is worked out after the value" {
+    var rows: List<List<i64>> = [three(), three()]
+    var x = three()
+    rows[at(mut x)] = x
+    assert rows[0] == [1, 2, 3]
+}
+test "fields" {
+    var h = Holder{out: [1, 2]}
+    let r = h.swap()
+    assert r == [1] and h.out == [1, 2, 99]
+    var i = Holder{out: [1, 2]}
+    assert i.not_taken() == [1, 2] and i.out.len == 0
+    var j = Holder{out: [1, 2], other: [3]}
+    assert j.wrong_field() == [1, 2] and j.out == [50, 2] and j.other.len == 0
+}
+test "swap" {
+    var a = three()
+    var b: List<i64> = [7]
+    let t = a
+    a = b
+    b = t
+    a.push(8)
+    b.push(4)
+    assert a == [7, 8] and b == [1, 2, 3, 4]
+}
+test "two uses in one statement" {
+    let x = three()
+    var h = Holder{
+        out: x,
+        other: x,
+    }
+    h.out[0] = 5
+    assert h.other[0] == 1
+    var pair = [three(), three()]
+    let y = three()
+    pair = [y, y]
+    pair[0][0] = 5
+    assert pair[1][0] == 1
+}
+test "text of a list that goes on" {
+    var b: List<u8> = []
+    b.add("abc")
+    let s = b.str()
+    b[0] = 'x'
+    b.add("d")
+    let u = b.str()
+    b = []
+    b.add("zzzz")
+    assert s == "abc" and u == "xbcd"
+}
+test "a loop over the list that goes away" {
+    var all: List<List<i64>> = []
+    var x = three()
+    var n = 0
+    for v in x {
+        n += v
+        all.push(x)
+        x = [100, 200, 300, 400]
+        all[0][2] = 1000
+    }
+    assert n == 6
+}
+test "a value named in a string" {
+    var all: List<List<i64>> = []
+    let x = three()
+    all.push(x)
+    all[0][0] = 9
+    assert "{x[0]} {x.len}" == "1 3"
+}
+test "a lambda took it along" {
+    var all: List<List<i64>> = []
+    let x = three()
+    all.push(x)
+    all[0][0] = 9
+    assert [0].map(|i| x[i])[0] == 1
+}
+test "a while loop" {
+    var all: List<List<i64>> = []
+    var i = 0
+    while i < 2 {
+        var x = three()
+        x[0] = i
+        all.push(x)
+        i += 1
+    }
+    var y = three()
+    while all.len < 4 { all.push(y) }
+    all[2][0] = 70
+    assert all[0][0] == 0 and all[1][0] == 1 and all[3][0] == 1
+}

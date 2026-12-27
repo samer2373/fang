@@ -63,6 +63,23 @@ for k in ("index", "threads"):
     n += 1; r = subprocess.run([fang, "run", "--release", f"{t}/way.fang", k], capture_output=True)
     if r.stderr.count(b"in total") != 1 or b"in Cart.price" in r.stderr: bad.append(f"way of a crash, {k}: {r.stderr.decode()}")
 tool("way of a deep crash", ["run", "--release", f"{t}/way.fang", "deep"], 101, "stack overflow", "way.fang:8 in deep\n")
+# the same in programs laid out differently: a call whose bytes look like two once hid all callers behind it, in one program of ten
+import random
+from concurrent.futures import ThreadPoolExecutor
+def layout(k):
+    r = random.Random(k); many = r.randint(20, 40); bad_one = r.randint(many - 12, many - 1); src = "fn at(xs: []i64, i: i64) -> i64 { return xs[i] }\n"
+    for j in range(many):
+        src += f"fn f{j}(xs: []i64, n: i64) -> str {{\n    var s = \"{'x' * r.randint(0, 9)}\"\n    for i in 0..n {{ s = \"{{s}}{{i * {r.randint(1, 9999)}}}{'y' * r.randint(0, 30)}\" }}\n"
+        src += f"    if n == {j + 100} {{ print(at(xs, n)) }}\n    return s" + (f" + f{j - 1}(xs, n)" if j else "") + "\n}\n"
+    open(f"{t}/layout{k}.fang", "w").write(src + f"fn main() {{ print(f{many - 1}([1, 2], {bad_one + 100})) }}\n")
+    r = subprocess.run([fang, "run", "--release", f"{t}/layout{k}.fang"], capture_output=True, text=True)
+    got = [x.rsplit(" in ", 1)[1] for x in r.stderr.splitlines() if "called from" in x]
+    want = ([f"f{j}" for j in range(bad_one, many)] + ["main"])[:12]
+    return "" if got == want else f"callers in layout {k}: {got} instead of {want}"
+with ThreadPoolExecutor(4) as pool:
+    for x in pool.map(layout, range(24)):
+        n += 1
+        if x: bad.append(x)
 scripts = [
     ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
     ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),

@@ -1,0 +1,157 @@
+// Last uses.
+//
+// Lists and maps are values, so storing one somewhere copies it, unless nobody can look at the old one afterwards:
+//
+//     out.push(row)          // `row` is not mentioned again below, or the next statement that mentions it is `row = ...`
+//     let all = self.out     // the next statement that mentions `self` is `self.out = ...`
+//
+// Then the memory changes hands instead. All of this goes by names and places in the source: when in doubt, copy.
+
+// Can `n`, a list or something that holds lists, be handed over instead of copied?
+fn Comp.can_take(mut self, n: i64) -> bool {
+    if self.in_std or self.guess != 0 or self.cur_stmt == 0 or self.cur_body == 0 { return false }
+    var x = n
+    while self.nodes[x].kind == NK.Wrap or self.nodes[x].kind == NK.Retype { x = self.nodes[x].a }
+    var root = x
+    while self.nodes[root].kind == NK.Field { root = self.nodes[root].a }
+    if self.nodes[root].kind != NK.Local { return false }
+    let l = self.nodes[root].x
+    let v = self.locals[l]
+    let sym = v.name as i64
+    if sym == 0 or l < self.first_own or v.taken or v.region != self.cur_region as i32 { return false }
+    let st = self.nodes[self.cur_stmt]
+    if st.kind == NK.While or st.kind == NK.ForRange or st.kind == NK.ForIn or st.kind == NK.ParFor { return false }
+    // the statement must not mention it a second time: not before, in a place that is worked out after the value ...
+    let at = self.nodes[root].pos as i64
+    var line = min(st.pos as i64, at)
+    while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+    if self.mentioned(sym, line, at) { return false }
+    // ... and nothing after it may
+    if root == x and v.owned and v.depth == self.loop_depth as i32 and not self.mentioned(sym, at + 1, v.until) { return not self.slices_about(l, self.nodes[x].ty) }
+    // or it gets a new value before anybody looks
+    if not v.mutable or self.leaves(self.cur_stmt) { return false }
+    var s = st.next as i64
+    while s != 0 {
+        let nd = self.nodes[s]
+        if self.speaks_of(s, sym) {
+            var to = nd.pos as i64
+            while to > 0 and self.src[to - 1] != '\n' { to -= 1 }
+            return nd.kind == NK.Assign and nd.op == Op.None and not self.slices_about(l, self.nodes[x].ty) and not self.mentions_all(nd.b, sym) and self.same_place(nd.a, x) and not self.mentioned(sym, at + 1, to)
+        }
+        if self.leaves(s) { return false }
+        s = nd.next
+    }
+    return false
+}
+// The value `n` was handed over: whoever still looks into it needs a copy.
+fn Comp.took(mut self, n: i64) {
+    let o = self.origin(n)
+    if o > 0 { self.changed.push(o as i32) }
+}
+// `a` is not looked at yet, `b` is.
+fn Comp.same_place(self, a: i64, b: i64) -> bool {
+    let x = self.nodes[a]
+    let y = self.nodes[b]
+    if x.kind == NK.Name { return y.kind == NK.Local and self.locals[y.x].name == x.sym }
+    return x.kind == NK.Field and y.kind == NK.Field and x.sym == y.sym and self.same_place(x.a, y.a)
+}
+// Is there a variable called `sym` in `n`, which nobody has looked at yet, or in anything linked behind it?
+fn Comp.mentions_all(self, n: i64, sym: i64) -> bool {
+    var s = n
+    while s != 0 {
+        if self.speaks_of(s, sym) { return true }
+        s = self.nodes[s].next
+    }
+    return false
+}
+fn Comp.speaks_of(self, n: i64, sym: i64) -> bool {
+    let nd = self.nodes[n]
+    return nd.kind == NK.Name and nd.sym as i64 == sym or self.mentions_all(nd.a, sym) or self.mentions_all(nd.b, sym) or self.mentions_all(nd.c, sym) or self.mentions_all(nd.d, sym)
+}
+// Where are names written in the function? Pairs of a symbol and a place, found when first needed.
+fn Comp.find_names(mut self, n: i64) {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Name { self.named.push(nd.sym as i64 << 32 | nd.pos as i64) }
+        self.find_names(nd.a)
+        self.find_names(nd.b)
+        self.find_names(nd.c)
+        self.find_names(nd.d)
+        s = nd.next
+    }
+}
+// Is `sym` written in the function between these places in the source?
+fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool {
+    if self.named.len == 0 {
+        self.find_names(self.cur_body)
+        sort(self.named)
+    }
+    var lo = 0
+    var hi = self.named.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if self.named[mid] < (sym << 32 | from) { lo = mid + 1 } else { hi = mid }
+    }
+    return lo < self.named.len and self.named[lo] < (sym << 32 | to)
+}
+// May the statement `n` jump over the ones behind it?
+fn Comp.leaves(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Break or nd.kind == NK.Continue { return true }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            if self.leaves(s) { return true }
+            s = self.nodes[s].next
+        }
+    }
+    return false
+}
+// A slice looks at the memory of a list without a trace of which one. Could there be one that looks at `l`'s?
+fn Comp.slices_about(mut self, l: i64, t: i64) -> bool {
+    // a list of plain things can only be looked at as a slice of these
+    var of = -1
+    if self.is_list(t) and not self.listy(self.tylist[self.types[t].args]) { of = self.tylist[self.types[t].args] }
+    for o in self.slice_out { if self.holds_slice(o, of) { return true } }
+    for i in self.first_own..self.locals.len {
+        let v = self.locals[i]
+        // (a loop's own view of the list it goes over is looked after elsewhere)
+        if i != l and v.sym != 0 and not v.is_param and v.name as i64 != self.s_it and self.holds_slice(v.ty, of) { return true }
+    }
+    return self.holds_slice(self.locals[l].ty, of)
+}
+fn Comp.holds_slice(mut self, t: i64, of: i64) -> bool {
+    let k = t << 32 | of + 1
+    if let known = self.sliced.get(k) { return known }
+    let r = self.has_slice(t, 0, of)
+    self.sliced.set(k, r)
+    return r
+}
+// Does `t` hold a slice of `of`, or of anything if that is -1?
+fn Comp.has_slice(self, t: i64, depth: i64, of: i64) -> bool {
+    let ty = self.types[t]
+    if depth > 12 { return true }
+    match ty.kind {
+        .Fn => { return true }
+        .Slice => { return of < 0 or ty.elem == of or self.has_slice(ty.elem, depth + 1, of) }
+        .Ref => {
+            // a list of nodes that point to each other: give up early
+            return depth > 3 or self.has_slice(ty.elem, depth + 1, of)
+        }
+        .Array, .Opt => { return self.has_slice(ty.elem, depth + 1, of) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) {
+                for i in 0..ty.nargs { if self.has_slice(self.tylist[ty.args + i], depth + 1, of) { return true } }
+                return false
+            }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { if self.has_slice(f.ty, depth + 1, of) { return true } } else { for j in 0..f.nptys { if self.has_slice(self.tylist[f.ptys + j * 2], depth + 1, of) { return true } } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}

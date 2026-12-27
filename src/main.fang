@@ -5,8 +5,10 @@ use "lex"
 use "parse"
 use "types"
 use "check"
+use "last"
 use "prove"
 use "emit_c"
+use "quick"
 use "emit_x86"
 use "hunt"
 use "derive"
@@ -671,6 +673,7 @@ fn target_names() -> str {
 
 // Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
 fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
+
     c.notes_for_trace = not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0"
     if not write_file(src, emit_text(mut c)) {
         eprint("error: cannot write `{src}`")

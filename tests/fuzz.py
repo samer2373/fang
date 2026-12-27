@@ -270,9 +270,9 @@ def one(seed):
     if "timeout" in outs.values(): return ("timeout" if len(set(outs.values())) == 1 else "diff"), seed, repr(outs)
     if outs["dev"] != outs["dev-np"]: return "diff", seed, repr(outs)
     if "rel" in outs:
-        o = "integer overflow"
-        if o not in outs["rel"] and outs["rel"] != outs["rel-np"]: return "diff", seed, repr(outs)
-        if o not in outs["dev"] and outs["rel"] != outs["dev"]: return "diff", seed, repr(outs)
+        # a loop that looks back only at its end (src/quick.fang) may name another place
+        o = "integer overflow"; same = lambda x, y: x == y or o in x and o in y
+        if not same(outs["rel"], outs["rel-np"]) or not same(outs["rel"], outs["dev"]): return "diff", seed, repr(outs)
     os.unlink(p)
     return ("trap" if outs["dev"].startswith("101") else "ok"), seed, ""
 stat = {}; shown = 0

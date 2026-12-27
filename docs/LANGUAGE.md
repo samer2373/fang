@@ -48,6 +48,10 @@ structs too. The compiler shares memory where nobody can notice and copies where
 showing the old elements once the list has grown. A `for x in list` goes over the list as it was when the loop began, whatever the
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
+Nothing is copied when a variable hands its list over for good: where it is not mentioned again, or gets a new value next, as in
+`rows.push(row)` followed by `row = []`, in `let old = self.items` followed by `self.items = []`, or in a swap with `let t = a`. So `row = []` is
+better than `row.clear()` after a push.
+
 Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole
 page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
 called as `add_row(mut page, x)`. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
@@ -190,10 +194,10 @@ pages, which are usually faster but can stall a program when memory is nearly fu
 
 ## Checks, contracts and proofs
 
-Out-of-range indices, slices, division by zero, unwrapping `none`, invalid enum casts and failed asserts
-stop the program with a message and exit code 101. `--dev` also traps integer overflow; `--release` wraps, or traps
-where a proof depends on the number not wrapping. A program whose output cannot be written ends with exit code 1.
-`+% -% *%` always wrap.
+Out-of-range indices, slices, division by zero, unwrapping `none`, invalid enum casts, failed asserts and integers that leave
+their type (`+ - *`) stop the program with a message and exit code 101, in release builds too. In a small loop, a release build may look
+back for overflow at the end of the loop instead of at each step, and then names the first `+ - *` of the loop that went wrong. A program whose output cannot be written ends with exit code 1.
+`+% -% *%` wrap around, for hashes and the like.
 
 It also says how the program got there (on Linux, Windows and macOS; a program for macOS only if it was built on a Mac):
 
@@ -653,8 +657,8 @@ system other than your own needs [zig](https://ziglang.org/download) in PATH, wh
 program runs: `"linux-x64"`, `"windows-x64"`, `"wasm"` and so on. `fang test --target NAME FILE -o OUT` builds the tests to run there.
 The language and `std/` are the same everywhere, except:
 
-- The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig, wrap on integer overflow like
-  `--release`, and take a second or so (with zig, the very first build of each kind takes up to a minute).
+- The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig,
+  and take a second or so (with zig, the very first build of each kind takes up to a minute).
 - The kernel lock behind `--allow` is Linux only. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
   functions that touch files, programs or the network there.
 - Making room in a store on a full disk works on Linux only.

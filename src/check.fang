@@ -59,7 +59,7 @@ fn Comp.str_const(mut self, pos: i64, s: str) -> i64 {
 }
 fn Comp.new_local(mut self, sym: i64, ty: i64, mutable: bool, pos: i64) -> i64 {
     let id = self.locals.len
-    var l = LocalV{sym: sym as i32, name: sym as i32, ty: ty as i32, mutable: mutable, pos: pos as i32, region: self.cur_region as i32, depth: self.loop_depth as i32}
+    var l = LocalV{sym: sym as i32, name: sym as i32, ty: ty as i32, mutable: mutable, pos: pos as i32, region: self.cur_region as i32, depth: self.loop_depth as i32, until: self.scope_to as i32}
     if sym != 0 {
         l.shadow = self.sym_local[sym]
         self.sym_local[sym] = id as i32
@@ -177,6 +177,10 @@ fn Comp.own(mut self, n: i64) -> i64 {
         if self.moving and self.nodes[n].kind == NK.Local { self.locals[self.nodes[n].x].moved = true }
         return n
     }
+    if self.can_take(n) {
+        self.took(n)
+        return n
+    }
     return self.dup(n)
 }
 // `l` was bound to the value `init`, held by field a or b of `node`, without copying.
@@ -196,6 +200,11 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
         return
     }
     if self.is_new(init) {
+        self.locals[l].owned = true
+        return
+    }
+    if self.can_take(init) {
+        self.took(init)
         self.locals[l].owned = true
         return
     }
@@ -841,6 +850,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 self.err(self.nodes[arg].pos, "type-mismatch", "argument of `{name}`: expected `{wn}`, found `{hn}`", "")
             } else if self.nodes[arg].ty != self.t_err {
                 if self.lvalue(arg, "modify") { self.mut_arg(arg, pt) }
+                if not (self.types[pt].kind == TyK.Slice and self.nodes[arg].kind == NK.Local) and self.holds_slice(pt, -1) { self.slice_out.push(pt as i32) }
             }
             self.nodes[arg].flag = 1
         } else {
@@ -946,7 +956,12 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl) -> bool 
 }
 fn Comp.signature(self, di: i64) -> str {
     let d = self.fns[di]
-    let end = self.nodes[d.body].pos as i64
+    var end = self.nodes[d.body].pos as i64
+    if end <= d.pos {
+        // from C: there is no body
+        end = d.pos
+        while end < self.src.len and self.src[end] != '\n' and self.src[end] != '}' { end += 1 }
+    }
     return "signature: fn {self.src[d.pos..end].trim()}"
 }
 // A captured variable may only be lent out as `mut` when that cannot leak or race.
@@ -2299,6 +2314,10 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         // text never changes, so it cannot share memory with a list, unless the list is about to go
         let b = self.nodes[recv]
         if n == self.last_text and b.kind == NK.Local and self.locals[b.x].owned and not self.locals[b.x].is_param and self.cur_region == 0 { return t2 }
+        if self.can_take(recv) {
+            self.took(recv)
+            return t2
+        }
         let x = self.nodes.len
         self.nodes.push(self.nodes[n])
         self.nodes[x].next = 0
@@ -3044,6 +3063,8 @@ fn Comp.fields_body(mut self, pos: i64, base: i64, eq: bool) -> i64 {
 // ---- statements ----
 fn Comp.check_block(mut self, n: i64) {
     let base = self.locals.len
+    let outer = self.scope_to
+    if self.nodes[n].x > 0 { self.scope_to = self.nodes[n].x }
     var s = self.nodes[n].a as i64
     var dead = false
     let from = self.changed.len
@@ -3063,6 +3084,7 @@ fn Comp.check_block(mut self, n: i64) {
     if (last == NK.Return or last == NK.Break) and self.changed.len > from and self.continues == continues { self.quits.push(Quit{from: from as i32, to: self.changed.len as i32, depth: if last == NK.Break { self.loop_depth as i32 } else { 0 }}) }
     self.nodes[n].ty = self.t_void as i32
     self.pop_scope(base)
+    self.scope_to = outer
 }
 
 fn Comp.is_panic(self, n: i64) -> bool {
@@ -3113,6 +3135,8 @@ fn Comp.open_region(mut self, kind: i64, n: i64) -> i64 {
 fn Comp.check_stmt(mut self, n: i64) {
     let nd = self.nodes[n]
     if nd.ty != 0 { return }
+    let outer = self.cur_stmt
+    self.cur_stmt = n
     if nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor {
         // which loop would a `break` in the head of a loop leave?
         let was = self.head_at
@@ -3120,6 +3144,7 @@ fn Comp.check_stmt(mut self, n: i64) {
         self.check_plain(n, nd)
         self.head_at = was
     } else { self.check_plain(n, nd) }
+    self.cur_stmt = outer
 }
 fn Comp.check_plain(mut self, n: i64, nd: Node) {
     self.nodes[n].ty = self.t_void as i32
@@ -3405,6 +3430,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         }
     }
     if ok { self.region_write(nd.a, t) }
+    if self.nodes[nd.a].kind != NK.Local and self.holds_slice(t, -1) { self.slice_out.push(t as i32) }
     if op != Op.None {
         if not self.is_num(t) and t != self.t_err {
             let tn = self.type_name(t)
@@ -3667,6 +3693,12 @@ fn Comp.check_inst(mut self, id: i64) {
     self.bind_base = top
     let base = self.locals.len
     self.insts[id].first_local = base as i32
+    self.first_own = base
+    self.slice_out.clear()
+    self.named.clear()
+    self.scope_to = self.src.len
+    self.cur_body = 0
+    self.cur_stmt = 0
     self.insts[id].first_call = self.calls.len as i32
     for i in 0..fi.nparams {
         let p = self.params[d.params + i]
@@ -3703,7 +3735,10 @@ fn Comp.check_inst(mut self, id: i64) {
         body = d.body
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup" {
         body = self.node(NK.Block, d.pos, self.dup_body(d.pos, base), 0)
-    } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else { body = self.clone(d.body) }
+    } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else {
+        body = self.clone(d.body)
+        self.cur_body = d.body
+    }
     self.check_block(body)
     if pre != 0 { self.nodes[body].a = self.link(pre, self.nodes[body].a) as i32 }
     if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`") }

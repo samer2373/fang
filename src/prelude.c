@@ -611,6 +611,10 @@ __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #endif
 COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
+// for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
+INL u64 rt_plus(u64 a, u64 b) { return a + b < a ? ~0ull : a + b; }
+INL b8 rt_room(i64 x, u64 n, u64 m, u64 most) { u64 p, a = x < 0 ? 0 - (u64)x : (u64)x; return !__builtin_mul_overflow(n, m, &p) && a <= most && p <= most - a; }
+INL b8 rt_fits(u64 a, u64 b) { u64 p; return !__builtin_mul_overflow(a + 1, b + 1, &p) && p <= 9223372036854775807ull; }
 INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ull << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
 INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
 INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }

@@ -1,0 +1,264 @@
+// Quick loops.
+//
+// Every `+ - *` that might leave its type is checked, in release builds too. One check costs next to nothing, but a loop
+// that may stop at any step cannot be turned into vector instructions. So a small loop is written twice. The quick one does not
+// stop: it notes what went wrong, or how large the numbers got, and that is looked at once, after the loop. If a sum might
+// have left its type, the variables are set back and the exact loop runs. If the loop also stores into memory it cannot be
+// run again; then only steps are left unchecked whose mistakes the notes show for certain, or which were ruled out before.
+// No proof about indices rests on a step noted here: those are checked at once (flag 2).
+
+// What the quick version of a loop does. `mode` says how a node is checked: its number in `notes` + 1.
+struct Quick { mode: Map<i64, i64>, notes: List<Quiet>, sums: List<i64>, writes: Map<i64, i64>, reads: Map<i64, i64>, inner: Map<i64, bool>, bad: Map<i64, bool>, loaded: Map<i64, bool>, stores: bool, size: i64, step: i64 }
+// how: 1 a mistake sets a bit, 2 the size of both factors is noted, 3 a total whose steps are small, 4 one whose steps are noted, 5 nothing to check
+struct Quiet { node: i64, how: i64, total: i64, most: i64 }
+
+fn Comp.wraps(self, nd: Node, t: i64) -> bool { return self.can_wrap(t, nd.op) and nd.flag < 2 }
+
+// Is everything under `n` simple enough? Notes what is written, read and added up.
+fn Comp.plain(self, n: i64, mut q: Quick) -> bool {
+    if n == 0 { return true }
+    let nd = self.nodes[n]
+    q.size += 1
+    if q.size > 150 { return false }
+    match nd.kind {
+        .Int, .Float, .Bool => { return true }
+        .Local => {
+            q.reads.set(nd.x, 1)
+            return true
+        }
+        .Field, .Len, .Cast, .Retype, .Deref, .Un => { return self.plain(nd.a, mut q) }
+        .Index => { return self.plain(nd.a, mut q) and self.plain(nd.b, mut q) }
+        .Bin => {
+            if self.wraps(nd, nd.ty) { q.sums.push(n) }
+            return self.plain(nd.a, mut q) and self.plain(nd.b, mut q)
+        }
+        .IfExpr, .If => { return self.plain(nd.a, mut q) and self.plain(nd.b, mut q) and self.plain(nd.c, mut q) }
+        .Block => {
+            var s = nd.a as i64
+            while s != 0 {
+                if not self.plain(s, mut q) { return false }
+                s = self.nodes[s].next
+            }
+            return true
+        }
+        .Let => {
+            if nd.c != 0 { return false }
+            q.inner.set(nd.x, true)
+            if self.loads(nd.b, q) { q.loaded.set(nd.x, true) }
+            return self.plain(nd.b, mut q)
+        }
+        .Assign => {
+            let to = self.nodes[nd.a]
+            let ty = self.types[to.ty]
+            if self.wraps(nd, to.ty) { q.sums.push(n) }
+            if to.kind == NK.Local {
+                q.writes.set(to.x, (q.writes.get(to.x) ?? 0) + 1)
+                let adds = (nd.op == Op.Add or nd.op == Op.Sub and ty.signed) and nd.flag < 2 and ty.kind == TyK.Int and (ty.signed or ty.bits < 64)
+                if not adds { q.bad.set(to.x, true) }
+                return self.plain(nd.b, mut q)
+            }
+            q.stores = true
+            // `h[xs[i]] += 1` cannot become vector instructions
+            if to.kind == NK.Index and self.loads(to.b, q) { return false }
+            return self.plain(nd.a, mut q) and self.plain(nd.b, mut q)
+        }
+        else => { return false }
+    }
+    return false
+}
+// Does `n` depend on something read from memory in this round?
+fn Comp.loads(self, n: i64, q: Quick) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local { return q.loaded.has(nd.x) }
+    if nd.kind == NK.Index or nd.kind == NK.Deref { return true }
+    if nd.kind == NK.Int or nd.kind == NK.Float or nd.kind == NK.Bool { return false }
+    return self.loads(nd.a, q) or (nd.kind == NK.Bin or nd.kind == NK.IfExpr) and (self.loads(nd.b, q) or self.loads(nd.c, q))
+}
+// The largest size `n` can have, if its form tells, or -1.
+fn Comp.largest(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Int { return if nd.x > -1000000000 and nd.x < 1000000000 { abs(nd.x) } else { -1 } }
+    if nd.kind == NK.IfExpr {
+        let a = self.largest(nd.b)
+        let b = self.largest(nd.c)
+        return if a < 0 or b < 0 { -1 } else { max(a, b) }
+    }
+    if nd.kind == NK.Bin and nd.op == Op.And {
+        let k = self.nodes[nd.b]
+        return if k.kind == NK.Int and k.x >= 0 and k.x < 1000000000 { k.x } else { -1 }
+    }
+    let t = self.types[if nd.kind == NK.Cast { self.nodes[nd.a].ty } else { nd.ty }]
+    let wide = self.types[nd.ty]
+    if t.kind != TyK.Int or t.bits > 32 or wide.kind != TyK.Int or wide.bits <= t.bits { return -1 }
+    return 1 << t.bits
+}
+// Decides how the sums in the loop with this body are looked after. False: the exact loop alone is better.
+fn Comp.plan(self, body: i64, mut q: Quick) -> bool {
+    if self.debug or self.quick != 0 or not self.plain(body, mut q) or q.sums.len == 0 { return false }
+    for l in q.writes.keys { if not q.inner.has(l) and not self.is_scalar(self.locals[l].ty) { return false } }
+    // totals: only added to, and not read in the loop
+    var rough = Map<i64, bool>{}
+    for n in q.sums {
+        let nd = self.nodes[n]
+        if nd.kind != NK.Assign or self.nodes[nd.a].kind != NK.Local { continue }
+        let l = self.nodes[nd.a].x
+        if q.inner.has(l) or q.reads.has(l) { q.bad.set(l, true) }
+        if self.largest(nd.b) < 0 { rough.set(l, true) }
+    }
+    if q.stores { for l in rough.keys { q.bad.set(l, true) } }
+    for n in q.sums {
+        let nd = self.nodes[n]
+        var x = Quiet{node: n, how: 1, total: -1}
+        let ty = self.types[if nd.kind == NK.Assign { self.nodes[nd.a].ty } else { nd.ty }]
+        if n == q.step { x.how = 5 } else if nd.kind == NK.Assign and self.nodes[nd.a].kind == NK.Local and not q.bad.has(self.nodes[nd.a].x) {
+            x.total = self.nodes[nd.a].x
+            x.most = self.largest(nd.b)
+            x.how = if x.most < 0 { 4 } else { 3 }
+        } else if nd.op == Op.Mul and ty.bits == 64 {
+            if q.stores or not ty.signed { continue }
+            x.how = 2
+        }
+        q.notes.push(x)
+        q.mode.set(n, q.notes.len)
+        if q.notes.len > 12 { return false }
+    }
+    for x in q.notes { if x.how != 5 { return true } }
+    return false
+}
+fn Comp.unsigned_c(self, t: i64) -> str { return "u{self.types[t].bits}" }
+
+// `x op y` without a stop, for the two C variables named; what went wrong is noted.
+fn Comp.quiet_c(mut self, m: i64, op: Op, t: i64, x: str, y: str) {
+    let ty = self.types[t]
+    let u = self.unsigned_c(t)
+    let b = "b{self.quick}_{m}"
+    let how = self.plans.notes[m - 1].how
+    self.w("(\{ ")
+    if op == Op.Mul and how == 2 {
+        self.w("{b}|=(u64)({x}^({x}>>63)); c{self.quick}_{m}|=(u64)({y}^({y}>>63)); (i64)((u64){x}*(u64){y}); \})")
+        return
+    }
+    if op == Op.Mul {
+        if ty.bits == 32 {
+            self.w(if ty.signed { "i64 w{m}=(i64){x}*(i64){y}; {b}|=(u32)((i32)(w{m}>>32)^((i32)w{m}>>31)); (i32)w{m}; \})" } else { "u64 w{m}=(u64){x}*(u64){y}; {b}|=(u32)(w{m}>>32); (u32)w{m}; \})" })
+        } else { self.w(if ty.signed { "i32 w{m}=(i32){x}*(i32){y}; {b}|=(u32)(w{m}^(i32)(i{ty.bits})w{m}); (i{ty.bits})w{m}; \})" } else { "u32 w{m}=(u32){x}*(u32){y}; {b}|=w{m}>>{ty.bits}; ({u})w{m}; \})" }) }
+        return
+    }
+    let c = op_c(op)
+    self.w("{u} p{m}=({u}){x},q{m}=({u}){y},w{m}=({u})(p{m}{c}q{m}); {b}|=({u})(")
+    if ty.signed { self.w(if op == Op.Add { "(p{m}^w{m})&(q{m}^w{m})" } else { "(p{m}^q{m})&(p{m}^w{m})" }) } else { self.w(if op == Op.Add { "(p{m}&q{m})|((p{m}|q{m})&~w{m})" } else { "(~p{m}&q{m})|(~(p{m}^q{m})&w{m})" }) }
+    self.w("); ({if ty.signed { "i" } else { "u" }}{ty.bits})w{m}; \})")
+}
+// A step of a total: it wraps, and its size is noted if it is not known.
+fn Comp.total_c(mut self, m: i64, nd: Node) {
+    let t = self.nodes[nd.a].ty as i64
+    let how = self.plans.notes[m - 1].how
+    let u = self.unsigned_c(t)
+    self.w("\{ ")
+    self.cty(t)
+    self.w(" v{m}=")
+    self.ex(nd.b)
+    self.w("; ")
+    if how == 4 { self.w("b{self.quick}_{m}|=(u64)((i64)v{m}^((i64)v{m}>>63)); ") }
+    self.ex(nd.a)
+    self.w("=(")
+    self.cty(t)
+    self.w(")(({u})")
+    self.ex(nd.a)
+    self.w("{op_c(nd.op)}({u})v{m}); \}\n")
+}
+// Is there room for all steps of total `l`, whose value before the loop is `from`?
+fn Comp.room_c(mut self, q: Quick, l: i64, k: i64, from: str) {
+    let ty = self.types[self.locals[l].ty]
+    var most = 0
+    var sum = "0"
+    for i in 0..q.notes.len {
+        let x = q.notes[i]
+        if x.total != l { continue }
+        if x.how == 3 { most += x.most } else { sum = "rt_plus({sum},b{k}_{i + 1}+1)" }
+    }
+    self.w("&&rt_room((i64){from},n{k},rt_plus({sum},{most}ull),{if ty.bits == 64 { "9223372036854775807" } else if ty.signed { "{(1 << (ty.bits - 1)) - 1}" } else { "{(1 << ty.bits) - 1}" }}ull)")
+}
+// Writes the quick loop. The caller has opened a block, set `g{k}` to 0 and `n{k}` to the most rounds there can be, wrote `if(` with
+// the conditions it needs itself, and writes the exact loop for `!g{k}` after it. `head` is the C text up to the body.
+fn Comp.quick_c(mut self, k: i64, body: i64, q: Quick, head: str) {
+    var totals = Map<i64, bool>{}
+    for x in q.notes { if x.total >= 0 { totals.set(x.total, (totals.get(x.total) ?? false) or x.how == 4) } }
+    for l, rough in totals {
+        if not rough {
+            let name = if self.locals[l].by_ref { "*l{l}" } else { "l{l}" }
+            self.room_c(q, l, k, name)
+        }
+    }
+    self.w(")\{ ")
+    for l in q.writes.keys {
+        if q.inner.has(l) { continue }
+        self.cty(self.locals[l].ty)
+        self.w(" s{k}_{l}=")
+        self.local_c(l)
+        self.w("; ")
+    }
+    for i in 0..q.notes.len {
+        let x = q.notes[i]
+        let nd = self.nodes[x.node]
+        let t = if nd.kind == NK.Assign { self.nodes[nd.a].ty as i64 } else { nd.ty as i64 }
+        if x.how == 1 { self.w("{if nd.op == Op.Mul { "u32" } else { self.unsigned_c(t) }} b{k}_{i + 1}=0; ") }
+        if x.how == 2 { self.w("u64 b{k}_{i + 1}=0,c{k}_{i + 1}=0; ") }
+        if x.how == 4 { self.w("u64 b{k}_{i + 1}=0; ") }
+    }
+    self.w(head)
+    self.quick = k
+    self.plans = q
+    self.st(body)
+    self.quick = 0
+    self.w("g{k}=1")
+    for l, rough in totals { if rough { self.room_c(q, l, k, "s{k}_{l}") } }
+    for i in 0..q.notes.len { if q.notes[i].how == 2 { self.w("&&rt_fits(b{k}_{i + 1},c{k}_{i + 1})") } }
+    for i in 0..q.notes.len { if q.notes[i].how == 1 and not q.stores { self.w("&&!({self.wrong_c(q, i, k)})") } }
+    self.w("; ")
+    if q.stores {
+        for i in 0..q.notes.len {
+            if q.notes[i].how != 1 { continue }
+            self.w("if(UNLIKELY({self.wrong_c(q, i, k)}))")
+            self.trap_c(self.nodes[q.notes[i].node].pos, "integer overflow")
+            self.w("; ")
+        }
+    } else {
+        self.w("if(UNLIKELY(!g{k}))\{ ")
+        for l in q.writes.keys {
+            if q.inner.has(l) { continue }
+            self.local_c(l)
+            self.w("=s{k}_{l}; ")
+        }
+        self.w("\} ")
+    }
+    self.w("\}\n")
+}
+fn Comp.wrong_c(self, q: Quick, i: i64, k: i64) -> str {
+    let nd = self.nodes[q.notes[i].node]
+    let t = if nd.kind == NK.Assign { self.nodes[nd.a].ty as i64 } else { nd.ty as i64 }
+    return if nd.op == Op.Mul { "b{k}_{i + 1}!=0" } else { "b{k}_{i + 1}>>{self.types[t].bits - 1}" }
+}
+// `while i < end` with one `i += c` for each round: the local `i`, or -1.
+fn Comp.counted(self, cond: i64, body: i64, mut q: Quick) -> i64 {
+    let c = self.nodes[cond]
+    if c.kind != NK.Bin or c.op != Op.Lt and c.op != Op.Le or self.nodes[c.a].kind != NK.Local or self.nodes[c.a].ty != self.t_i64 { return -1 }
+    let l = self.nodes[c.a].x
+    var step = 0
+    var s = self.nodes[body].a as i64
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Assign and nd.op == Op.Add and self.nodes[nd.a].kind == NK.Local and self.nodes[nd.a].x == l and self.nodes[nd.b].kind == NK.Int and self.nodes[nd.b].x > 0 and self.nodes[nd.b].x < 1048576 and (nd.flag == 0 or nd.flag == 3) { step = s }
+        s = nd.next
+    }
+    if step == 0 { return -1 }
+    q.step = step
+    if not self.plan(body, mut q) or q.writes.get(l) != 1 { return -1 }
+    // the end must stay where it is
+    var e = self.nodes[c.b]
+    if e.kind == NK.Bin and (e.op == Op.Add or e.op == Op.Sub) and self.nodes[e.b].kind == NK.Int { e = self.nodes[e.a] }
+    if e.kind == NK.Len { e = self.nodes[e.a] }
+    if e.kind == NK.Int { return l }
+    return if e.kind == NK.Local and not q.writes.has(e.x) { l } else { -1 }
+}

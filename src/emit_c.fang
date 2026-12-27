@@ -186,6 +186,10 @@ fn op_c(o: Op) -> str {
 fn Comp.ptr_field(self, t: i64) -> str { return if self.is_list(t) { ".f0.p" } else { ".p" } }
 fn Comp.len_field(self, t: i64) -> str { return if self.is_list(t) { ".f1" } else { ".n" } }
 
+fn over_name(op: Op) -> str { return if op == Op.Add { "add" } else if op == Op.Sub { "sub" } else { "mul" } }
+fn Comp.can_wrap(self, t: i64, op: Op) -> bool {
+    return self.types[t].kind == TyK.Int and (op == Op.Add or op == Op.Sub or op == Op.Mul)
+}
 fn Comp.bin_c(mut self, n: i64, nd: Node) {
     let at = self.nodes[nd.a].ty as i64
     let ak = self.types[at].kind
@@ -222,6 +226,34 @@ fn Comp.bin_c(mut self, n: i64, nd: Node) {
             self.w(")(a{k}{op_c(nd.op)}b{k}); \})")
             return
         }
+    }
+    if self.can_wrap(nd.ty, nd.op) and nd.flag != 3 {
+        let k = self.fresh()
+        let quiet = if self.quick != 0 { self.plans.mode.get(n) ?? 0 } else { 0 }
+        if quiet != 0 {
+            self.w("(\{ ")
+            self.cty(nd.ty)
+            self.w(" a{k}=")
+            self.ex(nd.a)
+            self.w(",e{k}=")
+            self.ex(nd.b)
+            self.w("; ")
+            self.quiet_c(quiet, nd.op, nd.ty, "a{k}", "e{k}")
+            self.w("; \})")
+            return
+        }
+        self.w("(\{ ")
+        self.cty(nd.ty)
+        self.w(" a{k}=")
+        self.ex(nd.a)
+        self.w(",r{k}; if(UNLIKELY(__builtin_{over_name(nd.op)}_overflow(a{k},(")
+        self.cty(nd.ty)
+        self.w(")")
+        self.ex(nd.b)
+        self.w(",&r{k})))")
+        self.trap_c(nd.pos, "integer overflow")
+        self.w("; r{k}; \})")
+        return
     }
     let shift = nd.op == Op.Shl or nd.op == Op.Shr
     let hoist = nd.op != Op.LAnd and nd.op != Op.LOr and self.impure(nd.b) and not (self.nodes[nd.a].kind == NK.Int)
@@ -392,7 +424,7 @@ fn Comp.call_c(mut self, nd: Node) {
             self.w(",")
         }
         self.w("void*))*(void**)f{callee})(")
-    } else { self.w("F{nd.x}(") }
+    } else if nd.x == self.cur_inst and self.level < self.levels { self.w("F{nd.x}_{self.level + 1}(") } else { self.w("F{nd.x}(") }
     a = nd.b
     var i = 0
     while a != 0 {
@@ -981,7 +1013,7 @@ fn Comp.st(mut self, n: i64) {
             self.ex(nd.b)
             self.w("; (void)l{nd.x};\n")
         }
-        .Assign => { self.assign_c(nd) }
+        .Assign => { self.assign_c(n, nd) }
         .ExprStmt => {
             self.ex(nd.a)
             self.w(";\n")
@@ -1019,10 +1051,27 @@ fn Comp.st(mut self, n: i64) {
             let k = self.fresh()
             self.loops.push(k)
             self.loop_marks.push(self.marks.len)
+            var q = Quick{}
+            let l = self.counted(nd.a, nd.b, mut q)
+            if l >= 0 {
+                self.w("\{ b8 g{k}=0; i64 a{k}=l{l},e{k}=".replace("=l{l}", if self.locals[l].by_ref { "=*l{l}" } else { "=l{l}" }))
+                self.ex(self.nodes[nd.a].b)
+                self.w("; u64 n{k}=(u64)e{k}-(u64)a{k}+1; if(a{k}<e{k}&&n{k}>=16&&a{k}>-(1ll<<62)&&e{k}<(1ll<<62)")
+                let saved = self.out
+                self.out = List<u8>{}
+                self.w("while(")
+                self.ex(nd.a)
+                self.w(")")
+                let head = self.out.str()
+                self.out = saved
+                self.quick_c(k, nd.b, q, head)
+                self.w("if(!g{k})")
+            }
             self.w("while(")
             self.ex(nd.a)
             self.w(")")
             self.st(nd.b)
+            if l >= 0 { self.w("\}\n") }
             self.loops.truncate(self.loops.len - 1)
             self.loop_marks.pop()
             self.w("k{k}:__attribute__((unused));\n")
@@ -1037,9 +1086,24 @@ fn Comp.st(mut self, n: i64) {
             self.ex(nd.a)
             self.w(",e{k}=")
             self.ex(nd.b)
-            self.w("; for(")
+            self.w("; ")
+            let lt = self.types[self.locals[nd.x].ty]
+            var q = Quick{}
+            let few = self.nodes[nd.a].kind == NK.Int and self.nodes[nd.b].kind == NK.Int and self.nodes[nd.b].x - self.nodes[nd.a].x < 16
+            let quick = not few and (lt.signed or lt.bits < 64) and self.plan(nd.c, mut q)
+            let saved = self.out
+            self.out = List<u8>{}
+            self.w("for(")
             self.decl_c(nd.x)
             self.w("a{k};l{nd.x}<e{k};l{nd.x}++)")
+            let head = self.out.str()
+            self.out = saved
+            if quick {
+                self.w("b8 g{k}=0; u64 n{k}=(u64)e{k}-(u64)a{k}; if(a{k}<e{k}&&n{k}>=16&&n{k}<(1ull<<62)")
+                self.quick_c(k, nd.c, q, head)
+                self.w("if(!g{k})")
+            }
+            self.w(head)
             self.st(nd.c)
             self.w("\}\n")
             self.loops.truncate(self.loops.len - 1)
@@ -1121,7 +1185,12 @@ fn Comp.has_check(self, n: i64) -> bool {
     return self.has_check(nd.a) or self.has_check(nd.b) or self.has_check(nd.c)
 }
 
-fn Comp.assign_c(mut self, nd: Node) {
+fn Comp.assign_c(mut self, n: i64, nd: Node) {
+    let quiet = if self.quick != 0 { self.plans.mode.get(n) ?? 0 } else { 0 }
+    if quiet != 0 and self.plans.notes[quiet - 1].how > 2 {
+        self.total_c(quiet, nd)
+        return
+    }
     let lt = self.nodes[nd.a].ty as i64
     let ty = self.types[lt]
     let k = self.fresh()
@@ -1154,9 +1223,14 @@ fn Comp.assign_c(mut self, nd: Node) {
     self.ex(nd.a)
     self.w("; ")
     let fl = ty.kind == TyK.Float
-    if nd.flag == 2 {
-        // the prover relies on this step not wrapping around
-        self.w("if(UNLIKELY(__builtin_{if nd.op == Op.Add { "add" } else { "sub" }}_overflow(*d{k},v{k},d{k})))")
+    if quiet != 0 {
+        self.w("*d{k}=")
+        self.quiet_c(quiet, nd.op, lt, "*d{k}", "v{k}")
+        self.w("; \} \}\n")
+        return
+    }
+    if nd.flag == 2 or self.can_wrap(lt, nd.op) and nd.flag < 2 {
+        self.w("if(UNLIKELY(__builtin_{over_name(nd.op)}_overflow(*d{k},v{k},d{k})))")
         self.trap_c(nd.pos, "integer overflow")
         self.w("; \} \}\n")
         return
@@ -1261,13 +1335,22 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         } else { self.w(if br { " *l{l}=c->l{l}; " } else { " l{l}=c->l{l}; " }) }
     }
     self.w("\n")
+    var hint = ""
     if row == 0 and self.simple_body(self.nodes[nd.c].a) {
         // the hint also lets clang add floats in another order, which --strict-fp must not
         var floats = false
         for l in reds.keys { if self.types[self.locals[l].ty].kind == TyK.Float { floats = true } }
-        self.w(if floats { "#ifndef FANG_STRICT\n#pragma clang loop vectorize(assume_safety)\n#endif\n" } else { "#pragma clang loop vectorize(assume_safety)\n" })
+        hint = if floats { "\n#ifndef FANG_STRICT\n#pragma clang loop vectorize(assume_safety)\n#endif\n" } else { "\n#pragma clang loop vectorize(assume_safety)\n" }
     }
-    self.w("for(i64 l{iv}=lo;l{iv}<hi;l{iv}++)\{ ")
+    let head = "{hint}for(i64 l{iv}=lo;l{iv}<hi;l{iv}++)"
+    var q = Quick{}
+    if row == 0 and self.plan(nd.c, mut q) {
+        self.w("b8 g{id}=0; u64 n{id}=(u64)hi-(u64)lo; if(lo<hi&&n{id}>=16&&n{id}<(1ull<<62)")
+        self.quick_c(id, nd.c, q, head)
+        self.w("if(!g{id})")
+    }
+    self.w(head)
+    self.w("\{ ")
     if row != 0 {
         self.decl_c(row)
         self.w("(")
@@ -1343,7 +1426,14 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.cty(t)
         self.w(" v=r{l}[i],*d=&")
         self.local_c(l)
-        self.w("; *d=")
+        self.w("; ")
+        if self.can_wrap(t, op) {
+            self.w("if(UNLIKELY(__builtin_{over_name(op)}_overflow(*d,v,d)))")
+            self.trap_c(nd.pos, "integer overflow")
+            self.w("; \} ")
+            continue
+        }
+        self.w("*d=")
         if op == Op.Min { self.w("*d<v||v!=v?*d:v") } else if op == Op.Max { self.w("*d>v||v!=v?*d:v") } else { self.w("*d{op_c(op)}v") }
         self.w("; \} ")
     }
@@ -1363,11 +1453,48 @@ fn Comp.has_continue(self, n: i64) -> bool {
     return false
 }
 
+// A small function that calls itself more than once spends its time on calling. Written into itself a few levels deep, only
+// every so many levels are real calls. How many levels are worth their size?
+fn Comp.unfold(self, i: i64) -> i64 {
+    let f = self.insts[i]
+    if self.debug or self.fns[f.decl].ext != 0 { return 0 }
+    var size = 0
+    var calls = 0
+    if not self.self_calls(f.body, i, mut size, mut calls) or calls < 2 or calls > 4 { return 0 }
+    var levels = 0
+    var copies = 1
+    var total = 1
+    while levels < 4 {
+        copies *= calls
+        total += copies
+        if total * size > 1200 { break }
+        levels += 1
+    }
+    return levels
+}
+// Adds up the nodes under `n` and the calls of `i` among them. False: there is a loop, a block that gives memory back or
+// something else that costs more than a call.
+fn Comp.self_calls(self, n: i64, i: i64, mut size: i64, mut calls: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        size += 1
+        if size > 200 { return false }
+        match nd.kind {
+            .While, .ForRange, .ForIn, .ParFor, .Scratch => { return false }
+            .Call => { if nd.flag != 4 and nd.x == i { calls += 1 } }
+            else => {}
+        }
+        if not self.self_calls(nd.a, i, mut size, mut calls) or not self.self_calls(nd.b, i, mut size, mut calls) or not self.self_calls(nd.c, i, mut size, mut calls) { return false }
+        s = nd.next
+    }
+    return true
+}
 fn Comp.proto_c(mut self, i: i64) {
     let f = self.insts[i]
-    self.w("static ")
+    self.w(if self.level > 0 { "static inline __attribute__((always_inline)) " } else { "static " })
     self.cty(f.ret)
-    self.w(" F{i}(")
+    self.w(if self.level > 0 { " F{i}_{self.level}(" } else { " F{i}(" })
     for j in 0..f.nparams {
         let l = f.first_local + j
         if j > 0 { self.w(",") }
@@ -1485,6 +1612,12 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         if (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std { self.w("COLD ") }
         self.proto_c(i)
         self.w(";\n")
+        for k in 1..self.unfold(i) + 1 {
+            self.level = k
+            self.proto_c(i)
+            self.w(";\n")
+        }
+        self.level = 0
     }
     self.values_c()
     self.glue_c(glue)
@@ -1499,8 +1632,16 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         if last_words { self.w("COLD ") }
         self.proto_c(i)
         if last_words { self.w("\{ rt_here(); ") }
+        self.levels = self.unfold(i)
         if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.st(self.insts[i].body) }
         if last_words { self.w(" __builtin_unreachable(); \}\n") }
+        for k in 1..self.levels + 1 {
+            self.level = k
+            self.proto_c(i)
+            self.st(self.insts[i].body)
+        }
+        self.level = 0
+        self.levels = 0
         if self.notes_for_trace { self.w("\n#line 1 \"-\"\n") }
     }
     self.w("static void fang_main(void) \{ ")

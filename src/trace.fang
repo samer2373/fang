@@ -244,6 +244,8 @@ fn call_ends(s: str, text: ElfPart, begins: Map<i64, bool>, arm: bool) -> List<i
         }
         i += 1
     }
+    // inside of one call's bytes there may be what looks like another one, ending earlier
+    sort(out.view_mut())
     return out
 }
 // The first of `n` things for which `past` holds, which then holds for all behind it.

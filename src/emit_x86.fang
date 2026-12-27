@@ -554,7 +554,7 @@ fn Comp.norm(mut self, t: i64) {
 fn Comp.checked(mut self, t: i64, op: Op, pos: i64) {
     let ty = self.types[t]
     if ty.bits == 64 {
-        if ty.signed { self.trap_if(CC_O, pos, "integer overflow") } else if op != Op.Mul { self.trap_if(CC_B, pos, "integer overflow") }
+        if ty.signed { self.trap_if(CC_O, pos, "integer overflow") } else { self.trap_if(CC_B, pos, "integer overflow") }
         return
     }
     self.mov(RDX, RAX)
@@ -573,7 +573,11 @@ fn Comp.int_op(mut self, op: Op, t: i64, k: i64, b: i64, pos: i64, safe: bool) {
         .Or => { self.alu(1, k, b) }
         .Xor => { self.alu(6, k, b) }
         .Mul, .WMul => {
-            if k == 1 {
+            if op == Op.Mul and ty.bits == 64 and not ty.signed {
+                // `mul` tells whether the upper half is needed
+                self.to_rcx(k, b)
+                self.rr(0, 1, 0xF7, 4, RCX)
+            } else if k == 1 {
                 self.rr(0, 1, 0x69, RAX, RAX)
                 self.d32(self.nodes[b].x)
             } else {
