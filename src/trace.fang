@@ -455,6 +455,8 @@ fn trace_table(c: Comp, s: str, parts: List<ElfPart>, arm: bool, walks: bool) ->
     put8(mut out, 40, out.len, 8)
     out.add(table.str())
     put8(mut out, 56, out.len, 8)
+    // `__trap_leb` reads eight bytes to get one: they must not reach past the memory that is there
+    for i in 0..8 { out.push(0) }
     return out.str()
 }
 

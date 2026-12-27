@@ -12,6 +12,10 @@ class G:
         r = g.r
         if d == 0 or r.random() < .25: return r.choice(xs + xs + [str(r.choice([1, 2, 3, 7, 100]))])
         k = r.random()
+        if k < .06: return f"({r.choice(xs)} as {r.choice(['i8', 'i16', 'i32', 'u8', 'u16'])}) as {t}"          # -1 as u32 is large
+        if k < .09: return f"({g.e(t, d-1, xs)} {r.choice('/%')} {r.choice(['2', '3', '(' + r.choice(xs) + ' & 3)', '(' + g.e(t, d-1, xs) + ' & 63)', r.choice(xs)])})"
+        if k < .12: return f"a[(({g.e(t, d-1, xs)}) as i64) & {r.choice([1, 15, 63])}]"
+        if k < .14 and t[0] == "i": return f"(-{r.choice(xs)})"
         if k < .8: return f"({g.e(t, d-1, xs)} {r.choice(['+', '+', '-', '*', '+%', '*%'])} {g.e(t, d-1, xs)})"
         if k < .9: return f"(if {g.c(t, xs)} {{ {g.e(t, d-1, xs)} }} else {{ {g.e(t, d-1, xs)} }})"
         return f"({g.e(t, d-1, xs)} & 7)"
@@ -27,6 +31,7 @@ class G:
             elif k < .55: s = f"c += {r.choice([1, 1, 2, 9])}"
             elif k < .7: s = f"o[i] = {g.e(t, 2, xs)}"
             elif k < .8: s = f"o[i] {r.choice(['+=', '-=', '*='])} {g.e(t, 1, xs)}"
+            elif k < .82: s = f"o[i + 1] = {g.e(t, 1, xs)}"
             elif k < .85: s = f"o[i / 2] {r.choice(['+=', '-='])} {g.e(t, 1, xs)}"
             elif k < .9 and "last" in xs: s = f"last = {g.e(t, 1, xs)}"
             elif k < .95: s = f"t = t + {g.e(t, 1, xs)}"
@@ -52,9 +57,9 @@ LIM = lambda t: (0, 2**int(t[1:]) - 1) if t[0] == "u" else (-2**(int(t[1:]) - 1)
 def one(seed):
     r = random.Random(seed); g = G(r); ks = []; src = ""
     while len(ks) < 5:
-        s, t, tt = g.kernel(len(ks)); ks.append((t, tt)); src += s
+        s, t, tt = g.kernel(len(ks)); ks.append((t, tt, "par for" in s)); src += s
     src += "fn main() {\n    let which = args()[1].parse_int()!\n    let n = args()[2].parse_int()!\n    let size = args()[3].parse_int()!\n    var s = args()[4].parse_int()! as u64\n    let edge = args()[5].parse_int()!\n"
-    for i, (t, tt) in enumerate(ks):
+    for i, (t, tt, _) in enumerate(ks):
         lo, hi = LIM(t); L, H = LIM(tt); u = "u64"; low = "(0 - (1 << 62)) * 2" if tt == "i64" else str(L); top = str(H) if tt != "u64" else "(0 as u64 -% 1)"
         val = lambda: f"((s >> 11) % (size as u64 + 1)) as {t}" if t[0] == "u" else f"(((s >> 11) % (size as u64 * 2 + 1)) as i64 - size) as {t}"
         src += f"    if which == {i} {{\n        let a = [0 as {t}; n]\n        let b = [0 as {t}; n]\n        var o = [0 as {t}; n]\n        for i in 0..n {{\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            a[i] = {val()}\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            b[i] = {val()}\n            o[i] = a[i]\n        }}\n        var t0: {tt} = 5\n        if edge == 1 {{ t0 = {top} -% 1000 }}\n        if edge == 2 {{ t0 = {low} }}\n        if edge == 3 {{ t0 = {top} }}\n        k{i}(a, b, mut o, 3, n - 1, t0, if edge == 3 {{ 9223372036854775807 - 20 }} else {{ 0 }})\n        var h = 0\n        for x in o {{ h = h *% 31 +% x as i64 }}\n        print(h)\n    }}\n"
@@ -64,13 +69,13 @@ def one(seed):
         exe[m] = f"{tmp}/{seed}{m}"; q = subprocess.run([fang, "build", f"--{m}", p, "-o", exe[m]], capture_output=True, text=True)
         if q.returncode: return ("reject" if m == "dev" and "error" in q.stderr else "crash"), p, q.stderr[-600:]
     res = [0, 0]
-    for i, (t, _) in enumerate(ks):
+    for i, (t, _, par) in enumerate(ks):
         hi = LIM(t)[1]
         for _ in range(14):
             n = r.choice([0, 1, 5, 15, 16, 17, 18, 40, 100, 333]); size = r.choice([1, 3, 50, 1000, 2**15, 2**31, 2**40, 2**57, 2**62, hi // 2, hi // n if n else 1, int(hi ** .5), int((hi / (n + 1)) ** .5)]); size = max(1, min(size, hi, 2**62))
             a = [str(v) for v in (i, n, size, r.getrandbits(40), r.choice([0, 0, 0, 1, 2, 3]))]
             out = [subprocess.run([exe[m], *a], capture_output=True, text=True, timeout=20) for m in ("dev", "release")]
-            key = [(q.returncode, q.stdout if q.returncode == 0 else "integer overflow" in q.stderr or q.stderr.split("\n")[0]) for q in out]
+            key = [(q.returncode, q.stdout if q.returncode == 0 else "trap at" in q.stderr if par else "integer overflow" in q.stderr or q.stderr.split("\n")[0]) for q in out]
             res[key[0][0] != 0] += 1
             if key[0] != key[1]: return "diff", p, f"{' '.join(a)}\n{out[0]}\n{out[1]}"
     for f in (p, *exe.values()): os.unlink(f)

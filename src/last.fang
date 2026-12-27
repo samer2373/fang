@@ -24,6 +24,8 @@ fn Comp.can_take(mut self, n: i64) -> bool {
     // the statement must not mention it a second time: not before, in a place that is worked out after the value ...
     let at = self.nodes[root].pos as i64
     var line = min(st.pos as i64, at)
+    // (an assignment's own place is that of its `=`)
+    if st.kind == NK.Assign or st.kind == NK.ExprStmt { line = min(line, self.begins(st.a)) }
     while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
     if st.kind == NK.ExprStmt and st.x >> 32 > line {
         // keys, which are worked out before
@@ -41,12 +43,23 @@ fn Comp.can_take(mut self, n: i64) -> bool {
         if self.speaks_of(s, sym) {
             var to = nd.pos as i64
             while to > 0 and self.src[to - 1] != '\n' { to -= 1 }
-            return nd.kind == NK.Assign and nd.op == Op.None and not self.slices_about(l, self.nodes[x].ty) and not self.mentions_all(nd.b, sym) and self.same_place(nd.a, x) and not self.mentioned(sym, at + 1, to)
+            return nd.kind == NK.Assign and nd.op == Op.None and not self.leaves(s) and not self.slices_about(l, self.nodes[x].ty) and not self.mentions_all(nd.b, sym) and self.same_place(nd.a, x) and not self.mentioned(sym, at + 1, to)
         }
         if self.leaves(s) { return false }
         s = nd.next
     }
     return false
+}
+// Where the text of `n` begins, at the latest.
+fn Comp.begins(self, n: i64) -> i64 {
+    var x = n
+    var at = self.nodes[n].pos as i64
+    while x != 0 {
+        let nd = self.nodes[x]
+        if nd.pos > 0 { at = min(at, nd.pos) }
+        x = nd.a
+    }
+    return at
 }
 // The value `n` was handed over: whoever still looks into it needs a copy.
 fn Comp.took(mut self, n: i64) {
@@ -103,7 +116,7 @@ fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool {
 // May the statement `n` jump over the ones behind it?
 fn Comp.leaves(self, n: i64) -> bool {
     let nd = self.nodes[n]
-    if nd.kind == NK.Break or nd.kind == NK.Continue { return true }
+    if nd.kind == NK.Break or nd.kind == NK.Continue or nd.kind == NK.Return or nd.kind == NK.Try { return true }
     for k in [nd.a, nd.b, nd.c, nd.d] {
         var s = k as i64
         while s != 0 {
@@ -121,8 +134,12 @@ fn Comp.slices_about(mut self, l: i64, t: i64) -> bool {
     for o in self.slice_out { if self.holds_slice(o, of) { return true } }
     for i in self.first_own..self.locals.len {
         let v = self.locals[i]
-        // (a loop's own view of the list it goes over is looked after elsewhere)
-        if i != l and v.sym != 0 and not v.is_param and v.name as i64 != self.s_it and self.holds_slice(v.ty, of) { return true }
+        if i == l or v.sym == 0 or not self.holds_slice(v.ty, of) { continue }
+        // a loop's own view of the list it goes over is looked after elsewhere
+        if v.watched { continue }
+        // a slice that came in cannot look at a list that was made in here
+        if v.is_param and not v.mutable and self.types[v.ty].kind == TyK.Slice and not self.types[v.ty].mutable and self.locals[l].owned and not self.locals[l].is_param { continue }
+        return true
     }
     return self.holds_slice(self.locals[l].ty, of)
 }

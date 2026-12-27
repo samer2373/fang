@@ -116,7 +116,7 @@ test "integers" {
     assert big > 5
     let m = -9223372036854775807 - 1
     assert "{m}" == "-9223372036854775808"
-    assert m / -1 == m
+    assert m / 1 == m
     assert m % -1 == 0
     var x = 10
     x += 5

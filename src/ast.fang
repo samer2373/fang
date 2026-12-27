@@ -55,7 +55,7 @@ struct LocalV {
     taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
-    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool }
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool }
 // par-for and scratch bodies restrict what may be done to captured variables.
 struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
 // how a par body touches a captured slice: `path` is the slice expression

@@ -211,3 +211,112 @@ test "a while loop" {
     all[2][0] = 70
     assert all[0][0] == 0 and all[1][0] == 1 and all[3][0] == 1
 }
+
+// ---- found by an attacker: ways out before the new value arrives, and slices that nobody saw ----
+struct Early { text: List<u8>, out: List<i64>, keep: List<List<i64>> }
+struct Part { part: []i64 }
+fn no_list() -> Result<List<i64>, str> { return .Err("no") }
+fn give_early(mut row: List<i64>, mut rows: List<List<i64>>) {
+    rows.push(row)
+    if rows.len == 1 { return }
+    row = []
+}
+fn give_or_fail(mut row: List<i64>, mut rows: List<List<i64>>) -> Result<i64, str> {
+    rows.push(row)
+    row = try no_list()
+    return .Ok(1)
+}
+fn Early.flush(mut self, mut lines: List<str>, last: bool) {
+    lines.push(self.text.str())
+    if last { return }
+    self.text = []
+}
+fn Early.seen(mut self, s: []i64) -> i64 {
+    self.keep.push(self.out)
+    self.out = []
+    self.keep[0][0] = 99
+    return s[0]
+}
+fn seen_from_outside(mut xs: List<i64>, s: []i64, mut keep: List<List<i64>>) -> i64 {
+    keep.push(xs)
+    xs = []
+    keep[0][0] = 99
+    return s[0]
+}
+fn out_by_parameter(mut out: []i64) -> List<i64> {
+    var xs: List<i64> = [1, 2, 3]
+    out = xs[..]
+    var y = xs
+    y[0] = 99
+    return y
+}
+fn set_slice(mut a: []i64, b: []i64) { a = b }
+fn out_by_call(mut out: []i64) -> List<i64> {
+    var xs: List<i64> = [1, 2, 3]
+    set_slice(mut out, xs[..])
+    var y = xs
+    y[0] = 99
+    return y
+}
+fn put_part(k: &mut Part, s: []i64) { k.part = s }
+fn out_by_reference(k: &mut Part) -> List<i64> {
+    var xs: List<i64> = [1, 2, 3]
+    put_part(k, xs[..])
+    var y = xs
+    y[0] = 99
+    return y
+}
+fn whole(xs: []i64) -> []i64 { return xs[..] }
+fn first_to_40(mut xs: List<i64>) -> i64 {
+    xs[0] = 40
+    return 0
+}
+test "a way out before the new value" {
+    var row: List<i64> = [1, 2]
+    var rows: List<List<i64>> = []
+    give_early(mut row, mut rows)
+    row[0] = 99
+    var other: List<i64> = [1, 2]
+    give_or_fail(mut other, mut rows)
+    other[0] = 98
+    assert "{rows}" == "[[1, 2], [1, 2]]"
+    var e = Early{}
+    e.text.add("hello")
+    var lines: List<str> = []
+    e.flush(mut lines, true)
+    e.text[0] = 'J'
+    assert lines[0] == "hello"
+}
+test "slices that came in or go out" {
+    var a: List<i64> = [1, 2, 3]
+    var keep: List<List<i64>> = []
+    assert seen_from_outside(mut a, a[..], mut keep) == 1
+    var e = Early{out: [1, 2]}
+    assert e.seen(e.out[..]) == 1
+    var o: []i64 = []
+    let x = out_by_parameter(mut o)
+    assert o[0] == 1 and x[0] == 99
+    let y = out_by_call(mut o)
+    assert o[0] == 1 and y[0] == 99
+    let k = new Part{part: []}
+    let z = out_by_reference(k)
+    assert k.part[0] == 1 and z[0] == 99
+}
+test "a loop over a slice from a function, and a place on several lines" {
+    var keep: List<List<i64>> = []
+    var xs: List<i64> = [1, 2, 3]
+    var seen: List<i64> = []
+    for x in whole(xs) {
+        keep.push(xs)
+        xs = [9, 9, 9]
+        keep[0][1] = 77
+        seen.push(x)
+    }
+    assert "{seen}" == "[1, 2, 3]"
+    var rows: List<List<i64>> = [[0]]
+    var x: List<i64> = [1, 2, 3]
+    rows[
+        first_to_40(mut x)
+    ] = x
+    assert rows[0][0] == 1
+}

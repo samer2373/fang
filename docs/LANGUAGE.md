@@ -199,7 +199,7 @@ pages, which are usually faster but can stall a program when memory is nearly fu
 ## Checks, contracts and proofs
 
 Out-of-range indices, slices, division by zero, unwrapping `none`, invalid enum casts, failed asserts and integers that leave
-their type (`+ - *`) stop the program with a message and exit code 101, in release builds too. In a small loop, a release build may look
+their type (`+ - *`, `-x`, and dividing the smallest number by -1) stop the program with a message and exit code 101, in release builds too. In a small loop, a release build may look
 back for overflow at the end of the loop instead of at each step, and then names the first `+ - *` of the loop that went wrong. A program whose output cannot be written ends with exit code 1.
 `+% -% *%` wrap around, for hashes and the like.
 

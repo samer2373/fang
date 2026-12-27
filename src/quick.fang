@@ -90,6 +90,8 @@ fn Comp.largest(self, n: i64) -> i64 {
     }
     let t = self.types[if nd.kind == NK.Cast { self.nodes[nd.a].ty } else { nd.ty }]
     let wide = self.types[nd.ty]
+    // -1 as u32 is 4294967295
+    if t.signed and not wide.signed { return -1 }
     if t.kind != TyK.Int or t.bits > 32 or wide.kind != TyK.Int or wide.bits <= t.bits { return -1 }
     return 1 << t.bits
 }
@@ -207,12 +209,13 @@ fn Comp.quick_c(mut self, k: i64, body: i64, q: Quick, head: str) {
         if x.how == 2 { self.w("u64 b{k}_{i + 1}=0,c{k}_{i + 1}=0; ") }
         if x.how == 4 { self.w("u64 b{k}_{i + 1}=0; ") }
     }
+    if not q.stores { self.w("b8 z{k}=0; ") }
     self.w(head)
     self.quick = k
     self.plans = q
     self.st(body)
     self.quick = 0
-    self.w("g{k}=1")
+    if q.stores { self.w("g{k}=1") } else { self.w("if(0)\{ x{k}: z{k}=1; \} g{k}=!z{k}") }
     for l, rough in totals { if rough { self.room_c(q, l, k, "s{k}_{l}") } }
     for i in 0..q.notes.len { if q.notes[i].how == 2 { self.w("&&rt_fits(b{k}_{i + 1},c{k}_{i + 1})") } }
     for i in 0..q.notes.len { if q.notes[i].how == 1 and not q.stores { self.w("&&!({self.wrong_c(q, i, k)})") } }
@@ -234,6 +237,21 @@ fn Comp.quick_c(mut self, k: i64, body: i64, q: Quick, head: str) {
         self.w("\} ")
     }
     self.w("\}\n")
+}
+// Another check failed in the quick loop, maybe because of a number that is wrong already: written between the condition and the trap.
+fn Comp.first_c(mut self) {
+    if self.quick == 0 { return }
+    if not self.plans.stores {
+        // the exact loop will find out
+        self.w("goto x{self.quick}; if(0)")
+        return
+    }
+    for i in 0..self.plans.notes.len {
+        if self.plans.notes[i].how != 1 { continue }
+        self.w("if({self.wrong_c(self.plans, i, self.quick)})")
+        self.trap_now_c(self.nodes[self.plans.notes[i].node].pos, "integer overflow")
+        self.w("; else ")
+    }
 }
 fn Comp.wrong_c(self, q: Quick, i: i64, k: i64) -> str {
     let nd = self.nodes[q.notes[i].node]

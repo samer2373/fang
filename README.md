@@ -69,8 +69,8 @@ Property testing, mutation testing, contracts and sandboxes all existed before. 
 them in one compiler that takes 3 ms, with nothing to install, configure or write.
 
 No garbage collector, no lifetimes, no `unsafe`: memory lives in arenas, `scratch { }` gives it back, and the
-compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust, Odin and C go on
-with a wrong number unless told otherwise. `par for` rejects data races at compile time and gives
+compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
+with the wrapped number and C promises nothing. `par for` rejects data races at compile time and gives
 bit-identical results for any number of threads.
 
 ## Can an AI use a language it has never seen?
@@ -154,11 +154,13 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 730 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 757 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
 - `tests/fuzz_values.py`: random programs that copy, share and change nested lists and maps, compared with Python.
+- `tests/fuzz_share.py`: random functions that hand lists around, compared with a compiler that copies whenever in doubt.
+- `tests/fuzz_sums.py`: loops with numbers close to the limits of their types; both backends must stop, or give the same.
 - `tests/fuzz_math.py`: `exp ln pow` and others against exact arithmetic.
 - `tests/store_full_test.py`: the store on a real 3 MB disk that is full, killed at random. `tests/store_power_test.py`: the same file as a
   power cut could leave it, rebuilt from the recorded disk operations with unsynced writes missing.
@@ -186,6 +188,10 @@ slow could keep a program busy for seconds or minutes, `fang bind` mixed up two 
 unsigned constants wrong, a loop over a list that it also changed could depend on how much memory the list had to spare, and renaming in
 the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
 would point elsewhere. Constants and structs from 935 headers of a Linux system were compared with the C compiler.
+
+The last attacker so far, another Claude, went for what version 0.2 does to be fast: handing lists over instead of copying them, and loops that
+look for overflow at their end. It found eight mistakes, five of them in the first. A function that gave a list away and returned before
+the variable got a new value left two lists sharing memory. All are fixed; the two fuzzers above would find them again.
 
 ## Limits
 

@@ -199,6 +199,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
             let k = self.nodes[init].kind
             // a loop over a list sees it as it was when the loop began
             if r > 0 and k == NK.Slice and self.locals[l].name as i64 == self.s_it and self.is_list(self.nodes[self.nodes[init].a].ty) {
+                self.locals[l].watched = true
                 self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32})
             }
             if k == NK.ArrayLit or k == NK.ArrayRep { if self.locals[l].mutable { self.locals[l].fresh = true } else { self.locals[l].owned = true } }
@@ -1549,6 +1550,12 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if self.nodes[nd.a].kind == NK.Int {
                 self.nodes[n].kind = NK.Int
                 self.nodes[n].x = 0 -% self.nodes[nd.a].x
+            } else if self.types[t].kind == TyK.Int {
+                // the smallest number has no opposite: checked like any other sum
+                self.nodes[n].kind = NK.Bin
+                self.nodes[n].op = Op.Sub
+                self.nodes[n].b = nd.a
+                self.nodes[n].a = self.int_node(nd.pos, 0, t) as i32
             }
             return t
         }

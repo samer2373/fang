@@ -134,6 +134,20 @@ fn Comp.str_lit_c(mut self, s: str) {
 }
 fn Comp.loc(mut self, pos: i64) { self.str_lit_c(self.locate(pos)) }
 fn Comp.trap_c(mut self, pos: i64, msg: str) {
+    self.first_c()
+    self.trap_now_c(pos, msg)
+}
+// 0 - x for a division by -1
+fn Comp.opposite_c(mut self, pos: i64, t: i64, x: str) {
+    self.w("(\{ ")
+    self.cty(t)
+    self.w(" o_; if(UNLIKELY(__builtin_sub_overflow((")
+    self.cty(t)
+    self.w(")0,{x},&o_)))")
+    self.trap_c(pos, "integer overflow")
+    self.w("; o_; \})")
+}
+fn Comp.trap_now_c(mut self, pos: i64, msg: str) {
     self.w("rt_trap(")
     self.loc(pos)
     self.w(",")
@@ -216,10 +230,11 @@ fn Comp.bin_c(mut self, n: i64, nd: Node) {
             self.w("; if(UNLIKELY(!b{k}))")
             self.trap_c(nd.pos, "division by zero")
             self.w("; ")
-            if ty.signed { self.w(if nd.op == Op.Div { "b{k}==-1?(" } else { "b{k}==-1?0*(" }) }
-            if ty.signed {
-                self.cty(nd.ty)
-                self.w(")(0-a{k}):")
+            if ty.signed and nd.op == Op.Rem { self.w("b{k}==-1?0:") }
+            if ty.signed and nd.op == Op.Div {
+                self.w("b{k}==-1?")
+                self.opposite_c(nd.pos, nd.ty, "a{k}")
+                self.w(":")
             }
             self.w("(")
             self.cty(nd.ty)
@@ -298,7 +313,9 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
             let k = self.fresh()
             self.w("(\{ i64 i{k}=")
             self.ex(nd.b)
-            self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))rt_oob(")
+            self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
+            self.first_c()
+            self.w("rt_oob(")
             self.loc(nd.pos)
             self.w(",i{k},{self.types[bt].n}); i{k}; \})")
         }
@@ -321,7 +338,9 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
         self.w("; ")
         if isarr {
             if nd.x != 1 {
-                self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))rt_oob(")
+                self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
+                self.first_c()
+                self.w("rt_oob(")
                 self.loc(nd.pos)
                 self.w(",i{k},{self.types[bt].n}); ")
             }
@@ -341,7 +360,9 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
         self.w("; ")
     }
     if nd.x != 1 {
-        self.w("if(UNLIKELY((u64)i{k}>=(u64)b{k}{self.len_field(bt)}))rt_oob(")
+        self.w("if(UNLIKELY((u64)i{k}>=(u64)b{k}{self.len_field(bt)}))")
+        self.first_c()
+        self.w("rt_oob(")
         self.loc(nd.pos)
         self.w(",i{k},b{k}{self.len_field(bt)}); ")
     }
@@ -375,7 +396,9 @@ fn Comp.slice_c(mut self, nd: Node) {
         self.w("; ")
     }
     if nd.x != 1 {
-        self.w("if(UNLIKELY((u64)x{k}>(u64)y{k}||(u64)y{k}>(u64)b{k}{self.len_field(bt)}))rt_slice(")
+        self.w("if(UNLIKELY((u64)x{k}>(u64)y{k}||(u64)y{k}>(u64)b{k}{self.len_field(bt)}))")
+        self.first_c()
+        self.w("rt_slice(")
         self.loc(nd.pos)
         self.w(",x{k},y{k},b{k}{self.len_field(bt)}); ")
     }
@@ -1240,7 +1263,11 @@ fn Comp.assign_c(mut self, n: i64, nd: Node) {
         self.w("(\{ if(UNLIKELY(!v{k}))")
         self.trap_c(nd.pos, "division by zero")
         self.w(";")
-        if ty.signed { self.w(if nd.op == Op.Div { "v{k}==-1?0-*d{k}:" } else { "v{k}==-1?0:" }) }
+        if ty.signed {
+            self.w("v{k}==-1?")
+            if nd.op == Op.Div { self.opposite_c(nd.pos, lt, "*d{k}") } else { self.w("0") }
+            self.w(":")
+        }
         self.w("*d{k}{op_c(nd.op)}v{k}; \})")
     } else { self.w("*d{k}{op_c(nd.op)}v{k}") }
     self.w("; \} \}\n")

@@ -629,7 +629,10 @@ fn Comp.int_op(mut self, op: Op, t: i64, k: i64, b: i64, pos: i64, safe: bool) {
                 if v == 0 or v == -1 {
                     self.jmp(l2)
                     self.bind(l1)
-                    if op == Op.Rem { self.movi(RAX, 0) } else { self.rr(0, 1, 0xF7, 3, RAX) }
+                    if op == Op.Rem { self.movi(RAX, 0) } else {
+                        self.rr(0, 1, 0xF7, 3, RAX)
+                        self.checked(t, op, pos)
+                    }
                     self.bind(l2)
                 }
             } else {
