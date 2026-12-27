@@ -174,6 +174,8 @@ open(f"{tmp}/nomain.fang", "w", encoding="utf-8").write("fn f() {}\n"); tool("no
 everything = "".join(f'use "std/{f[:-5]}"\n' for f in sorted(os.listdir(f"{here}/../std")) if f.endswith(".fang") and f not in ("core.fang", "heap.fang", "hunt.fang"))
 open(f"{tmp}/all_std.fang", "w", encoding="utf-8").write(everything + "fn main() { print(1) }\n")
 tool("all modules together", ["check", f"{tmp}/all_std.fang"], 0)
+open(f"{tmp}/no_std.fang", "w", encoding="utf-8").write('use "std/nothing"\nfn main() {}\n')
+tool("all modules are listed", ["check", f"{tmp}/no_std.fang"], 1, *(f[:-5] for f in os.listdir(f"{here}/../std") if f.endswith(".fang") and f not in ("core.fang", "heap.fang", "hunt.fang")))
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
 open(f"{tmp}/w2.fang", "w", encoding="utf-8").write("fn main() {\n    var m = Map<i64, List<i64>>{}\n    for i in 0..9 {\n        var l = m.get(i % 2) ?? []\n        l.push(i)\n        m.set(i % 2, l)\n    }\n    print(m)\n}\n")
 tool("copies out of a map", ["check", "--json", f"{tmp}/w2.fang"], 0, '"code":"copies","at":', "out of the map to put it back", "w2.fang:6:")

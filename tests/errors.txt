@@ -955,3 +955,8 @@ fn main() {
     var x = 0
     x = "1".parse_int() else { x = 2 }
 }
+### unterminated-string
+fn main() {
+    let s = `a \`b\` c`
+    print(s)
+}

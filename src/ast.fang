@@ -55,7 +55,9 @@ struct LocalV {
     taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
-    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, far: bool, map: i32, source: i32 }
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, far: bool, map: i32, source: i32,
+    // a `var` that looks into `origin` and only ever moves on, see `cursor` in last.fang: 1 + the number of changes when it began
+    moves: i32, stuck: bool }
 // par-for and scratch bodies restrict what may be done to captured variables.
 struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
 // how a par body touches a captured slice: `path` is the slice expression
@@ -101,7 +103,7 @@ struct Comp {
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
     params: List<Param>, tpsyms: List<i32>,
     fns: List<FnDecl>, tdecls: List<TypeDecl>, consts: List<ConstDecl>, insts: List<FnInst>,
-    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
+    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<i32>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, turns: List<View>, harms: List<u8>, harms_of: i64, ret_end: i64, on_way: List<i64>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
     rt: List<i32>, main_inst: i64, tests: List<i32>, intrin: List<i32>,
     // symbol -> declaration maps (indexed by symbol id)
     sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,
@@ -115,7 +117,7 @@ struct Comp {
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
-    cur_stmt: i64, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
+    cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
     quick: i64, plans: Quick, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, noted: str, in_expr: i64,
     has_par: bool, test_mode: bool, tests_like: str, entry: str,
     // code generation

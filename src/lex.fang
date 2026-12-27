@@ -2,7 +2,6 @@
 fn is_ident(c: u8) -> bool {
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'
 }
-fn is_digit(c: u8) -> bool { return c >= '0' and c <= '9' }
 fn hex_val(c: u8) -> i64 {
     if c >= '0' and c <= '9' { return c - '0' }
     if c >= 'a' and c <= 'f' { return c - 'a' + 10 }
@@ -175,10 +174,14 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
             i += 1
             while i < to and s[i] != '`' { i += 1 }
             if i >= to {
-                self.err(start, "unterminated-string", "this text is not closed", "text between two ` stands as it is, over any number of lines")
+                self.err(start, "unterminated-string", "this text is not closed", "text between two ` stands as it is, over any number of lines, and cannot hold a ` itself")
                 break
             }
             i += 1
+            if i < to and (s[i] == '`' or is_alnum(s[i])) {
+                self.err(i - 1, "unterminated-string", "the text that began with ` ends here", "it cannot hold a ` itself: put a stand-in there and `.replace(\"~\", \"`\")` behind the text, or use a text in \"...\"")
+                break
+            }
             self.tok(TK.Str, start, 0, i)
             continue
         }

@@ -15,6 +15,114 @@
 //             k.push(x)
 //             self.state = .Run(k)
 
+// And a variable that walks through something is like a `let` that moves on:
+//
+//     var at = tree                          // `at` is only ever given new values as a whole, never changed in place
+//     while ... { at = at.kids[i] }          // so all of these can be looks into `tree`, if that does not change meanwhile
+
+// Can the variable `sym`, declared by the statement `n` with the value `init`, be such a one?
+fn Comp.cursor(mut self, n: i64, sym: i64, init: i64) -> bool {
+    let t = self.nodes[init].ty as i64
+    if self.in_std or self.guess != 0 or self.cur_body == 0 or t == self.t_err or not self.listy(t) or self.is_new(init) or self.origin(init) <= 0 or self.has_array(t, 0) { return false }
+    if self.harms_of != self.fns.len { self.find_harms() }
+    while self.harms.len < self.syms.len { self.harms.push(0) }
+    var moves = false
+    var s = self.nodes[n].next as i64
+    while s != 0 {
+        if self.harmed(s, sym, mut moves) { return false }
+        s = self.nodes[s].next
+    }
+    return moves
+}
+// Which names belong to functions that change what they are called on (1), or what is in a slice they are given (2)?
+fn Comp.find_harms(mut self) {
+    self.harms_of = self.fns.len
+    self.harms.clear()
+    for i in 0..self.syms.len { self.harms.push(0) }
+    for d in self.fns {
+        var what = 0
+        if d.recv != 0 and d.nparams > 0 and self.params[d.params].mutable { what = 1 }
+        for i in 0..d.nparams {
+            let t = self.nodes[self.params[d.params + i].tnode]
+            if t.kind == NK.TSlice and t.flag == 1 { what |= if i == 0 and d.recv != 0 { 3 } else { 2 } }
+        }
+        self.harms[d.sym] |= what as u8
+    }
+}
+// Does `n`, not looked at yet, change something inside the variable `sym`, or might it? `moves`: it gives it a new value.
+// (What is missed here is noticed when it is checked, and costs a copy too much.)
+fn Comp.harmed(self, n: i64, sym: i64, mut moves: bool) -> bool {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Lambda, .ParFor => { return self.speaks_of(n, sym) }
+        .Assign => { if self.starts_at(nd.a, sym) {
+            if self.nodes[nd.a].kind != NK.Name or nd.op != Op.None { return true }
+            moves = true
+        } }
+        .Slice => { if self.starts_at(nd.a, sym) { return true } }
+        .Call, .Method => {
+            var does = 0
+            if nd.kind == NK.Method {
+                does = self.harms[nd.sym] as i64
+                if (does & 1) != 0 and self.starts_at(nd.a, sym) { return true }
+            } else if self.nodes[nd.a].kind == NK.Name { does = self.harms[self.nodes[nd.a].sym] as i64 }
+            var a = nd.b as i64
+            while a != 0 {
+                if (self.nodes[a].flag == 1 or (does & 2) != 0) and self.starts_at(a, sym) { return true }
+                a = self.nodes[a].next
+            }
+        }
+        else => {}
+    }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            if self.harmed(s, sym, mut moves) { return true }
+            s = self.nodes[s].next
+        }
+    }
+    return false
+}
+fn Comp.starts_at(self, n: i64, sym: i64) -> bool {
+    var x = n
+    while self.nodes[x].kind == NK.Field or self.nodes[x].kind == NK.Index or self.nodes[x].kind == NK.Slice or self.nodes[x].kind == NK.Unwrap { x = self.nodes[x].a }
+    return self.nodes[x].kind == NK.Name and self.nodes[x].sym as i64 == sym
+}
+// Could a slice look at the variable itself, instead of at a list's memory? That is so for arrays.
+fn Comp.has_array(self, t: i64, depth: i64) -> bool {
+    let ty = self.types[t]
+    if ty.kind == TyK.Array or depth > 12 { return true }
+    if ty.kind == TyK.Opt { return self.has_array(ty.elem, depth + 1) }
+    if ty.kind != TyK.Struct and ty.kind != TyK.Enum or self.is_list(t) or self.is_map(t) { return false }
+    for i in 0..ty.nfields {
+        let f = self.fields[ty.fields + i]
+        if ty.kind == TyK.Struct { if self.has_array(f.ty, depth + 1) { return true } } else { for j in 0..f.nptys { if self.has_array(self.tylist[f.ptys + j * 2], depth + 1) { return true } } }
+    }
+    return false
+}
+// The variable `l` gets the value `init`, held by field b of `node`. Can that stay a look into what it looks into already?
+fn Comp.moves_on(mut self, l: i64, init: i64, node: i64) -> bool {
+    let v = self.locals[l]
+    if self.is_new(init) or self.origin(init) != v.origin as i64 { return false }
+    let far = self.behind(init)
+    if far { self.locals[l].far = true }
+    // any change since the variable began counts: in a loop, what stands above comes after, too
+    self.turns.push(View{far: far, map: self.map_of(init) as i32, ty: v.ty, local: l as i32, root: v.origin, from: v.moves - 1, node: node as i32, depth: self.loop_depth as i32})
+    return true
+}
+// The variable `l`, which moved on, goes out of scope.
+fn Comp.arrive(mut self, l: i64) {
+    var kept = 0
+    for i in 0..self.turns.len {
+        let v = self.turns[i]
+        if v.local as i64 == l { self.settle(v) } else {
+            self.turns[kept] = v
+            kept += 1
+        }
+    }
+    self.turns.truncate(kept)
+}
+
 // Can `n`, a list or something that holds lists, be handed over instead of copied?
 fn Comp.can_take(mut self, n: i64) -> bool {
     if self.in_std or self.guess != 0 or self.cur_stmt == 0 or self.cur_body == 0 { return false }
@@ -28,6 +136,12 @@ fn Comp.can_take(mut self, n: i64) -> bool {
     if not self.may_give(l) { return false }
     let st = self.nodes[self.cur_stmt]
     if st.kind == NK.While or st.kind == NK.ForRange or st.kind == NK.ForIn or st.kind == NK.ParFor { return false }
+    // a field of something that is only asked for other fields from here on, as in `return Page{text: b.text, links: b.links}`
+    if root != x and v.owned and (st.kind == NK.Return or v.depth == self.loop_depth as i32) and self.only_fields(x) {
+        let at = self.nodes[root].pos as i64
+        let end = if st.kind == NK.Return { min(self.ret_end, v.until as i64) } else { v.until as i64 }
+        if not self.asked(x, self.line_begins(self.cur_stmt, at), at) and not self.asked(x, at + 1, end) and not self.slices_about(l, self.nodes[x].ty, false) { return true }
+    }
     // the statement must not mention it a second time: not before, in a place that is worked out after the value ...
     let at = self.nodes[root].pos as i64
     let line = self.line_begins(self.cur_stmt, at)
@@ -52,6 +166,40 @@ fn Comp.can_take(mut self, n: i64) -> bool {
     }
     // or it gets a new value before anybody looks
     return self.renewed(x, at) and not self.slices_about(l, ty, false)
+}
+// Is the variable of `x`, a field in it, written between these places, other than for one of its other fields?
+fn Comp.asked(mut self, x: i64, from: i64, to: i64) -> bool {
+    var y = x
+    while self.nodes[self.nodes[y].a].kind != NK.Local { y = self.nodes[y].a }
+    let field = self.syms[self.nodes[y].sym]
+    let sym = self.locals[self.nodes[self.nodes[y].a].x].name as i64
+    let name = self.syms[sym]
+    var at = from
+    while true {
+        at = self.next_name(sym, at, to)
+        if at < 0 { return false }
+        let rest = self.src[at..]
+        if not rest.starts_with(name) or rest.len <= name.len or rest[name.len] != '.' { return true }
+        var end = name.len + 1
+        while end < rest.len and (rest[end] == '_' or rest[end] >= '0' and rest[end] <= '9' or rest[end] >= 'a' and rest[end] <= 'z' or rest[end] >= 'A' and rest[end] <= 'Z') { end += 1 }
+        // a method gets all of it
+        if rest[name.len + 1..end] == field or end == name.len + 1 or end < rest.len and rest[end] == '(' { return true }
+        at += 1
+    }
+    return true
+}
+// The last place in the source that `n`, not looked at yet, has something at.
+fn Comp.last_place(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    var at = nd.pos as i64
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            at = max(at, self.last_place(s))
+            s = self.nodes[s].next
+        }
+    }
+    return at
 }
 fn Comp.may_give(self, l: i64) -> bool {
     let v = self.locals[l]
@@ -81,10 +229,20 @@ fn Comp.renewed(mut self, x: i64, at: i64) -> bool {
     let root = self.nodes[self.place_root(x)]
     let v = self.locals[root.x]
     let sym = v.name as i64
-    if not v.mutable or self.leaves(self.cur_stmt) { return false }
+    if not v.mutable or v.moves != 0 or self.leaves(self.cur_stmt) { return false }
     var s = self.nodes[self.cur_stmt].next as i64
-    if s == 0 or self.mentioned(sym, at + 1, self.line_begins(s, self.nodes[s].pos)) { return false }
-    while s != 0 {
+    if self.mentioned(sym, at + 1, if s == 0 { self.scope_to } else { self.line_begins(s, self.nodes[s].pos) }) { return false }
+    var level = self.stmts.len - 1
+    while true {
+        // at the end of an `if` it goes on behind it, for a variable that lives there, too
+        while s == 0 {
+            level -= 1
+            if level < 0 or not self.only_fields(x) { return false }
+            let p = self.nodes[self.stmts[level]]
+            if p.kind != NK.If and p.kind != NK.Block { return false }
+            s = p.next
+        }
+        if self.nodes[s].pos >= v.until { return false }
         let nd = self.nodes[s]
         // from here on, a name in the place means something else
         if self.hides(s, x) { return false }
@@ -102,6 +260,11 @@ fn Comp.renewed(mut self, x: i64, at: i64) -> bool {
         s = nd.next
     }
     return false
+}
+fn Comp.only_fields(self, x: i64) -> bool {
+    var y = x
+    while self.nodes[y].kind == NK.Field { y = self.nodes[y].a }
+    return self.nodes[y].kind == NK.Local
 }
 // Does the statement `s` declare a variable called like one that the place `x` names?
 fn Comp.hides(self, s: i64, x: i64) -> bool {
@@ -245,7 +408,9 @@ fn Comp.names_now(mut self) {
     sort(self.named)
 }
 // Is `sym` written in the function between these places in the source?
-fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool {
+fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool { return self.next_name(sym, from, to) >= 0 }
+// The first place from `from` to `to` where it is, or -1.
+fn Comp.next_name(mut self, sym: i64, from: i64, to: i64) -> i64 {
     self.names_now()
     var lo = 0
     var hi = self.named.len
@@ -253,7 +418,7 @@ fn Comp.mentioned(mut self, sym: i64, from: i64, to: i64) -> bool {
         let mid = (lo + hi) / 2
         if self.named[mid] < (sym << 32 | from) { lo = mid + 1 } else { hi = mid }
     }
-    return lo < self.named.len and self.named[lo] < (sym << 32 | to)
+    return if lo < self.named.len and self.named[lo] < (sym << 32 | to) { self.named[lo] & 0xFFFFFFFF } else { -1 }
 }
 // May the statement `n` jump over the ones behind it?
 fn Comp.leaves(self, n: i64) -> bool {
@@ -289,30 +454,29 @@ fn Comp.slices_about(mut self, l: i64, t: i64, gone: bool) -> bool {
 fn Comp.holds_slice(mut self, t: i64, of: i64) -> bool {
     let k = t << 32 | of + 1
     if let known = self.sliced.get(k) { return known }
-    let r = self.has_slice(t, 0, of)
+    var seen: List<i64> = []
+    let r = self.has_slice(t, of, mut seen)
     self.sliced.set(k, r)
     return r
 }
 // Does `t` hold a slice of `of`, or of anything if that is -1?
-fn Comp.has_slice(self, t: i64, depth: i64, of: i64) -> bool {
+fn Comp.has_slice(self, t: i64, of: i64, mut seen: List<i64>) -> bool {
     let ty = self.types[t]
-    if depth > 12 { return true }
     match ty.kind {
         .Fn => { return true }
-        .Slice => { return of < 0 or ty.elem == of or self.has_slice(ty.elem, depth + 1, of) }
-        .Ref => {
-            // a list of nodes that point to each other: give up early
-            return depth > 3 or self.has_slice(ty.elem, depth + 1, of)
-        }
-        .Array, .Opt => { return self.has_slice(ty.elem, depth + 1, of) }
+        .Slice => { return of < 0 or ty.elem == of or self.has_slice(ty.elem, of, mut seen) }
+        .Ref, .Array, .Opt => { return self.has_slice(ty.elem, of, mut seen) }
         .Struct, .Enum => {
+            // a tree holds more of itself
+            if seen.has(t) { return false }
+            seen.push(t)
             if self.is_list(t) or self.is_map(t) {
-                for i in 0..ty.nargs { if self.has_slice(self.tylist[ty.args + i], depth + 1, of) { return true } }
+                for i in 0..ty.nargs { if self.has_slice(self.tylist[ty.args + i], of, mut seen) { return true } }
                 return false
             }
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
-                if ty.kind == TyK.Struct { if self.has_slice(f.ty, depth + 1, of) { return true } } else { for j in 0..f.nptys { if self.has_slice(self.tylist[f.ptys + j * 2], depth + 1, of) { return true } } }
+                if ty.kind == TyK.Struct { if self.has_slice(f.ty, of, mut seen) { return true } } else { for j in 0..f.nptys { if self.has_slice(self.tylist[f.ptys + j * 2], of, mut seen) { return true } } }
             }
             return false
         }

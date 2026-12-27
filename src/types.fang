@@ -321,22 +321,29 @@ fn Comp.has_ptr_in(mut self, t: i64, mode: i64, depth: i64) -> bool {
     return false
 }
 // Can a slice with element type `e` be reached from a value of type `t`?
-fn Comp.reaches(mut self, t: i64, e: i64, depth: i64) -> bool {
+fn Comp.may_reach(mut self, t: i64, e: i64) -> bool {
+    var seen: List<i64> = []
+    return self.reaches(t, e, mut seen)
+}
+fn Comp.reaches(mut self, t: i64, e: i64, mut seen: List<i64>) -> bool {
     self.layout(t)
     let ty = self.types[t]
-    if depth > 12 { return true }
     match ty.kind {
         .Str => { return e == self.t_u8 }
-        .Slice => { return ty.elem == e or self.reaches(ty.elem, e, depth + 1) }
-        .Ref, .Array, .Opt => { return self.reaches(ty.elem, e, depth + 1) }
+        .Slice => { return ty.elem == e or self.reaches(ty.elem, e, mut seen) }
+        .Ref, .Array, .Opt => { return self.reaches(ty.elem, e, mut seen) }
         .Struct => {
-            for i in 0..ty.nfields { if self.reaches(self.fields[ty.fields + i].ty, e, depth + 1) { return true } }
+            if seen.has(t) { return false }
+            seen.push(t)
+            for i in 0..ty.nfields { if self.reaches(self.fields[ty.fields + i].ty, e, mut seen) { return true } }
             return false
         }
         .Enum => {
+            if seen.has(t) { return false }
+            seen.push(t)
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
-                for j in 0..f.nptys { if self.reaches(self.tylist[f.ptys + j * 2], e, depth + 1) { return true } }
+                for j in 0..f.nptys { if self.reaches(self.tylist[f.ptys + j * 2], e, mut seen) { return true } }
             }
             return false
         }

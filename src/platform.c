@@ -134,7 +134,7 @@ static i64 rt_stat(HANDLE h, i64 b) {
   if (!GetFileInformationByHandle(h, &x)) return rt_last_err();
   w[0] = x.dwVolumeSerialNumber; w[1] = (i64)((u64)x.nFileIndexHigh << 32 | x.nFileIndexLow); w[2] = x.nNumberOfLinks;
   w[3] = x.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 0x41FF : x.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0x8124 : 0x81B6;
-  w[6] = (i64)((u64)x.nFileSizeHigh << 32 | x.nFileSizeLow); w[9] = rt_unix(x.ftLastAccessTime); w[11] = w[13] = rt_unix(x.ftLastWriteTime);
+  w[6] = (i64)((u64)x.nFileSizeHigh << 32 | x.nFileSizeLow); w[9] = rt_unix(x.ftLastAccessTime); w[11] = w[13] = rt_unix(x.ftLastWriteTime); w[12] = (i64)(((u64)x.ftLastWriteTime.dwHighDateTime << 32 | x.ftLastWriteTime.dwLowDateTime) % 10000000 * 100);
   return 0;
 }
 static i64 rt_open(i64 path, i64 how) {

@@ -8,6 +8,7 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); tmp = tempfi
 PRE = """struct H { x: List<i64>, y: List<i64>, r: List<List<i64>>, m: Map<i64, List<i64>> }
 struct K { s: []i64 }
 enum E { Off, On(xs: List<i64>), Two(xs: List<i64>, ys: List<List<i64>>) }
+struct T { v: List<i64>, kids: List<T> }
 struct U { name: List<i64>, posts: List<i64>, e: E, o: ?List<i64>, h: H }
 fn bump(mut xs: List<i64>, v: i64) -> List<i64> {
     set(mut xs, v)
@@ -38,6 +39,16 @@ fn set(mut xs: List<i64>, v: i64) { if xs.len > 0 { xs[v % xs.len] = v * 10 } el
 fn sets(mut rs: List<List<i64>>, i: i64, v: i64) { if rs.len > 0 { set(mut rs[i % rs.len], v) } }
 fn look(mut o: []i64, s: []i64) { o = s }
 fn keep(k: &mut K, s: []i64) { k.s = s }
+fn tree(d: i64, k: i64) -> T {
+    var t = T{v: [d, k], kids: []}
+    if d > 0 { for i in 0..2 { t.kids.push(tree(d - 1, k * 2 + i)) } }
+    return t
+}
+fn T.kid(self, i: i64) -> ?T { return if i < self.kids.len { self.kids[i] } else { none } }
+fn deep(mut t: T, v: i64) {
+    set(mut t.v, v)
+    if t.kids.len > 0 { deep(mut t.kids[v % t.kids.len], v / 2) }
+}
 """
 def alias(r, k):
     out = []; n = [0]; L = ["a", "b", "h.x", "h.y", "p"]; R = ["rows", "h.r", "q"]; ro = []; sli = r.random() < .35; sl = ["s", "o", "k.s"] if sli else []; full = ["u", "us", "e", "ho"]
@@ -69,6 +80,42 @@ def alias(r, k):
             if y < .74: return [p + f"match {g}.e {{", p + "    .On(l) => {", p + "        " + r.choice([ch, f"{g2}.e = {r.choice(['.On([3])', '.Off', '.On(' + l + ')'])}"]), p + "        " + r.choice([f"print(\"{{l}}\")", f"{l} = l"]), p + "    }", p + "    else => {}", p + "}"]
             if y < .84: return [p + f"rows.push({g}.{f})", p + ch]
             return [p + f"if rows.len > 0 {{ rows[{r.choice(['0', 'rows.len - 1', 'n % rows.len'])}].push(grow(mut {r.choice(['rows', 'q', 'rows'])}, {r.choice([i // 3 * 3 + 1, i])})) }}"] if r.random() < .3 else [p + f"us[n % 2].posts.push(grow(mut {r.choice(['rows', 'us[0].h.r'])}, {i}))"]
+        if r.random() < .22:
+            # a variable that walks through something
+            k = f"c{i}"; l = r.choice(L); g = f"t{r.choice('tt2')}"; y = r.random()
+            if y < .6:
+                ty = "t"; start = r.choice([g, g, f"{g}.kids[0]", f"({g}.kid(1) ?? {g})"]); step = [f"if {k}.kids.len > 0 {{ {k} = {k}.kids[n % {k}.kids.len] }}", f"if {k}.kids.len > 1 {{ {k} = {k}.kids[1] }}", f"{k} = {k}.kid(n % 2) ?? {k}", f"if let z{i} = {k}.kids.first() {{ {k} = z{i} }}", f"for z{i} in {k}.kids {{ if z{i}.v.len > {r.choice([0, 2])} {{ {k} = z{i} }} }}", f"{k} = {r.choice(['tt', 't2', 'tree(1, 3)', k])}", f"if {g}.kids.len > 1 {{ {k} = {g}.kids[n % 2] }}"]; back = step[-1]
+                use = [f'print("{{{k}}}")', f"rows.push({k}.v)", f"{l} = {k}.v", f"{g}.kids.push({k})", f"let w{i} = {k}.v", f"{r.choice(['tt', 't2'])} = {k}", f"n = (n + {k}.v.len) % 40"]; ch = [f"set(mut {g}.v, {i})", f"deep(mut {g}, {i})", f"deep(mut {g}, {i})", f"{g} = tree(2, {i})", f"{g}.kids = []", f"set(mut {l}, {i})"]; hurt = [f"set(mut {k}.v, {i})", f"deep(mut {k}, {i})", f"{k}.kids = []"]
+            else:
+                b = r.choice(R); ty = "l"; start = r.choice([f"at({b}, 0)", f"({b}.first() ?? [])", f"({b}.first() ?? [])", l, "u.posts", "h.x"]); step = [f"if {b}.len > 0 {{ {k} = {b}[n % {b}.len] }}", f"{k} = {r.choice(['u.posts', 'u.name', 'h.x', 'h.y', l, '[3]'])}", f"for z{i} in {b} {{ if z{i}.len > {k}.len {{ {k} = z{i} }} }}", f"{k} = {b}.last() ?? {k}"]; back = step[0]
+                use = [f'print("{{{k}}}")', f"rows.push({k})", f"{l} = {k}", f"let w{i} = {k}", f"u.posts = {k}", f"n = (n + {k}.len) % 40"]; ch = [f"sets(mut {b}, n, {i})", f"set(mut u.posts, {i})", f"set(mut h.x, {i})", f"{b} = [[1]]", f"set(mut {l}, {i})"]; hurt = [f"set(mut {k}, {i})", f"{k}.push(5)", f"bump(mut {k}, 1)"]
+            def some(q, pad): return [pad + r.choice(r.choice([step, step, use, use, use, ch] + ([hurt] if r.random() < .25 else []))) for _ in range(q)]
+            b = [p + f"var {k} = {start}"] + some(r.randint(0, 2), p)
+            if r.random() < .75: b += [p + f"for r{i} in 0..{r.choice([2, 3])} {{"] + some(r.randint(1, 4), p + "    ") + ([p + f"    if n % 3 == {i % 3} {{ {r.choice(['break', 'continue'])} }}"] if r.random() < .3 else []) + ([p + "    if n % 2 == 0 {"] + some(2, p + "        ") + [p + "    }"] if r.random() < .4 else []) + some(1, p + "    ") + ([p + "    " + ch[0], p + "    " + use[0], p + "    " + back] if r.random() < .4 else []) + [p + "}"]
+            b += some(r.randint(0, 3), p)
+            # each block of its own may only declare w once
+            seen = False; c = []
+            for t in b:
+                if f"let w{i} =" in t:
+                    if seen: continue
+                    seen = True; pad = t[:len(t) - len(t.lstrip())]; c += [pad + "if n < 99 {", "    " + t, pad + "    " + r.choice(ch), pad + f'    print("{{w{i}}}")', pad + "}"]
+                else: c.append(t)
+            return c
+        if r.random() < .12:
+            # the fields of something go different ways
+            k = f"d{i}"; v = [f"{k}.x", f"{k}.y", f"{k}.x", f"{k}.y", f"{k}.r[0]", l0 := r.choice(L)]
+            b = [p + f"var {k} = {r.choice([f'H{{x: {lst()}, y: {lst()}, r: [{lst()}]}}', 'h', f'mix({r.choice(L)}, {r.choice(L)}, n)'])}"]
+            for _ in range(r.randint(1, 5)): b.append(p + r.choice([f"set(mut {r.choice(v)}, {i})", f"rows.push({r.choice(v)})", f"{l0} = {r.choice(v)}", f"hs.push(H{{x: {r.choice(v)}, y: {r.choice(v)}, r: {r.choice([k + '.r', 'rows'])}}})", f"e = .Two({r.choice(v)}, {k}.r)", f'print("{{{k}.{r.choice("xyr")}}}")', f"u.posts = {r.choice(v)}", f"q = {k}.r"]))
+            return b
+        if r.random() < .12:
+            # given away in an `if`, new behind it
+            l = r.choice(L + ["u.posts", "h.x"]); g = r.choice([f"rows.push({l})", f"rows.push({l})", f"e = .On({l})", f"u.name = {l}", f"hs.push(H{{x: {l}}})"]); m = r.choice(["", "", "", f"print(\"{{{l}}}\")", f"n += {l}.len % 3", f"if n % 5 == 1 {{ return .Ok({i}) }}", f"var {l.split('.')[0]}x = 1", f"set(mut {l}, 2)"])
+            b = [p + "    " + g] + ([p + "    " + m] if m and r.random() < .5 else [])
+            if r.random() < .3: b = [p + f"    if n % 2 == {i % 2} {{"] + ["    " + x for x in b] + [p + "    }"] + r.choice([[], [p + f"    print(\"{{{l}}}\")"]])
+            if r.random() < .15 and "." not in l: b = [p + f"    var {l}: List<i64> = {lst()}"] + b
+            b = [p + f"if n % 3 != {i % 3} {{"] + b + [p + "}" + r.choice(["", "", f" else {{ {l}.push(4) }}", f" else if n > 5 {{ rows.push({l}) }}"])]
+            if m and r.random() < .5: b.append(p + m)
+            return b + [p + f"{l} = {r.choice(['[]', '[]', '[5, 5]', lst()])}", p + f"set(mut {l}, {i})"]
         if r.random() < .12:
             # another variable with the same name
             l = r.choice(["a", "b"]); c = r.random()
@@ -148,11 +195,19 @@ def alias(r, k):
             else: out.append(p + f"print(\"{{{r.choice(L + ro + R + sl)}}}\")")
     st(2, 4, r.randint(6, 14), 0)
     # any slice of whole numbers in reach makes the compiler careful with all lists of them: most functions have none
-    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n    var res: Result<List<i64>, str> = .Ok(p)\n" + "\n".join(out)
-    f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]}\")\n    return .Ok(0)\n}\n"
+    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n    var res: Result<List<i64>, str> = .Ok(p)\n    var tt = tree(3, 1)\n    var t2 = tree(2, 5)\n" + "\n".join(out)
+    f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]} {tt} {t2} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]}\")\n    return .Ok(0)\n}\n"
     g = f"fn go{k}(n: i64) {{\n    var p: List<i64> = [1, 1]\n    var q: List<List<i64>> = [[2], [3, 3]]\n    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{{s: first[..]}}\n    k{k}(mut p, mut q, p[..], mut o, k, n)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n    set(mut p, 3)\n    sets(mut q, 1, 3)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n}}\n"
     if not sli: g = g.replace("    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{s: first[..]}\n", "").replace(", p[..], mut o, k, n)", ", n)").replace(" {o} {k.s}", "")
-    return f + g
+    return mix(r) + f + g
+def mix(r):
+    # what is returned holds fields of what is about to go
+    V = ["z.x", "z.y", "z.x", "z.y", "z.r[0]", "a", "b", "w", "[1]", "z.h.x", "z.h.y"]; R = ["z.r", "z.r", "[z.x]", "[a, z.y]", "[]", "z.h.r"]
+    ops = ["set(mut z.x, 1)", "set(mut z.y, 2)", "let q = z.x", 'print("{w}")', "z.x = b", "z.y = w", "sets(mut z.r, 0, 4)", "z.r.push(z.x)", "z.h.x = z.x"]
+    ret = lambda: f"return {'H{x: ' + r.choice(V) + ', y: ' + r.choice(V) + ', r: ' + r.choice(R) + '}' if r.random() < .8 else 'z.h'}"
+    b = r.sample(ops, r.randint(0, 4)); b.insert(r.randint(0, len(b)), f"if n % 3 == 1 {{ {ret()} }}"); k = r.randint(0, len(b))
+    b.insert(k, f"let w = {r.choice(['z.x', 'z.y', 'a', 'z.h.x'])}"); b = [x for j, x in enumerate(b) if j >= k or "w" not in x.replace("rows", "") and "print" not in x]
+    return "struct Z { x: List<i64>, y: List<i64>, r: List<List<i64>>, h: H }\nfn mix(a: List<i64>, b: List<i64>, n: i64) -> H {\n    var z = Z{x: a, y: b, r: [a, [n]], h: H{x: [n, 7], y: a, r: [b]}}\n" + "".join(f"    {x}\n" for x in b) + f"    {ret()}\n}}\n"
 def run(a, t=60): return subprocess.run(a, capture_output=True, text=True, timeout=t)
 def one(s):
     r = random.Random(s); src = PRE; good = 0
@@ -164,6 +219,8 @@ def one(s):
             if w == "safe": os.unlink(p); return "refused"
             return f"{p}: {w} does not compile\n{q.stderr[:600]}"
         q = run(["prlimit", "--as=2000000000", x], 20); os.unlink(x); res.append((q.returncode, q.stdout, q.stderr.split("\n")[0]))
+    # a tree that doubles in every round
+    if any("out of memory" in x[2] for x in res): os.unlink(p); return
     for x in res[1:]:
         if x != res[0]:
             a, b = x[1].split("\n") + [str(x)[-200:]], res[0][1].split("\n") + [str(res[0])[-200:]]; i = next(i for i in range(min(len(a), len(b))) if a[i] != b[i])

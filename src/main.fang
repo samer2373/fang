@@ -26,7 +26,7 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres"
+const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -343,6 +343,9 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
         }
     }
     c.src = buf.str()
+    // about as many as it will be in the end, so that they need not move while there are more and more of them
+    c.nodes = [Node{}; c.src.len / 3 + 1000]
+    c.nodes.truncate(1)
     c.lines.push(0)
     for k in 0..c.src.len { if c.src[k] == '\n' { c.lines.push(k + 1) } }
     for k in 0..c.files.len {
@@ -354,6 +357,18 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
         c.parse_file()
     }
     return c
+}
+
+// A program that is being tried out gets half of the computer's memory at most, unless told otherwise: one that takes
+// more and more would otherwise bring down everything else. Those made with `fang build` have no limit.
+fn hold_memory() {
+    if env("FANG_MEMORY") != none { return }
+    for line in (read_file("/proc/meminfo") ?? "").lines() {
+        if let rest = line.after("MemTotal:") {
+            if let kb = rest.trim().split(' ')[0].parse_int() { set_env("FANG_MEMORY", "{max(kb / 2048, 256)}") }
+            return
+        }
+    }
 }
 
 fn hunt(file: str, only: str, runs: i64, patch: str, quiet: bool, json: bool, grade: bool, me: str) {
@@ -597,6 +612,7 @@ fn main() {
             exit(2)
         }
     }
+    if cmd == "run" or cmd == "test" or cmd == "hunt" or cmd == "profile" { hold_memory() }
     if cmd == "profile" {
         if own != "linux-x64" and own != "linux-arm64" {
             eprint("fang profile works on Linux only (x64 and arm64) so far")

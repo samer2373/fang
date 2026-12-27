@@ -17,6 +17,14 @@ fn List<T>.last(self) -> ?T {
     if self.len == 0 { return none }
     return self.items[self.len - 1]
 }
+// ---- characters ----
+// (of ASCII: everything else is several bytes in UTF-8, none of which is one of these)
+fn is_digit(c: u8) -> bool { return c >= '0' and c <= '9' }
+fn is_upper(c: u8) -> bool { return c >= 'A' and c <= 'Z' }
+fn is_lower(c: u8) -> bool { return c >= 'a' and c <= 'z' }
+fn is_alpha(c: u8) -> bool { return is_lower(c) or is_upper(c) }
+fn is_alnum(c: u8) -> bool { return is_alpha(c) or is_digit(c) }
+fn is_space(c: u8) -> bool { return c == ' ' or c >= '\t' and c <= '\r' }
 fn List<T>.view(self) -> []T { return self.items[0..self.len] }
 fn List<T>.view_mut(mut self) -> [mut]T { return self.items[0..self.len] }
 fn List<T>.clear(mut self) { self.len = 0 }
@@ -982,7 +990,7 @@ fn __no_memory(bytes: i64) {
     // on some systems an arena grows as it is used
     if bytes >= 0 and __syscall(1004, __slot(0) + ((bytes + 15) & -16), 0, 0, 0, 0, 0) == 0 { return }
     __set_slot(1, __slot(1) + 65536)
-    __trap("out of memory ({bytes} more bytes wanted)")
+    __trap("out of memory ({bytes} more bytes wanted{if let m = env("FANG_MEMORY") { ", FANG_MEMORY={m} is the limit in megabytes" } else { "" }})")
 }
 fn __alloc(bytes: i64) -> i64 {
     let p = __slot(0)

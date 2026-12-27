@@ -192,7 +192,8 @@ The compiler rejects programs in which memory from a `scratch` block could still
 `break` and `continue` may leave the block; `try` may not. Memory used outside any `scratch` lives until the program
 ends, so a loop that runs for ever needs one.
 
-Nothing limits how much memory a program may take. `FANG_MEMORY=500` stops it with a message when a thread needs more than
+`fang run`, `fang test` and the like stop a program that wants more than half of the computer's memory (on Linux). Nothing limits one made with
+`fang build`: `FANG_MEMORY=500` stops it with a message when a thread needs more than
 500 MB for its arena; what a store keeps is not counted. On a server, also use the limit of systemd (`MemoryMax=`).
 State that must outlive a request belongs in a store (`memory_store()` if it need not be saved), which can be changed inside `scratch`.
 
@@ -287,6 +288,7 @@ Always there:
 - `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
 - `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
+- characters: `is_digit(s[i]) is_alpha is_alnum is_space is_upper is_lower`, for ASCII
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
@@ -546,7 +548,9 @@ such a field they are a mistake. `parse_args(start, words)` gives a `Result` ins
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()`, and prints as `2026-12-25T23:59:59Z`; all in UTC. `parse_date` reads this
   form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
-- fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`, and
+- fs: `exists is_link make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`;
+  `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;
+  `walk(path)` the paths of all files below it; and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
 - csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`, which ends the line, too.
   `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages; `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
@@ -790,7 +794,7 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 |---|---|
 | `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
 | `f(x)` for a `mut` parameter | `f(mut x)` |
-| `List<i64>{1, 2}` | `var xs: List<i64> = [1, 2]`; `[1, 2]` alone is a fixed-length `[mut]i64` that cannot `push` |
+| `List<i64>{1, 2}` | `var xs = [1, 2]`: a list if it grows (`xs.push(3)`) or is returned as one, else a fixed-length `[mut]i64`; `var xs: List<i64> = [1, 2]` always is one |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
 | `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |

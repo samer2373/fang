@@ -79,7 +79,7 @@ fn method_habit(kind: str, name: str) -> str {
             "pad_left", "pad_right", "padStart", "padEnd", "ljust", "rjust", "zfill", "pad", "center" => "`\"\{s:8\}\"` fills up to 8 characters on the left, `\"\{s:<8\}\"` on the right, `\"\{n:08\}\"` with zeros"
             "join" => "it is the list that joins: `parts.join(\", \")`"
             "reverse", "reversed", "rev" => "`var cs = s.chars()`, then `cs.reverse()`"
-            "isdigit", "is_numeric", "is_digit" => "`s.parse_int() != none`; for one character `c >= '0' and c <= '9'`"
+            "isdigit", "is_numeric", "is_digit", "isalpha", "is_alpha", "isalnum", "is_alnum", "isspace", "is_space" => "`s.parse_int() != none`; for one character `is_digit(s[i])`, `is_alpha`, `is_alnum`, `is_space`, `is_upper`, `is_lower`"
             else => ""
         }
     }
@@ -123,6 +123,9 @@ fn call_habit(name: str) -> str {
         "println", "printf", "puts", "echo", "console" => "use `print(\"...\")`; values go into the text: `print(\"\{x\}\")`"
         "eprintln", "log" => "use `eprint(\"...\")`"
         "sprintf", "format", "String", "str", "string", "to_string", "repr" => "any value as text: `\"\{x\}\"`"
+        "ArgumentParser", "getopt", "add_argument", "argparse", "Command", "arg_parser" => "`let o = read_args(Options\{limit: 20\}, \"what the program does\")` in `use \"std/args\"` fills a struct from the command line"
+        "strptime", "parse_time", "to_date", "fromisoformat" => "`parse_date_as(text, \"DD.MM.YYYY\")` in `use \"std/time\"`, which gives `none` if it is no date"
+        "strftime", "format_date", "date" => "`date_of(now()).format(\"D MMM YYYY\")` in `use \"std/time\"`"
         "len", "length", "size" => "use `x.len`"
         "int", "i64", "Int", "integer" => "`x as i64` for a number, `s.parse_int()` for a text"
         "float", "f64", "Float", "double" => "`x as f64` for a number, `s.parse_float()` for a text"

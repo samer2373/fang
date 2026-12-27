@@ -155,3 +155,24 @@ test "a character is a u8 unless something else is wanted" {
     assert h == 97 and i == 98 and k == 97 and g as i64 << (a[0] & 1) == 240
 }
 fn main() {}
+
+fn key_value(line: str) -> ?[2]str {
+    let at = line.index('=') ?? return_none()
+    return if at < 0 { none } else { [line[0..at], line[at + 1..line.len]] }
+}
+fn return_none() -> i64 { return -1 }
+struct Graph { outs: Map<str, List<str>> }
+struct Leaf { name: str, below: List<Leaf> }
+struct Tags { all: List<str> }
+fn tags_of(l: Leaf, k: i64) -> Tags { return Tags{all: [l.below[k].name, l.name]} }
+test "small things people write" {
+    assert "{key_value("a=b")} {key_value("ab")}" == "[a, b] none"
+    let g = Graph{outs: map_of(["a"], [["b", "c"]])}
+    assert g.outs["a"].len == 2
+    assert is_digit('7') and not is_digit('a') and is_alpha('z') and is_alpha('A') and not is_alpha('_') and is_alnum('0') and is_space('\n') and is_space(' ') and not is_space('x') and is_upper('Q') and is_lower('q')
+    // a tree may be read by all iterations while they fill a list of something that holds lists
+    let tree = Leaf{name: "t", below: [Leaf{name: "x", below: []}, Leaf{name: "y", below: []}]}
+    var out: List<Tags> = [Tags{all: []}, Tags{all: []}]
+    par for i in 0..2 { out[i] = tags_of(tree, i) }
+    assert "{out}" == "[Tags\{all: [x, t]\}, Tags\{all: [y, t]\}]"
+}

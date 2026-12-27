@@ -186,6 +186,10 @@ let q = round(2.5) as i64
 let q = math.sqrt(2.0)
 let q = Math.max(1, 2)
 let q = typeof(xs)
+let q = ArgumentParser()
+let q = strptime("1.2.2026", "%d")
+let q = strftime("%Y", 0)
+let q = read_args(1, "")
 let q = xs is List
 pass
 unsafe { }'''.split("\n")
@@ -201,4 +205,4 @@ with ThreadPoolExecutor(os.cpu_count() or 4) as p:
         if rc not in (0, 1) or any(not d["fix"] for d in ds[:1]): bad.append(f"no advice for `{h}`: {rc} {ds[:1]}")
 shutil.rmtree(t, ignore_errors=True)
 for b in bad: print(b)
-print(f"habits: {len(H) - len(bad)} passed, {len(bad)} failed"); bad or __import__("shutil").rmtree(t, ignore_errors=True); sys.exit(bool(bad))
+print(f"habits: {len(H) - len(bad)} passed, {len(bad)} failed"); sys.exit(bool(bad))

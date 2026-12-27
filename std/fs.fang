@@ -1,6 +1,7 @@
 // Files and folders. `read_file`, `write_file`, `append_file` and `remove_file` need no `use`.
 
-struct FileInfo { size: i64, modified: i64, is_dir: bool }
+// `modified` is in seconds since 1970, `modified_ms` in thousandths.
+struct FileInfo { size: i64, modified: i64, is_dir: bool, modified_ms: i64 }
 
 fn file_info(path: str) -> ?FileInfo {
     var f = FileInfo{}
@@ -10,6 +11,7 @@ fn file_info(path: str) -> ?FileInfo {
         r = __syscall(4, __cstr(path), __ptr(st), 0, 0, 0, 0)
         f.size = st[6]
         f.modified = st[11]
+        f.modified_ms = st[11] * 1000 + st[12] / 1000000
         f.is_dir = (st[3] & 0xF000) == 0x4000
     }
     if r != 0 { return none }
@@ -49,6 +51,20 @@ fn list_dir(path: str) -> ?List<str> {
         }
     }
     __syscall(3, fd, 0, 0, 0, 0, 0)
+    sort(out.view_mut())
+    return out
+}
+// All files below a folder, however deep, as paths that begin with `path`, sorted; folders themselves are not listed, and links
+// to folders not followed. `none` if there is no such folder.
+fn walk(path: str) -> ?List<str> {
+    let names = list_dir(path) else { return none }
+    let base = if path.ends_with("/") { path } else { path + "/" }
+    var out = List<str>{}
+    for name in names {
+        let p = base + name
+        let info = file_info(p) else { continue }
+        if not info.is_dir { out.push(p) } else if not is_link(p) { out.append(walk(p) ?? []) }
+    }
     sort(out.view_mut())
     return out
 }

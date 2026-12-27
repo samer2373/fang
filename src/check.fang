@@ -74,6 +74,7 @@ fn Comp.pop_scope(mut self, base: i64) {
     while i >= base {
         let s = self.locals[i].sym as i64
         while self.views.len > 0 and self.views[self.views.len - 1].local >= i { self.settle(self.views.pop()!) }
+        if self.locals[i].moves != 0 { self.arrive(i) }
         if self.locals[i].scope_end == 0 { self.locals[i].scope_end = self.locals.len as i32 }
         if s != 0 {
             self.sym_local[s] = self.locals[i].shadow
@@ -520,8 +521,8 @@ fn Comp.unseen(self, v: View, i: i64) -> bool {
 }
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
-    var hit = false
-    for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or v.far and self.changed[i] == FAR and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } }
+    var hit = self.locals[v.local].stuck
+    if not hit { for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or v.far and self.changed[i] == FAR and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } } }
     if not hit {
         // calls that may have changed it, depending on what these functions do
         if v.far {
@@ -888,6 +889,8 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
         .Local => {
             let l = self.locals[nd.x]
             if not self.in_std { self.change(if l.origin != 0 { l.origin as i64 } else { nd.x }, 0) }
+            // it is changed in place after all
+            if l.moves != 0 { self.locals[nd.x].stuck = true }
             if self.moving and l.moved {
                 self.err(nd.pos, "changed-in-return", "`{self.syms[l.name]}` is changed here after it was already used in this `return`", "do this in a statement before the `return`")
                 return false
@@ -1110,6 +1113,8 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             }
         }
     }
+    // `let m: Map<str, List<i64>> = map_of(["a"], [[1]])`: what is wanted says what the lists are
+    if d.ntparams > 0 and exp != 0 and d.ret != 0 and self.nodes[d.ret].kind == NK.TName and self.nodes[d.ret].a != 0 { self.unify(d.ret, exp, d, bind) }
     // ordinary arguments first, then literals (which adapt), then lambdas
     for pass in 0..3 {
         for i in 0..args.len {
@@ -1331,8 +1336,8 @@ fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
     let t = self.nodes[a].ty as i64
     if x == 0 { return self.nodes[a].flag == 1 or self.has_ptr(t, 1) }          // anything at all
     // a list written out right here, with nothing inside that points elsewhere
-    if self.nodes[a].kind == NK.ArrayLit and not self.has_ptr(self.types[t].elem, 0) { return false }
-    let writes = self.can_write(t, self.nodes[x].ty, 0) or self.types[t].kind == TyK.Slice and self.types[t].mutable
+    if self.nodes[a].kind == NK.ArrayLit and not self.may_write(self.types[t].elem, self.nodes[x].ty) { return false }
+    let writes = self.may_write(t, self.nodes[x].ty) or self.types[t].kind == TyK.Slice and self.types[t].mutable
     if self.nodes[a].flag != 1 and not writes { return false }
     let o = self.origin(x)
     let r = self.origin(a)
@@ -1399,31 +1404,38 @@ fn Comp.mut_arg(mut self, n: i64, t: i64) {
     }
 }
 // Could a function given a value of type `t` write to memory that holds a `x`?
-fn Comp.can_write(mut self, t: i64, x: i64, depth: i64) -> bool {
-    if depth > 8 { return true }
+fn Comp.may_write(mut self, t: i64, x: i64) -> bool {
+    self.on_way.clear()
+    return self.can_write(t, x)
+}
+fn Comp.can_write(mut self, t: i64, x: i64) -> bool {
     self.layout(t)
     let ty = self.types[t]
     match ty.kind {
-        .Slice, .Ref => { return ty.mutable and (self.has_inside(ty.elem, x, 0) or self.has_inside(x, ty.elem, 0) or self.lists_shared(ty.elem, x)) or self.can_write(ty.elem, x, depth + 1) }
-        .Array, .Opt => { return self.can_write(ty.elem, x, depth + 1) }
+        .Slice, .Ref => { return ty.mutable and (self.has_inside(ty.elem, x, 0) or self.has_inside(x, ty.elem, 0) or self.lists_shared(ty.elem, x)) or self.can_write(ty.elem, x) }
+        .Array, .Opt => { return self.can_write(ty.elem, x) }
         .Struct => {
+            if self.on_way.has(t) { return false }
+            self.on_way.push(t)
             if self.is_list(t) or self.is_map(t) {
                 // a list passed by value can be read only, but what its elements refer to may be writable
-                for i in 0..ty.nargs { if self.can_write(self.tylist[ty.args + i], x, depth + 1) { return true } }
+                for i in 0..ty.nargs { if self.can_write(self.tylist[ty.args + i], x) { return true } }
                 return false
             }
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
                 // what the library keeps for itself never lies in the variables of a program
                 if self.syms[f.sym].starts_with("__") { continue }
-                if self.can_write(f.ty, x, depth + 1) { return true }
+                if self.can_write(f.ty, x) { return true }
             }
             return false
         }
         .Enum => {
+            if self.on_way.has(t) { return false }
+            self.on_way.push(t)
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
-                for j in 0..f.nptys { if self.can_write(self.tylist[f.ptys + j * 2], x, depth + 1) { return true } }
+                for j in 0..f.nptys { if self.can_write(self.tylist[f.ptys + j * 2], x) { return true } }
             }
             return false
         }
@@ -1491,7 +1503,7 @@ fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
                     if j == i { continue }
                     let u = self.nodes[args[j]].ty as i64
                     let place = self.params[d.params + j].mutable and self.shared_place(args[j]) and (self.has_inside(t, u, 0) or self.has_inside(u, t, 0))
-                    if place or self.can_write(u, t, 0) {
+                    if place or self.may_write(u, t) {
                         let other = self.own_root(args[j])
                         if mine > 0 and other > 0 and mine != other {
                             if self.locals[mine].fresh { self.locals[mine].relied = true }
@@ -2025,6 +2037,8 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         .StructLit => { return self.check_struct(n, nd, exp) }
         .ArrayLit => {
+            // `return [a, b]` where a `?[2]str` is wanted
+            if ek == TyK.Opt and self.types[self.types[exp].elem].kind == TyK.Array { return self.check(n, self.types[exp].elem) }
             var et = self.elem_hint(exp)
             var cnt = 0
             var first = 0
@@ -2062,6 +2076,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.slice_of(et, true)
         }
         .ArrayRep => {
+            if ek == TyK.Opt and self.types[self.types[exp].elem].kind == TyK.Array { return self.check(n, self.types[exp].elem) }
             var et = self.elem_hint(exp)
             self.check(nd.a, et)
             if et == 0 { et = self.nodes[nd.a].ty }
@@ -2862,7 +2877,7 @@ fn Comp.call_value(mut self, n: i64, callee: i64, args: i64) -> i64 {
     for k in 0..vals.len {
         if not self.in_std { for l in self.reached(self.nodes[vals[k]].ty) { self.change_ty(l) } }
         var beside = false
-        if not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.behind(vals[k]) { for j in 0..vals.len { if j != k and self.can_write(self.nodes[vals[j]].ty, self.nodes[vals[k]].ty, 0) { beside = true } } }
+        if not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.behind(vals[k]) { for j in 0..vals.len { if j != k and self.may_write(self.nodes[vals[j]].ty, self.nodes[vals[k]].ty) { beside = true } } }
         if beside or not self.in_std and self.listy(self.nodes[vals[k]].ty) and self.altered(vals[k], vals, k) { vals[k] = self.dup(vals[k]) }
         if first == 0 { first = vals[k] } else { self.nodes[last].next = vals[k] as i32 }
         last = vals[k]
@@ -3694,6 +3709,7 @@ fn Comp.check_stmt(mut self, n: i64) {
     if nd.ty != 0 { return }
     let outer = self.cur_stmt
     self.cur_stmt = n
+    self.stmts.push(n)
     if nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor {
         // which loop would a `break` in the head of a loop leave?
         let was = self.head_at
@@ -3702,6 +3718,7 @@ fn Comp.check_stmt(mut self, n: i64) {
         self.head_at = was
     } else { self.check_plain(n, nd) }
     self.cur_stmt = outer
+    self.stmts.pop()
 }
 // `assert a == b` in a test also says what the two sides were. What calls something is worked out once, in its order:
 //   { let $left = f(x); if not ($left == y) { __said("{$left}", "{y}") }; assert $left == y }
@@ -3941,8 +3958,19 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         let root = self.path_root(nd.b)
         if self.types[t].kind == TyK.Slice and self.types[t].mutable and root >= 0 and root < self.regions[self.cur_region].first_local { want = self.slice_of(self.types[t].elem, false) }
     }
-    let e = self.check_to(nd.b, want, "variable `{self.syms[nd.sym]}`")
-    self.nodes[n].b = (if nd.flag == 1 { self.own(e) } else { e }) as i32
+    let grown = want == 0 and nd.flag == 1 and (ek == NK.ArrayLit or ek == NK.ArrayRep) and self.grows(nd.next, nd.sym)
+    if grown {
+        // `var xs = [1, 2]`, and further on `xs.push(3)` or `return xs`: a list
+        let t = self.check(nd.b, 0)
+        if self.types[t].kind == TyK.Slice {
+            want = self.named_type(self.sym_type[self.s_List], [self.types[t].elem])
+            self.layout(want)
+        }
+    }
+    let what = "variable `{self.syms[nd.sym]}`"
+    let e = if grown { self.coerce(nd.b, want, what) } else { self.check_to(nd.b, want, what) }
+    let moves = nd.flag == 1 and self.cursor(n, nd.sym, e)
+    self.nodes[n].b = (if nd.flag == 1 and not moves { self.own(e) } else { e }) as i32
     let t = self.nodes[e].ty as i64
     if t == self.t_void {
         self.err(nd.pos, "no-value", "the right side has no value", "")
@@ -3954,9 +3982,41 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         self.nodes[n].flag = 0
         self.locals[self.nodes[n].x].taken = true
     }
-    if nd.flag == 1 and self.types[t].kind != TyK.Slice { self.locals[self.nodes[n].x].owned = true } else { self.look(self.nodes[n].x, e, n, false) }
+    if moves {
+        self.locals[self.nodes[n].x].moves = self.changed.len as i32 + 1
+        self.locals[self.nodes[n].x].origin = self.origin(e) as i32
+        self.moves_on(self.nodes[n].x, e, n)
+    } else if nd.flag == 1 and self.types[t].kind != TyK.Slice { self.locals[self.nodes[n].x].owned = true } else { self.look(self.nodes[n].x, e, n, false) }
 }
 
+// Is the variable `sym` used in the statements from `n` on as only a List can be: does it grow, or is it returned as one?
+fn Comp.grows(self, n: i64, sym: i64) -> bool {
+    var s = n
+    var does = false
+    while s != 0 {
+        // another variable of that name: do not guess
+        if self.declares(s, sym) { return false }
+        does = does or self.grows_in(s, sym)
+        s = self.nodes[s].next
+    }
+    return does
+}
+fn Comp.grows_in(self, n: i64, sym: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Method and self.nodes[nd.a].kind == NK.Name and self.nodes[nd.a].sym as i64 == sym {
+        let f = self.methods.get(self.s_List * 67108864 + nd.sym) ?? 0
+        if f != 0 and self.params[self.fns[f].params].mutable { return true }
+    }
+    if nd.kind == NK.Return and nd.a != 0 and self.nodes[nd.a].kind == NK.Name and self.nodes[nd.a].sym as i64 == sym and self.is_list(self.cur_ret) { return true }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            if self.grows_in(s, sym) { return true }
+            s = self.nodes[s].next
+        }
+    }
+    return false
+}
 fn Comp.check_return(mut self, n: i64, nd: Node) {
     if self.guess != 0 {
         // only the type is wanted, see lambda_ret
@@ -3994,9 +4054,12 @@ fn Comp.check_return(mut self, n: i64, nd: Node) {
     }
     self.moving = self.cur_region == 0
     self.last_text = nd.a
+    let end0 = self.ret_end
+    self.ret_end = self.last_place(nd.a) + 1
     let top = self.locals.len
     let e = self.own(self.check_to(nd.a, self.cur_ret, "return value"))
     self.moving = false
+    self.ret_end = end0
     if self.listy(self.cur_ret) { for i in self.insts[self.cur_inst].first_local as i64..top { self.locals[i].moved = false } }
     self.nodes[n].a = e as i32
     let d = self.fns[self.insts[self.cur_inst].decl]
@@ -4123,7 +4186,8 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
             }
         }
     }
-    let ok = self.lvalue(nd.a, "assign to")
+    let on = op == Op.None and self.nodes[nd.a].kind == NK.Local and self.locals[self.nodes[nd.a].x].moves != 0
+    let ok = on or self.lvalue(nd.a, "assign to")
     if ok and not self.in_std { self.change_far(nd.a, true, false) }
     if self.nodes[nd.a].kind == NK.Local {
         let l = self.nodes[nd.a].x
@@ -4142,7 +4206,8 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         }
         if self.types[t].kind == TyK.Float and (op == Op.And or op == Op.Or or op == Op.Xor or op == Op.Rem or op == Op.Shl or op == Op.Shr or op == Op.WAdd or op == Op.WSub or op == Op.WMul) { self.err(nd.pos, "type-mismatch", "this operator needs integers", "") }
     }
-    let v = self.own(self.check_to(nd.b, t, "assignment"))
+    let to = self.check_to(nd.b, t, "assignment")
+    let v = if on and self.moves_on(self.nodes[nd.a].x, to, n) { to } else { self.own(to) }
     self.nodes[n].b = v as i32
     if op == Op.None and self.loop_depth > 0 and self.nodes[nd.a].kind == NK.Local { self.warn_regrown(nd.pos, self.nodes[nd.a].x, v) }
 }
@@ -4358,7 +4423,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
             for j in 0..self.paruses.len {
                 let r = self.paruses[j]
                 if r.region == rg and i != j {
-                    if w.deep and not self.apart(r.path, w.path) and not (self.nodes[r.path].kind == NK.Index and self.same_path(w.path, self.nodes[r.path].a) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.reaches(w.ty, r.ty, 0) or self.reaches(r.ty, w.ty, 0) or r.ty == w.ty) {
+                    if w.deep and not self.apart(r.path, w.path) and not (self.nodes[r.path].kind == NK.Index and self.same_path(w.path, self.nodes[r.path].a) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
                         self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", "build the new lists in a separate variable, then assign them to `[i]`")
                         continue
                     }
@@ -4366,7 +4431,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     let rp = if own { self.nodes[r.path].a as i64 } else { r.path as i64 }
                     if r.ty < 0 {
                         if self.has_ptr(0 - r.ty, 3) { self.valued.push(ValueUse{pos: self.nodes[r.path].pos, ty: 0 - r.ty, elem: w.ty}) }
-                        if self.reaches(0 - r.ty, w.ty, 0) { self.err(self.nodes[r.path].pos, "par-alias", "this value may contain the slice being written", "copy the slices you need into a `let` before the loop") }
+                        if self.may_reach(0 - r.ty, w.ty) { self.err(self.nodes[r.path].pos, "par-alias", "this value may hold a slice of the list being written", "give what the loop needs in lists of its own instead of slices, or collect into another variable") }
                     } else if r.ty == w.ty {
                         if self.stable_path(rp) and self.same_path(w.path, rp) {
                             if not own and not r.wr { self.err(self.nodes[r.path].pos, "data-race", "this reads elements that other iterations write", "read from a separate copy, or only use `[i]`") }
@@ -4395,6 +4460,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.cur_inst = id
     self.cur_ret = fi.ret
     self.views.clear()
+    self.turns.clear()
     self.changed.clear()
     self.change_at.clear()
     self.quits.clear()
@@ -4603,7 +4669,8 @@ fn Comp.value_check(mut self) {
     for u in self.valued {
         for i in 0..self.taken.len / 2 {
             var seen = List<i64>{}
-            if self.contains(u.ty, self.taken[i * 2], mut seen) and self.looks_at(self.taken[i * 2 + 1], u.elem, 0) {
+            var looked = List<i64>{}
+            if self.contains(u.ty, self.taken[i * 2], mut seen) and self.looks_at(self.taken[i * 2 + 1], u.elem, mut looked) {
                 self.err(u.pos, "par-alias", "a lambda of this type looks at a slice like the one being written", "make the lambda inside the loop, or let it use a `List`, of which it gets a copy")
                 break
             }
@@ -4611,19 +4678,23 @@ fn Comp.value_check(mut self) {
     }
 }
 // Like `reaches`, but a List or Map that a lambda took along is its own.
-fn Comp.looks_at(mut self, t: i64, e: i64, depth: i64) -> bool {
+fn Comp.looks_at(mut self, t: i64, e: i64, mut seen: List<i64>) -> bool {
     let ty = self.types[t]
-    if depth > 12 { return true }
+    if ty.kind == TyK.Struct {
+        if seen.has(t) { return false }
+        seen.push(t)
+    }
     if self.is_list(t) or self.is_map(t) {
-        for i in 0..ty.nargs { if self.looks_at(self.tylist[ty.args + i], e, depth + 1) { return true } }
+        for i in 0..ty.nargs { if self.looks_at(self.tylist[ty.args + i], e, mut seen) { return true } }
         return false
     }
     if ty.kind == TyK.Struct {
-        for i in 0..ty.nfields { if self.looks_at(self.fields[ty.fields + i].ty, e, depth + 1) { return true } }
+        for i in 0..ty.nfields { if self.looks_at(self.fields[ty.fields + i].ty, e, mut seen) { return true } }
         return false
     }
-    if ty.kind == TyK.Opt or ty.kind == TyK.Array { return self.looks_at(ty.elem, e, depth + 1) }
-    return self.reaches(t, e, depth)
+    if ty.kind == TyK.Opt or ty.kind == TyK.Array { return self.looks_at(ty.elem, e, mut seen) }
+    var others: List<i64> = []
+    return self.reaches(t, e, mut others)
 }
 fn Comp.contains(mut self, t: i64, x: i64, mut seen: List<i64>) -> bool {
     if t == x { return true }
