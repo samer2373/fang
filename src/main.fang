@@ -6,6 +6,7 @@ use "parse"
 use "types"
 use "check"
 use "last"
+use "keys"
 use "prove"
 use "emit_c"
 use "quick"
@@ -186,6 +187,23 @@ fn json_str(mut b: List<u8>, s: str) {
     }
     b.push('"')
 }
+// Every place that copies a list, a map or a struct with one inside; those in loops first.
+fn copies(c: Comp, json: bool) {
+    var all = List<Diag>{}
+    var seen = Map<i64, bool>{}
+    for often in [true, false] {
+        var some = List<Diag>{}
+        for d in c.copied {
+            if (d.code == "copy-in-loop") != often or seen.has(d.pos) { continue }
+            seen.set(d.pos, true)
+            some.push(d)
+        }
+        sort_by(some.view_mut(), |a, b| a.pos < b.pos)
+        for d in some { all.push(d) }
+    }
+    report(c, all, json)
+    if not json { print("{all.len} place(s) copy. Nothing is copied where the variable is not used again, or where neither side is changed while both exist.") }
+}
 fn report(c: Comp, list: List<Diag>, json: bool) {
     var b = List<u8>{}
     for d in list {
@@ -226,6 +244,7 @@ fn usage() {
     print("  fang test  FILE          run its `test` blocks")
     print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
     print("  fang prove FILE          show which checks were proven away")
+    print("  fang copies FILE         show where lists, maps and what holds them are copied")
     print("  fang audit FILE          list everything the program can touch, with proof")
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
     print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
@@ -557,7 +576,7 @@ fn main() {
     }
     // the quick backend writes programs for Linux on x86-64 only; everywhere else the C compiler does it, with less effort
     let slow = own != "linux-x64" or target != own
-    if slow and cmd != "check" and cmd != "prove" and cmd != "audit" and cmd != "emit-c" and cmd != "hunt" {
+    if slow and cmd != "check" and cmd != "prove" and cmd != "audit" and cmd != "copies" and cmd != "emit-c" and cmd != "hunt" {
         asked = asked or cmd == "build" and release
         if not release { doprove = false }
         release = true
@@ -567,7 +586,7 @@ fn main() {
         exit(2)
     }
     match cmd {
-        "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit" => {}
+        "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit", "copies" => {}
         else => {
             eprint("unknown command `{cmd}`")
             exit(2)
@@ -585,7 +604,7 @@ fn main() {
     c.test_mode = cmd == "test"
     c.debug = debug
     let t1 = clock_ns()
-    if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove") }
+    if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
     if c.diags.len == 0 and allow >= 0 { refuse(mut c, allow) }
     let t2 = clock_ns()
     if c.diags.len == 0 and c.uses_c() {
@@ -605,6 +624,10 @@ fn main() {
     if c.warns.len > 0 and not quiet and (not json or cmd == "check") { report(c, c.warns, json) }
     if cmd == "check" {
         if not json { print("\e[32mok\e[0m {file}: {c.lines.len} lines, {c.insts.len - 1} functions checked in {ms(t3 - t0)}") }
+        exit(0)
+    }
+    if cmd == "copies" {
+        copies(c, json)
         exit(0)
     }
     if cmd == "audit" {

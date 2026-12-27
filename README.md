@@ -69,7 +69,8 @@ Property testing, mutation testing, contracts and sandboxes all existed before. 
 them in one compiler that takes 3 ms, with nothing to install, configure or write.
 
 No garbage collector, no lifetimes, no `unsafe`: memory lives in arenas, `scratch { }` gives it back, and the
-compiler rejects anything that would escape. `par for` rejects data races at compile time and gives
+compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust, Odin and C go on
+with a wrong number unless told otherwise. `par for` rejects data races at compile time and gives
 bit-identical results for any number of threads.
 
 ## Can an AI use a language it has never seen?
@@ -140,11 +141,12 @@ compiles its own 14,800 lines in 30 to 40 ms.
 | Linux x86-64 | everything, on this machine |
 | Linux arm64 | the language, library and trap tests, the tools and the example web app, on GitHub's ARM machines |
 | macOS arm64 | the same, there and on a real M5 Mac, where windows, the spreadsheet and the voxel world were tried too |
-| macOS x64 | the same on GitHub's Intel Macs; no window opened there yet |
-| Windows x64 | the same on GitHub's Windows machines; windows only in Wine |
+| macOS x64 | the same on GitHub's Intel Macs; the notes app opened there once |
+| Windows x64 | the same on GitHub's Windows machines; the notes app opened there once, the others only in Wine |
 | WebAssembly | the language, library and trap tests in Node, and a page with files, storage and input in Chrome |
 | Linux riscv64 | those tests in an emulator |
-| Windows arm64, FreeBSD x64 | they build; nobody has run them yet |
+| Windows arm64 | crash reports and the tools, once, on GitHub's machines; no windows yet |
+| FreeBSD x64 | it builds; nobody has run it yet |
 
 `fang build --target NAME` builds for any of them from any of them. `tests/platform_test.py` runs the tests elsewhere, and
 `.github/workflows/test.yml` does it on real machines. On Windows `build.ps1` builds the compiler. What differs between systems is in
@@ -152,7 +154,7 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 567 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 730 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -197,8 +199,8 @@ would point elsewhere. Constants and structs from 935 headers of a Linux system 
 - The store keeps all data in memory and belongs to one program at a time. SQLite works through its C library, PostgreSQL with `std/postgres`; there is
   no client for other databases yet.
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
-  and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about two
-  common forms, not about every one. `FANG_MEMORY` limits the damage.
+  and that memory comes back only when the `scratch` block ends: one test app used 8.7 GB this way. The compiler warns about the
+  common forms, and `fang copies FILE` lists all copies of lists and maps. `FANG_MEMORY` limits the damage.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - The dev backend runs `par for` on one thread.

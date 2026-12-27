@@ -1,0 +1,116 @@
+// Maps in square brackets.
+//
+//     m[k]                    // the value of `k`; stops the program if there is none
+//     m[k] = v                // m.set(k, v)
+//     m[k].push(x)            // changes the value where it lies
+//     m[k, []].push(x)        // the same, with `[]` put there first if there is no `k` yet
+//
+// All of it becomes `m.vals[i]` before anything else looks at it, so what holds for places in lists holds here.
+
+// Can `n` be written down twice, with the same result and nothing else happening?
+fn Comp.plain_place(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Name, .Local, .Int, .Str, .Bool, .DotName => { return true }
+        .Field, .Deref, .Retype, .Cast, .Len, .Un => { return self.plain_place(nd.a) }
+        .Index, .Bin => { return self.plain_place(nd.a) and self.plain_place(nd.b) and nd.c == 0 }
+        // the search for a key
+        .Call => {
+            if nd.ty == 0 { return false }
+            let d = self.fns[self.insts[nd.x].decl]
+            if not self.files[d.file].is_std or self.syms[d.sym] != "__at" { return false }
+            var a = nd.b as i64
+            while a != 0 {
+                if not self.plain_place(a) { return false }
+                a = self.nodes[a].next
+            }
+            return true
+        }
+        else => { return false }
+    }
+}
+fn Comp.need_place(mut self, n: i64) -> bool {
+    if self.plain_place(n) { return true }
+    self.err(self.nodes[n].pos, "map-place", "only a map in a variable or a field can be used with `[key]`", "put it into a variable before: `let m = ...`")
+    return false
+}
+// `m[k]`, where `m` was looked at already
+fn Comp.check_key(mut self, n: i64, exp: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.c != 0 {
+        self.err(nd.pos, "map-place", "`[key, start]` puts a value into the map, so a statement has to begin with it", "to read, use `m.get(key) ?? start`")
+        return self.t_err
+    }
+    if not self.need_place(nd.a) { return self.t_err }
+    let vals = self.node(NK.Field, nd.pos, nd.a, 0)
+    self.nodes[vals].sym = self.intern("vals") as i32
+    let map = self.clone1(nd.a)
+    let key = self.check_to(nd.b, self.tylist[self.types[self.nodes[nd.a].ty].args], "the key")
+    if self.nodes[key].ty == self.t_err { return self.t_err }
+    self.nodes[map].next = key as i32
+    let at = self.mk_call(nd.pos, "__at", map)
+    let std0 = self.in_std
+    self.in_std = true
+    self.check(at, 0)
+    self.in_std = std0
+    self.nodes[n].a = vals as i32
+    self.nodes[n].b = at as i32
+    return self.check_kind(n, self.nodes[n], exp)
+}
+// Does the statement `n`, which begins with the place `to`, set a key or need one? Then it is written differently first.
+fn Comp.keys_first(mut self, n: i64, to: i64) {
+    var places = List<i64>{}
+    var at = to
+    while true {
+        let nd = self.nodes[at]
+        if nd.kind == NK.Index and nd.c != 0 { places.push(at) }
+        if nd.kind != NK.Index and nd.kind != NK.Field and nd.kind != NK.Method and nd.kind != NK.Slice and nd.kind != NK.Unwrap { break }
+        at = nd.a
+    }
+    if places.len == 0 { return }
+    var first = 0
+    var last = 0
+    let was = self.nodes[n]
+    if was.kind == NK.Assign {
+        if places[0] == was.a and was.op == Op.None {
+            self.err(was.pos, "map-place", "`[key, start] = value` needs no start", "write `m[key] = value`")
+            self.nodes[was.a].c = 0
+            return
+        }
+        // the value comes before the place
+        if not self.plain_place(was.b) {
+            let name = self.intern("$value")
+            first = self.node(NK.Let, self.nodes[was.b].pos, 0, was.b)
+            self.nodes[first].sym = name as i32
+            last = first
+            self.nodes[n].b = self.name_node(self.nodes[was.b].pos, name) as i32
+        }
+    }
+    places.reverse()
+    for p in places {
+        let nd = self.nodes[p]
+        if not self.need_place(nd.a) { return }
+        let name = self.intern("$key{p}")
+        self.nodes[nd.b].next = nd.c
+        let find = self.node(NK.Method, nd.pos, self.clone1(nd.a), nd.b)
+        self.nodes[find].sym = self.intern("entry") as i32
+        self.nodes[find].flag = 9
+        let key = self.node(NK.Let, nd.pos, 0, find)
+        self.nodes[key].sym = name as i32
+        if last == 0 { first = key } else { self.nodes[last].next = key as i32 }
+        last = key
+        let vals = self.node(NK.Field, nd.pos, nd.a, 0)
+        self.nodes[vals].sym = self.intern("vals") as i32
+        self.nodes[p].a = vals as i32
+        self.nodes[p].b = self.name_node(nd.pos, name) as i32
+        self.nodes[p].c = 0
+    }
+    var rest = self.nodes[n]
+    // `m[row.kind, []].push(row)`: the key was worked out before `row` goes away, see `can_take`
+    if rest.kind == NK.ExprStmt and self.nodes[rest.a].kind == NK.Method and self.nodes[rest.a].a as i64 == places[places.len - 1] { rest.x = self.nodes[places[0]].pos as i64 << 32 | self.nodes[rest.a].pos as i64 }
+    rest.next = 0
+    rest.ty = 0
+    self.nodes.push(rest)
+    self.nodes[last].next = (self.nodes.len - 1) as i32
+    self.nodes[n] = Node{kind: NK.Block, pos: was.pos, a: first as i32, next: was.next}
+}

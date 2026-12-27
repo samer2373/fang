@@ -54,7 +54,7 @@ better than `row.clear()` after a push.
 
 Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole
 page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
-called as `add_row(mut page, x)`. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
+called as `add_row(mut page, x)`. `fang copies FILE` lists every place where a list, a map or something that holds one is copied, those in loops first. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
 
 Operands and arguments are evaluated from left to right. An assignment evaluates the value first, then the place.
 
@@ -123,11 +123,15 @@ for line in read_stdin().lines() {
     let n = parts[0].parse_int() ?? 0
 }
 var seen: Map<str, i64> = Map<str, i64>{}
-seen.bump(word, 1)                // add, starting from 0
-seen.set("a", 1)
+seen[word, 0] += 1                // starting from 0 if `word` is new
+seen["a"] = 1
+let a = seen["a"]                 // stops the program if there is no "a"
 let c = seen.get("a") ?? 0
 seen.remove("a")                  // gives the old value or none; the last entry takes its place
 for k, n in seen { print("{k} {n}") }
+var groups = Map<str, List<Row>>{}
+groups[row.kind, []].push(row)    // into the list where it lies, or into a new one
+groups["a"][0].n = 5              // changes the row in the map
 var b: List<u8> = []              // builds text
 b.push('x')
 b.add("yz")
@@ -272,7 +276,9 @@ Always there:
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
 `pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
-**Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly.
+**Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
+and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
+`get`, push and `set` it again: that copies the whole list each time.
 **str** `len split(u8) split_on(str) lines trim find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
 repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. `lines()` and `read_line()` drop the end of a line, `\r\n` too.
 

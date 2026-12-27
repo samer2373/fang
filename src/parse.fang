@@ -374,7 +374,11 @@ fn Comp.postfix(mut self, e0: i64) -> i64 {
                 if not self.at(P.RBrack) { b = self.expr() }
                 e = self.node(NK.Slice, pos, e, a)
                 self.nodes[e].c = b as i32
-            } else { e = self.node(NK.Index, pos, e, a) }
+            } else {
+                e = self.node(NK.Index, pos, e, a)
+                // `m[key, start]`
+                if self.eat(P.Comma) { self.nodes[e].c = self.expr() as i32 }
+            }
             self.nostruct = ns
             self.want(P.RBrack, "after index")
         } else if self.eat(P.Bang) {

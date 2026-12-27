@@ -168,6 +168,9 @@ everything = "".join(f'use "std/{f[:-5]}"\n' for f in sorted(os.listdir(f"{here}
 open(f"{tmp}/all_std.fang", "w", encoding="utf-8").write(everything + "fn main() { print(1) }\n")
 tool("all modules together", ["check", f"{tmp}/all_std.fang"], 0)
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
+open(f"{tmp}/w2.fang", "w", encoding="utf-8").write("fn main() {\n    var m = Map<i64, List<i64>>{}\n    for i in 0..9 {\n        var l = m.get(i % 2) ?? []\n        l.push(i)\n        m.set(i % 2, l)\n    }\n    print(m)\n}\n")
+tool("copies out of a map", ["check", "--json", f"{tmp}/w2.fang"], 0, '"code":"copies","at":', "out of the map to put it back", "w2.fang:6:")
+tool("list of copies", ["copies", "--json", f"{tmp}/w.fang"], 0, '"code":"copy","at":', "w.fang:2:15", "copies this `List<i64>`")
 for m in ("--dev", "--release"):          # stops at the limit instead of taking all memory
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})

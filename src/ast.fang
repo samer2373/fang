@@ -55,15 +55,14 @@ struct LocalV {
     taken: bool,          // a lambda's copy of a variable outside it
     red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
-    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool,
-}
+    reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool }
 // par-for and scratch bodies restrict what may be done to captured variables.
 struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node: i32, loops: i32 }
 // how a par body touches a captured slice: `path` is the slice expression
 struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
 // a `let` that looks into another variable's lists; becomes a copy if that variable changes while it is in scope
 // `loop`: how deep the loop over it is, 0 for a variable; `quits`: how many there were
-struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32 }
+struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32 }
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)
@@ -91,7 +90,7 @@ struct Comp {
     // lambdas: may the one being checked share lists with its surroundings, and which variables the same call changes;
     // (function type, type of what it took along) of each; loops that use a function value while they write
     lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
-    src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>,
+    src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>, copied: List<Diag>,
     toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,

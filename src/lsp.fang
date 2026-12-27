@@ -496,9 +496,7 @@ fn Desk.find_roots(self, path: str) {
             if l.starts_with("fn ") and l[3..].trim().starts_with("main") and l[3..].trim()[4..].trim().starts_with("(") { mains.set(f, true) }
             if not l.starts_with("use \"") or l.starts_with("use \"std/") { continue }
             let to = tidy_path("{dir_of(f)}{l[5..5 + (l[5..].index('"') ?? 0)]}.fang")
-            var list = users.get(to) ?? []
-            list.push(f)
-            users.set(to, list)
+            users[to, []].push(f)
         }
     }
     var seen = Map<str, bool>{}
@@ -546,9 +544,7 @@ fn Desk.check(self, path: str) {
         var at = spot_of(text, (p[p.len - 2].parse_int() ?? 1) - 1, 0) + (p[p.len - 1].parse_int() ?? 1) - 1
         at = min(at, text.len)
         let to = max(word_end(text, at), min(at + 1, text.len))
-        var list = by.get(file) ?? []
-        list.push("\{\"range\":{to_json(span(text, at, to))},\"severity\":{if f.warning ?? false { 2 } else { 1 }},\"source\":\"fang\",\"code\":{to_json(f.code)},\"message\":{to_json(if f.fix == "" { f.message } else { "{f.message}\n{f.fix}" })}\}")
-        by.set(file, list)
+        by[file, []].push("\{\"range\":{to_json(span(text, at, to))},\"severity\":{if f.warning ?? false { 2 } else { 1 }},\"source\":\"fang\",\"code\":{to_json(f.code)},\"message\":{to_json(if f.fix == "" { f.message } else { "{f.message}\n{f.fix}" })}\}")
     }
     if r.out == "" and r.err.starts_with("error: ") { by.set(path, ["\{\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":0,\"character\":1\}\},\"severity\":1,\"source\":\"fang\",\"message\":{to_json(r.err.trim()[7..])}\}"]) }
     // files that were marked because of this one and are fine now
@@ -777,9 +773,7 @@ fn Desk.serve(self, body: str) -> bool {
                 }
                 var by = Map<str, List<str>>{}
                 for u in r.changes {
-                    var list = by.get(u.file) ?? []
-                    list.push("\{\"range\":{to_json(span(self.text(u.file), u.from, u.to))},\"newText\":{to_json(u.text)}\}")
-                    by.set(u.file, list)
+                    by[u.file, []].push("\{\"range\":{to_json(span(self.text(u.file), u.from, u.to))},\"newText\":{to_json(u.text)}\}")
                 }
                 var files = List<str>{}
                 for file, list in by { files.push("{to_json(uri_of(file))}:[{list.join(",")}]") }

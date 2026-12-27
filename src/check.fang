@@ -162,7 +162,13 @@ fn Comp.dup(mut self, n: i64) -> i64 {
     let nx = self.nodes[n].next
     let t = self.nodes[n].ty as i64
     self.nodes[n].next = 0
-    let c = self.mk_call(self.nodes[n].pos, "__dup", n)
+    let at = self.nodes[n].pos as i64
+    // for `fang copies`
+    if not self.quiet and not self.in_std and not self.in_library(at) {
+        let often = self.loop_depth > 0
+        self.copied.push(Diag{code: if often { "copy-in-loop" } else { "copy" }, msg: "copies this `{self.type_name(t)}`{if often { ", in every round of a loop" } else { "" }}", pos: at, warn: true})
+    }
+    let c = self.mk_call(at, "__dup", n)
     let std0 = self.in_std
     self.in_std = true
     self.check(c, t)
@@ -193,7 +199,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
             let k = self.nodes[init].kind
             // a loop over a list sees it as it was when the loop began
             if r > 0 and k == NK.Slice and self.locals[l].name as i64 == self.s_it and self.is_list(self.nodes[self.nodes[init].a].ty) {
-                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32})
+                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32})
             }
             if k == NK.ArrayLit or k == NK.ArrayRep { if self.locals[l].mutable { self.locals[l].fresh = true } else { self.locals[l].owned = true } }
         }
@@ -216,7 +222,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
         return
     }
     self.locals[l].origin = r as i32
-    self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a})
+    self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
 }
 // Does the loop end right after change `i`?
 fn Comp.unseen(self, v: View, i: i64) -> bool {
@@ -233,7 +239,10 @@ fn Comp.settle(mut self, v: View) {
     for i in v.from as i64..self.changed.len { if self.changed[i] == v.root and not self.unseen(v, i) { hit = true } }
     if not hit { return }
     let nd = self.nodes[v.node]
+    let depth = self.loop_depth
+    self.loop_depth = v.depth
     if v.in_a { self.nodes[v.node].a = self.dup(nd.a) as i32 } else { self.nodes[v.node].b = self.dup(nd.b) as i32 }
+    self.loop_depth = depth
 }
 // `n` holds a List and is passed where a writable slice is wanted.
 fn Comp.lend(mut self, n: i64, want: i64) -> bool {
@@ -433,6 +442,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if h.kind == TyK.Ref and h.elem == want { fix = "pass the value's fields, or make the parameter a reference `&T`" }
+        if self.is_list(want) and h.kind == TyK.Slice and h.elem == self.elem_of(want) { fix = "`[...]` alone has a fixed size; say that it is a list where it begins, `var x: {wn} = [...]`, or fill one: `var x = {wn}\{\}`, `x.append(...)`" }
         self.err(pos, "type-mismatch", "{what}: expected `{wn}`, found `{hn}`", fix)
         return n
     }
@@ -854,9 +864,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             }
             self.nodes[arg].flag = 1
         } else {
-            if marked and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", "`{name}` does not modify this argument", "remove `mut`") }
+            if marked and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", if self.types[pt].kind == TyK.Slice and self.types[pt].mutable { "`{name}` takes a slice, which needs no `mut`" } else { "`{name}` does not modify this argument" }, "remove `mut`") }
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             if not self.in_std and self.listy(pt) {
+                if name == "set" and self.nodes[arg].kind == NK.Local and self.locals[self.nodes[arg].x].got and self.files[d.file].is_std { self.warn_map(self.nodes[arg].pos, self.syms[self.locals[self.nodes[arg].x].name]) }
                 if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry") { arg = self.own(arg) } else if self.altered(arg, args, i) {
                     self.warn_copy(pos, arg, name)
                     arg = self.dup(arg)
@@ -884,6 +895,19 @@ fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
     for w in self.warns { if w.pos == pos { return } }
     let what = if self.nodes[arg].kind == NK.Local { "`{self.syms[self.locals[self.nodes[arg].x].name]}`" } else { "the first value" }
     self.warns.push(Diag{code: "copies", msg: "this call of `{name}` copies all of {what}, because a later argument changes it", pos: pos, fix: "work out that argument in a `let` on the line before", warn: true})
+}
+// `var l = m.get(k) ?? []`, `l.push(x)`, `m.set(k, l)`: with many for one key the time grows with the square.
+fn Comp.warn_map(mut self, pos: i64, name: str) {
+    if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
+    for w in self.warns { if w.pos == pos { return } }
+    self.warns.push(Diag{code: "copies", msg: "each round of this loop copies all of `{name}` out of the map to put it back", pos: pos, fix: "change it where it lies: `m[key].push(x)`, or `m[key, []].push(x)` if the key may be new", warn: true})
+}
+fn Comp.from_map(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.OrElse or nd.kind == NK.Unwrap or nd.kind == NK.Retype or nd.kind == NK.Wrap { return self.from_map(nd.a) }
+    if nd.kind != NK.Call or nd.flag == 4 { return false }
+    let d = self.fns[self.insts[nd.x].decl]
+    return self.files[d.file].is_std and self.syms[d.sym] == "get" and d.recv != 0
 }
 fn Comp.warn_text(mut self, pos: i64, name: str) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
@@ -1539,10 +1563,19 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.in_path = true
             var bt = self.check(nd.a, 0)
             self.in_path = false
+            if self.types[bt].kind == TyK.Ref and self.is_map(self.types[bt].elem) {
+                self.nodes[n].a = self.deref(nd.a) as i32
+                bt = self.types[bt].elem
+            }
+            if self.is_map(bt) { return self.check_key(n, exp) }
+            if nd.c != 0 {
+                if bt != self.t_err { self.err(nd.pos, "map-place", "`[key, start]` is for maps, and this is a `{self.type_name(bt)}`", "") }
+                return self.t_err
+            }
             self.check(nd.b, self.t_i64)
             let it = self.types[self.nodes[nd.b].ty]
             if it.kind != TyK.Int {
-                if it.kind != TyK.Err and not self.is_map(bt) { self.err(self.nodes[nd.b].pos, "type-mismatch", "an index must be an integer", if it.kind == TyK.Opt { "unwrap it first: `x!`, `x ?? 0` or `if let i = x`" } else { "convert it with `as i64`" }) }
+                if it.kind != TyK.Err { self.err(self.nodes[nd.b].pos, "type-mismatch", "an index must be an integer", if it.kind == TyK.Opt { "unwrap it first: `x!`, `x ?? 0` or `if let i = x`" } else { "convert it with `as i64`" }) }
             } else if self.nodes[nd.b].ty != self.t_i64 { self.nodes[n].b = self.tnode(NK.Cast, nd.pos, nd.b, 0, self.t_i64) as i32 }
             if self.types[bt].kind == TyK.Ref {
                 self.nodes[n].a = self.deref(nd.a) as i32
@@ -1552,7 +1585,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if e == 0 {
                 if bt != self.t_err {
                     let tn = self.type_name(bt)
-                    self.err(nd.pos, "not-indexable", "`{tn}` cannot be indexed", if tn.starts_with("Map") { "read with `m.get(key) ?? other`, write with `m.set(key, value)`" } else { "" })
+                    self.err(nd.pos, "not-indexable", "`{tn}` cannot be indexed", "")
                 }
                 return self.t_err
             }
@@ -2298,7 +2331,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         if self.types[t].kind == TyK.Slice or self.types[t].kind == TyK.Array {
             if mn == "push" or mn == "append" or mn == "add" or mn == "pop" or mn == "insert" or mn == "remove" { fix = "its length is fixed; a list that can grow is `var xs: List<{self.type_name(self.types[t].elem)}> = [...]`" }
         }
-        self.err(nd.pos, "unknown-method", "`{tn}` has no method `{mn}`", fix)
+        if nd.flag == 9 { self.err(nd.pos, "map-place", "`[key, start]` is for maps, and this is a `{tn}`", "") } else { self.err(nd.pos, "unknown-method", "`{tn}` has no method `{mn}`", fix) }
         return self.t_err
     }
     // the receiver was checked as a path prefix; apply the read rules when it is passed by value
@@ -3151,8 +3184,16 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
     match nd.kind {
         .Block => { self.check_block(n) }
         .Let => { self.check_let(n, nd) }
-        .Assign => { self.check_assign(n, nd) }
+        .Assign => {
+            self.keys_first(n, nd.a)
+            if self.nodes[n].kind == NK.Block { self.check_block(n) } else { self.check_assign(n, self.nodes[n]) }
+        }
         .ExprStmt => {
+            self.keys_first(n, nd.a)
+            if self.nodes[n].kind == NK.Block {
+                self.check_block(n)
+                return
+            }
             self.stmt_ctx = self.nodes[nd.a].kind == NK.Match
             let t = self.check(nd.a, 0)
             self.stmt_ctx = false
@@ -3296,6 +3337,7 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         self.nodes[e].ty = self.t_err as i32
     }
     self.nodes[n].x = self.new_local(nd.sym, self.nodes[e].ty, nd.flag == 1, nd.pos)
+    self.locals[self.nodes[n].x].got = nd.flag == 1 and self.loop_depth > 0 and self.listy(t) and self.from_map(e)
     if nd.flag == 2 {
         self.nodes[n].flag = 0
         self.locals[self.nodes[n].x].taken = true
@@ -3378,6 +3420,20 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         if self.nodes[first].kind == NK.Interp and self.nodes[first].a != 0 and self.nodes[self.nodes[first].a].kind == NK.FieldInit { first = self.nodes[self.nodes[first].a].a }
         let l = self.sym_local[to.sym] as i64
         if self.nodes[first].kind == NK.Name and self.nodes[first].sym == to.sym and first != nd.b and l != 0 and self.locals[l].ty == self.t_str and self.locals[l].depth < self.loop_depth { self.warn_text(nd.pos, self.syms[to.sym]) }
+    }
+    if to.kind == NK.Index and nd.op == Op.None {
+        self.in_path = true
+        let t = self.check(to.a, 0)
+        self.in_path = false
+        if self.is_map(t) or self.types[t].kind == TyK.Ref and self.is_map(self.types[t].elem) {
+            // `m[k] = v`
+            self.nodes[to.b].next = nd.b
+            let set = self.node(NK.Method, to.pos, to.a, to.b)
+            self.nodes[set].sym = self.intern("set") as i32
+            self.nodes[n] = Node{kind: NK.ExprStmt, pos: nd.pos, a: set as i32, next: nd.next, ty: self.t_void as i32, x: if nd.pos > to.pos { to.pos as i64 << 32 | nd.pos as i64 } else { 0 }}
+            self.check(set, 0)
+            return
+        }
     }
     self.in_path = true
     let t = self.check(nd.a, 0)

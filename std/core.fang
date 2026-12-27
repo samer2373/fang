@@ -391,6 +391,12 @@ fn Map<K, V>.get(self, k: K) -> ?V {
     if e < 0 { return none }
     return self.vals[e]
 }
+// where `m[k]` is
+fn __at<K, V>(m: Map<K, V>, k: K) -> i64 {
+    let e = m.index_of(k)
+    if e < 0 { panic("the map has no key {k}") }
+    return e
+}
 fn Map<K, V>.has(self, k: K) -> bool { return self.index_of(k) >= 0 }
 fn Map<K, V>.set(mut self, k: K, v: V) {
     let e = self.entry(k, v)

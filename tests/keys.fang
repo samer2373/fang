@@ -1,0 +1,101 @@
+// Maps in square brackets (src/keys.fang).
+struct Row { kind: str, tags: List<str>, n: i64 }
+struct Shop { by: Map<str, List<Row>>, count: Map<str, i64>, deep: Map<str, Map<str, List<i64>>> }
+fn Shop.put(mut self, r: Row) {
+    self.count[r.kind, 0] += r.n
+    self.by[r.kind, []].push(r)
+    self.deep[r.kind, Map{}]["x", []].push(r.n)
+}
+fn fib(n: i64, mut memo: Map<i64, i64>) -> i64 {
+    if n < 2 { return n }
+    if not memo.has(n) { memo[n] = fib(n - 1, mut memo) + fib(n - 2, mut memo) }
+    return memo[n]
+}
+fn next(mut n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn grow(mut m: Map<str, List<i64>>) -> i64 {
+    for i in 0..100 { m["n{i}"] = [i] }
+    m["a"] = [5, 5, 5]
+    return 1
+}
+fn put(mut xs: List<i64>, n: i64) { xs.push(n) }
+
+test "values change where they lie, and copies stay as they are" {
+    var m = Map<str, List<i64>>{}
+    for i in 0..5 { m["a", [100]].push(i) }
+    m["b"] = [7]
+    m["b"][0] += 1
+    let copy = m
+    let old = m["a"]
+    m["a"].push(9)
+    m["a"][1] = 77
+    assert "{m}" == "\{a: [100, 77, 1, 2, 3, 4, 9], b: [8]\}"
+    assert "{copy} {old}" == "\{a: [100, 0, 1, 2, 3, 4], b: [8]\} [100, 0, 1, 2, 3, 4]"
+    m["b"] = m["a"]
+    m["b"].push(8)
+    put(mut m["b"], 4)
+    assert m["a"].len == 7 and m["b"].len == 9
+    var l = m["a"]
+    l.push(1)
+    m["a"] = l
+    l.push(2)
+    assert m["a"].len == 8 and l.len == 9
+    for x in m["a"] { m["a"].push(x) }
+    assert m["a"].len == 16
+}
+test "in fields, one inside of another" {
+    var s = Shop{}
+    let r = Row{kind: "x", tags: ["t"], n: 3}
+    s.put(r)
+    s.put(Row{kind: "y", tags: [], n: 4})
+    s.put(r)
+    s.by["x"][0].tags.push("new")
+    s.by["x"][1].n = 9
+    assert "{s.count} {s.deep}" == "\{x: 6, y: 4\} \{x: \{x: [3, 3]\}, y: \{x: [4]\}\}"
+    assert s.by["x"][0].tags.len == 2 and s.by["x"][1].tags.len == 1 and r.tags.len == 1 and s.by["x"][0].n == 3
+}
+test "the value first, then the place; the key once" {
+    var k = 0
+    var c = Map<i64, i64>{}
+    c[next(mut k), 10] += next(mut k)
+    assert k == 2 and c[2] == 11 and c.len() == 1
+    var m = Map<str, List<i64>>{}
+    m["a"] = [1, 2]
+    m["a"][0] += grow(mut m)
+    assert "{m["a"]}" == "[6, 5, 5]"
+    m["a", []].push(grow(mut m))
+    assert "{m["a"]}" == "[5, 5, 5, 1]"
+    var memo = Map<i64, i64>{}
+    assert fib(80, mut memo) == 23416728348467685
+}
+test "values that may be missing themselves" {
+    var o = Map<str, ?i64>{}
+    o["x"] = none
+    o["y"] = 3
+    assert o["x"] == none and o["y"] == 3 and o["x"] ?? 4 == 4
+}
+struct Item { kind: str, id: List<i64> }
+test "what is put into a map goes there without a copy, but never shares the memory of its key" {
+    var groups = Map<str, List<Item>>{}
+    var by = Map<List<i64>, Item>{}
+    var lists = Map<List<i64>, List<List<i64>>>{}
+    for i in 0..3 {
+        let item = Item{kind: "k{i % 2}", id: [i]}
+        groups[item.kind, []].push(item)
+        let other = Item{kind: "o", id: [i]}
+        by[other.id] = other
+        var id: List<i64> = [i % 2]
+        lists[id, []].push(id)
+    }
+    groups["k0"][0].id.push(8)
+    by[[1]].id[0] = 5
+    lists[[0]][0].push(6)
+    var again: List<i64> = [7]
+    lists[again, []].push(again)
+    again.push(8)
+    assert groups["k0"][0].id.len == 2 and groups["k0"][1].id.len == 1
+    assert by.has([1]) and not by.has([5]) and by[[1]].id[0] == 5
+    assert "{lists}" == "\{[0]: [[0, 6], [0]], [1]: [[1]], [7]: [[7]]\}"
+}

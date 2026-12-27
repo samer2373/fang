@@ -25,6 +25,11 @@ fn Comp.can_take(mut self, n: i64) -> bool {
     let at = self.nodes[root].pos as i64
     var line = min(st.pos as i64, at)
     while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+    if st.kind == NK.ExprStmt and st.x >> 32 > line {
+        // keys, which are worked out before
+        if self.mentioned(sym, line, st.x >> 32) { return false }
+        line = st.x & 0xFFFFFFFF
+    }
     if self.mentioned(sym, line, at) { return false }
     // ... and nothing after it may
     if root == x and v.owned and v.depth == self.loop_depth as i32 and not self.mentioned(sym, at + 1, v.until) { return not self.slices_about(l, self.nodes[x].ty) }

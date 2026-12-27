@@ -61,6 +61,12 @@ class G:
                 if ty == "M": out.append((f"{name}.m", v, "m"))
                 if ty == "OL": out.append((f"{name}.o", v, "o"))
             if t == "LL" and ty == "L" and v: i = g.r.randrange(len(v)); out.append((f"{name}[{i}]", v, i))
+            if t in ("M", "MB", "D"):
+                at, m2 = (f"{name}.m", v["m"]) if t == "D" else (name, v)
+                if m2:
+                    k = g.r.choice(list(m2)); at = f'{at}["{k}"]' if t != "MB" else f"{at}[{k}]"
+                    if ty == ("B" if t == "MB" else "L"): out.append((at, m2, k))
+                    if t == "MB" and ty == "L": out.append((f"{at}.xs", m2[k], "xs"))
             if t == "LB" and v:
                 i = g.r.randrange(len(v))
                 if ty == "B": out.append((f"{name}[{i}]", v, i))
@@ -139,7 +145,13 @@ class G:
             ty = r.choice(["M", "MB"]); p = g.place(ty, True)
             if p:
                 key, kv = (f'"k{x % 3}"', f"k{x % 3}") if ty == "M" else (str(x % 4), x % 4); m = p[1][p[2]]
-                if r.random() < .15: g.w(f"{p[0]}.remove({key})"); drop(m, kv)
+                q = r.random()
+                if q < .15: g.w(f"{p[0]}.remove({key})"); drop(m, kv)
+                elif q < .5:       # with something to begin with
+                    e, v = g.ex("L" if ty == "M" else "B", 1)
+                    if q < .4: g.w(f"{p[0]}[{key}, {e}]{'' if ty == 'M' else '.xs'}.push({x})"); m.setdefault(kv, v); (m[kv] if ty == "M" else m[kv]["xs"]).append(x)
+                    else: m.setdefault(kv, v); f, w = g.ex("L", 1); g.w(f"{p[0]}[{key}, {e}]{'' if ty == 'M' else '.xs'}.append({f})"); (m[kv] if ty == "M" else m[kv]["xs"]).extend(w)
+                elif q < .75: e, v = g.ex("L" if ty == "M" else "B"); g.w(f"{p[0]}[{key}] = {e}"); m[kv] = v
                 else: e, v = g.ex("L" if ty == "M" else "B"); g.w(f"{p[0]}.set({key}, {e})"); m[kv] = v
             return
         if k < .86:
@@ -174,9 +186,14 @@ class G:
         v = p[1][p[2]]; k = r.random(); fresh = (INIT[ty] if ty != "OL" else "nothing()", ZERO[ty]())
         if k < .35:
             g.n += 1; name = f"v{g.n}"; m = r.random() < .6; g.w(f"{'var' if m else 'let'} {name}: {TY[ty]} = {p[0]}"); h = [cp(v)]
-            if r.random() < .2: g.st(0)
+            if r.random() < .2 and p[0].isalnum(): g.st(0)      # (which may replace what a longer place leads through)
             if g.place_value(p) is not None or ty == "OL": e = g.ex(ty, 0) if r.random() < .2 else fresh; g.w(f"{p[0]} = {e[0]}"); p[1][p[2]] = e[1]
             g.v.append((name, ty, m, h)); return
+        if k < .5 and ty == "B":
+            q = g.place("MB", True)
+            if q and q[0].split(".")[0].split("[")[0] != p[0].split(".")[0].split("[")[0]:
+                g.w(f"{q[0]}[{p[0]}.n] = {p[0]}"); q[1][q[2]][v["n"]] = v; g.w(f"{p[0]} = {fresh[0]}"); p[1][p[2]] = fresh[1]
+            return
         if k < .7 and ty in "LB":
             q = g.place("L" + ty, True)
             if q and q[0].split(".")[0].split("[")[0] != p[0].split(".")[0].split("[")[0]:
