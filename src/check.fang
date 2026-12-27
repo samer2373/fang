@@ -1419,7 +1419,7 @@ fn Comp.warn_kept(mut self, l: Later) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 or not is_path(self.nodes[l.node].kind) { return }
     for w in self.warns { if w.pos == pos { return } }
     let what = if self.nodes[l.node].kind == NK.Local { "`{self.syms[self.locals[self.nodes[l.node].x].name]}`" } else { "this value" }
-    self.warns.push(Diag{code: "copies", msg: "this call copies all of {what}: it also gets a `{self.type_name(l.arg)}`, which keeps a writable slice that may look into it", pos: pos, fix: "keep a `List<T>` there instead of a `[mut]T`", warn: true})
+    self.warns.push(Diag{code: "copies", msg: "this call copies all of {what}: it also gets a `{self.type_name(l.arg)}`, which keeps a writable slice that may look into it", pos: pos, fix: "keep a `List<T>` there instead of a `[mut]T`; or put the loop around it in `scratch`, so that the copies do not pile up", warn: true})
 }
 // `var l = m.get(k) ?? []`, `l.push(x)`, `m.set(k, l)`: with many for one key the time grows with the square.
 fn Comp.warn_map(mut self, pos: i64, name: str) {
@@ -4837,15 +4837,28 @@ fn Comp.in_own(mut self, u: ParUse, w: i64, r: Region) -> bool {
     return false
 }
 // Two lists, one of which lies in a variable and not behind a slice or reference: everybody has their own, so these are the same only in the same
-// place. The other one may lie behind a reference (that never leads to a variable), but not in a slice.
+// place. The other one may lie behind a reference (that never leads to a variable), but not in a slice. A `mut` parameter is no such variable:
+// in `step(mut r.xs, r)` it is what lies behind the reference. (Two variables: the call saw to it that they are not the same.)
 fn Comp.lists_apart(self, a: i64, b: i64) -> bool {
     if not self.is_list(self.nodes[a].ty) or not self.is_list(self.nodes[b].ty) { return false }
     let p = self.steps_of(a)
     let q = self.steps_of(b)
     if self.nodes[p[0]].kind != NK.Local or self.nodes[q[0]].kind != NK.Local { return false }
     let mine = self.owned_from(p, 1)
-    if not mine or not self.owned_from(q, 1) { return (mine or self.owned_from(q, 1)) and self.no_slice(p) and self.no_slice(q) }
+    let theirs = self.owned_from(q, 1)
+    if not mine and not theirs { return false }
+    if not mine or not theirs { return not self.locals[self.nodes[if mine { p[0] } else { q[0] }].x].by_ref and self.no_slice(p) and self.no_slice(q) }
     return self.nodes[p[0]].x != self.nodes[q[0]].x or self.places_apart(a, b)
+}
+// `fn blur(f: &Field, mut out: List<List<i64>>)`: what helps when one of the two is a `mut` parameter and the other lies behind a reference
+fn Comp.apart_fix(self, w: i64, r: i64, other: str) -> str {
+    for n in [w, r] {
+        let root = self.path_root(n)
+        if root >= 0 and self.locals[root].by_ref and self.is_list(self.locals[root].ty) and self.behind(if n == w { r } else { w }) {
+            return "`{self.syms[self.locals[root].name]}` may be that very list: take the other one as a parameter of its own (`x: List<T>`) instead of through the reference"
+        }
+    }
+    return other
 }
 fn Comp.no_slice(self, steps: List<i64>) -> bool {
     for i in 1..steps.len { if self.types[self.nodes[self.nodes[steps[i]].a].ty].kind == TyK.Slice { return false } }
@@ -4931,7 +4944,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     // (`out[y][x] = data[y][x]`, both lists of lists)
                     let others = r.ty > 0 and not r.wr and not self.holds_slice(r.ty, -1) and self.lists_apart(w.path, if self.nodes[r.path].kind == NK.Index and self.nodes[r.path].ty == r.ty { self.nodes[r.path].a as i64 } else { r.path as i64 })
                     if w.deep and not others and not self.apart(r.path, w.path) and not (self.in_own(r, w.path, self.regions[rg]) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
-                        self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", "build the new lists in a separate variable, then assign them to `[i]`")
+                        self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", self.apart_fix(w.path, r.path, "build the new lists in a separate variable, then assign them to `[i]`"))
                         continue
                     }
                     // `xs[i]`, noted as the element; not `rows[0]` of `rows[0][k]`, which is a list or slice itself
@@ -4945,7 +4958,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                             if not own and not r.wr { self.err(self.nodes[r.path].pos, "data-race", "this reads elements that other iterations write", "read from a separate copy, or only use `[i]`") }
                         } else if not self.stable_path(rp) and self.lists_apart(w.path, rp) {
                         } else if not self.stable_path(rp) {
-                            self.err(self.nodes[r.path].pos, "par-alias", "cannot rule out overlap with the slice being written", "bind this slice to a `let` before the loop")
+                            self.err(self.nodes[r.path].pos, "par-alias", "cannot rule out overlap with the slice being written", self.apart_fix(w.path, rp, "bind this slice to a `let` before the loop"))
                             told = true
                         } else if not r.wr or i < j {
                             let a = self.clone1(w.path)

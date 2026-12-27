@@ -80,9 +80,26 @@ fn both(mut to: List<List<i64>>, src: List<List<i64>>) -> i64 {
     row = f"        let row = {src}[(i + 7) % N]\n" if how == "row" else ""
     loop = f"    var t = 0\n    par for i in 0..N {{\n{row}        {to}[i][0] = 2\n        t += {read}\n    }}\n" if how != "fn" else f"    let t = both(mut {to}, {src})\n"
     return pre + "fn main() {\n    " + make.replace("\n", "\n    ") + "\n" + loop + '    print(if t == N { "RIGHT" } else { "RACE" })\n}\n'
+# in a function: `to` and `src` are parameters, one of them behind a reference or in the object of the method; at the call the same thing or not
+FORMS = [("mut to: LL, f: &Cell", "to", "f.xs", "mut r.xs, r"), ("f: &mut Cell, to: LL", "f.xs", "to", "r, r.xs"), ("f: &Cell, mut c: Cell", "c.xs", "f.xs", "r, mut r"), ("mut to: LL, f: List<&Cell>", "to", "f[0].xs", "mut r.xs, [r]"),
+ ("mut to: LL, f: Q", "to", "f.r.xs", "mut r.xs, Q{r: r}"), ("mut to: LL, f: &Cell", "to", "h", "mut r.xs, r"), ("mut to: LL, src: LL", "to", "src", "mut r.xs, r.xs"), ("mut to: LL, src: LL", "to", "src", "mut a, r.xs"), ("mut to: LL, src: LL", "to", "src", "mut a, a"), ("mut to: LL, f: &Cell", "to", "f.xs", "mut a, r")]
+def form(g, how):
+    params, to, src, args = g; deep = how != "flat"
+    ty = "List<List<i64>>" if deep else "List<i64>"; j = "[(i + 7) % N]"
+    read = {"GET": f"{src}{j}[0]", "flat": f"{src}{j}", "sum": f"sum({src}{j})", "all": f"all({src}, (i + 7) % N)", "row": "row[0]", "put": f"{src}{j}[0]"}[how]
+    pre = PRE.replace("struct Cell { xs: List<i64> }", f"struct Cell {{ xs: {ty} }}") + f"fn rows(n: i64) -> {ty} {{\n    var xs: {ty} = []\n    for i in 0..n {{ xs.push({'[1, 1]' if deep else '1'}) }}\n    return xs\n}}\n"
+    if deep: pre += "fn sum(r: List<i64>) -> i64 { return r[0] }\nfn all(r: List<List<i64>>, i: i64) -> i64 { return r[i][0] }\n"
+    row = f"        let row = {src}{j}\n" if how == "row" else ""
+    own = "    let h = f.xs\n" if src == "h" else ""
+    body = f"        {to}[i]{'[0]' if deep else ''} = 2\n        t += {read}\n" if how != "put" else f"        {to}[i][0] = {read}\n"
+    # (`put`: a row that was written twice over would show as a sum that depends on the order; here only the compiler is asked)
+    fn = f"fn both({params.replace('LL', ty)}) -> i64 {{\n{own}    var t = 0\n    par for i in 0..N {{\n{row}{body}    }}\n    return {'N' if how == 'put' else 't'}\n}}\n"
+    return pre + fn + f"fn main() {{\n    let r = new Cell{{xs: rows(N)}}\n    var a = rows(N)\n    let t = both({args})\n    print(a.len + r.xs.len - N - N)\n" + '    print(if t == N { "RIGHT" } else { "RACE" })\n}\n'
+SHARED = {0, 2, 3, 4}   # at the call it is the very same list; the others are copies or lists of their own
+jobs += [(("", "", "" if k in SHARED else "OWN"), g, how, FORMS) for k, g in enumerate(FORMS) for how in ("GET", "flat", "sum", "all", "row", "put") if not (how == "flat" and g[2] == "h")]
 jobs += [(("", "", "OWN" if not g[3] or how == "fn" else ""), g, how, None) for g in GRID for how in ("GET", "sum", "all", "row", "fn") if how != "fn" or g[1] != "w"]
 def one(job):
-    k, b, h, how, deep = job; src = grid(h, how) if deep is None else program(b, h, how, deep); f = f"{tmp}/{k}.fang"; open(f, "w").write(src)
+    k, b, h, how, deep = job; src = grid(h, how) if deep is None else form(h, how) if deep is FORMS else program(b, h, how, deep); f = f"{tmp}/{k}.fang"; open(f, "w").write(src)
     c = subprocess.run([fang, "run", "--dev", f], capture_output=True, text=True, timeout=60); said = re.sub("\x1b\\[[0-9;]*m", "", c.stdout + c.stderr); os.remove(f)
     if "RACE" in c.stdout: return "WRONG", src
     if "RIGHT" in c.stdout: return ("right", "") if (b[2] == "OWN" or b[1] == "o") else ("WRONG (missed by luck)", src)

@@ -22,7 +22,8 @@ the call or loop, or keep lists instead of slices in there.
   element held a text or a list, which servers met all the time.
 - `swap(mut users[0], mut users[1])`, `f(mut p.pos.x, mut p.size)`: places that cannot overlap, by what is written there. It was an `aliased-mut`.
 - A slice given in `new` can be taken again.
-- `par for` over lists of lists: `out[y][x] = f.cells[y][x]` when `out` lies in a variable and the other grid elsewhere, also behind a reference. It was a `par-alias`.
+- `par for` over lists of lists: `out[y][x] = f.cells[y][x]` when `out` is a variable of the function and the other grid lies elsewhere, also behind a reference. It was a `par-alias`.
+  With `mut out` as a parameter, take the other grid as a parameter, too (`cells: List<List<i64>>`): the call then sees to it that they differ.
 
 Checking large programs is about a sixth faster again.
 
