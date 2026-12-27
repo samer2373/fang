@@ -32,6 +32,7 @@ fn Comp.to_json_text(mut self, t: i64, pos: i64) -> str {
                 let k = self.types[self.tylist[ty.args]].kind
                 o.add("b.push('\{')\nfor i, k in x.keys \{\nif i > 0 \{ b.push(',') \}\n__json_text(mut b, {if k == TyK.Str { "k" } else { "\"\{k\}\"" }})\nb.push(':')\n__to_json(mut b, x.vals[i])\n\}\nb.push('\}')\n")
             } else {
+                if self.hidden(t) and self.has_items(t) { return "\{ __to_json(mut b, x.items()) \}" }
                 if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
                 o.add("b.push('\{')\n")
                 for i in 0..ty.nfields {

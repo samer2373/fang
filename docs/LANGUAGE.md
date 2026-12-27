@@ -74,6 +74,7 @@ for i in 0..n { ... }
 for x in xs { ... }
 for i, x in xs { ... }
 for k, v in m { ... }             // a map; `for k in m` for the keys only
+for x in own { ... }              // a type of your own with `fn Own.items(self) -> List<T>` (or a slice): loops over that
 
 enum Shape { Circle(f64), Rect(f64, f64), Empty }        // may hold itself through a List, Map or &
 
@@ -201,7 +202,7 @@ compile error (`data-race`). If two slices might overlap, that is checked once w
 Results are bit-identical for any number of threads, including floating-point sums. `--release` may round such a sum
 differently from `--dev`; `--strict-fp` makes them the same. `print` is not
 allowed inside; reading files is. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
-pages, which are usually faster but can stall a program when memory is nearly full.
+pages, which are faster to use; it asks only for as many as lie ready.
 
 ## Checks, contracts and proofs
 
@@ -494,6 +495,21 @@ ws.close()
 
 The client end of a WebSocket. `wait(ms)` gives up after a while (`open()` tells if there may be more), `send_bytes` and `was_bytes()` are for
 data that is not text. Signs of life are asked for and given while you wait. Messages up to 16 MB.
+
+### std/collections
+
+```
+use "std/collections"
+var q = Deque<Job>{}                     // push pop push_front pop_front first last get(i) set(i, x) len() items() clear
+var h = heap<Job>(|a, b| a.cost < b.cost)   // push, pop (the first one in this order), first len() items() clear
+var m = Sorted<str, i64>{}               // a map in the order of its keys, which must be numbers or texts
+m.set("fig", 2)                          // get has remove len() clear, as in a Map
+for e in m { print("{e.key} {e.val}") }  // in order; first() last() at_least(k) at_most(k) give such an entry or none
+for e in m.range("a", "g") { ... }       // "a" <= key < "g"
+```
+
+`Deque` and `heap` are quick at their ends, `Sorted` finds, adds and removes in a few steps however large it is. All three are values, as
+lists are: an assignment gives an independent one, `==` compares what is in them, and they can be printed and given to `to_json`.
 
 ### std/crypto, std/random, std/time, std/fs, std/csv
 

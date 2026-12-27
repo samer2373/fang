@@ -1,0 +1,211 @@
+// std/collections, and loops over types of one's own.
+use "std/collections"
+use "std/random"
+use "std/json"
+
+test "deque" {
+    var q = Deque<i64>{}
+    assert q.pop() == none and q.pop_front() == none and q.first() == none and q.last() == none and q.len() == 0
+    q.push(2)
+    q.push(3)
+    q.push_front(1)
+    assert "{q}" == "[1, 2, 3]"
+    assert q.first() == 1
+    assert q.last() == 3
+    q.set(1, 7)
+    assert q.get(1) == 7
+    assert q.get(3) == none
+    assert q.pop_front() == 1
+    assert q.pop() == 3
+    var sum = 0
+    for i, x in q { sum += x + i }
+    assert sum == 7
+    q.clear()
+    assert q == Deque<i64>{}
+}
+test "deque against a list" {
+    var r = rng(4)
+    var q = Deque<i64>{}
+    var l: List<i64> = []
+    for round in 0..20000 {
+        let k = r.range(0, if round / 1000 % 2 == 0 { 5 } else { 9 })
+        if k == 0 or k == 4 {
+            q.push(round)
+            l.push(round)
+        } else if k == 1 or k == 3 {
+            q.push_front(round)
+            l.insert(0, round)
+        } else if k % 2 == 0 { assert q.pop() == l.pop() } else {
+            let want: ?i64 = if l.len > 0 { l.remove(0) } else { none }
+            assert q.pop_front() == want
+        }
+        assert q.len() == l.len and q.first() == l.first() and q.last() == l.last()
+        if l.len > 0 {
+            let i = r.range(0, l.len)
+            assert q.get(i)! == l[i]
+        }
+        if round % 100 == 0 { assert q.items() == l }
+    }
+}
+struct Job { name: str, cost: i64 }
+test "heap" {
+    var h = heap<Job>(|a, b| a.cost < b.cost)
+    assert h.pop() == none and h.first() == none
+    for i, c in [5, 1, 4, 1, 3] { h.push(Job{name: "j{i}", cost: c}) }
+    assert h.first()!.cost == 1
+    assert h.items().view().map(|j| j.cost) == [1, 1, 3, 4, 5]
+    var got: List<i64> = []
+    while let j = h.pop() { got.push(j.cost) }
+    assert got == [1, 1, 3, 4, 5]
+    var r = rng(9)
+    for n in 0..200 {
+        var a = heap<i64>(|x, y| x > y)
+        var l: List<i64> = []
+        for i in 0..n {
+            let x = r.range(0, 50)
+            a.push(x)
+            l.push(x)
+            if i % 3 == 2 {
+                sort(l.view_mut())
+                assert a.pop() == l.pop()
+            }
+        }
+        sort(l.view_mut())
+        while l.len > 0 { assert a.pop() == l.pop() }
+        assert a.pop() == none
+    }
+}
+test "sorted" {
+    var m = Sorted<str, i64>{}
+    assert m.get("a") == none and m.first() == none and m.last() == none and m.remove("a") == none and m.at_least("") == none and m.at_most("z") == none
+    m.set("pear", 3)
+    m.set("apple", 1)
+    m.set("fig", 2)
+    m.set("fig", 5)
+    assert "{m}" == "\{apple: 1, fig: 5, pear: 3\}"
+    assert m.len() == 3 and m.has("fig") and not m.has("figs")
+    var s = ""
+    for e in m { s = "{s}{e.key}={e.val};" }
+    assert s == "apple=1;fig=5;pear=3;"
+    assert m.at_least("b")!.key == "fig"
+    assert m.at_most("b")!.key == "apple"
+    assert m.at_least("fig")!.key == "fig"
+    assert m.at_most("fig")!.key == "fig"
+    assert m.at_most("aaa") == none
+    assert m.at_least("q") == none
+    assert m.range("b", "pear").len == 1
+    assert m.remove("fig") == 5
+    assert m.remove("fig") == none
+    assert to_json(m) == `[{"key":"apple","val":1},{"key":"pear","val":3}]`
+    let n = m
+    m.set("a", 0)
+    assert n.len() == 2 and m != n
+    m.remove("a")
+    assert m == n
+    assert hash(m) == hash(n)
+}
+// Is `m` the same as the plain list `l`, where `l[k]` is the value of `k` or -1?
+fn same(m: Sorted<i64, i64>, l: List<i64>, mut r: Rng) {
+    var want = List<Entry<i64, i64>>{}
+    for k, v in l { if v >= 0 { want.push(Entry<i64, i64>{key: k, val: v}) } }
+    assert m.items() == want
+    assert m.len() == want.len
+    assert m.first() == want.first()
+    assert m.last() == want.last()
+    for i in 0..20 {
+        let a = r.range(-2, l.len + 2)
+        let b = r.range(-2, l.len + 2)
+        var up: ?Entry<i64, i64> = none
+        var down: ?Entry<i64, i64> = none
+        var part = List<Entry<i64, i64>>{}
+        for e in want {
+            if e.key >= a and up == none { up = e }
+            if e.key <= a { down = e }
+            if e.key >= a and e.key < b { part.push(e) }
+        }
+        assert m.at_least(a) == up
+        assert m.at_most(a) == down
+        assert m.range(a, b) == part
+    }
+}
+test "sorted against a list" {
+    var r = rng(77)
+    for size in [3, 40, 700, 5000] {
+        for style in 0..4 {
+            var m = Sorted<i64, i64>{}
+            var l: List<i64> = []
+            for i in 0..size { l.push(-1) }
+            for step in 0..12 {
+                for i in 0..size / 2 + 1 {
+                    let k = if style == 0 { r.range(0, size) } else if style == 1 { min(step * (size / 2 + 1) + i, size - 1) } else if style == 2 { max(size - 1 - step * (size / 2 + 1) - i, 0) } else { (r.range(0, size) + r.range(0, size)) / 2 }
+                    if step % 4 < 2 or r.range(0, 9) == 0 {
+                        m.set(k, i)
+                        l[k] = i
+                    } else {
+                        // whole stretches go
+                        for q in k..min(k + 4, size) {
+                            let was: ?i64 = if l[q] >= 0 { l[q] } else { none }
+                            assert m.remove(q) == was
+                            l[q] = -1
+                        }
+                    }
+                }
+                same(m, l, mut r)
+            }
+            for k in 0..size { m.remove(k) }
+            assert m.len() == 0 and m.first() == none and m.last() == none and m.items().len == 0
+            m.set(1, 1)
+            assert "{m}" == "\{1: 1\}"
+        }
+    }
+}
+test "their elements are values" {
+    var a: List<i64> = [1, 2]
+    var q = Deque<List<i64>>{}
+    q.push(a)
+    q.push_front(a)
+    a[0] = 9
+    assert "{q}" == "[[1, 2], [1, 2]]"
+    var b = q.first()!
+    b[0] = 8
+    var c = q.items()
+    c[1][0] = 7
+    assert "{q}" == "[[1, 2], [1, 2]]"
+    var h = heap<List<i64>>(|x, y| x[0] < y[0])
+    h.push(a)
+    a[0] = 5
+    var d = h.first()!
+    d[0] = 0
+    assert "{h}" == "[[9, 2]]"
+    var m = Sorted<i64, List<i64>>{}
+    m.set(1, a)
+    a[0] = 6
+    var e = m.get(1)!
+    e[0] = 3
+    var f = m.first()!
+    f.val[0] = 3
+    var g = m.items()
+    g[0].val[0] = 3
+    for x in m {
+        var y = x.val
+        y[0] = 2
+    }
+    assert "{m}" == "\{1: [5, 2]\}"
+}
+struct Bag<T> { all: List<T> }
+fn Bag<T>.items(self) -> []T { return self.all.view() }
+struct Steps { n: i64 }
+fn Steps.items(self) -> List<i64> {
+    var o: List<i64> = []
+    for i in 0..self.n { o.push(i * i) }
+    return o
+}
+test "loops over own types" {
+    let b = Bag<str>{all: ["x", "y"]}
+    var s = ""
+    for i, t in b { s = "{s}{i}{t}" }
+    assert s == "0x1y"
+    var n = 0
+    for x in (Steps{n: 4}) { n += x }
+    assert n == 14
+}

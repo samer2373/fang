@@ -1,5 +1,6 @@
 use "std/crypto"
 use "std/csv"
+use "std/collections"
 use "std/draw"
 use "std/fetch"
 use "std/fs"

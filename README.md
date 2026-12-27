@@ -23,7 +23,7 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`,
-`std/fs`, `std/csv`, `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them), `std/image` (PNG and JPEG: read, resize, write). C libraries can be called directly, and `fang bind cairo.h cairo`
+`std/fs`, `std/csv`, `std/collections` (double-ended queue, heap, sorted map), `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them), `std/image` (PNG and JPEG: read, resize, write). C libraries can be called directly, and `fang bind cairo.h cairo`
 writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand). `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
 
 How it held up on this machine:
@@ -154,7 +154,7 @@ compiles its own 17,700 lines in about 68 ms (debug build); the optimized build 
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 842 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 857 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -201,10 +201,12 @@ After that round four Claude agents wrote an app each (a job engine, a booking s
 Their notes decided what was added next: patterns in `if let`, `if let` as a value, text between backticks, and the field name in JSON errors.
 
 None of them saw the next one, which turned up while reading the compiler: `var a = xs.first()!` gave a list that still shared memory with
-`xs`, so `a[0] = 9` changed both; the same with `must(...)`, `Json.at` and `xs.insert(i, a)`. The compiler believed a list of names that
+`xs`, so `a[0] = 9` changed both; the same with `must(...)` and `xs.insert(i, a)`. The compiler believed a list of names that
 was wrong, and so did the careful compiler that `tests/fuzz_share.py` compares with, which is why the fuzzer was silent. Now a generic
 library function counts as making something new only if it is known to, and the two compilers no longer share that judgement: the changed
-test finds the mistake in 42 of 496 programs of the version before. Tests: `tests/handed_out.fang`.
+test finds the mistake in 42 of 496 programs of the version before. Tests: `tests/handed_out.fang`, and
+`tests/pairs.py`, which needs no second compiler: every way to get a list out of something, with every place to put it, and then either
+side changes in up to six ways, 78,170 programs in all. The other side must stay as it was.
 
 ## Limits
 

@@ -1,0 +1,461 @@
+// A queue open at both ends, a heap (the least one first) and a map in the order of its keys.
+
+// ---- Deque: adds and takes at both ends ----
+// Element `i` is at place (from + i) & (items.len - 1).
+struct Deque<T> { __at: List<T>, __from: i64, __len: i64 }
+
+fn Deque<T>.len(self) -> i64 { return self.__len }
+fn Deque<T>.push(mut self, x: T) {
+    if self.__len == self.__at.items.len { self.__more(x) }
+    self.__at.items[(self.__from + self.__len) & (self.__at.items.len - 1)] = x
+    self.__len += 1
+}
+fn Deque<T>.push_front(mut self, x: T) {
+    if self.__len == self.__at.items.len { self.__more(x) }
+    self.__from = (self.__from - 1) & (self.__at.items.len - 1)
+    self.__at.items[self.__from] = x
+    self.__len += 1
+}
+fn Deque<T>.pop(mut self) -> ?T {
+    if self.__len == 0 { return none }
+    self.__len -= 1
+    return self.__at.items[(self.__from + self.__len) & (self.__at.items.len - 1)]
+}
+fn Deque<T>.pop_front(mut self) -> ?T {
+    if self.__len == 0 { return none }
+    let was = self.__from
+    self.__from = (was + 1) & (self.__at.items.len - 1)
+    self.__len -= 1
+    return self.__at.items[was]
+}
+fn Deque<T>.get(self, i: i64) -> ?T {
+    if i < 0 or i >= self.__len { return none }
+    return self.__at.items[(self.__from + i) & (self.__at.items.len - 1)]
+}
+fn Deque<T>.set(mut self, i: i64, x: T) {
+    if i < 0 or i >= self.__len { panic("set at {i} in a queue of {self.__len}") }
+    self.__at.items[(self.__from + i) & (self.__at.items.len - 1)] = x
+}
+fn Deque<T>.first(self) -> ?T { return self.get(0) }
+fn Deque<T>.last(self) -> ?T { return self.get(self.__len - 1) }
+fn Deque<T>.clear(mut self) {
+    self.__from = 0
+    self.__len = 0
+}
+// From front to back. `for x in q` and `print(q)` use this.
+fn Deque<T>.items(self) -> List<T> {
+    var out = List<T>{}
+    if self.__len == 0 { return out }
+    out.items = __grow(out.items, self.__len, self.__at.items[0])
+    for i in 0..self.__len { out.push(self.__at.items[(self.__from + i) & (self.__at.items.len - 1)]) }
+    return out
+}
+fn Deque<T>.show(self) -> str { return "{self.items()}" }
+fn Deque<T>.__more(mut self, x: T) {
+    let room = self.__at.items.len
+    self.__at.items = __grow(self.__at.items, max(8, room * 2), x)
+    self.__at.len = self.__at.items.len
+    // what went around the end now follows what stood before it
+    for i in 0..self.__from { self.__at.items[room + i] = self.__at.items[i] }
+}
+
+// ---- Heap: hands out the first one in some order ----
+// `less(a, b)`: does `a` come out before `b`? Those that are equal come out in any order.
+struct Heap<T> { __at: List<T>, __less: fn(T, T) -> bool }
+
+fn heap<T>(less: fn(T, T) -> bool) -> Heap<T> { return Heap<T>{__at: [], __less: less} }
+fn Heap<T>.len(self) -> i64 { return self.__at.len }
+fn Heap<T>.first(self) -> ?T { return self.__at.first() }
+fn Heap<T>.push(mut self, x: T) {
+    let less = self.__less
+    self.__at.push(x)
+    var i = self.__at.len - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if not less(x, self.__at.items[up]) { break }
+        self.__at.items[i] = self.__at.items[up]
+        i = up
+    }
+    self.__at.items[i] = x
+}
+fn Heap<T>.pop(mut self) -> ?T {
+    let less = self.__less
+    let n = self.__at.len - 1
+    if n < 0 { return none }
+    let was = self.__at.items[0]
+    let x = self.__at.items[n]
+    self.__at.len = n
+    // the gap goes down to the end, then `x`, which mostly belongs there, goes up from it
+    var i = 0
+    while i * 2 + 2 < n {
+        let l = i * 2 + 1
+        let k = if less(self.__at.items[l + 1], self.__at.items[l]) { l + 1 } else { l }
+        self.__at.items[i] = self.__at.items[k]
+        i = k
+    }
+    if i * 2 + 1 < n {
+        self.__at.items[i] = self.__at.items[i * 2 + 1]
+        i = i * 2 + 1
+    }
+    while i > 0 {
+        let up = (i - 1) / 2
+        if not less(x, self.__at.items[up]) { break }
+        self.__at.items[i] = self.__at.items[up]
+        i = up
+    }
+    if n > 0 { self.__at.items[i] = x }
+    return was
+}
+fn Heap<T>.clear(mut self) { self.__at.len = 0 }
+// In the order in which they would come out.
+fn Heap<T>.items(self) -> List<T> {
+    var out = List<T>{}
+    if self.__at.len == 0 { return out }
+    out.append(self.__at.view())
+    sort_by(out.view_mut(), self.__less)
+    return out
+}
+fn Heap<T>.show(self) -> str { return "{self.items()}" }
+
+// ---- Sorted: a map in the order of its keys ----
+// A B+ tree. Leaf `i` has its keys and values at places i * 32 .. i * 32 + __used[i]; inner node `i` has its children at
+// i * 32 in `__kids`, and in `__least`, at the same place, a key that everything below that child reaches at least (not kept for its
+// first child).
+struct Entry<K, V> { key: K, val: V }
+struct Sorted<K, V> {
+    __keys: List<K>, __vals: List<V>, __used: List<i64>, __next: List<i64>, __least: List<K>, __kids: List<i64>, __many: List<i64>,
+    __free: List<i64>, __free_up: List<i64>, __root: i64, __deep: i64, __len: i64,
+}
+const __ROOM = 32
+
+fn Sorted<K, V>.len(self) -> i64 { return self.__len }
+// How many of the `n` keys from place `at` on are less than `k`, or are `k` itself if `also`?
+fn __below<K>(keys: [mut]K, at: i64, n: i64, k: K, also: bool) -> i64 {
+    var lo = 0
+    var left = n
+    while left > 0 {
+        let half = left / 2
+        let there = keys[at + lo + half]
+        if there < k or also and not (k < there) {
+            lo += half + 1
+            left -= half + 1
+        } else { left = half }
+    }
+    return lo
+}
+fn Sorted<K, V>.__leaf(self, k: K) -> i64 {
+    var n = self.__root
+    for d in 0..self.__deep { n = self.__kids.items[n * __ROOM + __below(self.__least.items, n * __ROOM + 1, self.__many.items[n] - 1, k, true)] }
+    return n
+}
+// The place of `k`, or -1.
+fn Sorted<K, V>.__find(self, k: K) -> i64 {
+    if self.__len == 0 { return -1 }
+    let l = self.__leaf(k)
+    let i = __below(self.__keys.items, l * __ROOM, self.__used.items[l], k, false)
+    return if i < self.__used.items[l] and not (k < self.__keys.items[l * __ROOM + i]) { l * __ROOM + i } else { -1 }
+}
+fn Sorted<K, V>.get(self, k: K) -> ?V {
+    let i = self.__find(k)
+    if i < 0 { return none }
+    return self.__vals.items[i]
+}
+fn Sorted<K, V>.has(self, k: K) -> bool { return self.__find(k) >= 0 }
+fn Sorted<K, V>.__new_leaf(mut self, k: K, v: V) -> i64 {
+    if let l = self.__free.pop() { return l }
+    let n = (self.__used.len + 1) * __ROOM
+    if n > self.__keys.items.len {
+        self.__keys.items = __grow(self.__keys.items, max(__ROOM, self.__keys.items.len * 2), k)
+        self.__vals.items = __grow(self.__vals.items, max(__ROOM, self.__vals.items.len * 2), v)
+        self.__keys.len = self.__keys.items.len
+        self.__vals.len = self.__vals.items.len
+    }
+    self.__used.push(0)
+    self.__next.push(-1)
+    return self.__used.len - 1
+}
+fn Sorted<K, V>.__new_up(mut self, k: K) -> i64 {
+    if let u = self.__free_up.pop() { return u }
+    let n = (self.__many.len + 1) * __ROOM
+    if n > self.__least.items.len {
+        self.__least.items = __grow(self.__least.items, max(__ROOM, self.__least.items.len * 2), k)
+        self.__kids.items = __grow(self.__kids.items, max(__ROOM, self.__kids.items.len * 2), 0)
+        self.__least.len = self.__least.items.len
+        self.__kids.len = self.__kids.items.len
+    }
+    self.__many.push(0)
+    return self.__many.len - 1
+}
+fn Sorted<K, V>.set(mut self, k: K, v: V) {
+    if self.__used.len == 0 { self.__root = self.__new_leaf(k, v) }
+    // the way down: which node, and which child of it
+    var way: [16]i64 = [0; 16]
+    var nth: [16]i64 = [0; 16]
+    var n = self.__root
+    for d in 0..self.__deep {
+        let i = __below(self.__least.items, n * __ROOM + 1, self.__many.items[n] - 1, k, true)
+        way[d] = n
+        nth[d] = i
+        n = self.__kids.items[n * __ROOM + i]
+    }
+    var used = self.__used.items[n]
+    var i = __below(self.__keys.items, n * __ROOM, used, k, false)
+    if i < used and not (k < self.__keys.items[n * __ROOM + i]) {
+        self.__vals.items[n * __ROOM + i] = v
+        return
+    }
+    self.__len += 1
+    if used == __ROOM {
+        // half of it moves to a new leaf; none if everything comes in order, so that the leaves get full
+        let r = self.__new_leaf(k, v)
+        let keep = if i == __ROOM and self.__next.items[n] < 0 { __ROOM } else { __ROOM / 2 }
+        for j in keep..__ROOM {
+            self.__keys.items[r * __ROOM + j - keep] = self.__keys.items[n * __ROOM + j]
+            self.__vals.items[r * __ROOM + j - keep] = self.__vals.items[n * __ROOM + j]
+        }
+        self.__used.items[r] = __ROOM - keep
+        self.__used.items[n] = keep
+        self.__next.items[r] = self.__next.items[n]
+        self.__next.items[n] = r
+        let least = if keep == __ROOM { k } else { self.__keys.items[r * __ROOM] }
+        self.__put_up(way, nth, self.__deep - 1, n, r, least)
+        if i > keep or keep == __ROOM {
+            n = r
+            i -= keep
+        }
+        used = self.__used.items[n]
+    }
+    var j = n * __ROOM + used
+    let at = n * __ROOM + i
+    while j > at {
+        self.__keys.items[j] = self.__keys.items[j - 1]
+        self.__vals.items[j] = self.__vals.items[j - 1]
+        j -= 1
+    }
+    self.__keys.items[at] = k
+    self.__vals.items[at] = v
+    self.__used.items[n] = used + 1
+}
+// `right` has come after `left`, a child of the node at depth `d` of the way.
+fn Sorted<K, V>.__put_up(mut self, way: [16]i64, nth: [16]i64, d0: i64, left0: i64, right0: i64, least0: K) {
+    var d = d0
+    var left = left0
+    var right = right0
+    var least = least0
+    while d >= 0 {
+        var n = way[d]
+        var i = nth[d] + 1
+        var many = self.__many.items[n]
+        var more = -1
+        var next_least = least
+        if many == __ROOM {
+            more = self.__new_up(least)
+            let keep = if i == __ROOM { __ROOM - 1 } else { __ROOM / 2 }
+            for j in keep..__ROOM {
+                self.__kids.items[more * __ROOM + j - keep] = self.__kids.items[n * __ROOM + j]
+                self.__least.items[more * __ROOM + j - keep] = self.__least.items[n * __ROOM + j]
+            }
+            next_least = self.__least.items[n * __ROOM + keep]
+            self.__many.items[more] = __ROOM - keep
+            self.__many.items[n] = keep
+            if i > keep {
+                n = more
+                i -= keep
+            }
+            many = self.__many.items[n]
+        }
+        var j = n * __ROOM + many
+        while j > n * __ROOM + i {
+            self.__kids.items[j] = self.__kids.items[j - 1]
+            self.__least.items[j] = self.__least.items[j - 1]
+            j -= 1
+        }
+        self.__kids.items[j] = right
+        self.__least.items[j] = least
+        self.__many.items[n] = many + 1
+        if more < 0 { return }
+        left = way[d]
+        right = more
+        least = next_least
+        d -= 1
+    }
+    let top = self.__new_up(least)
+    self.__kids.items[top * __ROOM] = left
+    self.__kids.items[top * __ROOM + 1] = right
+    self.__least.items[top * __ROOM + 1] = least
+    self.__many.items[top] = 2
+    self.__root = top
+    self.__deep += 1
+}
+// Removes `k` and returns its value.
+fn Sorted<K, V>.remove(mut self, k: K) -> ?V {
+    if self.__len == 0 { return none }
+    var way: [16]i64 = [0; 16]
+    var nth: [16]i64 = [0; 16]
+    var n = self.__root
+    for d in 0..self.__deep {
+        let i = __below(self.__least.items, n * __ROOM + 1, self.__many.items[n] - 1, k, true)
+        way[d] = n
+        nth[d] = i
+        n = self.__kids.items[n * __ROOM + i]
+    }
+    let used = self.__used.items[n]
+    let i = n * __ROOM + __below(self.__keys.items, n * __ROOM, used, k, false)
+    if i == n * __ROOM + used or k < self.__keys.items[i] { return none }
+    let was = self.__vals.items[i]
+    for j in i..n * __ROOM + used - 1 {
+        self.__keys.items[j] = self.__keys.items[j + 1]
+        self.__vals.items[j] = self.__vals.items[j + 1]
+    }
+    self.__used.items[n] = used - 1
+    self.__len -= 1
+    if used - 1 < __ROOM / 4 and self.__deep > 0 { self.__join(way, nth) }
+    return was
+}
+// The leaf at the end of the way has few left: together with the one beside it, if both fit into one with room to spare.
+fn Sorted<K, V>.__join(mut self, way: [16]i64, nth: [16]i64) {
+    let up = way[self.__deep - 1]
+    let many = self.__many.items[up]
+    if many < 2 { return }
+    let r = max(nth[self.__deep - 1], 1)
+    let a = self.__kids.items[up * __ROOM + r - 1]
+    let b = self.__kids.items[up * __ROOM + r]
+    let na = self.__used.items[a]
+    let nb = self.__used.items[b]
+    if na + nb > __ROOM * 3 / 4 { return }
+    for j in 0..nb {
+        self.__keys.items[a * __ROOM + na + j] = self.__keys.items[b * __ROOM + j]
+        self.__vals.items[a * __ROOM + na + j] = self.__vals.items[b * __ROOM + j]
+    }
+    self.__used.items[a] = na + nb
+    self.__used.items[b] = 0
+    self.__next.items[a] = self.__next.items[b]
+    self.__free.push(b)
+    self.__take_up(up, r)
+    // the same for the nodes above
+    var d = self.__deep - 2
+    while d >= 0 {
+        let top = way[d]
+        if self.__many.items[way[d + 1]] >= __ROOM / 4 or self.__many.items[top] < 2 { break }
+        let q = max(nth[d], 1)
+        let x = self.__kids.items[top * __ROOM + q - 1]
+        let y = self.__kids.items[top * __ROOM + q]
+        let nx = self.__many.items[x]
+        let ny = self.__many.items[y]
+        if nx + ny > __ROOM * 3 / 4 { break }
+        for j in 0..ny {
+            self.__kids.items[x * __ROOM + nx + j] = self.__kids.items[y * __ROOM + j]
+            self.__least.items[x * __ROOM + nx + j] = if j == 0 { self.__least.items[top * __ROOM + q] } else { self.__least.items[y * __ROOM + j] }
+        }
+        self.__many.items[x] = nx + ny
+        self.__many.items[y] = 0
+        self.__free_up.push(y)
+        self.__take_up(top, q)
+        d -= 1
+    }
+    while self.__deep > 0 and self.__many.items[self.__root] == 1 {
+        self.__free_up.push(self.__root)
+        self.__many.items[self.__root] = 0
+        self.__root = self.__kids.items[self.__root * __ROOM]
+        self.__deep -= 1
+    }
+}
+fn Sorted<K, V>.__take_up(mut self, n: i64, i: i64) {
+    let many = self.__many.items[n]
+    for j in n * __ROOM + i..n * __ROOM + many - 1 {
+        self.__kids.items[j] = self.__kids.items[j + 1]
+        self.__least.items[j] = self.__least.items[j + 1]
+    }
+    self.__many.items[n] = many - 1
+}
+fn Sorted<K, V>.clear(mut self) {
+    self.__used.len = 0
+    self.__next.len = 0
+    self.__many.len = 0
+    self.__free.len = 0
+    self.__free_up.len = 0
+    self.__root = 0
+    self.__deep = 0
+    self.__len = 0
+}
+// The first entry whose key is `k` or more, and the last one whose key is `k` or less.
+fn Sorted<K, V>.at_least(self, k: K) -> ?Entry<K, V> {
+    if self.__len == 0 { return none }
+    var l = self.__leaf(k)
+    var i = __below(self.__keys.items, l * __ROOM, self.__used.items[l], k, false)
+    while i == self.__used.items[l] {
+        l = self.__next.items[l]
+        i = 0
+        if l < 0 { return none }
+    }
+    return Entry<K, V>{key: self.__keys.items[l * __ROOM + i], val: self.__vals.items[l * __ROOM + i]}
+}
+fn Sorted<K, V>.at_most(self, k: K) -> ?Entry<K, V> { return self.__before(self.__root, self.__deep, k, true) }
+fn Sorted<K, V>.__before(self, n: i64, deep: i64, k: K, limit: bool) -> ?Entry<K, V> {
+    if self.__len == 0 { return none }
+    if deep == 0 {
+        let i = if limit { __below(self.__keys.items, n * __ROOM, self.__used.items[n], k, true) } else { self.__used.items[n] }
+        if i == 0 { return none }
+        return Entry<K, V>{key: self.__keys.items[n * __ROOM + i - 1], val: self.__vals.items[n * __ROOM + i - 1]}
+    }
+    var i = if limit { __below(self.__least.items, n * __ROOM + 1, self.__many.items[n] - 1, k, true) } else { self.__many.items[n] - 1 }
+    var under = limit
+    while i >= 0 {
+        if let e = self.__before(self.__kids.items[n * __ROOM + i], deep - 1, k, under) { return e }
+        // everything further left is less than `k`
+        under = false
+        i -= 1
+    }
+    return none
+}
+fn Sorted<K, V>.__start(self) -> i64 {
+    var n = self.__root
+    for d in 0..self.__deep { n = self.__kids.items[n * __ROOM] }
+    return n
+}
+fn Sorted<K, V>.first(self) -> ?Entry<K, V> {
+    if self.__len == 0 { return none }
+    var l = self.__start()
+    while self.__used.items[l] == 0 { l = self.__next.items[l] }
+    return Entry<K, V>{key: self.__keys.items[l * __ROOM], val: self.__vals.items[l * __ROOM]}
+}
+fn Sorted<K, V>.last(self) -> ?Entry<K, V> {
+    if self.__len == 0 { return none }
+    return self.__before(self.__root, self.__deep, self.__keys.items[0], false)
+}
+// All entries in the order of the keys. `for e in m { print("{e.key} {e.val}") }` uses this.
+fn Sorted<K, V>.items(self) -> List<Entry<K, V>> {
+    var out = List<Entry<K, V>>{}
+    if self.__len == 0 { return out }
+    var l = self.__start()
+    while l >= 0 {
+        for i in l * __ROOM..l * __ROOM + self.__used.items[l] { out.push(Entry<K, V>{key: self.__keys.items[i], val: self.__vals.items[i]}) }
+        l = self.__next.items[l]
+    }
+    return out
+}
+// Those with from <= key < to.
+fn Sorted<K, V>.range(self, from: K, to: K) -> List<Entry<K, V>> {
+    var out = List<Entry<K, V>>{}
+    if self.__len == 0 { return out }
+    var l = self.__leaf(from)
+    var i = __below(self.__keys.items, l * __ROOM, self.__used.items[l], from, false)
+    while l >= 0 {
+        while i < self.__used.items[l] {
+            let k = self.__keys.items[l * __ROOM + i]
+            if not (k < to) { return out }
+            out.push(Entry<K, V>{key: k, val: self.__vals.items[l * __ROOM + i]})
+            i += 1
+        }
+        i = 0
+        l = self.__next.items[l]
+    }
+    return out
+}
+fn Sorted<K, V>.show(self) -> str {
+    var b = List<u8>{}
+    b.push('{')
+    for i, e in self.items() { b.add("{if i > 0 { ", " } else { "" }}{e.key}: {e.val}") }
+    b.push('}')
+    return b.str()
+}

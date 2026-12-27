@@ -38,6 +38,7 @@ fn module_text(name: str) -> str {
         "random" => embed("../std/random.fang"),
         "crypto" => embed("../std/crypto.fang"),
         "csv" => embed("../std/csv.fang"),
+        "collections" => embed("../std/collections.fang"),
         "heap" => embed("../std/heap.fang"),
         "store" => embed("../std/store.fang"),
         "http" => embed("../std/http.fang"),

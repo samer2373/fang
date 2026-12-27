@@ -178,7 +178,7 @@ text = open(f"{src}/src/check.fang").read()
 for a, b in (("    let r = self.origin(init)\n    if r < 0 {", "    let r = -1\n    if r < 0 {"), ("i: i64, d: FnDecl, inst: i64) -> bool {\n    let o = self.origin(arg)\n", "i: i64, d: FnDecl, inst: i64) -> bool {\n    if self.guess >= 0 { return true }\n    let o = self.origin(arg)\n"),
     # nothing that comes out of a call counts as new, and what the library takes is always a copy
     ("        .Call => {\n            if nd.flag == 4 { return true }\n", "        .Call => {\n            if self.guess >= 0 { return false }\n"),
-    ('(name == "push" or name == "set" or name == "entry" or name == "insert" or name == "bump") { arg = self.own(arg) }', 'd.recv != 0 { arg = self.own(arg) }')): assert text.count(a) == 1, a; text = text.replace(a, b)
+    ("if self.keeps(d, pt) { arg = self.own(arg) }", "if self.files[d.file].is_std and d.recv != 0 { arg = self.own(arg) }")): assert text.count(a) == 1, a; text = text.replace(a, b)
 open(f"{src}/src/check.fang", "w").write(text)
 safe = f"{tmp}/safe"; q = run([fang, "build", "--quiet", "--dev", f"{src}/src/main.fang", "-o", safe]); assert q.returncode == 0, q.stderr
 bad = refused = 0

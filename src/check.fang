@@ -106,7 +106,15 @@ fn Comp.tmp_let(mut self, init0: i64) -> i64 {
 // ---- value semantics ----
 // Lists and maps are values. Reading one shares its memory; a real copy is made wherever sharing could be noticed.
 
-const MAKES_NEW = " pop remove map filter copy view view_mut from_json read_json load all together work __dup __dup_flat __list_of __own_text "
+// Is this function of the library compiled without any copies, so that whoever calls it has to look after them? The core, the
+// collections, and what looks something up in a Json. All others are compiled as programs are, and what they return is new.
+fn Comp.raw(self, d: FnDecl) -> bool {
+    let f = self.files[d.file]
+    return f.is_std and (not f.module or f.name == "std/collections.fang" or f.name == "std/json.fang" and d.recv != 0 and (self.syms[d.sym] == "get" or self.syms[d.sym] == "at"))
+}
+// Does this function of the library put its argument, of type `t`, into something? Then it needs one of its own.
+fn Comp.keeps(self, d: FnDecl, t: i64) -> bool { return self.raw(d) and d.recv != 0 and self.params[d.params].mutable and self.types[t].kind != TyK.Slice }
+const MAKES_NEW = " pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -115,13 +123,12 @@ fn Comp.is_new(self, n: i64) -> bool {
         .Call => {
             if nd.flag == 4 { return true }
             let d = self.fns[self.insts[nd.x].decl]
-            if not self.files[d.file].is_std { return true }
+            if not self.raw(d) { return true }
             let nm = self.syms[d.sym]
             // `must(r)` passes on what is in `r`
             if nm == "must" { return self.nodes[nd.b].kind != NK.Local and self.is_new(nd.b) }
-            if d.ntparams == 0 { return nm != "get" and nm != "at" }
-            // Something generic may hand out what it was given, unless it is known to make or take out what it returns.
-            return MAKES_NEW.contains(" {nm} ")
+            // A raw function may hand out what it was given, unless it is known to make or take out what it returns.
+            return d.recv != 0 and d.ntparams == 0 and nm != "get" and nm != "at" or d.recv == 0 and d.ntparams == 0 or MAKES_NEW.contains(" {nm} ")
         }
         .Seq => { return self.is_new(nd.b) or self.gives_own(nd) }
         .IfExpr => { return self.is_new(nd.b) and self.is_new(nd.c) }
@@ -172,7 +179,7 @@ fn Comp.origin(self, n: i64) -> i64 {
                 cur = nd.a
             }
             .Call => {
-                if nd.flag == 4 or nd.b == 0 or not self.files[self.fns[self.insts[nd.x].decl].file].is_std { return -1 }
+                if nd.flag == 4 or nd.b == 0 or not self.raw(self.fns[self.insts[nd.x].decl]) { return -1 }
                 cur = nd.b
             }
             else => { return -1 }
@@ -1157,7 +1164,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             if not self.in_std and self.listy(pt) {
                 if name == "set" and self.nodes[arg].kind == NK.Local and self.locals[self.nodes[arg].x].got and self.files[d.file].is_std { self.warn_map(self.nodes[arg].pos, self.syms[self.locals[self.nodes[arg].x].name]) }
-                if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry" or name == "insert" or name == "bump") { arg = self.own(arg) } else if self.altered(arg, args, i) {
+                if self.keeps(d, pt) { arg = self.own(arg) } else if self.altered(arg, args, i) {
                     self.warn_copy(pos, arg, name)
                     arg = self.dup(arg)
                 } else if self.clashes(args, arg, i, d, inst) { arg = self.dup(arg) }
@@ -2645,6 +2652,10 @@ fn Comp.find_method(self, t: i64, sym: i64) -> i64 {
     let r = self.recv_sym(t)
     if r == 0 { return 0 }
     return self.methods.get(r * 67108864 + sym) ?? 0
+}
+fn Comp.has_items(mut self, t: i64) -> bool {
+    let name = self.intern("items")
+    return self.find_method(t, name) != 0
 }
 fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let b = self.nodes[nd.a]
@@ -4138,6 +4149,19 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
         self.check_block(n)
         return
     }
+    if self.elem_of(t0) == 0 and self.types[t0].kind == TyK.Struct and self.has_items(t0) {
+        // something with a method `items`: a loop over what it returns
+        let all = self.node(NK.Method, nd.pos, nd.a, 0)
+        self.nodes[all].sym = self.intern("items") as i32
+        self.nodes[n].a = all as i32
+        let given = self.check(all, 0)
+        if self.elem_of(given) == 0 {
+            self.err(nd.pos, "not-iterable", "cannot loop over `{self.type_name(t0)}`: its method `items` does not return a list or a slice", "")
+            return
+        }
+        self.check_forin(n, self.nodes[n])
+        return
+    }
     if self.elem_of(t0) == 0 {
         let tn = self.type_name(t0)
         self.err(nd.pos, "not-iterable", "cannot loop over `{tn}`", if self.types[t0].kind == TyK.Int { "write `for i in 0..n`" } else { "" })
@@ -4282,7 +4306,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.cur_region = 0
     self.loop_depth = 0
     self.head_at = 0
-    self.trusted = self.files[d.file].module
+    self.trusted = self.files[d.file].module and not self.raw(d)
     self.in_std = self.files[d.file].is_std and not self.trusted
     let top = self.bind_sym.len
     for i in 0..d.ntparams {
@@ -4328,6 +4352,9 @@ fn Comp.check_inst(mut self, id: i64) {
             }
             o.add(if eq { "return true\n\}" } else { "return h\n\}" })
             body = self.gen_body(o.str())
+        } else if self.types[bt].kind == TyK.Struct and self.hidden(bt) and self.has_items(bt) {
+            // what is in it counts, not how it is stored
+            body = self.gen_body(if eq { "\{ return a.items() == b.items() \}" } else { "\{ return hash({self.syms[self.params[d.params].sym]}.items()) \}" })
         } else if self.types[bt].kind == TyK.Struct and not self.is_list(bt) and not self.is_map(bt) { body = self.node(NK.Block, d.pos, self.fields_body(d.pos, base, self.syms[d.sym] == "__eq"), 0) } else { body = self.gen_body(if eq { self.eq_text(bt) } else { self.hash_text(bt) }) }
     } else if d.ext != 0 {
         self.extern_types(id)

@@ -49,6 +49,9 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   switch (n) {
   case 1000: return RT_HOST;
   case 1001: return rt_native(a);
+#if RT_ASKS
+  case 1004: return rt_more(a);
+#endif
   case 2: return rt_raw(56, HERE, a, rt_flags(b), c, 0, 0);
   case 4: case 5: {
     r = n == 4 ? rt_raw(79, HERE, a, b, 0, 0, 0) : rt_raw(80, a, b, 0, 0, 0, 0);

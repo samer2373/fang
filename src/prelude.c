@@ -97,6 +97,8 @@ typedef unsigned long rt_size;
 #endif
 #if defined(_WIN32)
 #define RT_GROWS 1 // an arena starts small there and asks for more
+#elif RT_LINUX && RT_CPU <= 1
+#define RT_ASKS 1  // the same, to ask for huge pages as long as the system has some at hand
 #endif
 typedef float f32; typedef double f64; typedef _Bool b8;
 #define INL static inline __attribute__((always_inline))
@@ -180,8 +182,12 @@ __attribute__((used)) __int128 __modti3(__int128 a, __int128 b) { u128 r; rt_div
 #else
 #define RT_LOST
 #endif
+#if RT_ASKS
+__attribute__((cold, noinline)) static i64 rt_more(i64 e);
+#endif
 #if RT_LINUX && RT_CPU == 0
 INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  if (n == 1004) return rt_more(a);
 #ifdef FANG_C
   if (n == 231) fflush(0); // what C code printed
 #endif
@@ -247,7 +253,7 @@ INL void rt_set(i64 i, i64 v) { rt_me->slot[i] = v; }
 #endif
 // slots: 0 arena cur, 1 arena end, 2 dirty high-water, 3 initial sp, 4.. stdout buffer, 10 worker id, 11 in-parallel, 20 seed of maps, 21 output closed,
 // 22 crash hook, 23 inside `work`, 25-26 trace, 27-28 the guard's stack (only here), 29 in a test, 30 std/net and hunt, 31 std/regex, 32 std/zip, 33-39 see rt_there
-#if RT_GROWS
+#if RT_GROWS || RT_ASKS
 __attribute__((cold, noinline)) static void rt_oom(i64 e);
 #else
 COLD static void rt_oom(i64 e);
@@ -396,6 +402,12 @@ static void rt_pool_start(void) {
   if (n > RT_MAXT) n = RT_MAXT;
   rt_nthreads = n;
   for (i64 i = 1; i < n; i++) {
+#if RT_LINUX
+    if (rt_arena != RT_ARENA) { // address space is limited: some must be left for the stack of the first thread to grow
+      i64 p = rt_syscall(9, 0, 128ll << 20, 0, 0x4022, -1, 0); if (p < 0 && p > -4096) { rt_nthreads = i; break; }
+      rt_syscall(11, p, 128ll << 20, 0, 0, 0, 0);
+    }
+#endif
     rt_t[i].self = &rt_t[i];
     if (!(rt_arena == RT_ARENA && rt_arena_init(&rt_t[i], RT_ARENA)) && !rt_arena_init(&rt_t[i], (rt_arena / n / (rt_arena == RT_ARENA ? 4 : 1)) & -65536)) { rt_nthreads = i; break; }
     rt_t[i].slot[20] = rt_t[0].slot[20]; rt_t[i].slot[10] = i; rt_t[i].slot[11] = 1;
@@ -440,12 +452,38 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
 }
 #endif
 COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0, 0); rt_syscall(231, 1, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+#if RT_ASKS
+// Past its first MBs an arena goes on in steps, and for each it asks for pages of 2 MB, which make much memory faster to use. But
+// only for as many as lie ready, by what the system says: if it has to make room for one first, that takes longer than it ever saves.
+static i64 rt_at_hand(void) {
+  char t[4096]; i64 fd = rt_syscall(2, (i64)"/proc/buddyinfo", 0x80000, 0, 0, 0, 0), n, all = 0, size = 0; if (fd < 0) return 0;
+  n = rt_syscall(0, fd, (i64)t, sizeof t, 0, 0, 0); rt_syscall(3, fd, 0, 0, 0, 0, 0);
+  // "Node 0, zone   Normal   12 7 ...": how many free blocks of 1, 2, 4 ... pages there are; from the tenth number on they are large enough
+  for (i64 i = 0; i < n; i++) {
+    if (t[i] == '\n') { size = 0; continue; }
+    if (t[i] != ' ' || i + 1 >= n || t[i + 1] < '0' || t[i + 1] > '9' || i && t[i - 1] == 'e') continue; // (not the number after "Node")
+    i64 v = 0; while (i + 1 < n && t[i + 1] >= '0' && t[i + 1] <= '9') v = v * 10 + (t[++i] - '0');
+    if (size >= 9) all += v << (size - 9);
+    size++;
+  }
+  return all;
+}
+static i64 rt_more(i64 e) {
+  i64 from = rt_get(1), top = rt_get(8), big = 2ll << 20, used = from - rt_get(6); if (e > top || from >= top) return -12;
+  i64 step = used < 256ll << 20 ? used : 256ll << 20, to = ((e > from + step ? e : from + step) + big - 1) & -big; if (to > top) to = top;
+  i64 want = (to - from) / big, ready = want > 0 ? rt_at_hand() / 2 : 0; if (want > ready) want = ready; // the other half is for others
+  if (want > 0) rt_syscall(28, from, want * big, 14, 0, 0, 0);
+  rt_set(1, to); return 0;
+}
+#endif
 static b8 rt_arena_init(rt_thread *t, i64 size) {
   i64 p = rt_syscall(9, 0, size, 3, 0x4022, -1, 0);
   if (p < 0 && p > -4096) return 0;
-  if (RT_LINUX && size > (64ll << 20) && rt_env("FANG_HUGE=", 1)) rt_syscall(28, ((p + (4ll << 20)) & -(2ll << 20)), size - (6ll << 20), 14, 0, 0, 0); // huge pages past the first MBs
   t->slot[0] = t->slot[2] = t->slot[6] = p + 64; i64 most = rt_env("FANG_MEMORY=", 0); // megabytes, for each thread
   t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
+#if RT_ASKS
+  t->slot[8] = t->slot[1]; if (size > (64ll << 20) && t->slot[1] > ((p + (6ll << 20)) & -(2ll << 20)) && rt_env("FANG_HUGE=", 1)) t->slot[1] = (p + (6ll << 20)) & -(2ll << 20);
+#endif
 #if RT_GROWS
   t->slot[8] = t->slot[1]; if (!VirtualAlloc((void *)p, 1 << 20, MEM_COMMIT, PAGE_READWRITE)) return 0;
   t->slot[1] = p + (1 << 20) - 65536;
@@ -605,7 +643,7 @@ static void rt_guard(i64 size) {
 #endif
 COLD static void rt_oob(str at, i64 i, i64 n) { rt_set(39, 1); rt_here(); F@0(at, i, n); __builtin_unreachable(); }
 COLD static void rt_trap(str at, str m) { rt_set(39, 1); rt_here(); F@1(at, m); __builtin_unreachable(); }
-#if RT_GROWS
+#if RT_GROWS || RT_ASKS
 __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004, e, 0, 0, 0, 0, 0)) return; rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #else
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
