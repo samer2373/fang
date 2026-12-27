@@ -6,14 +6,14 @@ fn main() {
             let fields = row.split('\t')
             let re = regex(fields[1], false, fields[0] == "i", false)
             let text = fields[2]
-            let buf = [0; re.code.len * 2]
-            let hits = re.scan(text, true, buf)
+            var buf = [0; re.code.len * 2]
+            let hits = re.scan(text, true, mut buf)
             if re.dfa.start != 0 {
                 let answer = re.dfa.test_line(text, [Edge{}; 256])
                 assert answer < 0 or (answer == 1) == (hits.len > 0)
             }
             if hits.len == 0 { print("-") } else { print("{hits[0].a},{hits[0].b}") }
-            assert (hits.len > 0) == (re.scan(text, false, buf).len > 0)
+            assert (hits.len > 0) == (re.scan(text, false, mut buf).len > 0)
         }
     }
 }

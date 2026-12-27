@@ -103,7 +103,7 @@ fn ZipBits.end(mut self) { if self.n > 0 { self.put(0, 8 - self.n) } }
 
 // How long the code of every symbol is, at most `most` bits, so that the whole is as short as can be. Symbols that do not occur have none.
 fn __code_lengths(counts: []i64, most: i64) -> [mut]u8 {
-    let out = [0 as u8; counts.len]
+    var out = [0 as u8; counts.len]
     var used = List<i64>{}
     for i in 0..counts.len { if counts[i] > 0 { used.push(counts[i] << 16 | i) } }
     // a reader wants two codes, even where one would do
@@ -111,8 +111,8 @@ fn __code_lengths(counts: []i64, most: i64) -> [mut]u8 {
     sort(used.view_mut())
     let n = used.len
     // two queues: the symbols by count, and the pairs already made, which come in order by themselves
-    let weight = [0; n * 2]
-    let up = [0; n * 2]
+    var weight = [0; n * 2]
+    var up = [0; n * 2]
     for i in 0..n { weight[i] = used[i] >> 16 }
     var a = 0
     var b = n
@@ -127,8 +127,8 @@ fn __code_lengths(counts: []i64, most: i64) -> [mut]u8 {
             up[pick] = made
         }
     }
-    let have = [0; 64]
-    let depth = [0; n * 2]
+    var have = [0; 64]
+    var depth = [0; n * 2]
     for k in 2..n * 2 {
         let i = n * 2 - 1 - k
         depth[i] = depth[up[i]] + 1
@@ -156,8 +156,8 @@ fn __code_lengths(counts: []i64, most: i64) -> [mut]u8 {
 }
 // The codes that belong to these lengths, turned round, as they are written from the lowest bit; code << 8 | length.
 fn __codes(lengths: []u8) -> [mut]i64 {
-    let out = [0; lengths.len]
-    let next = [0; 17]
+    var out = [0; lengths.len]
+    var next = [0; 17]
     for l in lengths { if l > 0 { next[l as i64 + 1] += 1 } }
     var code = 0
     for i in 1..17 {
@@ -199,8 +199,8 @@ fn __distance_bits(code: i64) -> i64 { return if code < 4 { 0 } else { code / 2 
 // Writes one block: `tokens` say what `s` is (a byte, or length << 16 | distance), in whichever of the three ways is shortest.
 fn __block(mut b: ZipBits, s: str, tokens: []i64, last: bool) {
     scratch {
-        let lit = [0; __ZIP_LITERALS]
-        let far = [0; 30]
+        var lit = [0; __ZIP_LITERALS]
+        var far = [0; 30]
         var extra = 0
         for t in tokens {
             if t < 256 { lit[t] += 1 } else {
@@ -219,11 +219,11 @@ fn __block(mut b: ZipBits, s: str, tokens: []i64, last: bool) {
         var nd = 30
         while nd > 1 and dl[nd - 1] == 0 { nd -= 1 }
         // the lengths themselves, with runs: 16 = the one before 3-6 times, 17 = nothing 3-10 times, 18 = nothing 11-138 times
-        let all = [0; nl + nd]
+        var all = [0; nl + nd]
         for i in 0..nl { all[i] = ll[i] as i64 }
         for i in 0..nd { all[nl + i] = dl[i] as i64 }
         var runs = List<i64>{}
-        let kinds = [0; 19]
+        var kinds = [0; 19]
         var i = 0
         while i < all.len {
             var n = 1

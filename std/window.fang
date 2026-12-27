@@ -330,7 +330,7 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     __put32(mut b, 0)
     __write_fd(fd, b.str())
     let names = ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "FANG_CLIPBOARD", "INCR"]
-    let atom = [0; 8]
+    var atom = [0; 8]
     for i, name in names {
         b.clear()
         b.push(16)
@@ -375,7 +375,7 @@ fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
     if k.len < 32 { return self.fail("the screen did not answer") }
     self.first = min_key
     self.per = k[1] as i64
-    let keys = [0 as u32; (k.len - 32) / 4]
+    var keys = [0 as u32; (k.len - 32) / 4]
     for i in 0..keys.len { keys[i] = __u32(k.bytes, 32 + i * 4) as u32 }
     self.keys = keys
     self.w = w

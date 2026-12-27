@@ -115,7 +115,7 @@ fn Comp.raw(self, d: FnDecl) -> bool {
 }
 // Does this function of the library put its argument, of type `t`, into something? Then it needs one of its own.
 fn Comp.keeps(self, d: FnDecl, t: i64) -> bool { return self.raw(d) and d.recv != 0 and self.params[d.params].mutable and self.types[t].kind != TyK.Slice }
-const MAKES_NEW = " pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
+const MAKES_NEW = " __list_rep pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -563,6 +563,29 @@ fn Comp.lend(mut self, n: i64, want: i64) -> bool {
     }
     return true
 }
+// `[...]` where no type says what it is to be: a list, a value like all others. A slice only where one is wanted.
+fn Comp.as_value(mut self, n: i64, et: i64, exp: i64) -> i64 {
+    let slice = self.slice_of(et, true)
+    if exp != 0 or self.in_std { return slice }
+    let list = self.named_type(self.sym_type[self.s_List], [et as i32])
+    self.layout(list)
+    let nd = self.nodes[n]
+    let lit = self.tnode(nd.kind, nd.pos, nd.a, nd.b, slice)
+    self.nodes[lit].x = nd.x
+    return self.made_by(n, "__list_of", lit, list)
+}
+// The node `n` becomes a call of the core function `name`.
+fn Comp.made_by(mut self, n: i64, name: str, args: i64, t: i64) -> i64 {
+    let c = self.mk_call(self.nodes[n].pos, name, args)
+    let std0 = self.in_std
+    self.in_std = true
+    self.check(c, t)
+    self.in_std = std0
+    let nx = self.nodes[n].next
+    self.nodes[n] = self.nodes[c]
+    self.nodes[n].next = nx
+    return self.nodes[n].ty
+}
 // Only empty lists may be repeated by `[x; n]`: the elements would share one list.
 fn Comp.blank(mut self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -931,7 +954,8 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
                     if o > 0 and not self.in_std { self.change(o, 0) }
                     return true
                 }
-                self.err(nd.pos, "immutable", "cannot {why} an element of a read-only slice", "use `[mut]T`")
+                let o = self.origin(nd.a)
+                self.err(nd.pos, "immutable", "cannot {why} an element of a read-only slice", if o > 0 and self.is_list(self.locals[o].ty) and self.locals[o].name != 0 and not self.locals[o].mutable { "it looks at the list `{self.syms[self.locals[o].name]}`: declare that with `var {self.syms[self.locals[o].name]}`" } else { "use `[mut]T`" })
                 return false
             }
             if k == TyK.Str {
@@ -1041,6 +1065,13 @@ fn Comp.resolve_with(mut self, tn: i64, d: FnDecl, bind: []i32, soft: bool) -> i
     return t
 }
 
+fn Comp.type_depth(self, t: i64, depth: i64) -> i64 {
+    if t <= 0 or depth > 40 { return depth }
+    let ty = self.types[t]
+    var most = depth
+    if ty.kind == TyK.Struct or ty.kind == TyK.Enum { for i in 0..ty.nargs { most = max(most, self.type_depth(self.tylist[ty.args + i], depth + 1)) } } else if ty.elem != 0 { most = self.type_depth(ty.elem, depth + 1) }
+    return most
+}
 fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
     let d = self.fns[di]
     var e = d.insts as i64
@@ -1051,6 +1082,11 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
         if same { return e }
         e = o.next_inst
     }
+    // a function that calls itself with ever larger types would never be done
+    for i in 0..d.ntparams { if e == 0 and self.type_depth(bind[i], 0) > 30 {
+        self.err(self.call_pos, "endless-types", "`{self.syms[d.sym]}` is used with ever larger types: `{self.type_name(bind[i])[0..60]}...`", "a generic function may call itself only with the types it was given")
+        return d.insts
+    } }
     var inst = FnInst{from: self.cur_inst as i32, at: self.call_pos as i32, decl: di as i32, nparams: d.nparams, next_inst: d.insts}
     let at = self.tylist.len
     for i in 0..d.ntparams { self.tylist.push(bind[i]) }
@@ -1114,7 +1150,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         }
     }
     // `let m: Map<str, List<i64>> = map_of(["a"], [[1]])`: what is wanted says what the lists are
-    if d.ntparams > 0 and exp != 0 and d.ret != 0 and self.nodes[d.ret].kind == NK.TName and self.nodes[d.ret].a != 0 { self.unify(d.ret, exp, d, bind) }
+    if d.ntparams > 0 and exp != 0 and d.ret != 0 and self.nodes[d.ret].kind == NK.TName and self.nodes[d.ret].a != 0 { self.unify(d.ret, exp, d, mut bind) }
     // ordinary arguments first, then literals (which adapt), then lambdas
     for pass in 0..3 {
         for i in 0..args.len {
@@ -1125,9 +1161,9 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             if when_ == pass {
                 let p = self.params[d.params + i]
                 if lam {
-                    self.may_lend(d, args, i, bind)
-                    if d.ntparams > 0 and exp != 0 and d.ret != 0 { self.unify(d.ret, exp, d, bind) }
-                    self.lambda_ret(arg, p.tnode, d, bind)
+                    self.may_lend(d, args, i, mut bind)
+                    if d.ntparams > 0 and exp != 0 and d.ret != 0 { self.unify(d.ret, exp, d, mut bind) }
+                    self.lambda_ret(arg, p.tnode, d, mut bind)
                 }
                 let pt = self.resolve_with(p.tnode, d, bind, true)
                 let tnode = self.nodes[p.tnode]
@@ -1142,11 +1178,11 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 if d.ext != 0 and (self.types[t].kind == TyK.Fn or self.types[t].kind == TyK.Opt and self.types[self.types[t].elem].kind == TyK.Fn and self.nodes[arg].kind != NK.None) and self.nodes[bare].kind != NK.FnRef {
                     self.err(self.nodes[arg].pos, "extern-type", "C can only call a function that takes nothing along", "pass the name of a function, or a lambda that uses no variables from outside")
                 }
-                self.unify(p.tnode, t, d, bind)
+                self.unify(p.tnode, t, d, mut bind)
             }
         }
     }
-    if d.ntparams > 0 and exp != 0 and d.ret != 0 { self.unify(d.ret, exp, d, bind) }
+    if d.ntparams > 0 and exp != 0 and d.ret != 0 { self.unify(d.ret, exp, d, mut bind) }
     for i in 0..d.ntparams {
         if bind[i] == 0 {
             let tp = self.syms[self.tpsyms[d.tparams + i]]
@@ -1191,7 +1227,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             }
             self.nodes[arg].flag = 1
         } else {
-            if marked and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", if self.types[pt].kind == TyK.Slice and self.types[pt].mutable { "`{name}` takes a slice, which needs no `mut`" } else { "`{name}` does not modify this argument" }, "remove `mut`") }
+            let fills = self.types[pt].kind == TyK.Slice and self.types[pt].mutable
+            if marked and not fills and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", "`{name}` does not modify this argument", "remove `mut`") }
+            // a slice is a window anyway, but the elements of a list are the caller's own value
+            if fills and not marked and not (recv and i == 0) and not self.in_std and self.is_list(self.nodes[arg].ty) and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` writes to the elements of this list", "write `mut` before it at the call") }
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             let stale = not self.in_std and self.nodes[arg].kind == NK.Local and self.warn_before(args, arg, i, name)
             if not self.in_std and self.listy(pt) {
@@ -1215,6 +1254,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         }
     }
     self.calls.push(inst as i32)
+    if self.files[d.file].module and not self.in_std { self.twice(n, d) }
+    if d.ext != 0 {
+        for a in args { if self.nodes[a].kind == NK.Str and self.strs[self.nodes[a].x].contains("\0") { self.err(self.nodes[a].pos, "c-text", "text for C ends at its first zero byte, and this one has one in it", "C functions that take a length get bytes: a parameter of type `[]u8`, and its `len`") } }
+    }
     let before = self.place_last(mut args, d)
     if before != 0 {
         first = args[0]
@@ -1528,7 +1571,47 @@ fn Comp.own_root(self, n: i64) -> i64 {
     if r < 0 { r = self.origin(n) }
     return if r > 0 and (self.locals[r].owned or self.locals[r].fresh) and not self.locals[r].is_param { r } else { -1 }
 }
+// The variable that a slice was taken from. (One that only shares its memory so far is another one.)
+fn Comp.taken_from(mut self, n: i64) -> i64 {
+    let r = self.path_root(n)
+    return if r > 0 and self.listy(self.locals[r].ty) { r } else { self.origin(n) }
+}
+// The slice `v` is known to look into the variable `root`. Also into the place `at` of it, or into another field?
+fn Comp.looks_into(self, v: i64, at: i64, root: i64) -> bool {
+    let a = self.steps_to(v)
+    let b = self.steps_to(at)
+    // taken earlier: which part of it is not known, unless all of it is one list
+    if a.len == 0 and self.path_root(v) != root { return b.len == 0 and self.is_list(self.locals[root].ty) }
+    for i in 0..min(a.len, b.len) { if a[i] != b[i] { return false } }
+    return true
+}
+// The fields on the way from the variable to the place `n`; what is in a list counts as the list.
+fn Comp.steps_to(self, n: i64) -> List<i64> {
+    var back: List<i64> = []
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        if nd.kind == NK.Field { back.push(nd.x) } else if nd.kind == NK.Index { back = [] } else if nd.kind == NK.Call and nd.flag != 4 and nd.b != 0 { back = [] } else if nd.kind != NK.Slice and nd.kind != NK.Retype and nd.kind != NK.Deref and nd.kind != NK.Unwrap and nd.kind != NK.Wrap { break }
+        cur = if nd.kind == NK.Call { nd.b } else { nd.a }
+    }
+    back.reverse()
+    return back
+}
 fn Comp.exclusive(mut self, args: List<i64>, d: FnDecl) {
+    if not self.in_std and not self.raw(d) {
+        // `f(mut xs, xs[0..2])`: whether the slice shows what `f` writes would depend on how much room the list has
+        for i in 0..args.len {
+            let t = self.nodes[args[i]].ty as i64
+            if not self.params[d.params + i].mutable or self.types[t].kind == TyK.Slice or not self.listy(t) { continue }
+            let root = self.path_root(args[i])
+            for j in 0..args.len {
+                if j != i and root > 0 and self.holds_slice(self.nodes[args[j]].ty, -1) and self.taken_from(args[j]) == root and self.looks_into(args[j], args[i], root) {
+                    self.err(self.nodes[args[j]].pos, "aliased-mut", "this slice looks into `{self.syms[self.locals[root].name]}`, which `{self.syms[d.sym]}` may change", "hand over a copy: `copy(...)`, or pass the places instead of the slice")
+                    return
+                }
+            }
+        }
+    }
     for i in 0..args.len {
         if self.params[d.params + i].mutable {
             // `f(mut xs[0], ys)`: if `ys` can write to the same memory, the function would see its parameter change by itself
@@ -1637,6 +1720,29 @@ fn Comp.on_mut(self, n0: i64, d: FnDecl) -> bool {
     }
     return false
 }
+// A contract says what holds. If it changed something, a program would do something else without it.
+fn Comp.only_reads(mut self, n: i64) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Call and nd.flag != 4 {
+        var a = nd.b as i64
+        while a != 0 {
+            let r = self.path_root(a)
+            if self.nodes[a].flag == 1 and r > 0 and self.locals[r].name != 0 {
+                self.err(nd.pos, "contract-effect", "`{self.syms[self.fns[self.insts[nd.x].decl].sym]}` changes `{self.syms[self.locals[r].name]}`, and a contract may only look", "give it a function that changes nothing")
+                return
+            }
+            a = self.nodes[a].next
+        }
+    }
+    if nd.kind == NK.Lambda or nd.kind == NK.FnRef { return }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var s = k as i64
+        while s != 0 {
+            self.only_reads(s)
+            s = self.nodes[s].next
+        }
+    }
+}
 // Names in a contract mean what they mean in the signature, whatever locals are in scope here.
 fn Comp.contract_names(mut self, n0: i64, d: FnDecl, inside: bool, mut saved: List<i64>) {
     var n = n0
@@ -1661,7 +1767,12 @@ fn Comp.contract_node(mut self, cond: i64, flag: i64, pos: i64, d: FnDecl) -> i6
     let save = self.cur_region
     var saved = List<i64>{}
     self.contract_names(c, d, pos == 0, mut saved)
+    let first = self.calls.len
     let e = self.check_to(c, self.t_bool, "contract")
+    if not self.in_library(self.nodes[cond].pos) {
+        if self.calls.len > first { self.sites.push(ParSite{contract: true, pos: self.nodes[cond].pos, first: first as i32, last: self.calls.len as i32}) }
+        self.only_reads(e)
+    }
     var i = saved.len - 2
     while i >= 0 {
         self.sym_local[saved[i]] = saved[i + 1] as i32
@@ -2111,7 +2222,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 if self.types[exp].n != cnt { self.err(nd.pos, "array-len", "expected {self.types[exp].n} elements, found {cnt}", "") }
                 return exp
             }
-            return self.slice_of(et, true)
+            return self.as_value(n, et, exp)
         }
         .ArrayRep => {
             if ek == TyK.Opt and self.types[self.types[exp].elem].kind == TyK.Array { return self.check(n, self.types[exp].elem) }
@@ -2119,15 +2230,23 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.check(nd.a, et)
             if et == 0 { et = self.nodes[nd.a].ty }
             self.nodes[n].a = self.coerce(nd.a, et, "array element") as i32
-            if not self.in_std and not self.blank(self.nodes[n].a) { self.err(nd.pos, "repeated-list", "`[x; n]` would put the same list in every element", "start with empty lists, then fill them in a loop") }
             self.nodes[n].b = self.check_to(nd.b, self.t_i64, "array length") as i32
+            if ek != TyK.Array and not self.in_std and not self.blank(self.nodes[n].a) {
+                // every element is a list of its own
+                let list = self.named_type(self.sym_type[self.s_List], [et as i32])
+                self.layout(list)
+                let x = self.own(self.nodes[n].a)
+                self.nodes[x].next = self.nodes[n].b
+                return self.made_by(n, "__list_rep", x, list)
+            }
+            if not self.in_std and not self.blank(self.nodes[n].a) { self.err(nd.pos, "repeated-list", "`[x; n]` would put the same list in every element", "write out the elements") }
             self.layout(et)
             if ek == TyK.Array {
                 let l = self.nodes[self.nodes[n].b]
                 if l.kind != NK.Int or l.x != self.types[exp].n { self.err(nd.pos, "array-len", "length must be {self.types[exp].n}", "") }
                 return exp
             }
-            return self.slice_of(et, true)
+            return self.as_value(n, et, exp)
         }
         .Cast => {
             let t = self.resolve(nd.b, false)
@@ -2285,7 +2404,7 @@ fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     return t
 }
 fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
-    let l = self.sym_local[nd.sym] as i64
+    let l = if self.syms[nd.sym] == "_" { 0 } else { self.sym_local[nd.sym] as i64 }
     if l != 0 {
         self.nodes[n].kind = NK.Local
         self.nodes[n].x = l
@@ -2352,6 +2471,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if self.noting and nd.sym as i64 == self.here { for i in 1..self.locals.len { if self.locals[i].sym != 0 and self.sym_local[self.locals[i].sym] as i64 == i { self.note(nd.pos, 0, 'n', self.locals[i].ty, self.locals[i].sym) } } }
     let nm = self.syms[nd.sym]
     var fix = self.suggest(nm, 1)
+    if nm == "_" { fix = "`_` is for what nobody needs; give it a name to use it" }
     if nm == "null" or nm == "None" or nm == "nil" or nm == "undefined" or nm == "NULL" or nm == "nullptr" { fix = "a missing value is `none`, in a variable of an optional type such as `?i64`" }
     if nm == "Math" or nm == "math" or nm == "console" or nm == "sys" or nm == "os" or nm == "fmt" or nm == "std" or nm == "System" { fix = "functions of the library stand alone: `sqrt(x)`, `max(a, b)`, `print(x)`, `args()`" }
     if nm == "pass" { fix = "an empty block is `\{\}`" }
@@ -2629,7 +2749,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.err(nd.pos, "list-internals", "`{self.syms[nd.sym]}` is internal to the standard library", "index the list itself: `xs[i]`")
             return self.t_err
         }
-        if self.syms[nd.sym].starts_with("__") and not self.in_std and not self.trusted {
+        if self.syms[nd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[f].pos, nd.pos) {
             self.err(nd.pos, "private", "`{self.syms[nd.sym]}` is internal to the standard library", "use the functions that come with this type")
             return self.t_err
         }
@@ -2739,7 +2859,7 @@ fn Comp.infer_struct(mut self, nd: Node, di: i64, exp: i64) -> i64 {
             let p = self.fields[td.fields + i]
             if p.sym == self.nodes[f].sym {
                 let v = self.nodes[f].a as i64
-                if self.nodes[v].kind != NK.None and self.nodes[v].kind != NK.Lambda { self.unify(p.node, self.check(v, 0), d, bind) }
+                if self.nodes[v].kind != NK.None and self.nodes[v].kind != NK.Lambda { self.unify(p.node, self.check(v, 0), d, mut bind) }
             }
         }
         f = self.nodes[f].next
@@ -2776,7 +2896,7 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             let tn = self.type_name(t)
             self.err(fd.pos, "unknown-field", "`{tn}` has no field `{self.syms[fd.sym]}`", "")
         } else {
-            if self.syms[fd.sym].starts_with("__") and not self.in_std and not self.trusted { self.err(fd.pos, "private", "`{self.syms[fd.sym]}` is internal to the standard library", "") }
+            if self.syms[fd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[i].pos, fd.pos) { self.err(fd.pos, "private", "`{self.syms[fd.sym]}` can only be used in the file that declares it", "") }
             if seen[i - ty.fields] { self.err(fd.pos, "duplicate", "field is set twice", "") }
             seen[i - ty.fields] = true
             self.nodes[f].a = self.own(self.check_to(fd.a, self.fields[i].ty, "field `{self.syms[fd.sym]}`")) as i32
@@ -2786,12 +2906,70 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         f = fd.next
     }
     for i in 0..ty.nfields {
-        if not seen[i] and not self.zeroable(self.fields[ty.fields + i].ty) {
-            let fname = self.syms[self.fields[ty.fields + i].sym]
-            self.err(nd.pos, "missing-field", "field `{fname}` must be set: its type has no zero value", "")
+        if seen[i] { continue }
+        let fd = self.fields[ty.fields + i]
+        let fname = self.syms[fd.sym]
+        if fd.init == 0 and fname.starts_with("__") and not self.in_std and not self.trusted and not self.same_file(fd.pos, nd.pos) {
+            self.err(nd.pos, "private", "`{self.type_name(t)}` has the field `{fname}`, so it can only be made in the file that declares it", "use a function of that file that gives one; a field with a default there does not stand in the way")
+            break
         }
+        let how = if fd.init != 0 { if self.all_zero(fd) { 0 } else { 1 } } else { self.unset(fd.ty, 0, nd.pos) }
+        if how == 0 { continue }
+        if how == 2 {
+            let ft = self.types[fd.ty]
+            if ft.kind == TyK.Enum {
+                var all = List<u8>{}
+                for j in 0..min(ft.nfields, 8) { all.add("{if j > 0 { ", " } else { "" }}`.{self.syms[self.fields[ft.fields + j].sym]}`") }
+                self.err(nd.pos, "missing-field", "field `{fname}` must be set: it is one of {all.str()}{if ft.nfields > 8 { ", ..." } else { "" }}", "set it here, or give the struct a default: `{fname}: {self.type_name(fd.ty)} = ...`")
+            } else { self.err(nd.pos, "missing-field", "field `{fname}` must be set: its type has no zero value", "") }
+            continue
+        }
+        let std0 = self.in_std
+        let v = if fd.init != 0 { self.node(NK.Call, nd.pos, self.name_node(nd.pos, fd.init), 0) } else {
+            let tn = self.node(NK.TName, nd.pos, 0, 0)
+            self.nodes[tn].sym = self.intern("__type_{fd.ty}") as i32
+            self.node(NK.StructLit, nd.pos, tn, 0)
+        }
+        let trusted0 = self.trusted
+        self.trusted = true
+        self.check(v, fd.ty)
+        self.trusted = trusted0
+        self.in_std = std0
+        let set = self.node(NK.FieldInit, nd.pos, self.coerce(v, fd.ty, "field `{fname}`"), 0)
+        self.nodes[set].x = ty.fields + i
+        self.nodes[set].next = self.nodes[n].b
+        self.nodes[n].b = set as i32
     }
     return t
+}
+
+// Is the default of the field `f` nothing but zeros? Then nobody has to call a function for it.
+fn Comp.all_zero(self, f: FieldT) -> bool {
+    if f.init < 0 { return true }
+    let e = self.nodes[self.nodes[self.nodes[self.fns[self.sym_fn[f.init]].body].a].a]
+    let ty = self.types[f.ty]
+    return e.kind == NK.DotName and e.b == 0 and ty.kind == TyK.Enum and ty.nfields > 0 and self.fields[ty.fields].sym == e.sym and self.fields[ty.fields].nptys == 0
+}
+// What becomes of a field of type `t` that is not given: 0 its zero value, 1 a struct with defaults in it, 2 it has to be given.
+fn Comp.unset(mut self, t: i64, depth: i64, pos: i64) -> i64 {
+    if self.in_std or depth == 0 and self.in_library(pos) { return if self.zeroable(t) { 0 } else { 2 } }
+    self.layout(t)
+    let ty = self.types[t]
+    if self.is_list(t) or self.is_map(t) or depth > 40 { return 0 }
+    match ty.kind {
+        .Ref, .Fn, .Enum => { return 2 }
+        .Array => { return if self.unset(ty.elem, depth + 1, pos) == 0 { 0 } else { 2 } }
+        .Struct => {
+            var most = 0
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                most = max(most, if f.init != 0 { if self.all_zero(f) { 0 } else { 1 } } else { self.unset(f.ty, depth + 1, pos) })
+            }
+            return most
+        }
+        else => { return 0 }
+    }
+    return 0
 }
 
 fn Comp.recv_sym(self, t: i64) -> i64 {
@@ -2987,7 +3165,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         for i in 0..IN.Count as i64 { if self.intrin[i] == c.sym { return self.check_intrin(n, nd, i as IN, exp) } }
         let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
         if f != 0 {
-            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" { self.err(nd.pos, "private", "`{self.syms[c.sym]}` is internal to the standard library", "") }
+            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" and not self.same_file(self.fns[f].pos, nd.pos) { self.err(nd.pos, "private", "`{self.syms[c.sym]}` can only be used in the file that declares it", "") }
             return self.call_decl(n, f, nd.b, exp, false)
         }
         if self.syms[c.sym] == "embed" and nd.b != 0 and self.nodes[nd.b].kind == NK.Str {
@@ -3125,6 +3303,8 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     }
     if any {
         let t = self.check(nd.b, 0)
+        if k == IN.Grow and self.is_list(t) { self.err(nd.pos, "private", "`__grow` needs a slice", "") }
+        if k != IN.Grow and self.is_list(t) { self.nodes[n].a = self.coerce(nd.b, self.slice_of(self.elem_of(t), false), "the argument") as i32 }
         if k == IN.Str { return self.t_str }
         if k == IN.Grow {
             let nn = self.nodes[nd.b].next as i64
@@ -3748,6 +3928,7 @@ fn Comp.check_block(mut self, n: i64) {
     if self.nodes[n].x > 0 { self.scope_to = self.nodes[n].x }
     var s = self.nodes[n].a as i64
     var dead = false
+    let kept = self.kept.len
     let from = self.changed.len
     let continues = self.continues
     var last = NK.Block
@@ -3764,6 +3945,7 @@ fn Comp.check_block(mut self, n: i64) {
     }
     if (last == NK.Return or last == NK.Break) and self.changed.len > from and self.continues == continues { self.quits.push(Quit{from: from as i32, to: self.changed.len as i32, depth: if last == NK.Break { self.loop_depth as i32 } else { 0 }}) }
     self.nodes[n].ty = self.t_void as i32
+    if self.kept.len > kept and self.diverges(n) { self.kept.truncate(kept) }
     self.pop_scope(base)
     self.scope_to = outer
 }
@@ -3827,6 +4009,54 @@ fn Comp.check_stmt(mut self, n: i64) {
     } else { self.check_plain(n, nd) }
     self.cur_stmt = outer
     self.stmts.pop()
+}
+fn Comp.kept_once(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Method and self.syms[nd.sym] == "again" { return true }
+    return (nd.kind == NK.Un or nd.kind == NK.Bin) and (self.kept_once(nd.a) or nd.kind == NK.Bin and self.kept_once(nd.b))
+}
+// A handler that calls `req.work` runs again from the top when the answer is there. What it has stored by then is stored twice.
+fn Comp.twice(mut self, n: i64, d: FnDecl) {
+    if d.recv == 0 or self.cur_body == 0 { return }
+    let of = self.syms[d.recv]
+    let nm = self.syms[d.sym]
+    if of == "Store" and (nm == "put" or nm == "save" or nm == "remove" or nm == "next_id") or of == "Batch" and nm == "commit" {
+        if self.guarded == 0 { self.kept.push(self.nodes[n].pos) }
+        return
+    }
+    if of != "Request" or nm != "work" or self.kept.len == 0 { return }
+    for e in self.kept {
+        if self.past_ways(e) != e { continue }
+        self.warns.push(Diag{code: "twice", msg: "this happens twice: `work`, further on, lets the request be handled again from the top", pos: e, fix: "do it after the last `work`, or only the first time: `if not req.again() \{ ... \}`", warn: true})
+        self.kept.clear()
+        return
+    }
+}
+// What tells of a failure has to be looked at: a Result, and the `bool` of what writes.
+const MAY_FAIL = " write_file append_file write_exe move_file replace_file rename put save commit sync "
+fn Comp.ignored(mut self, n: i64) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Match {
+        var arm = nd.b as i64
+        while arm != 0 {
+            if self.nodes[arm].flag == 1 { self.ignored(self.nodes[arm].b) }
+            arm = self.nodes[arm].next
+        }
+        return
+    }
+    if nd.kind == NK.Seq or nd.kind == NK.IfExpr {
+        self.ignored(nd.b)
+        if nd.kind == NK.IfExpr { self.ignored(nd.c) }
+        return
+    }
+    let t = nd.ty as i64
+    let ty = self.types[t]
+    if ty.kind == TyK.Enum and self.tdecls[ty.decl].sym == self.s_Result {
+        self.err(nd.pos, "unused-result", "this may fail, and nobody looks at the Result", "pass it on with `try`, stop with `must(...)`, or look at it with `match`; if it does not matter: `let _ = ...`")
+    } else if t == self.t_bool and nd.kind == NK.Call and nd.flag != 4 {
+        let d = self.fns[self.insts[nd.x].decl]
+        if self.files[d.file].is_std and MAY_FAIL.contains(" {self.syms[d.sym]} ") { self.err(nd.pos, "unused-result", "`{self.syms[d.sym]}` says whether it worked, and nobody looks at that", "`if not {self.syms[d.sym]}(...) \{ ... \}`; if it does not matter: `let _ = ...`") }
+    }
 }
 // `assert a == b` in a test also says what the two sides were. What calls something is worked out once, in its order:
 //   { let $left = f(x); if not ($left == y) { __said("{$left}", "{y}") }; assert $left == y }
@@ -3921,9 +4151,12 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let t = self.check(nd.a, 0)
             self.stmt_ctx = false
             let k = self.nodes[nd.a].kind
-            if k != NK.Call and k != NK.Intrin and k != NK.Seq and k != NK.Match and k != NK.Try and t != self.t_err { self.err(nd.pos, "unused-value", "this value is not used", "assign it, or remove the statement") }
+            if k != NK.Call and k != NK.Intrin and k != NK.Seq and k != NK.Match and k != NK.Try and t != self.t_err { self.err(nd.pos, "unused-value", "this value is not used", "assign it, or remove the statement") } else if not self.in_std { self.ignored(nd.a) }
         }
         .If => {
+            // `if not req.again() { ... }`: what is in it, or behind `if req.again() { return }`, happens once
+            let once = self.kept_once(nd.a)
+            if once { self.guarded += 1 }
             self.nodes[n].a = self.check_to(nd.a, self.t_bool, "condition") as i32
             let ways = self.other_ways.len
             self.not_this_way(nd.c)
@@ -3934,6 +4167,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
                 self.check_stmt(nd.c)
                 self.other_ways.truncate(ways)
             }
+            if once and not self.diverges(nd.b) { self.guarded -= 1 }
         }
         .IfLet => {
             let t = self.check(nd.a, 0)
@@ -4080,16 +4314,8 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         let root = self.path_root(nd.b)
         if self.types[t].kind == TyK.Slice and self.types[t].mutable and root >= 0 and root < self.regions[self.cur_region].first_local { want = self.slice_of(self.types[t].elem, false) }
     }
-    let grown = want == 0 and nd.flag == 1 and (ek == NK.ArrayLit or ek == NK.ArrayRep) and self.grows(nd.next, nd.sym)
-    if grown {
-        // `var xs = [1, 2]`, and further on `xs.push(3)` or `return xs`: a list
-        let t = self.check(nd.b, 0)
-        if self.types[t].kind == TyK.Slice {
-            want = self.listed(nd.b)
-        }
-    }
     let what = "variable `{self.syms[nd.sym]}`"
-    let e = if grown { self.coerce(nd.b, want, what) } else { self.check_to(nd.b, want, what) }
+    let e = self.check_to(nd.b, want, what)
     let moves = nd.flag == 1 and self.cursor(n, nd.sym, e)
     self.nodes[n].b = (if nd.flag == 1 and not moves { self.own(e) } else { e }) as i32
     let t = self.nodes[e].ty as i64
@@ -4110,61 +4336,6 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
     } else if nd.flag == 1 and self.types[t].kind != TyK.Slice { self.locals[self.nodes[n].x].owned = true } else { self.look(self.nodes[n].x, e, n, false) }
 }
 
-// Is the variable `sym` used in the statements from `n` on as only a List can be: does it grow, or is it returned as one?
-// The type of the list that the checked literal `n` becomes; literals in it become lists, too.
-fn Comp.listed(mut self, n: i64) -> i64 {
-    var elem = self.types[self.nodes[n].ty].elem as i64
-    let first = if self.nodes[n].kind == NK.ArrayLit { self.nodes[n].a as i64 } else { 0 }
-    var inner = first
-    while inner != 0 and self.nodes[inner].kind != NK.ArrayLit { inner = self.nodes[inner].next }
-    if inner != 0 and self.types[elem].kind == TyK.Slice {
-        elem = self.listed(inner)
-        var last = 0
-        var c = first
-        while c != 0 {
-            let next = self.nodes[c].next
-            if c != inner and self.nodes[c].kind == NK.ArrayLit {
-                if self.nodes[c].a == 0 { self.nodes[c].ty = self.slice_of(self.elem_of(elem), true) as i32 } else { self.listed(c) }
-            }
-            let l = self.coerce(c, elem, "an element")
-            self.nodes[l].next = next
-            if last == 0 { self.nodes[n].a = l as i32 } else { self.nodes[last].next = l as i32 }
-            last = l
-            c = next
-        }
-        self.nodes[n].ty = self.slice_of(elem, true) as i32
-    }
-    let list = self.named_type(self.sym_type[self.s_List], [elem as i32])
-    self.layout(list)
-    return list
-}
-fn Comp.grows(self, n: i64, sym: i64) -> bool {
-    var s = n
-    var does = false
-    while s != 0 {
-        // another variable of that name: do not guess
-        if self.declares(s, sym) { return false }
-        does = does or self.grows_in(s, sym)
-        s = self.nodes[s].next
-    }
-    return does
-}
-fn Comp.grows_in(self, n: i64, sym: i64) -> bool {
-    let nd = self.nodes[n]
-    if nd.kind == NK.Method and self.nodes[nd.a].kind == NK.Name and self.nodes[nd.a].sym as i64 == sym {
-        let f = self.methods.get(self.s_List * 67108864 + nd.sym) ?? 0
-        if f != 0 and self.params[self.fns[f].params].mutable { return true }
-    }
-    if nd.kind == NK.Return and nd.a != 0 and self.nodes[nd.a].kind == NK.Name and self.nodes[nd.a].sym as i64 == sym and self.is_list(self.cur_ret) { return true }
-    for k in [nd.a, nd.b, nd.c, nd.d] {
-        var s = k as i64
-        while s != 0 {
-            if self.grows_in(s, sym) { return true }
-            s = self.nodes[s].next
-        }
-    }
-    return false
-}
 fn Comp.check_return(mut self, n: i64, nd: Node) {
     if self.guess != 0 {
         // only the type is wanted, see lambda_ret
@@ -4552,9 +4723,13 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
     var elem = 0
     if rowsym != 0 {
         // par for i, row in rows(xs, w)
-        let t = self.check(nd.d, 0)
+        var t = self.check(nd.d, 0)
         self.nodes[n].b = self.check_to(nd.b, self.t_i64, "row width") as i32
         self.nodes[nd.d].next = 0
+        if self.is_list(t) {
+            t = self.slice_of(self.elem_of(t), true)
+            self.nodes[n].d = self.coerce(nd.d, t, "`rows`") as i32
+        }
         if self.types[t].kind != TyK.Slice or not self.types[t].mutable {
             self.err(nd.pos, "par-form", "`rows` needs a writable slice `[mut]T`", "")
             return
@@ -4713,7 +4888,13 @@ fn Comp.check_inst(mut self, id: i64) {
         self.cur_body = d.body
     }
     if fi.ret != self.t_void and d.ext == 0 { self.give_last(body) }
+    let kept = self.kept
+    let guarded = self.guarded
+    self.kept = []
+    self.guarded = 0
     self.check_block(body)
+    self.kept = kept
+    self.guarded = guarded
     if fi.ret == self.t_void and d.enss != 0 and not self.diverges(body) { self.nodes[body].a = self.link(self.nodes[body].a, self.ensured()) as i32 }
     if pre != 0 { self.nodes[body].a = self.link(pre, self.nodes[body].a) as i32 }
     if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`, or end the function with the value") }
@@ -4778,10 +4959,10 @@ fn Comp.extern_types(mut self, id: i64) {
 }
 // Parse generated statements into a block, as the body of a function of a standard module.
 fn Comp.gen_body(mut self, text: str) -> i64 {
-    if self.gen.len == 0 { self.gen.add(self.src) }
-    let from = self.gen.len
+    if self.gen.len() == 0 { self.gen.add(self.src) }
+    let from = self.gen.len()
     self.gen.add(text)
-    self.gen.push('\n')
+    self.gen.add("\n")
     self.src = self.gen.str()
     self.files.push(SrcFile{name: "generated", start: from, len: text.len, is_std: true, module: true})
     for k in from..self.src.len { if self.src[k] == '\n' { self.lines.push(k + 1) } }
@@ -4848,6 +5029,41 @@ fn Comp.check_all(mut self, all: bool) {
     }
     self.value_check()
     self.io_check()
+    // what nobody calls cannot be checked with its types, but it can only use names that exist
+    if all { for i in 1..self.fns.len { if self.fns[i].insts == 0 and self.fns[i].ntparams > 0 and not self.files[self.fns[i].file].is_std { self.names_exist(self.fns[i]) } } }
+}
+fn Comp.names_exist(mut self, d: FnDecl) {
+    var own = Map<i64, bool>{}
+    for i in 0..d.nparams { own[self.params[d.params + i].sym as i64] = true }
+    for i in 0..d.ntparams { own[self.tpsyms[d.tparams + i] as i64] = true }
+    self.names_made(d.body, false, mut own)
+    self.names_used(d.body, own)
+}
+fn Comp.names_made(self, n0: i64, pat: bool, mut own: Map<i64, bool>) {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind != NK.Name and nd.kind != NK.Field and nd.kind != NK.Method and nd.kind != NK.FieldInit or pat { own[nd.sym as i64] = true }
+        if nd.kind == NK.ParFor or nd.kind == NK.ForIn or nd.kind == NK.ForRange { own[nd.x] = true }
+        for k in [nd.a, nd.b, nd.c, nd.d] { self.names_made(k, pat or nd.kind == NK.Pat, mut own) }
+        n = nd.next
+    }
+}
+fn Comp.names_used(mut self, n0: i64, own: Map<i64, bool>) {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Name and not own.has(nd.sym as i64) {
+            let s = self.seen(nd.sym, nd.pos)
+            var known = self.sym_fn[s] != 0 or self.sym_const[s] != 0 or self.sym_type[s] != 0
+            for i in 0..IN.Count as i64 { if self.intrin[i] == nd.sym { known = true } }
+            let nm = self.syms[nd.sym]
+            if nm == "embed" or nm == "result" or nm.starts_with("$") or is_type_name(nm) { known = true }
+            if not known { self.err(nd.pos, "unknown-name", "unknown name `{nm}`", self.suggest(nm, 1)) }
+        }
+        for k in [nd.a, nd.b, nd.c, nd.d] { self.names_used(k, own) }
+        n = nd.next
+    }
 }
 // A loop that writes slices and uses a function from outside: does any lambda of that type look at such a slice?
 fn Comp.value_check(mut self) {
@@ -4950,6 +5166,10 @@ fn Comp.io_check(mut self) {
                     if next == 0 { break }
                     at = next
                     by = " (through `{self.syms[self.fns[self.insts[at].decl].sym]}`)"
+                }
+                if s.contract {
+                    self.err(s.pos, "contract-effect", "{nm} writes, or uses a store, connection or the like{by}, and a contract may only look at values", "check it with an `if` or `assert` in the function")
+                    break
                 }
                 self.err(s.pos, "par-io", if by.contains("`__handle`") { "{nm} uses a store, connection, font or the like, which belongs to one thread, and cannot run inside `par for`" } else { "{nm} performs I/O{by} and cannot run inside `par for`" }, if by.contains("`__handle`") { "read what is needed into a list before the loop" } else { "print after the loop; for downloads and the like side by side there is `at_once(n, 8, |i| ...)` of `std/work`" })
                 break

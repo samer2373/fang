@@ -61,14 +61,14 @@ fn publish(p: &mut Parser, rel: &mut Relation) {
             stage_tree(tree)
         }
     }
-    p.db.pending.save("t/{rel.t.name}", rel.t)
+    let _ = p.db.pending.save("t/{rel.t.name}", rel.t)
 }
 
 fn drop_pages(t: &mut Tree, id: i64) {
     if id == 0 { return }
     let q = page(t, id)
     if not q.leaf { for e in q.items { drop_pages(t, e.child) } }
-    t.db.pending.put("{t.prefix}/{id}", "")
+    let _ = t.db.pending.put("{t.prefix}/{id}", "")
 }
 
 fn row_key(rid: i64) -> Entry = Entry{v: num(rid), rid: rid}

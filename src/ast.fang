@@ -19,14 +19,15 @@ enum NK {
 
 enum TyK { Err, Void, Int, Float, Bool, Str, Slice, Array, Ref, Opt, Struct, Enum, Fn, Untyped, UntypedF, NoneT }
 
-struct Node { kind: NK, op: Op, pos: i32, a: i32, b: i32, c: i32, d: i32, next: i32, ty: i32, sym: i32, flag: i32, x: i64 }
+struct Node { kind: NK = .Nil, op: Op = .None, pos: i32, a: i32, b: i32, c: i32, d: i32, next: i32, ty: i32, sym: i32, flag: i32, x: i64 }
 
-struct Tok { kind: TK, pos: i32, sym: i32, x: i64 }
+struct Tok { kind: TK = .Eof, pos: i32, sym: i32, x: i64 }
 
 // Types are interned: equal ids mean equal types.
-struct Ty { kind: TyK, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, done: bool }
+struct Ty { kind: TyK = .Err, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, done: bool }
 
-struct FieldT { pos: i32, sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
+// `init`: the function that makes its value where a struct is built without it
+struct FieldT { init: i32, pos: i32, sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
 
 struct Param { sym: i32, tnode: i32, mutable: bool, pos: i32 }
 
@@ -54,7 +55,7 @@ struct LocalV {
     // `fresh`: a `var` slice that so far only held arrays made for it; `relied`: a `par for` was accepted because of that
     fresh: bool, relied: bool,
     taken: bool,          // a lambda's copy of a variable outside it
-    red: Op, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
+    red: Op = .None, read_in_par: bool, loopvar: bool, shadow: i32, name: i32,
     // native backend: register or frame home, scope end (for register sharing), estimated use count
     reg: i32, off: i32, scope_end: i32, weight: i64, addressed: bool, got: bool, watched: bool, far: bool, map: i32, source: i32,
     // a `var` that looks into `origin` and only ever moves on, see `cursor` in last.fang: 1 + the number of changes when it began
@@ -74,7 +75,7 @@ struct Later { node: i32, ty: i32, map: i32, inst: i32, arg: i32, depth: i32, ow
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)
-struct ParSite { pos: i32, first: i32, last: i32 }
+struct ParSite { contract: bool, pos: i32, first: i32, last: i32 }
 
 // `module`: a standard module, written in ordinary Fang but allowed to use the private parts of the library
 struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool, unit: i64, program: bool }
@@ -111,15 +112,15 @@ struct Comp {
     bind_sym: List<i32>, bind_ty: List<i32>, bind_base: i64,
     methods: Map<i64, i64>, tymap: Map<i64, i64>, uses: Map<str, i64>,
     // per-function checker state
-    cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, head_at: i64, scope_base: i64, in_std: bool, trusted: bool, gen: List<u8>, work: i64, quiet: bool, guess: i64, trace: i64, traced: List<i64>, trace_at: i64, rt_panic: i64,
+    cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, head_at: i64, scope_base: i64, in_std: bool, trusted: bool, gen: Growing, work: i64, quiet: bool, guess: i64, trace: i64, traced: List<i64>, trace_at: i64, rt_panic: i64,
     // statistics
     checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
     // interned ids used by name
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
-    cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
-    quick: i64, plans: Quick, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, noted: str, in_expr: i64,
+    kept: List<i64>, guarded: i64, cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
+    quick: i64, plans: Quick, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, by_memory: bool, noted: str, in_expr: i64,
     has_par: bool, test_mode: bool, tests_like: str, entry: str,
     // code generation
     out: List<u8>, pre: List<u8>, tmp: i64, marks: List<i64>, loops: List<i64>, loop_marks: List<i64>, nest: i64, ifs: i64, heights: List<i32>, tdone: List<i32>, call_pos: i64, bad_layout: bool, has_prove: bool,
@@ -203,12 +204,33 @@ fn Comp.shared_name(mut self, name: i64, first: i64) -> bool {
     self.again = true
     return true
 }
+// Is `pos` in the same file as `other`? What starts with `__` belongs to its file.
+fn Comp.same_file(self, pos: i64, other: i64) -> bool {
+    for f in self.files { if pos >= f.start and pos <= f.start + f.len { return other >= f.start and other <= f.start + f.len } }
+    return false
+}
 fn Comp.in_library(self, pos: i64) -> bool {
     for f in self.files { if pos >= f.start and pos <= f.start + f.len { return f.is_std } }
     return true
 }
+// Who asked for the generic function that is being checked, with which types: the mistake may lie there.
+fn Comp.asked_by(self) -> str {
+    var i = self.cur_inst
+    var out = List<u8>{}
+    for step in 0..4 {
+        if i <= 0 { break }
+        let f = self.insts[i]
+        let d = self.fns[f.decl]
+        if d.ntparams == 0 or self.in_library(d.pos) or self.in_library(f.at) { break }
+        var ts = List<u8>{}
+        for k in 0..d.ntparams { ts.add("{if k > 0 { ", " } else { "" }}{self.type_name(self.tylist[f.targs + k])}") }
+        out.add("{if step == 0 { "; in" } else { ", from" }} `{self.syms[d.sym]}<{if ts.len > 60 { "{ts.str()[0..60]}..." } else { ts.str() }}>`, called at {self.locate(f.at)}")
+        i = f.from
+    }
+    return out.str()
+}
 fn Comp.err(mut self, pos0: i64, code: str, msg: str, fix: str) {
-    if self.quiet { return }
+    if self.quiet or self.diags.len > 0 and self.diags[self.diags.len - 1].code == "endless-types" { return }
     // a failure inside a generic library function is reported where user code asked for it
     if self.cur_inst != 0 and self.in_library(pos0) {
         var i = self.cur_inst
@@ -229,7 +251,7 @@ fn Comp.err(mut self, pos0: i64, code: str, msg: str, fix: str) {
         if code == "syntax" and d.code == "syntax" and d.pos as i64 >= self.decl_from { return }
     }
     if self.diags.len >= 20 { return }
-    self.diags.push(Diag{code: code, msg: msg, pos: pos, fix: fix, warn: false})
+    self.diags.push(Diag{code: code, msg: "{msg}{self.asked_by()}", pos: pos, fix: fix, warn: false})
 }
 
 // ---- symbols ----

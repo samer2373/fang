@@ -14,7 +14,7 @@ test "a struct called Map" {
     assert "{m}" == "Map\{a: 1, w: 2\}" and to_json(m) == "\{\"a\":1,\"w\":2\}" and ms[1] == m and hash(m) == hash(ms[0])
 }
 test "their JSON" {
-    let t = to_json(Mine{v: .B(3), r: .Bad("x"), xs: [.A, .B(1)], o: [Mine{}], two: [.B(1), .A]})
+    let t = to_json(Mine{v: .B(3), r: .Bad("x"), xs: [.A, .B(1)], o: [Mine{r: .Good, two: [.A, .A]}], two: [.B(1), .A]})
     assert to_json(must(read_json<Mine>(t))) == t and t.starts_with("\{\"v\":\{\"B\":3\},\"r\":\{\"Bad\":\"x\"\},")
     assert to_json(must(read_json<Server>("\{\"n\": 4\}"))) == "\{\"n\":4\}"
 }

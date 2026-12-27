@@ -410,7 +410,7 @@ fn Comp.find_names(mut self, n: i64) {
 fn Comp.names_now(mut self) {
     if self.named.len != 0 or self.cur_body == 0 { return }
     self.find_names(self.cur_body)
-    sort(self.named)
+    sort(mut self.named)
 }
 // `n`, not looked at yet, is what happens instead of what is looked at now: the `else` to an `if`. What is written there does not count
 // as coming later.

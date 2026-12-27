@@ -2,7 +2,7 @@
 
 // ---- Deque: adds and takes at both ends ----
 // Element `i` is at place (from + i) & (items.len - 1).
-struct Deque<T> { __at: List<T>, __from: i64, __len: i64 }
+struct Deque<T> { __at: List<T> = [], __from: i64 = 0, __len: i64 = 0 }
 
 fn Deque<T>.len(self) -> i64 { return self.__len }
 fn Deque<T>.push(mut self, x: T) {
@@ -123,8 +123,8 @@ fn Heap<T>.show(self) -> str { return "{self.items()}" }
 // first child).
 struct Entry<K, V> { key: K, val: V }
 struct Sorted<K, V> {
-    __keys: List<K>, __vals: List<V>, __used: List<i64>, __next: List<i64>, __least: List<K>, __kids: List<i64>, __many: List<i64>,
-    __free: List<i64>, __free_up: List<i64>, __root: i64, __deep: i64, __len: i64,
+    __keys: List<K> = [], __vals: List<V> = [], __used: List<i64> = [], __next: List<i64> = [], __least: List<K> = [], __kids: List<i64> = [], __many: List<i64> = [],
+    __free: List<i64> = [], __free_up: List<i64> = [], __root: i64 = 0, __deep: i64 = 0, __len: i64 = 0,
 }
 const __ROOM = 32
 

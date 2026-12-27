@@ -1,0 +1,12 @@
+// Text that only ever grows: `str()` gives what is there so far without copying it, however often it is asked.
+//
+//     var log = Growing{}
+//     log.add("one line\n")
+//     show(log.str())            // a `List<u8>` would copy the whole text here
+//
+// That is safe because nothing in it can be changed or taken away again.
+struct Growing { __b: List<u8> = [] }
+
+fn Growing.add(mut self, s: str) { self.__b.add(s) }
+fn Growing.str(self) -> str { return __mem(__ptr(self.__b.view()), self.__b.len) }
+fn Growing.len(self) -> i64 { return self.__b.len }

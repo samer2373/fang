@@ -43,7 +43,7 @@ fn __sha_block(mut h: [8]u32, w: [mut]u32) {
 fn __sha(h0: [8]u32, before: i64, data: str) -> [8]u32 {
     var h = h0
     scratch {
-        let w = [0 as u32; 64]
+        var w = [0 as u32; 64]
         let total = data.len + 9
         let blocks = (total + 63) / 64
         let bits = (before + data.len) * 8
@@ -57,7 +57,7 @@ fn __sha(h0: [8]u32, before: i64, data: str) -> [8]u32 {
                 }
                 w[i] = v
             }
-            __sha_block(mut h, w)
+            __sha_block(mut h, mut w)
         }
     }
     return h
@@ -75,9 +75,9 @@ fn __pad(key: str, with: u8) -> [8]u32 {
     if key.len > 64 { b.append(sha256(key)) } else { b.add(key) }
     while b.len < 64 { b.push(0) }
     var h = __sha_start()
-    let w = [0 as u32; 64]
+    var w = [0 as u32; 64]
     for i in 0..16 { for j in 0..4 { w[i] = w[i] << 8 | (b[i * 4 + j] ^ with) as u32 } }
-    __sha_block(mut h, w)
+    __sha_block(mut h, mut w)
     return h
 }
 fn hmac_sha256(key: str, data: str) -> List<u8> {
@@ -90,7 +90,7 @@ fn pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
     let first = __sha(b, 64, __words(__sha(a, 64, "{salt}\0\0\0\x01")).str())
     var out = first
     var u = first
-    let w = [0 as u32; 64]
+    var w = [0 as u32; 64]
     for r in 1..rounds {
         for side in 0..2 {
             for i in 0..8 { w[i] = u[i] }
@@ -98,7 +98,7 @@ fn pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
             for i in 9..15 { w[i] = 0 }
             w[15] = 768
             u = if side == 0 { a } else { b }
-            __sha_block(mut u, w)
+            __sha_block(mut u, mut w)
         }
         for i in 0..8 { out[i] = out[i] ^ u[i] }
     }
@@ -166,12 +166,12 @@ fn __sha5(start: [8]u64, data: str, size: i64) -> List<u8> {
         // the last one or two blocks: the rest, a one bit, zeros and the length
         let full = data.len / 128
         let rest = data.len - full * 128
-        let tail = [0 as u8; 256]
+        var tail = [0 as u8; 256]
         for i in 0..rest { tail[i] = data[full * 128 + i] }
         tail[rest] = 0x80
         let more = if rest < 112 { 1 } else { 2 }
         for i in 0..8 { tail[more * 128 - 1 - i] = (data.len * 8 >> (i * 8) & 255) as u8 }
-        let w = [0 as u64; 80]
+        var w = [0 as u64; 80]
         for b in 0..full + more {
             let at = if b < full { __ptr(data.bytes) + b * 128 } else { __ptr(tail) + (b - full) * 128 }
             for i in 0..16 { w[i] = __big64(at + i * 8) }
@@ -320,7 +320,7 @@ fn __poly(key: str, nonce: str, also: str, text: str) -> str {
     let r: [5]u64 = [a & 0x3FFFFFF, a >> 26 & 0x3FFFF03, (a >> 52 | b << 12) & 0x3FFC0FF, b >> 14 & 0x3F03FFF, b >> 40 & 0x00FFFFF]
     var h: [5]u64 = [0; 5]
     let sizes = [also.len, text.len]
-    let last = [0, 0]
+    var last = [0, 0]
     for part in [also, text, __mem(__ptr(sizes), 16)] {
         let whole = part.len / 16
         __poly_blocks(mut h, r, __ptr(part.bytes), whole)
@@ -342,7 +342,7 @@ fn __poly(key: str, nonce: str, also: str, text: str) -> str {
     h[1] = h[1] +% (h[0] >> 26)
     h[0] = h[0] & M
     // less 2^130 - 5 if it is not below that, without a branch
-    let g = [0 as u64; 5]
+    var g = [0 as u64; 5]
     var c: u64 = 5
     for i in 0..5 {
         g[i] = h[i] +% c

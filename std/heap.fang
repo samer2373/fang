@@ -181,7 +181,7 @@ fn __ip_text(ip: str) -> str {
 fn __ip_host(host: str) -> str { return if host.contains(":") { "[{host}]" } else { host } }
 // What the system wants to have; the length is 16 or 28.
 fn __ip_place(ip: str, port: i64) -> [mut]i64 {
-    let sa = [0; 4]
+    var sa = [0; 4]
     sa[0] = (if ip.len == 16 { 10 } else { 2 }) | (port >> 8) << 16 | (port & 255) << 24
     if ip.len == 4 { for i in 0..4 { sa[0] = sa[0] | ip[i] as i64 << (32 + i * 8) } } else { for i in 0..16 { sa[1 + i / 8] = sa[1 + i / 8] | ip[i] as i64 << (i % 8 * 8) } }
     return sa

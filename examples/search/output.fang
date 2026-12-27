@@ -80,8 +80,8 @@ fn search_file(o: Options, f: File) -> Report {
     if (o.list or o.count) and o.re.fixed and not o.re.whole and not o.invert and p.text.len > 0 and not p.text.contains("\n") and not p.text.contains("\r") {
         return Report{count: literal_count(p, data, o.list)}
     }
-    let buf = [0; 2 * o.re.code.len]
-    let cache = [Edge{}; if o.re.dfa.start != 0 { 256 } else { 0 }]
+    var buf = [0; 2 * o.re.code.len]
+    var cache = [Edge{}; if o.re.dfa.start != 0 { 256 } else { 0 }]
     var b = List<u8>{}
     var count = 0
     var pos = 0
@@ -89,7 +89,7 @@ fn search_file(o: Options, f: File) -> Report {
     var last = 0
     var through = 0
     let context = o.before + o.after > 0
-    let ring = [0; min(o.before, data.len) + 1]
+    var ring = [0; min(o.before, data.len) + 1]
     let jump = not o.invert and not context and o.re.required.text.len > 0 and not o.re.required.text.contains("\n")
     if not jump and not o.invert and p.text.len > 0 and p.locate(data) < 0 { return Report{} }
     while pos < data.len {
@@ -116,7 +116,7 @@ fn search_file(o: Options, f: File) -> Report {
         let raw = line_at(data, pos)
         let line = trim_cr(raw)
         pos += raw.len + 1
-        let hit = matches(o.re, line, buf, cache) != o.invert
+        let hit = matches(o.re, line, mut buf, mut cache) != o.invert
         if hit {
             count += 1
             if o.list { break }
@@ -132,7 +132,7 @@ fn search_file(o: Options, f: File) -> Report {
         }
         if hit or n <= through {
             let show = hit and not o.invert and (o.color or o.replacement != none)
-            output(mut b, o, f, n, if show { render(o, line, buf) } else { line }, not hit)
+            output(mut b, o, f, n, if show { render(o, line, mut buf) } else { line }, not hit)
             last = n
         }
     }

@@ -222,7 +222,7 @@ fn __re_make(pattern: str, key: i64) {
         return
     }
     // bytes that no instruction tells apart are one class
-    let edge = [false; 257]
+    var edge = [false; 257]
     edge[0] = true
     var looks = false
     for c in [code, back] {
@@ -235,7 +235,7 @@ fn __re_make(pattern: str, key: i64) {
         }
     }
     if looks { for x in ['\n', '\n' + 1, '0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a', 'z' + 1, 128, 192] { edge[x] = true } }
-    let class_ = [0; 512]
+    var class_ = [0; 512]
     var n = 0
     for i in 0..256 {
         if edge[i] {
@@ -842,7 +842,7 @@ fn RegexCode.may_be_nothing(self, p: RegexParser, n: i64) -> bool {
 // Characters as the bytes of UTF-8. Ranges are cut so that every byte of a piece has a range of its own.
 fn RegexCode.chars(mut self, p: RegexParser, d: RegexNode, next: i64) -> i64 {
     var ways = List<i64>{}
-    let bytes = [0; 8]
+    var bytes = [0; 8]
     // endings that many pieces share
     var known = Map<i64, i64>{}
     var i = d.a
@@ -872,8 +872,8 @@ fn RegexCode.chars(mut self, p: RegexParser, d: RegexNode, next: i64) -> i64 {
                 todo.push(cut)
                 continue
             }
-            let n = __re_utf8(lo, bytes, 0)
-            __re_utf8(hi, bytes, 4)
+            let n = __re_utf8(lo, mut bytes, 0)
+            __re_utf8(hi, mut bytes, 4)
             var to = next
             for k in 0..n {
                 let j = if self.back { k } else { n - 1 - k }
@@ -1009,8 +1009,8 @@ fn __auto_step(m: i64, a: i64, row0: i64, class: i64, back: bool) -> i64 {
             row = __auto_state(m, a, list)
         }
         let after = __kind_of(b)
-        let seen = [false; count]
-        let then = [false; count]
+        var seen = [false; count]
+        var then = [false; count]
         var next: List<i64> = [if __load(m + __RE_LOOKS) != 0 { after } else { 0 }]
         var matched = 0
         var todo = List<i64>{}
@@ -1119,9 +1119,9 @@ fn __re_start(r: Regex, s: str, at: i64, to: i64) -> i64 {
 // ---- groups ----
 // Follows the ways through `s[from..to]`, which is known to match, best ones first, and none twice. `how`: 0 as is best, 1 and 2 for tests.
 fn __re_groups(m: i64, s: str, from: i64, to: i64, n: i64, how: i64) -> List<?str> {
-    let ends = [-1; n * 2]
+    var ends = [-1; n * 2]
     let count = __load(m + __RE_CODE + 8)
-    scratch { if how == 1 or how == 0 and (to - from + 1) <= (1 << 27) / count { __re_follow(m, s, from, to, ends) } else { __re_abreast(m, s, from, to, ends) } }
+    scratch { if how == 1 or how == 0 and (to - from + 1) <= (1 << 27) / count { __re_follow(m, s, from, to, mut ends) } else { __re_abreast(m, s, from, to, mut ends) } }
     var out = List<?str>{}
     for i in 1..n { out.push(if ends[i * 2] >= 0 and ends[i * 2 + 1] >= 0 { s[ends[i * 2]..ends[i * 2 + 1]] } else { none }) }
     return out
@@ -1131,7 +1131,7 @@ fn __re_place(s: str, at: i64, what: i64) -> bool { return __re_looks(what, __ki
 fn __re_follow(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     let code = __load(m + __RE_CODE)
     let count = __load(m + __RE_CODE + 8)
-    let been = [0; (count * (to - from + 1) + 63) / 64]
+    var been = [0; (count * (to - from + 1) + 63) / 64]
     // pairs: instruction and place, or -1 - end of a group and what it was before
     var todo = List<i64>{}
     todo.push(__load(m + __RE_CODE + 16))
@@ -1197,9 +1197,9 @@ fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     let code = __load(m + __RE_CODE)
     let count = __load(m + __RE_CODE + 8)
     let n = ends.len
-    let pcs = [[0; count], [0; count]]
-    let ids = [[0; count], [0; count]]
-    let been = [-1; count]
+    var pcs = [[0; count], [0; count]]
+    var ids = [[0; count], [0; count]]
+    var been = [-1; count]
     var places = RegexPlaces{n: n}
     for i in 0..n { places.all.push(-1) }
     places.uses.push(1)

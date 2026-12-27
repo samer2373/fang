@@ -276,11 +276,11 @@ test "an array that grows is a list" {
     zeros.push(4)
     zeros[0] = 1
     assert "{zeros} {other}" == "[1, 0, 0, 4] [0, 0, 0]"
-    // one that does not is still a look at the same place
+    // one that does not is a value, too
     var fixed = [1, 2]
-    let same_one = fixed
+    var same_one = fixed
     same_one[0] = 5
-    assert fixed[0] == 5
+    assert "{fixed} {same_one}" == "[1, 2] [5, 2]"
 }
 enum Kind { A(List<i64>), B(List<i64>), None_ }
 // given away in one branch or the other, which needs no copy, and used behind them, which does

@@ -38,8 +38,8 @@ test "functions from C" {
     var c = Box{}
     assert make(mut c) == 7 and box_sum(c) == 0.0
     c.free()
-    let xs = [0 as i32; 5]
-    fill(xs, 5)
+    var xs = [0 as i32; 5]
+    fill(mut xs, 5)
     assert xs[4] == 16
     assert greet("Fang é") == "hello Fang é" and same("") == "" and same("abc") == "abc"
     assert maybe(1)! == "yes" and maybe(0) == none
@@ -50,8 +50,8 @@ test "functions from C" {
     assert abs(c_cos(0.0) - 1.0) < 1e-9 and hypot(3.0, 4.0) == 5.0
     let a = "same bytes"
     assert memcmp(a, "same bytes", 10) == 0 and memcmp(a, "some bytes", 10) != 0
-    let small = [3 as i32, 1, 2]
-    qsort(small, 3, 4, |a, b| 0)                       // a callback with pointers it cannot look into
+    var small = [3 as i32, 1, 2]
+    qsort(mut small, 3, 4, |a, b| 0)                       // a callback with pointers it cannot look into
     say("hi")
     var t = 0
     par for i in 0..100000 { t += i }

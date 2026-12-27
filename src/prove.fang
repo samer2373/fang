@@ -936,6 +936,7 @@ fn Comp.bind_fact(mut self, mut p: Prover, l: i64, e: i64) {
         return
     }
     if ty.kind == TyK.Slice or ty.kind == TyK.Str { self.bind_len(mut p, p.term(l * 65536 + 1), e) }
+    if self.is_list(self.locals[l].ty) { self.bind_len(mut p, p.term(l * 65536 + 3), e) }
     // struct literals: facts about each field
     let nd = self.nodes[e]
     if nd.kind == NK.StructLit and not self.is_list(nd.ty) {
@@ -955,7 +956,7 @@ fn Comp.bind_fact(mut self, mut p: Prover, l: i64, e: i64) {
                         p.add(t, v.t, v.c)
                         p.add(v.t, t, 0 - v.c)
                     }
-                } else if ft.kind == TyK.Slice or ft.kind == TyK.Str { self.bind_len(mut p, p.term((fk - l * 65536) * 64 + 1 + l * 65536), fd.a) }
+                } else if ft.kind == TyK.Slice or ft.kind == TyK.Str { self.bind_len(mut p, p.term((fk - l * 65536) * 64 + 1 + l * 65536), fd.a) } else if self.is_list(self.fields[fd.x].ty) { self.bind_len(mut p, p.term((fk - l * 65536) * 64 + 3 + l * 65536), fd.a) }
             }
             f = fd.next
         }
@@ -969,6 +970,19 @@ fn Comp.bind_len(mut self, mut p: Prover, t: i64, e: i64) {
     if nd.kind == NK.ArrayLit { v = Lin{t: 0, c: nd.x} } else if nd.kind == NK.Str { v = Lin{t: 0, c: self.strs[nd.x].len} } else if nd.kind == NK.ArrayRep { v = self.lin(mut p, nd.b) } else if nd.kind == NK.Retype {
         self.bind_len(mut p, t, nd.a)
         return
+    } else if nd.kind == NK.Slice and nd.b == 0 and nd.c == 0 {
+        self.bind_len(mut p, t, nd.a)
+        return
+    } else if nd.kind == NK.StructLit {
+        if nd.b == 0 { v = Lin{t: 0, c: 0} }
+    } else if nd.kind == NK.Call {
+        // what `[a, b]` and `[x; n]` have become
+        let d = self.fns[self.insts[nd.x].decl]
+        if self.files[d.file].is_std and self.syms[d.sym] == "__list_of" {
+            self.bind_len(mut p, t, nd.b)
+            return
+        }
+        if self.files[d.file].is_std and self.syms[d.sym] == "__list_rep" { v = self.lin(mut p, self.nodes[nd.b].next) }
     } else if nd.kind == NK.Slice {
         let lt = self.len_term(mut p, nd.a)
         if self.mutates(nd.b) or self.mutates(nd.c) { v = Lin{t: -1, c: 0} } else if nd.b == 0 { v = if nd.c == 0 { Lin{t: lt, c: 0} } else { self.lin(mut p, nd.c) } } else {
@@ -1211,6 +1225,8 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
                     }
                     self.nodes[n].d = 1
                     if contract { self.contracts_proven += 1 }
+                } else if nd.flag == 3 and not p.trial and nd.x > 0 and not self.in_library(nd.pos) and self.holds(mut p, nd.a, false) {
+                    self.err(nd.pos, "contract-broken", "this call can never meet what is asked of it: {self.contract_text(nd.x)}", "")
                 } else if nd.flag == 1 and not p.trial {
                     self.err(nd.pos, "not-proven", "cannot prove this", "strengthen `requires`, add an `if`, or use `assert` to check it at run time")
                 }
@@ -1219,6 +1235,14 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
         }
         else => {}
     }
+}
+// The contract that has something at `at`, as it is written.
+fn Comp.contract_text(self, at: i64) -> str {
+    for r in 1..self.nodes.len {
+        let nd = self.nodes[r]
+        if nd.kind == NK.Require and nd.x >> 32 <= at and nd.x & 0xFFFFFFFF > at { return "`requires {self.src[nd.x >> 32..nd.x & 0xFFFFFFFF].trim()}`" }
+    }
+    return "its `requires`"
 }
 // Loop bounds that mention variables the body assigns are re-expressed through unchanged terms.
 fn Comp.close_over(mut self, mut p: Prover, i: i64, body: i64) {

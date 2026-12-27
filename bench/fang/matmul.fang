@@ -1,8 +1,8 @@
 fn main() {
     let n = 1000
-    let a = [0.0; n * n]
-    let b = [0.0; n * n]
-    let c = [0.0; n * n]
+    var a = [0.0; n * n]
+    var b = [0.0; n * n]
+    var c = [0.0; n * n]
     for i in 0..n {
         for j in 0..n {
             a[i * n + j] = (i * j % 7 + 1) as f64

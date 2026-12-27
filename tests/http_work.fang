@@ -64,7 +64,7 @@ fn handle(req: Request, srv: Server, db: Store, turns: i64) {
             let a = req.work(|| Result_{n: n * 2, text: "café \"x\"", all: [0.1, 1e300, n as f64 / 3.0]}) else { return }
             let b = req.work(|| "{a.text} {a.n + 1} {a.all[2]}") else { return }
             let c = req.work(|| total(3000000)) else { return }
-            db.put("last", b)
+            assert db.put("last", b)
             req.text("{b} {c == total(3000000)} {db.get("last") ?? ""}")
         }
         "/bytes" => {

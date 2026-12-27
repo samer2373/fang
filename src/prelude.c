@@ -468,6 +468,22 @@ static i64 rt_at_hand(void) {
   }
   return all;
 }
+#ifdef FANG_PROFILE_MEMORY // `fang profile --memory`: for every 64 KB that the memory grows, one look at who asked for it
+static i64 *rt_samples, rt_self_id;
+static i64 rt_more(i64 e) {
+  i64 from = rt_get(1), top = rt_get(8); if (e > top || from >= top) return -12;
+  i64 n = (e - from + 65535) >> 16, to = from + (n << 16); rt_set(1, to > top ? top : to);
+  if (rt_samples) for (i64 i = 0; i < n && i < 4096; i++) {
+#if RT_CPU == 0
+    rt_syscall(234, rt_self_id, rt_syscall(186, 0, 0, 0, 0, 0, 0), 27, 0, 0, 0);
+#else
+    rt_raw(131, rt_self_id, rt_raw(178, 0, 0, 0, 0, 0, 0), 27, 0, 0, 0);
+#endif
+  }
+  return 0;
+}
+#define rt_more rt_more_
+#endif
 static i64 rt_more(i64 e) {
   i64 from = rt_get(1), top = rt_get(8), big = 2ll << 20, used = from - rt_get(6); if (e > top || from >= top) return -12;
   i64 step = used < 256ll << 20 ? used : 256ll << 20, to = ((e > from + step ? e : from + step) + big - 1) & -big; if (to > top) to = top;
@@ -475,6 +491,7 @@ static i64 rt_more(i64 e) {
   if (want > 0) rt_syscall(28, from, want * big, 14, 0, 0, 0);
   rt_set(1, to); return 0;
 }
+#undef rt_more
 #endif
 static b8 rt_arena_init(rt_thread *t, i64 size) {
   i64 p = rt_syscall(9, 0, size, 3, 0x4022, -1, 0);
@@ -483,6 +500,9 @@ static b8 rt_arena_init(rt_thread *t, i64 size) {
   t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
 #if RT_ASKS
   t->slot[8] = t->slot[1]; if (size > (64ll << 20) && t->slot[1] > ((p + (6ll << 20)) & -(2ll << 20)) && rt_env("FANG_HUGE=", 1)) t->slot[1] = (p + (6ll << 20)) & -(2ll << 20);
+#endif
+#ifdef FANG_PROFILE_MEMORY
+  t->slot[1] = p + 65536;
 #endif
 #if RT_GROWS
   t->slot[8] = t->slot[1]; if (!VirtualAlloc((void *)p, 1 << 20, MEM_COMMIT, PAGE_READWRITE)) return 0;
@@ -622,7 +642,9 @@ static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; rt_there_from(m
 // `fang profile`, see src/profile.fang. After every millisecond of work: where are we, and who called? All into a file that both programs see,
 // so that it does not matter how this one ends. Its words: 0 where the next sample goes, 1 where `rt_table` is, 2 nanoseconds of work so far.
 enum { RT_ROOM = 8 << 20 };
+#ifndef FANG_PROFILE_MEMORY
 static i64 *rt_samples, rt_self_id;
+#endif
 #if RT_CPU == 0
 #define RT_ASK(x64, arm64, ...) rt_syscall(x64, __VA_ARGS__)
 __asm__(".text\nrt_restore:\n mov $15,%eax\n syscall\n"); extern void rt_restore(void) __asm__("rt_restore");
@@ -656,7 +678,10 @@ static void rt_profile(void) {
   rt_samples = (i64 *)p; rt_samples[0] = 8; rt_samples[1] = (i64)rt_table; rt_self_id = RT_ASK(39, 172, 0, 0, 0, 0, 0, 0);
   i64 act[4] = {(i64)rt_sample, (rt_restore ? 0x1C000004 : 0x18000004), (i64)rt_restore, 0}, plain[4] = {0}, every[4] = {0, 1000, 0, 1000};
   RT_ASK(13, 134, 2, (i64)plain, 0, 8, 0, 0); // Ctrl+C ends this program, and `fang` then says where the time went
-  RT_ASK(13, 134, 27, (i64)act, 0, 8, 0, 0); RT_ASK(38, 103, 2, (i64)every, 0, 0, 0, 0);
+  RT_ASK(13, 134, 27, (i64)act, 0, 8, 0, 0);
+#ifndef FANG_PROFILE_MEMORY
+  RT_ASK(38, 103, 2, (i64)every, 0, 0, 0, 0);
+#endif
 }
 #endif
 static void rt_guard(i64 size) {

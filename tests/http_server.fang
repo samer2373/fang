@@ -21,7 +21,7 @@ fn main() {
                     if req.method == "POST" {
                         match read_json<Item>(req.body) {
                             .Ok(i) => {
-                                db.save("item:{i.id}", i)
+                                assert db.save("item:{i.id}", i)
                                 req.reply(201, "application/json", to_json(i))
                             }
                             .Err(e) => { req.error(400, e) }

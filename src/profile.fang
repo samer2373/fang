@@ -210,8 +210,10 @@ fn Comp.line_at(self, file: i64, line: i64) -> str {
 fn profile_text(c: Comp, p: Profile) -> str {
     var b = List<u8>{}
     let ms = p.work_ns / 1000000
-    b.add("\n\e[1m{ms / 1000}.{ms % 1000 / 100}{ms % 100 / 10}{ms % 10} s of work, looked at {p.samples} times\e[0m")
-    if p.samples < 100 { b.add(" - \e[33mtoo few to rely on: give it more to do\e[0m") }
+    if c.by_memory { b.add("\n\e[1m{p.samples / 16}.{p.samples % 16 * 10 / 16} MB of memory at the highest\e[0m, and who asked for it (what a `scratch` block gave back and others used again counts once)") } else {
+        b.add("\n\e[1m{ms / 1000}.{ms % 1000 / 100}{ms % 100 / 10}{ms % 10} s of work, looked at {p.samples} times\e[0m")
+    }
+    if p.samples < 100 and not c.by_memory { b.add(" - \e[33mtoo few to rely on: give it more to do\e[0m") }
     if p.full { b.add(" (then there was no more room)") }
     b.push('\n')
     if p.samples == 0 { return b.str() }
@@ -235,6 +237,7 @@ fn profile_text(c: Comp, p: Profile) -> str {
     for i, e in p.deep {
         if i >= 8 or e.n * 50 < p.samples { break }
         if not c.files[c.fns[e.f - 1].file].is_std { continue }
+        if c.by_memory and c.title_of(e.f).contains("__") { continue }
         if not heads { b.add("\n  share  function of the library\n") }
         heads = true
         b.add(" {share(e.n, p.samples)}  {c.title_of(e.f)}\n")

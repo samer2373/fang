@@ -73,7 +73,7 @@ fn open_store(path: str) -> Result<Store, str> {
         }
         if same { break }
     }
-    if fd == -11 { return .Err("`{path}` is in use by another program") }
+    if fd == -11 { return .Err("`{path}` is open already, in this program or in another one") }
     if fd < 0 { return .Err("cannot open `{path}` for writing") }
     let s = __db_new()
     __store(s + 32, fd)
@@ -156,7 +156,8 @@ fn open_store(path: str) -> Result<Store, str> {
     }
     if p < size or p < 8 {
         // an unfinished write from a crash: keep it aside, then continue after the last good record
-        if p >= 8 { append_file("{path}.lost", all[p..size]) }
+        // (nobody was ever told that it was kept, so a full disk is no reason not to go on)
+        if p >= 8 { let _ = append_file("{path}.lost", all[p..size]) }
         if p < 8 { p = 0 }
         __syscall(77, fd, p, 0, 0, 0, 0)
         __syscall(8, fd, p, 0, 0, 0, 0)

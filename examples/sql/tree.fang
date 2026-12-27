@@ -120,7 +120,7 @@ fn stage_tree(t: &mut Tree) {
     for id, q in t.cache {
         if q.dirty {
             let s = if q.dead { "" } else { encode_page(t, q) }
-            t.db.pending.put("{t.prefix}/{id}", s)
+            let _ = t.db.pending.put("{t.prefix}/{id}", s)
         }
     }
 }

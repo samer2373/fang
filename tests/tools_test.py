@@ -114,6 +114,21 @@ fn main() {
         top = next((" ".join(r) for r in rows if len(r) > 2 and r[0].endswith("%")), "")
         ok = out.returncode == (101 if how == "threads" else 0) and "spend.fang:3" in top and part.get("main", (0, 0))[0] > 95 and part.get("place", (0, 0))[1] > 70 and part.get("heavy", (0, 100))[1] < 25
         if not ok: bad.append(f"profile, {how}: exit {out.returncode}\n{out.stdout}{out.stderr}")
+    open(f"{t}/hoard.fang", "w").write("""fn hoard(n: i64) -> List<List<i64>> {
+    var out: List<List<i64>> = []
+    for i in 0..n { out.push([i; 1000]) }
+    return out
+}
+fn busy(n: i64) -> i64 {
+    var t = 0
+    for i in 0..n { t = t *% 31 +% i }
+    return t
+}
+fn main() { print(hoard(6000).len + busy(300000000) % 2) }
+""")
+    out = subprocess.run([fang, "profile", "--memory", f"{t}/hoard.fang"], capture_output=True, text=True); n += 1
+    part = {r[2]: float(r[1][:-1]) for r in (x.split() for x in out.stderr.replace("\x1b", " ").splitlines()) if len(r) == 3 and r[1].endswith("%")}
+    if out.returncode or part.get("hoard", 0) < 80 or "busy" in part: bad.append(f"profile --memory: exit {out.returncode}\n{out.stdout}{out.stderr}")
 scripts = [
     ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
     ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),

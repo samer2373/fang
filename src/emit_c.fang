@@ -1627,7 +1627,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_par { self.w("#define FANG_PAR 1\n") }
     if self.notes_for_trace { self.w("#define FANG_TRACE 1\n") }
     if self.uses_c() { self.w("#define FANG_C 1\n") }
-    if self.profile != "" { self.w("#define FANG_PROFILE \"{self.profile.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n") }
+    if self.profile != "" { self.w("#define FANG_PROFILE \"{self.profile.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n{if self.by_memory { "#define FANG_PROFILE_MEMORY 1\n" } else { "" }}") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
     if self.debug { self.names_c(glue) }
@@ -1714,7 +1714,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
 }
 // Functions used as values: K takes a last argument, the value itself, and C is the value of one that took nothing along.
 fn Comp.values_c(mut self) {
-    let done = [false; self.insts.len]
+    var done = [false; self.insts.len]
     for i in self.fnvals {
         if done[i] { continue }
         done[i] = true

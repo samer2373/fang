@@ -78,7 +78,7 @@ fn page(ui: Ui, mut a: App, now: i64) {
     ui.row([0, 90, 80])
     ui.note(if a.open < 0 { "" } else { "{words(a.notes[a.open].text)}, changed {date_of(a.notes[a.open].changed).show()[0..10]}" })
     if ui.button("Save as") and a.open >= 0 { a.files.save("{name(a.notes[a.open])}.txt") }
-    if ui.check("Dark", mut a.dark) { a.db.put("dark", if a.dark { "yes" } else { "no" }) }
+    if ui.check("Dark", mut a.dark) { let _ = a.db.put("dark", if a.dark { "yes" } else { "no" }) }
     ui.rest()
     if a.open < 0 { return }
     let i = a.open

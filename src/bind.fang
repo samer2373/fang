@@ -1064,7 +1064,7 @@ fn bind_header(argv: []str) {
     let first = bind_cc(options.view(), ["-E", "-dD"], include)
     if first.code != 0 { give_up("the C compiler cannot read {header}:\n{first.err.trim()}") }
     var b = Bind{long: 8}
-    b.make(CType{})
+    b.make(CType{kind: CK.Odd})
     b.make(CType{kind: CK.Void})
     b.all = library == "c" or library == "m"
     b.cut(first.out, header[(header.rfind("/") ?? -1) + 1..])

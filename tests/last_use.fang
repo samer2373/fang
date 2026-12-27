@@ -277,7 +277,7 @@ test "a way out before the new value" {
     give_early(mut row, mut rows)
     row[0] = 99
     var other: List<i64> = [1, 2]
-    give_or_fail(mut other, mut rows)
+    let _ = give_or_fail(mut other, mut rows)
     other[0] = 98
     assert "{rows}" == "[[1, 2], [1, 2]]"
     var e = Early{}
@@ -290,9 +290,11 @@ test "a way out before the new value" {
 test "slices that came in or go out" {
     var a: List<i64> = [1, 2, 3]
     var keep: List<List<i64>> = []
-    assert seen_from_outside(mut a, a[..], mut keep) == 1
+    let b = a
+    assert seen_from_outside(mut a, b[..], mut keep) == 1
     var e = Early{out: [1, 2]}
-    assert e.seen(e.out[..]) == 1
+    let f = e
+    assert e.seen(f.out[..]) == 1
     var o: []i64 = []
     let x = out_by_parameter(mut o)
     assert o[0] == 1 and x[0] == 99

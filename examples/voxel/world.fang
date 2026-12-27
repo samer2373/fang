@@ -121,7 +121,7 @@ fn new_world(seed: i64) -> World {
 // Fills `room`, one direction after the other.
 fn measure(w: World) {
     let cells = w.cells
-    let along_x = [0 as u8; cells.len]
+    var along_x = [0 as u8; cells.len]
     par for i, row in rows(along_x, W) {
         var n = FAR
         for x in 0..W {
@@ -135,9 +135,9 @@ fn measure(w: World) {
             row[x] = n as u8
         }
     }
-    let along_y = [0 as u8; cells.len]
+    var along_y = [0 as u8; cells.len]
     par for i, row in rows(along_y, W) { nearest(along_x, row, i, i % H, H, 1) }
-    let along_z = [0 as u8; cells.len]
+    var along_z = [0 as u8; cells.len]
     par for i, row in rows(along_z, W) { nearest(along_y, row, i, i / H, W, H) }
     par for i, part in rows(w.room, W * H * 4) {
         for z in 0..4 { for y in 0..H { for x in 0..W { part[spot(x, y, z)] = along_z[cell(x, y, i * 4 + z)] } } }

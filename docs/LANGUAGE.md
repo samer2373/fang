@@ -1,6 +1,6 @@
 # The Fang language
 
-Everything you need to write Fang, for people and for coding agents. Each block is real, compilable syntax.
+Everything you need to write Fang, for people and for coding agents. Blocks show real syntax; `...` stands for what is up to you.
 
 ## Shape of a program
 
@@ -39,16 +39,25 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | `List<T>`, `Map<K, V>`, `Result<T, E>` | standard library |
 | `struct`, `enum` (with payloads), `fn(A) -> B` | |
 
+A field may have a default, which is worked out anew for each value. Fields that are left out are `0`, `""`, `false`, `none`, or empty; an enum has no such
+value, so it needs a default or must be given. Fields and methods whose names begin with `__` can only be used in the file that declares the type:
+
+```
+struct Account { name: str, level: Level = .User, limit: i64 = 10, __seen: i64 }
+let a = Account{name: "eve"}      // level .User, limit 10
+```
+
 Small integers widen automatically when nothing can be lost. Everything else needs `as`: between integers
 it wraps, from a float it cuts off the fraction, and gives the nearest value the type can hold when it is too large (not-a-number gives 0). `==` works on
 everything except functions and references: optionals (`m.get("a") == 1`), lists, maps, structs and enums are
-compared by content. Anything that can be compared can be a map key; the order of a map is the order of insertion, while `hash(x)` differs from one run to the next. A type can be given explicitly:
+compared by content (not-a-number is not equal to itself, as everywhere, so a struct or list that holds one is not either, and as a key of a map it is never found again). Anything that can be compared can be a map key; the order of a map is the order of insertion, while `hash(x)` differs from one run to the next. A type can be given explicitly:
 `from_json<Point>(text)`.
 
 **Everything is a value.** After `var b = a`, changing `b` never changes `a`. That includes lists and maps, inside
 structs too. The compiler shares memory where nobody can notice and copies where somebody could. Only slices
 (`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list keeps
-showing the old elements once the list has grown. A `for x in list` goes over the list as it was when the loop began, whatever the
+showing the old elements once the list has grown, and not what is written into the list from then on: take a new slice after a `push`.
+`[1, 2]` is a list, a value like any other; it becomes a slice only where a type asks for one (`let xs: []i64 = [1, 2]`). A `for x in list` goes over the list as it was when the loop began, whatever the
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
 Nothing is copied when a variable hands its list over for good: where it is not mentioned again, or gets a new value next, as in
@@ -62,7 +71,8 @@ page every round; the compiler warns (`copies`). Let the function change it inst
 called as `add_row(mut page, x)`. `fang copies FILE` lists every place where a list, a map or something that holds one is copied, those in loops first. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
 
 If a program is slow, do not guess: `fang profile FILE [args]` runs it optimized and then says which lines and which functions took the time,
-with what they called in the library (Linux; Ctrl+C ends a server and shows what it did). Only work counts, not waiting.
+with what they called in the library (Linux; Ctrl+C ends a server and shows what it did). Only work counts, not waiting. `fang profile --memory FILE` says who made
+the memory grow instead.
 
 Operands and arguments are evaluated from left to right: in `save(job, job.finish())`, `save` gets `job` as it was before (`fang check` warns). An assignment evaluates the value first, then the place.
 
@@ -106,7 +116,7 @@ fn half(x: i64) -> i64 { x / 2 }  // the last expression is returned; `return` l
 fn bump(mut n: i64) { n += 1 }    // `mut` parameters change the caller's variable
 bump(mut count)                   // and are marked at the call
 fn largest<T>(xs: []T) -> T { ... }
-sort_by(xs, |a, b| a.score > b.score)
+sort_by(mut xs, |a, b| a.score > b.score)
 fn Point.move(mut self, dx: i64) { self.x += dx }        // a method
 fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
@@ -154,13 +164,14 @@ var b: List<u8> = []              // builds text
 b.push('x')
 b.add("yz")
 print(b.str())
-let order = [3, 1, 2]
-let zeros = [0; n]                // n times 0: a list if it grows or a list is wanted, `var out: List<bool> = [false; n]`
-sort(order)                       // in place; sort_by(order, |a, b| a > b) for another order; equal ones stay in their order
+let zeros = [0; n]                // a list with n times 0; `var grid = [[0; w]; h]` has rows of its own
+var order = [3, 1, 2]
+sort(mut order)                   // in place; sort_by(mut order, |a, b| a > b) for another order; equal ones stay in their order
 ```
 
 Strings compare with `==` and `<` (byte order). A list passed to a function can be changed only through a
-`mut` parameter. `[mut]T` lets the callee write elements; get one from a list with `xs.view_mut()`.
+`mut` parameter, and the call says so: `add_row(mut page, x)`, `sort(mut order)`. A parameter `[mut]T` lets the function write elements but not make the list longer.
+A function that changes a list cannot get a slice of the same list beside it: `f(mut xs, xs[1..])` is an error, `f(mut xs, xs[1..].to_list())` is not.
 
 ## Optional values and errors
 
@@ -179,6 +190,9 @@ A function that can fail with a reason returns a `Result`: `fn half(n: i64) -> R
 `return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)`,
 `let .Ok(x) = half(4) else { return }`, `if let .Err(why) = half(3) { ... }` or a `match`. The error may be of any type; `try` passes it on as it is, and
 `try half(4).or_fail(|e| Fault{line: 3, text: e})` as another.
+
+What went wrong cannot be overlooked: a call whose `Result` nobody looks at is an error, and so are `write_file(...)`, `db.put(...)` and the others that say
+with `true` or `false` whether it worked. If it really does not matter, say so: `let _ = write_file(path, text)`.
 
 ## References
 
@@ -281,6 +295,10 @@ The compiler tries to prove every bounds check and contract, and removes the one
 `fang prove FILE` lists what is left. It understands comparisons, `+` and `-` with constants, loop
 bounds, midpoints, `%`, `/`, scaled indices like `i * 8 + k`, and finds simple loop invariants by itself.
 
+A contract only looks: one that prints, writes a file or changes its arguments is an error. So is a call that can never fulfil `requires`,
+as `search([], 3)`. Contracts are checked in release builds too, wherever they are not proven, so an expensive one (`is_sorted(xs)` before a
+binary search) costs its time at every call; put it into `ensures` of the function that sorts, or into a test.
+
 ### Hunting: let the compiler look for bugs
 
 `fang hunt FILE` calls every function that has a contract with thousands of generated inputs that satisfy
@@ -348,7 +366,7 @@ let any = from_json<Json>(text)!              // when the shape is not known: Nu
 let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_bool len
 ```
 
-A missing optional field is `none`; any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
+A missing optional field is `none`, a missing field with a default in its `struct` has the default, any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
 
 ### std/regex
 
@@ -372,7 +390,7 @@ Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and dig
 ```
 let small = gzip(text)                                // also zlib(text) and, without anything around it, deflate(text)
 match gunzip(small, 50_000_000) { .Ok(t) => use_it(t), .Err(e) => print(e) }      // unzlib, inflate: never more than so many bytes
-write_file("a.zip", must(zip([ZipFile{name: "notes/a.txt", data: "hello", modified: now()}])))
+let ok = write_file("a.zip", must(zip([ZipFile{name: "notes/a.txt", data: "hello", modified: now()}])))
 for f in must(unzip(read_file("a.zip")!, 100_000_000)) { print("{f.name} {f.data.len}") }
 let sum = crc32(text, 0)                              // the second argument: the sum of what came before; adler32(text, 1)
 ```
@@ -409,7 +427,7 @@ long computations) belongs in `work`, which runs beside the server while others 
 
 ```
 let hash = req.work(|| hash_password(form.password)) else { return }       // the first time: `none`, return without answering
-db.save("user:{form.name}", User{name: form.name, password: hash})         // the request comes again with the result
+let ok = db.save("user:{form.name}", User{name: form.name, password: hash})   // the request comes again with the result
 ```
 
 The handler runs from the top again for each `work` that finished, so what comes before it is checked again; `req.again()` tells the
@@ -475,7 +493,7 @@ no names with `*`.
 
 ```
 let db = must(open_store("data/app.db"))      // one file; memory_store() for tests
-db.save("user:{id}", user)                    // any value that has a JSON form
+if not db.save("user:{id}", user) { ... }     // any value that has a JSON form
 let u = db.load<User>("user:{id}") else { return }
 for k in db.keys("user:") { ... }             // sorted; takes only as long as there are such keys
 let k = db.first("job:")                      // the first of them, or `none`; also last(prefix), count(prefix)
@@ -597,7 +615,7 @@ match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A q
 ```
 use "std/work"
 let pages = at_once(urls.len, 8, |i| page(urls[i]))      // f(0), f(1), ...: eight at a time, the results in order
-let w = start(|| slow_report(year))                            // goes on beside what follows
+var w = start(|| slow_report(year))                            // goes on beside what follows
 if let r = w.wait() { print(r) }                               // also w.ready(), w.stop()
 ```
 
@@ -606,7 +624,7 @@ moment: it sees everything, may print and use files and the network, and gives b
 others do not see. A result is `none` if its copy crashed. For computing on a list `par for` is faster, it needs no copies. On Windows a copy
 cannot use the network or start programs; then `f` runs in the program itself, one after the other. In a web server use `req.work`.
 
-### std/crypto, std/random, std/time, std/fs, std/csv
+### std/crypto, std/random, std/time, std/fs, std/growing, std/csv
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
@@ -619,6 +637,7 @@ cannot use the network or start programs; then `f` runs in the program itself, o
   `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;
   `walk(path)` the paths of all files below it; and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
+- growing: `Growing{}` is text that only grows, `g.add(text)`; `g.str()` is what it holds so far, without the copy that `str()` of a `List<u8>` makes
 - csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`, which ends the line, too.
   `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages; `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
 
@@ -711,7 +730,7 @@ later). Nothing has to be installed. The window is a rectangle of pixels in memo
 ```
 use "std/image"
 let photo = try read_image(read_file("photo.jpg") ?? "", 50_000_000)      // Result<Canvas, str>; at most so many pixels
-write_file("small.jpg", photo.resized(400, 300).jpeg(85))
+let ok = write_file("small.jpg", photo.resized(400, 300).jpeg(85))
 w.canvas().picture(photo, 0, 0, photo.width, photo.height)
 ```
 
@@ -818,6 +837,9 @@ are not taken either: define your own `sum` or `Server` if you like, the library
 `fang audit FILE` lists what a program can do with everything it uses, so check it after adding a package.
 `fang test` runs only your own tests.
 
+`fang build --locked FILE` (also `run`, `check`, `test`) refuses a package that is not in `fang.pkgs`, is at another commit, or has a file that differs from that commit. Use it where
+you build what you hand out.
+
 ## Calling C
 
 ```
@@ -844,7 +866,7 @@ Numbers, `bool`, `str` (copied, with a zero at its end), plain structs, slices o
 can be passed. An empty slice is NULL, and so is `none` for a `?str` or a `?fn(...)`. For functions that take any number of arguments write a `...`
 and behind it what you pass, once for each way: `fn log_two(how: str, ..., a: i64, b: f64) = "log"`.
 A `char *` comes back as `str`, or `?str` if it may be null; the text is copied. `std/c` reads and writes memory behind a pointer
-that is in an `i64`: `c_text(p)`, `c_bytes(p, n)`, `c_read(p, mut_slice)`, `c_write(p, slice)`, `c_address(slice)`, `c_new(n, size)`, `c_free(p)`. The compiler cannot check that
+that is in an `i64`: `c_text(p)`, `c_bytes(p, n)`, `c_read(p, mut list)`, `c_write(p, list)`, `c_address(list)`, `c_new(n, size)`, `c_free(p)`. The compiler cannot check that
 the declaration matches the C function: a wrong one can do anything. `fang audit` shows every use, and `--allow` refuses them without `c`.
 Such programs always go through clang or zig, and do not work for `web` and `wasm`. Extra options for the C compiler: `FANG_CFLAGS`.
 `examples/sqlite` is a complete binding.
@@ -861,10 +883,23 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 |---|---|
 | `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
 | `f(x)` for a `mut` parameter | `f(mut x)` |
-| `List<i64>{1, 2}` | `var xs = [1, 2]`: a list if it grows (`xs.push(3)`) or is returned as one, else a fixed-length `[mut]i64`; where a list is expected, that is copied into one |
+| `List<i64>{1, 2}` | `var xs = [1, 2]` |
+| `sort(xs)` with `let xs` | `var xs = ...` and `sort(mut xs)` |
+| `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
 | `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
 | a lambda that changes a variable around it | a loop, or return the new value |
 
 `fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`.
+
+## What you can rely on
+
+- A program that compiled goes on doing the same with the next compiler as long as the first two numbers of `fang version` are the same (0.3.x). Until 1.0 a
+  change of the second number may refuse programs that compiled before; the error then says what to write. If something that still
+  compiles has to mean something else, because it was wrong, [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) says so.
+- A trap (index, overflow, `none!`, a broken contract, `panic`) always ends the program with exit code 101 and never goes on with a wrong value; `std/http`
+  answers the request with 500 first and starts the server again.
+- Fixed: values and what may share them, the order in which things run, integer arithmetic, the order of a map, which programs are refused. Not fixed: `hash(x)`, addresses,
+  how much memory something takes, the wording of messages, when `par for` runs what, and the last digits of a floating-point sum in a `par for`.
+- Same source, compiler and target give the same C text and, with the same C compiler, the same program.

@@ -29,11 +29,13 @@ fn Chat.names(self) -> List<str> {
     return all
 }
 fn Chat.everyone(self, n: News) { self.srv.broadcast("/live", to_json(n)) }
-fn Chat.say(self, name: str, text: str) {
+// False if the line could not be kept; then nobody gets to see it.
+fn Chat.say(self, name: str, text: str) -> bool {
     let id = self.lines.next_id("line")
     let line = Line{id: id, name: name, text: text, at: now()}
-    self.lines.save(line_key(id), line)
+    if not self.lines.save(line_key(id), line) { return false }
     self.everyone(News{line: line})
+    return true
 }
 
 fn short(s: str, most: i64) -> str {
@@ -62,13 +64,13 @@ fn Chat.message(self, req: Request) {
             me.send(to_json(News{problem: if name.len == 0 { "Pick a name first." } else { "Somebody here is already called {name}." }}))
             return
         }
-        self.people.put(key, name)
+        let _ = self.people.put(key, name)       // in memory, where nothing can fail
         me.send(to_json(News{lines: self.history()}))
         self.everyone(News{here: self.names()})
     }
     if let text = said.text {
         let line = short(text, 2000)
-        if let name = self.people.get(key) { if line.len > 0 { self.say(name, line) } }
+        if let name = self.people.get(key) { if line.len > 0 and not self.say(name, line) { me.send(to_json(News{problem: "The message could not be kept."})) } }
     }
 }
 

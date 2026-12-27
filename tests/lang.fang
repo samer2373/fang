@@ -190,7 +190,7 @@ test "structs" {
     var pb = ps[1]
     exchange(mut pa, mut pb)
     assert pa.b == "z" and pb.b == "x" and pa != pb and pa == ps[1]
-    swap(ps, 0, 1)
+    swap(mut ps, 0, 1)
     assert ps[0].b == "z" and ps[0].a == 2 and ps[1].b == "x"
     assert "{ps[0]}" == "Pair\{a: 2, b: z\}"
 }
@@ -251,9 +251,9 @@ test "slices and lists" {
     assert v[2..5].len == 3 and v[2..5][1] == 9 and v[..2].len == 2 and v[97..][1] == 9604
     var a = [1, 2, 3, 4, 5]
     a[1] += 10
-    reverse(a)
+    reverse(mut a)
     assert "{a}" == "[5, 4, 3, 12, 1]"
-    sort(a)
+    sort(mut a)
     assert a[4] == 12 and a[0] == 1
     a.sort_by(|p, q| p > q)
     assert a[0] == 12
@@ -413,8 +413,8 @@ test "lists from literals" {
     assert xs.len() == 1
 }
 test "text has an order" {
-    let names = ["pear", "fig", "apple", "figs", ""]
-    sort_by(names, |a, b| a < b)
+    var names = ["pear", "fig", "apple", "figs", ""]
+    sort_by(mut names, |a, b| a < b)
     assert "{names}" == "[, apple, fig, figs, pear]"
     assert "a" <= "a" and "b" > "a" and not ("a" >= "b")
 }
@@ -441,9 +441,9 @@ test "number details" {
 }
 fn add_into(mut a: i64, ys: [mut]i64) { ys[0] = ys[0] + a }
 test "a mut element next to another array" {
-    let xs = [1, 2]
+    var xs = [1, 2]
     var ys = [5, 6]
-    add_into(mut xs[1], ys)
+    add_into(mut xs[1], mut ys)
     assert ys == [7, 6]
 }
 test "the upper half of a product" {

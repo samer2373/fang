@@ -190,7 +190,7 @@ fn regex(s: str, fixed: bool, ic: bool, whole: bool) -> Regex {
         exit(2)
     }
     var p = Parser{s: s}
-    p.add(Node{})
+    p.add(Node{op: Op.Accept})
     let root = p.expr(0)
     if p.pos != s.len { p.fail("unexpected ')'") }
 
@@ -306,7 +306,7 @@ fn Regex.scan(self, s: str, all: bool, buf: [mut]i64) -> List<Span> {
     let size = self.code.len
     var row = 0
     var prev = size
-    let ends = [-1; if all { s.len + 1 } else { 0 }]
+    var ends = [-1; if all { s.len + 1 } else { 0 }]
     var i = s.len
     while true {
         var c = -1

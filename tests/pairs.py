@@ -145,7 +145,7 @@ def change(place, how, inner):
     if place.endswith("!"): return f"if let q = {x} {{\n        var w = q\n        {change("w", 0, inner)}\n        {x} = w\n    }}"
     if inner[:2] == ".o": return f"dig(mut {place})" if how == 0 else None
     l = place + inner
-    return [f"{l}[0] = 9", f"set(mut {l}, 9)", f"for i in 0..1 {{ {l}[i] += 8 }}", f"{l}.view_mut()[0] = 9", f"swap({l}, 0, 1)\n    {l}[1] = {l}[0]\n    {l}[0] = 9", f"let had = {l}.pop()!\n    {l}[0] = 9\n    {l}.push(had)"][how]
+    return [f"{l}[0] = 9", f"set(mut {l}, 9)", f"for i in 0..1 {{ {l}[i] += 8 }}", f"{l}.view_mut()[0] = 9", f"swap(mut {l}, 0, 1)\n    {l}[1] = {l}[0]\n    {l}[0] = 9", f"let had = {l}.pop()!\n    {l}[0] = 9\n    {l}.push(had)"][how]
 PRE += """fn xs_of(e: E) -> List<i64> { return match e { .On(q) => q, .Two(_, q) => q, .Off => ZERO } }
 fn changed(e: E) -> E {
     match e {

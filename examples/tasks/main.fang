@@ -61,8 +61,7 @@ fn too_many(req: Request, db: Store) -> bool {
     let key = "limit:{now() / 10}"
     let n = (db.get(key) ?? "0").parse_int() ?? 0
     if n == 0 { for k in db.keys("limit:") { db.remove(k) } }
-    db.put(key, "{n + 1}")
-    if n < 20 { return false }
+    if db.put(key, "{n + 1}") and n < 20 { return false }
     req.set_header("Retry-After", "10")
     req.error(429, "too many attempts, try again in a moment")
     return true
@@ -203,8 +202,8 @@ test "names" {
 }
 test "tasks belong to one user" {
     let db = memory_store()
-    for i in 0..3 { db.save("task:ann:{i}", Task{id: i, title: "t{i}"}) }
-    db.save("task:bob:9", Task{id: 9, title: "secret"})
+    for i in 0..3 { assert db.save("task:ann:{i}", Task{id: i, title: "t{i}"}) }
+    assert db.save("task:bob:9", Task{id: 9, title: "secret"})
     let ts = tasks_of(db, "ann")
     assert ts.len == 3 and ts[0].title == "t2" and tasks_of(db, "an").len == 0
 }

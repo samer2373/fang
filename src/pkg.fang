@@ -122,6 +122,29 @@ fn add_packages(argv: []str) {
     print("\nuse \"pkg/{list[list.len - 1].name}\"      `fang audit FILE` shows what a program can do with its packages")
     exit(0)
 }
+// `--locked`: is every package that the program uses in the list, and is it exactly what was written down there?
+fn check_locked(root: str, used: []str) {
+    let list = read_pkgs("{root}{PKGS}")
+    for name in used {
+        if name == "" { continue }
+        let p = find(list, |p| p.name == name) else { give_up("the package `{name}` is not listed in {root}{PKGS}, so nobody else would get the same one; add it with `fang add ADDRESS {name}`") }
+        let dir = "{root}vendor/{name}"
+        if not exists("{dir}/.git") { give_up("{dir} was not made by `fang add`, so nothing says what it is") }
+        let head = pkg_head(dir)
+        if head != p.commit { give_up("{dir} is at {if head == "" { "an unknown version" } else { head[..12] }}, and {root}{PKGS} says {p.commit[..12]}; `fang add` gets that one") }
+        // compared by content: what git was told to overlook in its list of files does not hide a change
+        let names = git(["-C", dir, "ls-tree", "-r", "-z", "--name-only", head])
+        let known = names.out.split('\0')
+        for file in known {
+            if file == "" or not file.ends_with(".fang") { continue }
+            let was = git(["-C", dir, "rev-parse", "{head}:{file}"])
+            let is = git(["-C", dir, "hash-object", "--no-filters", "--", file])
+            if was.code != 0 or was.out != is.out { give_up("{dir}/{file} is not what the package's version {head[..12]} has in it") }
+        }
+        let more = git(["-C", dir, "ls-files", "-z", "--others"])
+        for file in more.out.split('\0') { if file.ends_with(".fang") { give_up("{dir}/{file} does not belong to the package") } }
+    }
+}
 fn run_quiet_git() -> bool { return git(["--version"]).code == 0 }
 fn last_part(url: str) -> str {
     var e = url.len

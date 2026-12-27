@@ -179,6 +179,28 @@ open(f"{tmp}/all_std.fang", "w", encoding="utf-8").write(everything + "fn main()
 tool("all modules together", ["check", f"{tmp}/all_std.fang"], 0)
 open(f"{tmp}/no_std.fang", "w", encoding="utf-8").write('use "std/nothing"\nfn main() {}\n')
 tool("all modules are listed", ["check", f"{tmp}/no_std.fang"], 1, *(f[:-5] for f in os.listdir(f"{here}/../std") if f.endswith(".fang") and f not in ("core.fang", "heap.fang", "hunt.fang")))
+open(f"{tmp}/new.fang", "w").write("""use "std/http"
+use "std/store"
+fn handle(req: Request, db: Store) {
+    let _ = db.put("hits", "1")
+    let n = req.work(|| 42) else { return }
+    req.text("{n}")
+}
+fn main() {
+    let db = memory_store()
+    let srv = must(listen(0))
+    while true { handle(srv.next(), db) }
+}
+""")
+tool("happens twice", ["check", "--json", f"{tmp}/new.fang"], 0, '"warning":true,"code":"twice"')
+open(f"{tmp}/once.fang", "w").write(open(f"{tmp}/new.fang").read().replace('    let _ = db', '    if not req.again() { let _ = db').replace('"1")', '"1") }'))
+tool("happens once", ["check", "--json", f"{tmp}/once.fang"], 0, no=("twice",))
+open(f"{tmp}/zero.fang", "w").write('extern "c" { fn strlen(s: str) -> i64 }\nfn main() { print(strlen("a\\0b")) }\n')
+tool("zero byte for C", ["check", "--json", f"{tmp}/zero.fang"], 1, '"code":"c-text"')
+open(f"{tmp}/never.fang", "w").write('fn pos(x: i64) -> i64 requires x > 0 { return x }\nfn main() { print(pos(-5)) }\n')
+tool("never fulfilled", ["check", "--json", f"{tmp}/never.fang"], 1, '"code":"contract-broken"')
+open(f"{tmp}/pair.fang", "w").write('struct P { a: i64 }\nfn larger<T>(a: T, b: T) -> T { return if a < b { b } else { a } }\nfn main() { print(larger(P{a: 1}, P{a: 2})) }\n')
+tool("who asked", ["check", "--json", f"{tmp}/pair.fang"], 1, "in `larger<P>`, called at", "pair.fang:3")
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
 open(f"{tmp}/w2.fang", "w", encoding="utf-8").write("fn main() {\n    var m = Map<i64, List<i64>>{}\n    for i in 0..9 {\n        var l = m.get(i % 2) ?? []\n        l.push(i)\n        m.set(i % 2, l)\n    }\n    print(m)\n}\n")
 tool("copies out of a map", ["check", "--json", f"{tmp}/w2.fang"], 0, '"code":"copies","at":', "out of the map to put it back", "w2.fang:6:")

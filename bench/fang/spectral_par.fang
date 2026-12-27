@@ -17,14 +17,14 @@ fn mul(v: []f64, out: [mut]f64, flip: bool) {
 }
 fn main() {
     let n = 3000
-    let u = [1.0; n]
-    let v = [0.0; n]
-    let t = [0.0; n]
+    var u = [1.0; n]
+    var v = [0.0; n]
+    var t = [0.0; n]
     for k in 0..10 {
-        mul(u, t, false)
-        mul(t, v, true)
-        mul(v, t, false)
-        mul(t, u, true)
+        mul(u, mut t, false)
+        mul(t, mut v, true)
+        mul(v, mut t, false)
+        mul(t, mut u, true)
     }
     var uv = 0.0
     var vv = 0.0

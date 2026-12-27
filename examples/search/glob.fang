@@ -2,8 +2,8 @@
 // components. Ordinary stars, classes and question marks stop at '/'.
 fn wild(p: str, s: str) -> bool {
     if p.index('*') == none and p.index('?') == none and p.index('[') == none and p.index('\\') == none { return s == p }
-    let ok = [false; s.len + 1]
-    let allowed = [false; 256]
+    var ok = [false; s.len + 1]
+    var allowed = [false; 256]
     ok[0] = true
     var i = 0
     while i < p.len {

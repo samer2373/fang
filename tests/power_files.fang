@@ -10,8 +10,8 @@ fn main() {
     assert write_file("{dir}/a", "one\n") and append_file("{dir}/a", "two\n") and read_file("{dir}/a") == "one\ntwo\n"
     assert replace_file("{dir}/a", "three") and rename("{dir}/a", "{dir}/b") and exists("{dir}/b") and list_dir(dir)!.len == 1
     let db = must(open_store("{dir}/db"))
-    for i in 0..3000 { db.put("k{i % 50}", "v{i}") }
-    db.sync()
+    for i in 0..3000 { assert db.put("k{i % 50}", "v{i}") }
+    assert db.sync()
     db.close()
     let again = must(open_store("{dir}/db"))
     assert again.len() == 50 and again.get("k49") == "v2999"

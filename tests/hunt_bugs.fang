@@ -41,13 +41,13 @@ fn find(ps: List<P>, n: str) -> ?i64 ensures result == none or (result ?? 0) < p
     return none
 }
 fn P.grow(mut self, by: i64) -> i64 requires by > 0 and by < 100 and self.x < 1000 ensures result > 0 { self.x += by
- return self.x }
+    return self.x }
 fn spin(n: i64) -> i64 requires n >= 0 ensures result == 0 { var k = n
- while k != 0 { k -= 2 }
- return k }
+    while k != 0 { k -= 2 }
+    return k }
 fn total(n: i64) -> i64 requires n >= 0 ensures result >= 0 { var t = 0
- for i in 0..n { t = t +% i }
- return max(t,0) }
+    for i in 0..n { t = t +% i }
+    return max(t,0) }
 fn main() { print(search([1,2,3], 2)) }
 enum Tree { Leaf, Node(&Tree, i64, &Tree) }
 fn Tree.depth(self) -> i64 ensures result < 3 {

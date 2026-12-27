@@ -15,7 +15,7 @@ test "save and load" {
     if platform() != "wasm" {
         match open_store(p) {
             .Ok(x) => { assert false }
-            .Err(e) => { assert e.contains("in use") }
+            .Err(e) => { assert e.contains("open already") }
         }
     }
     assert db.remove("n") and not db.remove("n") and not db.has("n")
@@ -27,7 +27,7 @@ test "save and load" {
     db.close()
     // an unfinished last write is set aside
     let whole = read_file(p)!
-    write_file(p, whole[0..whole.len - 3])
+    assert write_file(p, whole[0..whole.len - 3])
     db = must(open_store(p))
     assert db.has("note:1") and exists("{p}.lost") and db.put("after", "1")
     db.close()
@@ -38,12 +38,12 @@ test "save and load" {
     var b = List<u8>{}
     b.add(whole)
     b[40] = b[40] ^ 1
-    write_file(p, b.str())
+    assert write_file(p, b.str())
     match open_store(p) {
         .Ok(x) => { assert false }
         .Err(e) => { assert e.contains("damaged at byte 8") }
     }
-    write_file(p, "something else entirely")
+    assert write_file(p, "something else entirely")
     match open_store(p) {
         .Ok(x) => { assert false }
         .Err(e) => { assert e.contains("not a store") }
@@ -59,7 +59,7 @@ test "same as a Map, file stays small, scratch memory" {
     for i in 0..60000 {
         scratch {
             let k = "key{r.range(0, 400)}"
-            if r.chance(0.7) { db.put(k, "v{i}".repeat(r.range(0, 40))) } else { db.remove(k) }
+            if r.chance(0.7) { assert db.put(k, "v{i}".repeat(r.range(0, 40))) } else { db.remove(k) }
         }
     }
     r = rng(11)
@@ -82,7 +82,7 @@ test "same as a Map, file stays small, scratch memory" {
 test "memory store" {
     let a = memory_store()
     let b = memory_store()
-    a.put("x", "1")
+    assert a.put("x", "1")
     assert not b.has("x") and a.sync()
     a.close()
     assert b.len() == 0
@@ -92,7 +92,7 @@ test "damage and links" {
     assert make_dir(dir)
     let p = "{dir}/a.db"
     let db = must(open_store(p))
-    for i in 0..50 { db.put("k{i}", "value {i}") }
+    for i in 0..50 { assert db.put("k{i}", "value {i}") }
     db.close()
     let good = read_file(p)!
     // a damaged length in the middle must not make the rest look like an unfinished write
@@ -123,7 +123,7 @@ test "damage and links" {
     }
     if platform().starts_with("w") {
         let l = must(open_store(p))
-        for i in 0..40 { l.put("big", "x".repeat(50000)) }
+        for i in 0..40 { assert l.put("big", "x".repeat(50000)) }
         l.close()
         assert file_info(p)!.size < 1100000 and remove_file(p) and remove_file(q) and remove_file("{p}.lost") and remove_dir(dir)
         return
@@ -131,7 +131,7 @@ test "damage and links" {
     // rewriting the file goes through a link
     assert run_process(["ln", "-s", "a.db", "{dir}/link.db"]) == 0 and run_process(["chmod", "640", p]) == 0
     let l = must(open_store("{dir}/link.db"))
-    for i in 0..40 { l.put("big", "x".repeat(50000)) }
+    for i in 0..40 { assert l.put("big", "x".repeat(50000)) }
     l.close()
     assert file_info(p)!.size < 1100000
     if platform().starts_with("macos") or platform().starts_with("freebsd") { // their stat takes -f, and a link's own mode follows umask
@@ -142,7 +142,7 @@ test "damage and links" {
 test "batches" {
     let p = path("c")
     var db = must(open_store(p))
-    db.put("a", "1")
+    assert db.put("a", "1")
     var b = db.batch()
     assert b.commit()
     b.put("a", "2")
@@ -166,21 +166,21 @@ test "batches" {
     // a batch cut off anywhere is gone as a whole
     let last = 24 + 24 + 2 + 24 + 2
     for cut in 1..last {
-        write_file(p, whole[0..whole.len - cut])
+        assert write_file(p, whole[0..whole.len - cut])
         db = must(open_store(p))
         assert db.get("a") == "2" and not db.has("z") and db.len() == 3
         db.close()
     }
     // and a damaged one with something behind it is reported
     db = must(open_store(p))
-    db.put("later", "1")
+    assert db.put("later", "1")
     db.close()
     let more = read_file(p)!
     for at in [whole.len - last - 5, whole.len - last - 60] {
         var c = List<u8>{}
         c.add(whole)
         c[at] = c[at] ^ 4
-        write_file(p, c.str())
+        assert write_file(p, c.str())
         match open_store(p) {
             .Ok(x) => { assert false }
             .Err(e) => { assert e.contains("damaged") }
@@ -200,7 +200,7 @@ test "keys in order" {
     var rr = rng(7)
     for i in 0..20000 {
         let k = "{["a:", "b:", "", "a:x"][rr.range(0, 4)]}{rr.range(0, 6000)}"
-        if rr.range(0, 3) == 0 { db.remove(k); m.remove(k) } else { db.put(k, "{i}"); m[k] = i }
+        if rr.range(0, 3) == 0 { db.remove(k); m.remove(k) } else { assert db.put(k, "{i}"); m[k] = i }
         if i % 2000 == 77 {
             for p in ["", "a:", "b:", "a:x", "a:x1", "zz", "5"] {
                 var want: List<str> = []
@@ -220,7 +220,7 @@ test "keys in order" {
         }
     }
     // as a queue
-    for i in 0..5000 { db.put("q:{i * 7919 % 5000:05}", "{i}") }
+    for i in 0..5000 { assert db.put("q:{i * 7919 % 5000:05}", "{i}") }
     for i in 0..5000 {
         assert db.first("q:")! == "q:{i:05}"
         db.remove("q:{i:05}")

@@ -889,7 +889,7 @@ fn __verify_rsa(k: PublicKey, bits: i64, pss: bool, data: str, signature: str) -
         if (e >> bit & 1) == 1 { x = m.mul(x, base) }
         bit -= 1
     }
-    let one = [0 as u64; m.n]
+    var one = [0 as u64; m.n]
     one[0] = 1
     let plain = __to_bytes(m.mul(x, one), size)
     let h = __hash(bits, data)
@@ -1030,7 +1030,7 @@ fn signs_as(k: PrivateKey) -> i64 { return if k.curve == 256 { 0x0403 } else if 
 // A signature that `check_signature(k.open, signs_as(k), data, signature)` accepts. "" if the numbers of an RSA key do not belong together.
 fn sign(k: PrivateKey, data: str) -> str { return __sign(k, data, 0) }
 fn __sign(k: PrivateKey, data: str, table: i64) -> str {
-    let room = [0 as u8; 1024]
+    var room = [0 as u8; 1024]
     var n = 0
     scratch {
         let s = if k.curve == 0 { __sign_rsa(k, data) } else { __sign_curve(k, __hash(k.curve, data), random_bytes(32).str(), table) }
@@ -1111,14 +1111,14 @@ fn Curve.table(self) -> List<u64> {
 fn Curve.quick(self, k: []u64, table: i64) -> str {
     let p = self.p
     let n = p.n
-    let words = [0 as u64; 3 * n]
+    var words = [0 as u64; 3 * n]
     for i in 0..3 * n { words[i] = __load(table + i * 8) as u64 }
     var x = words[0..n]
     var y = words[n..2 * n]
     var z: []u64 = self.g.z
     let d = self.q.sub(k, words[2 * n..3 * n])
-    let qx = [0 as u64; n]
-    let qy = [0 as u64; n]
+    var qx = [0 as u64; n]
+    var qy = [0 as u64; n]
     for i in 0..n * 16 {
         let digit = d[i / 16] >> (i % 16 * 4) as u64 & 15
         var at = table + (3 + i * 32) * n * 8
@@ -1180,7 +1180,7 @@ fn __rsa_secret(k: PrivateKey, m: str) -> str {
     let c = p.mul(p.sub(one, p.mul(b, p.r2)), p.mul(__limbs(x[7], p.n), p.r2))
     let t = p.plain(c)
     // two + t * q
-    let out = [0 as u64; 2 * p.n]
+    var out = [0 as u64; 2 * p.n]
     for i in 0..p.n { out[i] = b[i] }
     for i in 0..p.n {
         var carry: u64 = 0
@@ -1204,7 +1204,7 @@ fn __rsa_secret(k: PrivateKey, m: str) -> str {
 // Nothing here goes another way because of what the numbers are, so that the time it takes tells nothing about a secret.
 struct Modulus { m: [mut]u64, n: i64, inverse: u64, r2: [mut]u64, t: [mut]u64, d: [mut]u64 }
 fn __limbs(s: str, n: i64) -> [mut]u64 {
-    let out = [0 as u64; n]
+    var out = [0 as u64; n]
     for i in 0..min(s.len, n * 8) { out[i / 8] = out[i / 8] | (s[s.len - 1 - i] as u64) << (i % 8 * 8) as u64 }
     return out
 }
@@ -1288,13 +1288,13 @@ fn Modulus.mul(self, a: []u64, b: []u64) -> [mut]u64 {
         t[n - 1] = f
         t[n] = t[n + 1] +% (f < c) as u64
     }
-    let out = [0 as u64; n]
-    let low = __minus(out, t[0..n], m)
-    __choose(out, t[0..n], 0 -% (low & (1 -% t[n])))
+    var out = [0 as u64; n]
+    let low = __minus(mut out, t[0..n], m)
+    __choose(mut out, t[0..n], 0 -% (low & (1 -% t[n])))
     return out
 }
 fn Modulus.add(self, a: []u64, b: []u64) -> [mut]u64 {
-    let out = [0 as u64; self.n]
+    var out = [0 as u64; self.n]
     var c: u64 = 0
     for i in 0..self.n {
         let u = a[i] +% b[i]
@@ -1303,12 +1303,12 @@ fn Modulus.add(self, a: []u64, b: []u64) -> [mut]u64 {
         out[i] = v
     }
     let low = __minus(self.d, out, self.m)
-    __choose(out, self.d, 0 -% (c | (1 -% low)))
+    __choose(mut out, self.d, 0 -% (c | (1 -% low)))
     return out
 }
 fn Modulus.sub(self, a: []u64, b: []u64) -> [mut]u64 {
-    let out = [0 as u64; self.n]
-    let mask = 0 -% __minus(out, a, b)
+    var out = [0 as u64; self.n]
+    let mask = 0 -% __minus(mut out, a, b)
     var c: u64 = 0
     for i in 0..self.n {
         let u = out[i] +% (self.m[i] & mask)
@@ -1319,29 +1319,29 @@ fn Modulus.sub(self, a: []u64, b: []u64) -> [mut]u64 {
     return out
 }
 fn Modulus.one(self) -> [mut]u64 {
-    let one = [0 as u64; self.n]
+    var one = [0 as u64; self.n]
     one[0] = 1
     return self.mul(one, self.r2)
 }
 // Out of the form that `mul` works with.
 fn Modulus.plain(self, a: []u64) -> [mut]u64 {
-    let one = [0 as u64; self.n]
+    var one = [0 as u64; self.n]
     one[0] = 1
     return self.mul(a, one)
 }
 // a ^ e, four bits of `e` at a time. Every entry of the table is read each time.
 fn Modulus.power(self, a: []u64, e: []u64) -> [mut]u64 {
-    let out = [0 as u64; self.n]
+    var out = [0 as u64; self.n]
     scratch {
         var table: List<[mut]u64> = [self.one()]
         for i in 0..15 { table.push(self.mul(table[i], a)) }
         var x = self.one()
-        let pick = [0 as u64; self.n]
+        var pick = [0 as u64; self.n]
         var i = e.len * 16 - 1
         while i >= 0 {
             for k in 0..4 { x = self.mul(x, x) }
             let d = e[i / 16] >> (i % 16 * 4) as u64 & 15
-            for k in 0..16 { __choose(pick, table[k], __same(k as u64, d)) }
+            for k in 0..16 { __choose(mut pick, table[k], __same(k as u64, d)) }
             x = self.mul(x, pick)
             i -= 1
         }
@@ -1353,10 +1353,10 @@ fn Modulus.power(self, a: []u64, e: []u64) -> [mut]u64 {
 fn __same(a: u64, b: u64) -> u64 { return 0 -% ((a ^ b) -% 1 >> 63) }
 // 1 / a for a prime modulus: a ^ (m - 2).
 fn Modulus.over(self, a: []u64) -> [mut]u64 {
-    let two = [0 as u64; self.n]
+    var two = [0 as u64; self.n]
     two[0] = 2
-    let e = [0 as u64; self.n]
-    __minus(e, self.m, two)
+    var e = [0 as u64; self.n]
+    __minus(mut e, self.m, two)
     return self.power(a, e)
 }
 
@@ -1411,7 +1411,7 @@ fn __tls_curve(bits: i64) -> Curve {
         ]
     }
     let p = __modulus(from_hex(numbers[0])!.str())
-    let one = [0 as u64; p.n]
+    var one = [0 as u64; p.n]
     one[0] = 1
     let g = CurveSpot{x: p.mul(__limbs(from_hex(numbers[3])!.str(), p.n), p.r2), y: p.mul(__limbs(from_hex(numbers[4])!.str(), p.n), p.r2), z: p.mul(one, p.r2)}
     return Curve{p: p, q: __modulus(from_hex(numbers[1])!.str()), b: p.mul(__limbs(from_hex(numbers[2])!.str(), p.n), p.r2), g: g, one: one}
@@ -1424,7 +1424,7 @@ fn Curve.spot(self, a: str, b: str) -> ?CurveSpot {
     let ky = __limbs(b, p.n)
     if not __less(kx, p.m) or not __less(ky, p.m) { return none }
     let x = p.mul(kx, p.r2)
-    let y = p.mul(ky, p.r2)
+    var y = p.mul(ky, p.r2)
     let three = p.add(self.g.z, p.add(self.g.z, self.g.z))
     return if p.mul(y, y) == p.add(p.mul(x, p.sub(p.mul(x, x), three)), self.b) { CurveSpot{x: x, y: y, z: self.g.z} } else { none }
 }
@@ -1440,7 +1440,7 @@ fn Curve.times(self, secret: str, s: CurveSpot) -> str {
         let mask = 0 -% (k[i / 64] >> (i % 64) as u64 & 1)
         let x = CurveSpot{x: __one_of(a.x, b.x, mask), y: __one_of(a.y, b.y, mask), z: __one_of(a.z, b.z, mask)}
         let both = p.sum(a, b)
-        let twice = p.double(x)
+        var twice = p.double(x)
         a = CurveSpot{x: __one_of(twice.x, both.x, mask), y: __one_of(twice.y, both.y, mask), z: __one_of(twice.z, both.z, mask)}
         b = CurveSpot{x: __one_of(both.x, twice.x, mask), y: __one_of(both.y, twice.y, mask), z: __one_of(both.z, twice.z, mask)}
         i -= 1
@@ -1449,18 +1449,18 @@ fn Curve.times(self, secret: str, s: CurveSpot) -> str {
     return "{__to_bytes(p.plain(f.x), p.n * 8)}{__to_bytes(p.plain(f.y), p.n * 8)}"
 }
 fn __one_of(a: []u64, b: []u64, mask: u64) -> [mut]u64 {
-    let out = [0 as u64; a.len]
+    var out = [0 as u64; a.len]
     for i in 0..a.len { out[i] = a[i] ^ (a[i] ^ b[i]) & mask }
     return out
 }
 // k plus once or twice the order, whichever has the bit above the words set. That bit is left out.
 fn Curve.even(self, k: []u64) -> [mut]u64 {
     let n = self.q.n
-    let once = [0 as u64; n]
-    let c = __plus(once, k, self.q.m)
-    let twice = [0 as u64; n]
-    __plus(twice, once, self.q.m)
-    __choose(twice, once, 0 -% c)
+    var once = [0 as u64; n]
+    let c = __plus(mut once, k, self.q.m)
+    var twice = [0 as u64; n]
+    __plus(mut twice, once, self.q.m)
+    __choose(mut twice, once, 0 -% c)
     return twice
 }
 // a + b into `out`; 1 if there is more than fits.
@@ -1726,19 +1726,19 @@ fn aes_unseal(key: str, nonce: str, also: str, sealed: str) -> ?str {
 // Turns the `n` bytes at `p` into the other form and gives the 16 bytes that vouch for them.
 fn __gcm(key: str, nonce: str, also: str, p: i64, n: i64, hide: bool) -> str {
     if key.len != 16 or nonce.len != 12 { panic("AES-128-GCM needs a key of 16 bytes and a nonce of 12") }
-    let tag = [0, 0]
+    var tag = [0, 0]
     scratch {
         let keys = __aes_keys(key)
         // block 0 of zeros, and the first counter
-        let first = [0; 8]
+        var first = [0; 8]
         __copy(__ptr(first) + 16, __ptr(nonce.bytes), 12)
         first[3] = first[3] | 1 << 56
         __aes(keys, __ptr(first))
         let h = [__big64(__ptr(first)), __big64(__ptr(first) + 8)]
-        let y = [0 as u64; 2]
-        __ghash(y, h, __ptr(also.bytes), also.len)
-        if not hide { __ghash(y, h, p, n) }
-        let block = [0; 8]
+        var y = [0 as u64; 2]
+        __ghash(mut y, h, __ptr(also.bytes), also.len)
+        if not hide { __ghash(mut y, h, p, n) }
+        var block = [0; 8]
         for b in 0..(n + 63) / 64 {
             for i in 0..4 {
                 let c = 2 + b * 4 + i
@@ -1748,17 +1748,17 @@ fn __gcm(key: str, nonce: str, also: str, p: i64, n: i64, hide: bool) -> str {
             __aes(keys, __ptr(block))
             let at = p + b * 64
             if n - b * 64 >= 64 { for i in 0..8 { __store(at + i * 8, __load(at + i * 8) ^ block[i]) } } else {
-                let last = [0; 8]
+                var last = [0; 8]
                 __copy(__ptr(last), at, n - b * 64)
                 for i in 0..8 { last[i] = last[i] ^ block[i] }
                 __copy(at, __ptr(last), n - b * 64)
             }
         }
-        if hide { __ghash(y, h, p, n) }
-        let sizes = [0, 0]
+        if hide { __ghash(mut y, h, p, n) }
+        var sizes = [0, 0]
         sizes[0] = __big64_of(also.len * 8)
         sizes[1] = __big64_of(n * 8)
-        __ghash(y, h, __ptr(sizes), 16)
+        __ghash(mut y, h, __ptr(sizes), 16)
         tag[0] = __big64_of(y[0] as i64) ^ first[2]
         tag[1] = __big64_of(y[1] as i64) ^ first[3]
     }
@@ -1995,9 +1995,9 @@ fn __sub_bytes(mut q: [8]u64) {
 }
 fn __aes_keys(key: str) -> [mut]u64 {
     // 11 round keys of 16 bytes, then each as bit planes for four blocks
-    let w = [0 as u8; 176]
+    var w = [0 as u8; 176]
     for i in 0..16 { w[i] = key[i] }
-    let four = [0 as u8; 64]
+    var four = [0 as u8; 64]
     var q: [8]u64 = [0; 8]
     var round: u8 = 1
     for i in 4..44 {
@@ -2013,7 +2013,7 @@ fn __aes_keys(key: str) -> [mut]u64 {
         }
         for j in 0..4 { w[i * 4 + j] = w[i * 4 - 16 + j] ^ t[j] }
     }
-    let out = [0 as u64; 88]
+    var out = [0 as u64; 88]
     for r in 0..11 {
         for i in 0..64 { four[i] = w[r * 16 + i % 16] }
         __to_planes(mut q, __ptr(four))

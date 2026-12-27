@@ -358,8 +358,8 @@ struct Power { name: str, chain: str, pos: i64 }
 fn Comp.powers(mut self) -> List<Power> {
     var out = List<Power>{}
     let n = self.insts.len
-    let from = [0; n]
-    let seen = [false; n]
+    var from = [0; n]
+    var seen = [false; n]
     var q = List<i64>{}
     if self.main_inst != 0 { q.push(self.main_inst) }
     for t in self.tests { q.push(t) }

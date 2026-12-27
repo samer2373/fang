@@ -594,7 +594,10 @@ fn add_trace_exe(c: Comp, object: str, path: str) {
     put8(mut out, row + 36, 0x40000040, 4)
     put8(mut out, head + 6, nsections + 1, 2)
     put8(mut out, head + 24 + 56, (top + table.len + unit - 1) / unit * unit, 4)
-    write_exe(path, out.str())
+    if not write_exe(path, out.str()) {
+        eprint("error: cannot write `{path}`")
+        exit(1)
+    }
 }
 
 // The sections of a program or of its notes for macOS, with the names that they have elsewhere.
@@ -726,5 +729,8 @@ fn add_trace(c: Comp, path: str) {
     // no sections any more
     put8(mut out, 40, 0, 8)
     put8(mut out, 58, 0, 6)
-    write_exe(path, out.str())
+    if not write_exe(path, out.str()) {
+        eprint("error: cannot write `{path}`")
+        exit(1)
+    }
 }

@@ -238,7 +238,7 @@ fn __socket_error(fd: i64) -> i64 {
 }
 // Waits until the socket can be read (1) or written (4), or the time is up.
 fn __ready(fd: i64, what: i64, until: i64) -> bool {
-    let p = [0]
+    var p = [0]
     while true {
         p[0] = fd | what << 32
         let left = (until - clock_ns() + 999999) / 1000000
@@ -423,7 +423,7 @@ fn __ask(server: str, name: str, until: i64, mut out: List<str>) -> bool {
         q[q.len - 3] = kinds[k] as u8
         if sent and __syscall(44, fd, __ptr(q.view()), q.len, 0x4000, 0, 0) != q.len { sent = false }
     }
-    let heard = [not sent, not sent]
+    var heard = [not sent, not sent]
     var sure = 0
     var by = until
     let room = [0 as u8; 4096]

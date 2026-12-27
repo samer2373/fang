@@ -24,7 +24,7 @@ fn main() {
                     match req.method {
                         "MESSAGE" => {
                             let id = req.socket().id
-                            if req.body.starts_with("name ") { db.put("name:{id}", req.body[5..req.body.len]) } else { srv.broadcast(req.path, "{db.get("name:{id}") ?? "?"}: {req.body}") }
+                            if req.body.starts_with("name ") { assert db.put("name:{id}", req.body[5..req.body.len]) } else { srv.broadcast(req.path, "{db.get("name:{id}") ?? "?"}: {req.body}") }
                         }
                         "CLOSE" => {
                             srv.broadcast(req.path, "{db.get("name:{req.socket().id}") ?? "?"} left {req.query.get("n") ?? ""} {req.cookie("c") ?? ""} {srv.sockets(req.path).len}")
@@ -45,7 +45,7 @@ fn main() {
                 }
                 "/odd" => {
                     let k = req.accept()
-                    if let q = k { db.save("kept", q.id) }
+                    if let q = k { assert db.save("kept", q.id) }
                 }
                 "/kept" => { req.text("1 {srv.socket(db.load<i64>("kept")!).send("late")}") }
                 "/bye" => {

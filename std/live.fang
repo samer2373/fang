@@ -121,7 +121,7 @@ fn __say(w: i64, kind: i64, data: str) -> bool {
         let n = data.len
         let more = if n < 126 { 0 } else if n < 65536 { 2 } else { 8 }
         let mask = random_bytes(4)
-        let out = [0 as u8; 6 + more + n]
+        var out = [0 as u8; 6 + more + n]
         out[0] = (128 | kind) as u8
         out[1] = (128 | (if more == 0 { n } else if more == 2 { 126 } else { 127 })) as u8
         for i in 0..more { out[2 + i] = (n >> ((more - 1 - i) * 8) & 255) as u8 }

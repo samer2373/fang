@@ -19,7 +19,7 @@ fn c_bytes(p: i64, n: i64) -> str {
     __c_copy(__ptr(b), p, n)
     return __str(b)
 }
-// Fills `to` with what is at `p`: `let r = [Rect{}]` and `c_read(p, r)`, then `r[0]`. For numbers, structs of numbers and handles.
+// Fills `to` with what is at `p`: `var r = [Rect{}]` and `c_read(p, mut r)`, then `r[0]`. For numbers, structs of numbers and handles.
 fn c_read<T>(p: i64, to: [mut]T) { if to.len > 0 { __c_copy(__ptr(to), p, to.len * (__ptr(to[1..]) - __ptr(to))) } }
 fn c_write<T>(p: i64, from: []T) { if from.len > 0 { __c_copy(p, __ptr(from), from.len * (__ptr(from[1..]) - __ptr(from))) } }
 // Where `xs` begins, for a struct that wants a pointer. It is good as long as `xs` is, and a List moves when it grows.

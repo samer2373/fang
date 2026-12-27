@@ -37,8 +37,8 @@ fn main() { print(f(-1)) }
 ### overlaps
 fn f(a: [mut]i64, b: []i64) { par for i in 0..4 { a[i] = b[i + 1] } }
 fn main() {
-    let xs = [0; 10]
-    f(xs, xs)
+    var xs = [0; 10]
+    f(mut xs, xs)
 }
 ### boom
 fn main() { panic("boom") }
@@ -55,14 +55,14 @@ fn main() {
 ### overlaps
 struct W { a: [mut]i64, b: [mut]i64 }
 fn main() {
-    let x = [0; 100]
+    var x = [0; 100]
     let w = W{a: x, b: x}
     par for i in 0..99 { w.a[i] = w.b[i + 1] }
 }
 ### overlaps
 struct W { a: [mut]i64 }
 fn main() {
-    let x = [0; 100]
+    var x = [0; 100]
     let w = W{a: x}
     par for i in 0..99 { w.a[i] = x[i + 1] }
 }
@@ -128,7 +128,7 @@ fn main() {
 }
 ### text for C has a zero byte in it
 extern "c" { fn strlen(s: str) -> i64 }
-fn main() { print(strlen("a\0b")) }
+fn main() { print(strlen("a\0b{args().len}")) }
 ### integer overflow
 fn pick(xs: []i64, start: i64) -> i64 {
     var at = start

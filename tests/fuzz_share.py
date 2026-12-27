@@ -218,8 +218,8 @@ def alias(r, k):
     # any slice of whole numbers in reach makes the compiler careful with all lists of them: most functions have none
     f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n    var res: Result<List<i64>, str> = .Ok(p)\n    var tt = tree(3, 1)\n    var t2 = tree(2, 5)\n" + "\n".join(out)
     f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]} {tt} {t2} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]}\")\n    return .Ok(0)\n}\n"
-    g = f"fn go{k}(n: i64) {{\n    var p: List<i64> = [1, 1]\n    var q: List<List<i64>> = [[2], [3, 3]]\n    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{{s: first[..]}}\n    k{k}(mut p, mut q, p[..], mut o, k, n)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n    set(mut p, 3)\n    sets(mut q, 1, 3)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n}}\n"
-    if not sli: g = g.replace("    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{s: first[..]}\n", "").replace(", p[..], mut o, k, n)", ", n)").replace(" {o} {k.s}", "")
+    g = f"fn go{k}(n: i64) {{\n    var p: List<i64> = [1, 1]\n    var q: List<List<i64>> = [[2], [3, 3]]\n    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{{s: first[..]}}\n    let _ = k{k}(mut p, mut q, first[1..], mut o, k, n)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n    set(mut p, 3)\n    sets(mut q, 1, 3)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n}}\n"
+    if not sli: g = g.replace("    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{s: first[..]}\n", "").replace(", first[1..], mut o, k, n)", ", n)").replace(" {o} {k.s}", "")
     return mix(r) + f + g
 def mix(r):
     # what is returned holds fields of what is about to go
@@ -237,7 +237,8 @@ def one(s):
     for w, c, m in (("safe", safe, "--dev"), ("dev", fang, "--dev")) + ((("release", fang, "--release"),) if s % 10 == 0 else ()):
         x = f"{tmp}/{s}{w}"; q = run([c, "build", "--quiet", m, p, "-o", x])
         if q.returncode:
-            if w == "safe": os.unlink(p); return "refused"
+            if w == "safe":
+                why.extend(x for x in q.stderr.split("\n") if x.startswith("error")); os.unlink(p); return "refused"
             return f"{p}: {w} does not compile\n{q.stderr[:600]}"
         q = run(["prlimit", "--as=2000000000", x], 20); os.unlink(x); res.append((q.returncode, q.stdout, q.stderr.split("\n")[0]))
     # a tree that doubles in every round
@@ -259,13 +260,15 @@ for a, b in (("    let r = self.origin(init)\n    if r < 0 {", "    let r = -1\n
     ("if self.keeps(d, pt) { arg = self.own(arg) }", "if self.files[d.file].is_std and d.recv != 0 { arg = self.own(arg) }")): assert text.count(a) == 1, a; text = text.replace(a, b)
 open(f"{src}/src/check.fang", "w").write(text)
 safe = f"{tmp}/safe"; q = run([fang, "build", "--quiet", "--dev", f"{src}/src/main.fang", "-o", safe]); assert q.returncode == 0, q.stderr
-bad = refused = 0
+bad = refused = 0; why = []
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
     for m in ex.map(one, range(seed0, seed0 + count)):
         if m == "refused": refused += 1
         elif m:
             bad += 1
             if bad <= 4: print("--- " + m)
-print(f"{count - bad - refused} of {count - refused} programs share nothing they should not, {refused} refused")
+if count and refused * 3 > count: bad += 1; print("too many programs are refused: the generator does not fit the language any more")
+print(f"{count - max(bad, 0) - refused} of {count - refused} programs share nothing they should not, {refused} refused")
+for w in sorted(set(why))[:6]: print("  refused:", w[:160])
 if not bad: shutil.rmtree(tmp)
 sys.exit(bad > 0)

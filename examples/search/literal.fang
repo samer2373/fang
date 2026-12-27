@@ -6,12 +6,12 @@ struct Needle { text: str, insensitive: bool, shift: []i64, failure: []i64 }
 
 fn needle(text: str, insensitive: bool) -> Needle {
     let p = if insensitive { text.lower() } else { text }
-    let skip = [p.len; 256]
+    var skip = [p.len; 256]
     for i in 0..p.len - 1 { skip[p[i]] = p.len - i - 1 }
     if insensitive {
         for c in 65..91 { skip[c] = skip[c + 32] }
     }
-    let fail = [0; p.len]
+    var fail = [0; p.len]
     var j = 0
     for i in 1..p.len {
         while j > 0 and p[i] != p[j] { j = fail[j - 1] }

@@ -69,7 +69,7 @@ const TEX = 16
 struct Scene { world: Sight, tex: []f32, sun: V, light: V, ambient: V, sky: V, horizon: V, night: f64, time: f64, far: f64 }
 
 fn paint_blocks() -> [mut]f32 {
-    let tex = [0.0 as f32; KINDS * 3 * TEX * TEX * 3]
+    var tex = [0.0 as f32; KINDS * 3 * TEX * TEX * 3]
     for k in 0..KINDS { for face in 0..3 { for v in 0..TEX { for u in 0..TEX {      // face: 0 side, 1 top, 2 bottom
         let n = mixed(u + k * 100, v + face * 100, 7)
         let m = mixed(u / 2 + k * 100, v / 2 + face * 100, 9)

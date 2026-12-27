@@ -113,19 +113,20 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
                 if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
                 if not self.zeroable(t) { return self.json_err(pos, t, "it has a field without a zero value") }
                 o.add("var v: __type_{t} = __zero_of()\n")
-                for i in 0..ty.nfields { if self.types[self.fields[ty.fields + i].ty].kind != TyK.Opt { o.add("var got{i} = false\n") } }
+                for i in 0..ty.nfields { if self.types[self.fields[ty.fields + i].ty].kind != TyK.Opt or self.fields[ty.fields + i].init > 0 { o.add("var got{i} = false\n") } }
                 o.add("r.open('\{')\nwhile r.member() \{\nmatch r.key \{\n")
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]
                     let nm = self.syms[f.sym]
                     o.add("\"{nm}\" => \{\nv.{nm} = __from_json(mut r)\nr.in_field(\"{nm}\")\n")
-                    if self.types[f.ty].kind != TyK.Opt { o.add("got{i} = true\n") }
+                    if self.types[f.ty].kind != TyK.Opt or f.init > 0 { o.add("got{i} = true\n") }
                     o.add("\}\n")
                 }
                 o.add("else => \{ r.skip() \}\n\}\n\}\n")
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]
-                    if self.types[f.ty].kind != TyK.Opt { o.add("if not got{i} \{ r.fail(\"missing field `{self.syms[f.sym]}` of {tn}\") \}\n") }
+                    if f.init < 0 { continue }
+                    if f.init != 0 { o.add("if not got{i} \{ v.{self.syms[f.sym]} = {self.syms[f.init]}() \}\n") } else if self.types[f.ty].kind != TyK.Opt { o.add("if not got{i} \{ r.fail(\"missing field `{self.syms[f.sym]}` of {tn}\") \}\n") }
                 }
                 o.add("return v\n")
             }

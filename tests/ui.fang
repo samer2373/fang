@@ -435,7 +435,7 @@ fn choose(mut ui: Ui, mut f: FileChoice) -> str {
 test "choosing a file" {
     let dir = private_dir()
     assert make_dir("{dir}/sub/deep") and write_file("{dir}/one.txt", "1") and write_file("{dir}/two.txt", "2") and write_file("{dir}/.hidden", "") and write_file("{dir}/sub/three.md", "3")
-    for i in 0..30 { write_file("{dir}/sub/deep/n{i + 10}", "") }
+    for i in 0..30 { assert write_file("{dir}/sub/deep/n{i + 10}", "") }
     var ui = test_ui(800, 600)
     var f = FileChoice{}
     assert choose(mut ui, mut f) == "" and not ui.page().contains("Open")
@@ -619,7 +619,7 @@ test "the right file" {
     ui.press("Open")
     assert choose(mut ui, mut f) == "{top}/b/.conf"
     // twice on a file opens it, twice on "Save" does not replace
-    for i in 0..6 { write_file("{dir}/a/{i}{i % 2}.txt", "") }
+    for i in 0..6 { assert write_file("{dir}/a/{i}{i % 2}.txt", "") }
     var opened = List<str>{}
     for y in [220, 260, 300] {
         f = FileChoice{}

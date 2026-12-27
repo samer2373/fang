@@ -110,7 +110,7 @@ fn __lock(may: i64) {
     let cpu = __host()
     if (allow & 65) == 64 {
         // std/net looks up names with these, and cannot open them any more afterwards; std/tls trusts those in the third
-        let three = [__settings("/etc/hosts"), __settings("/etc/resolv.conf"), ""]
+        var three = [__settings("/etc/hosts"), __settings("/etc/resolv.conf"), ""]
         let own = env("SSL_CERT_FILE") ?? ""
         for p in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"] { if three[2].len == 0 { three[2] = __settings(if own != "" { own } else { p }) } }
         __set_slot(30, __ptr(three))

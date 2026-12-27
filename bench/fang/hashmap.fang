@@ -9,7 +9,7 @@ fn next(mut s: u64) -> u64 {
 }
 fn main() {
     var s: u64 = 1
-    let table = [Entry{}; 1 << 21]
+    var table = [Entry{}; 1 << 21]
     var keys = 0
     for i in 0..5000000 {
         let key = next(mut s) % 1000000

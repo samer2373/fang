@@ -266,7 +266,7 @@ fn Canvas.png(self) -> str {
     for p in self.pixels[0..self.width * self.height] { if p >> 24 != 0 { clear = true } }
     let step = if clear { 4 } else { 3 }
     let size = self.width * step
-    let raw = [0 as u8; self.height * (size + 1)]
+    var raw = [0 as u8; self.height * (size + 1)]
     // `step` zeros before each line
     var above = [0 as u8; size + step]
     var line = [0 as u8; size + step]
@@ -491,9 +491,9 @@ fn __outline(s: i64, g: i64, m: Matrix_, mut out: List<f64>, depth: i64) {
     let n = __be16(file + at + contours * 2 - 2) + 1
     at += contours * 2
     at += 2 + __be16(file + at)
-    let on = [0 as u8; n]
-    let xs = [0.0; n]
-    let ys = [0.0; n]
+    var on = [0 as u8; n]
+    var xs = [0.0; n]
+    var ys = [0.0; n]
     var i = 0
     while i < n and at < end {
         let f = __load(file + at) & 255
@@ -644,11 +644,11 @@ fn __drawn(s: i64, g: i64, size: i64, shift: i64) -> i64 {
             let w = floor(x1) as i64 + 1 - left
             let h = floor(y1) as i64 + 1 - top
             if w > 0 and h > 0 and w <= 4096 and h <= 4096 {
-                let acc = [0.0 as f32; (w + 2) * h]
+                var acc = [0.0 as f32; (w + 2) * h]
                 for i in 0..segs.len / 4 {
-                    __edge(acc, w, h, segs[i * 4] - left as f64, segs[i * 4 + 1] - top as f64, segs[i * 4 + 2] - left as f64, segs[i * 4 + 3] - top as f64)
+                    __edge(mut acc, w, h, segs[i * 4] - left as f64, segs[i * 4 + 1] - top as f64, segs[i * 4 + 2] - left as f64, segs[i * 4 + 3] - top as f64)
                 }
-                let bits = [0 as u8; w * h]
+                var bits = [0 as u8; w * h]
                 for y in 0..h {
                     var sum = 0.0
                     for x in 0..w {

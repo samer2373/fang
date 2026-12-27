@@ -1,8 +1,8 @@
 // Sixteen ranges, each making all 50 passes with eight partial sums, as in the other languages.
 fn main() {
     let n = 10000000
-    let a = [0.0; n]
-    let b = [0.0; n]
+    var a = [0.0; n]
+    var b = [0.0; n]
     par for i in 0..n {
         a[i] = i as f64 * 0.5
         b[i] = 1.0 / (i + 1) as f64

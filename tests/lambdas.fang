@@ -78,7 +78,7 @@ test "a block" {
 test "in parallel" {
     let k = 3
     let f = adder(k)
-    let out = [0; 1000]
+    var out = [0; 1000]
     par for i in 0..1000 { out[i] = f(i) + twice(|x| x + i, 1) }
     assert out[999] == 999 + 3 + 1 + 999 * 2
     let big: List<i64> = [2; 1000]

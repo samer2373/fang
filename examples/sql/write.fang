@@ -39,8 +39,8 @@ fn create_table(p: &mut Parser) {
     need(p, ")")
     if not boundary(p) { return }
     names.push(t.name)
-    p.db.pending.save("catalog", names)
-    p.db.pending.save("t/{t.name}", t)
+    let _ = p.db.pending.save("catalog", names)
+    let _ = p.db.pending.save("t/{t.name}", t)
 }
 
 fn create_index(p: &mut Parser) {
@@ -74,8 +74,8 @@ fn drop_table(p: &mut Parser) {
     let rel = relation(p, t)
     drop_pages(rel.rows, t.root.top)
     for tree in rel.indexes { if not tree.primary { drop_pages(tree, tree.root.top) } }
-    p.db.pending.put("t/{t.name}", "")
-    p.db.pending.save("catalog", names)
+    let _ = p.db.pending.put("t/{t.name}", "")
+    let _ = p.db.pending.save("catalog", names)
 }
 
 fn convert(p: &mut Parser, c: Column, v: V) -> V {

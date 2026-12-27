@@ -1,4 +1,6 @@
 // What programs of every day need: options, tables, dates, numbers for people, sorting.
+use "std/growing"
+use "std/json"
 use "std/args"
 use "std/csv"
 use "std/time"
@@ -10,7 +12,7 @@ struct Options {
     since: ?str
     size: u8
     ratio: f64
-    level: Level
+    level: Level = .Low
     n: i64
     tag: List<str>
     ports: List<i64>
@@ -100,25 +102,25 @@ test "sorting keeps everything and the order of equals" {
             h = (h *% 1103515245 +% 12345) & 0x7FFFFFFF
             xs.push(R{k: (h >> 8) % keys, l: [0]})
         }
-        if n % 7 == 0 { sort_by(xs, |a, b| a.k < b.k) }
+        if n % 7 == 0 { sort_by(mut xs, |a, b| a.k < b.k) }
         if n % 14 == 0 { for i in 0..len / 9 { xs[len - 1 - i].k = i } }
         for i in 0..len {
             xs[i].i = i
             xs[i].l[0] = i
         }
-        sort_by(xs, |a, b| a.k < b.k)
+        sort_by(mut xs, |a, b| a.k < b.k)
         for i in 0..len {
             assert xs[i].l[0] == xs[i].i
             if i > 0 { assert xs[i - 1].k < xs[i].k or xs[i - 1].k == xs[i].k and xs[i - 1].i < xs[i].i }
         }
         // answers that contradict themselves: nothing gets lost, nothing is there twice
-        sort_by(xs, |a, b| (a.i * 7 + b.i * 13) % 5 < 2)
-        let seen = [false; len]
+        sort_by(mut xs, |a, b| (a.i * 7 + b.i * 13) % 5 < 2)
+        var seen = [false; len]
         for x in xs {
             assert not seen[x.i] and x.l[0] == x.i
             seen[x.i] = true
         }
-        sort_by(xs, |a, b| a.i >= b.i)
+        sort_by(mut xs, |a, b| a.i >= b.i)
         for i in 0..len { assert xs[i].i == len - 1 - i }
     }
 }
@@ -186,7 +188,7 @@ test "nested" {
     g.push(row)
     g.push([7])
     g[0].push(9)
-    bump(g[1])
+    bump(mut g[1])
     assert g[0][2] == 9 and sum(g[1]) == 107 and g.len == 4 and sum(g[2]) == 11 and row[0] == 5
     for r in g { assert r.len > 0 }
     var d = [[[1.5]], [[2.0], [3.0]]]
@@ -219,7 +221,7 @@ test "arrays as lists" {
     let l: List<i64> = c
     c[0] = 5
     assert l[0] == 1
-    var m = give(c)
+    var m = give(mut c)
     m[1] = 8
     assert c[1] == 2
     var z = [0; 1000]
@@ -264,3 +266,77 @@ test "tables" {
     for i in 0..3 { rows.push(["{i * 7}", "ok"]) }
     assert table(rows) == "id  state\n 0  ok\n 7  ok\n14  ok\n" and table([]) == "" and table([["1", "-"]]) == "1  -\n"
 }
+test "text that only grows" {
+    var g = Growing{}
+    g.add("one")
+    let a = g.str()
+    var h = g
+    g.add(" two")
+    h.add(" and")
+    let b = g.str()
+    for i in 0..1000 { g.add("{i}") }
+    assert a == "one" and b == "one two" and h.str() == "one and" and g.str().starts_with("one two012") and g.len() == 7 + 2890
+}
+enum Rank { Admin, User, Guest(i64) }
+struct Inner { on: bool = true, name: str = "no{1 + 1}", at: List<i64> = [1, 2] }
+struct Member { name: str, rank: Rank = .User, limit: i64 = 10, inner: Inner, maybe: ?i64 = 5, __n: i64 = 7 }
+struct Pack<T> { x: T, list: List<T> = [], how: Rank = .Guest(3) }
+struct Newer { name: str, rank: Rank = .User, n: i64 = 4, m: ?str = "x" }
+test "fields with defaults" {
+    var a = Member{name: "eve"}
+    let b = Member{name: "bob", inner: Inner{at: []}, limit: 0}
+    a.inner.at.push(9)
+    assert a.rank == .User and a.limit == 10 and a.maybe == 5 and a.__n == 7 and a.inner == Inner{at: [1, 2, 9]}
+    assert b.limit == 0 and b.inner.name == "no2" and b.inner.at.len == 0 and Member{}.inner.at == [1, 2]
+    assert Pack{x: "s"}.how == .Guest(3) and Pack{x: 1.5}.list.len == 0
+}
+test "defaults for what a text does not have" {
+    let old = must(read_json<Newer>("\{\"name\": \"old\"\}"))
+    assert old == Newer{name: "old", rank: .User, n: 4, m: "x"}
+    let full = must(read_json<Newer>("\{\"name\": \"old\", \"rank\": \"Admin\", \"m\": null, \"n\": 1\}"))
+    assert full.rank == .Admin and full.n == 1 and full.m == none
+    assert if let .Err(_) = read_json<Newer>("\{\}") { true } else { false }
+}
+fn first_nine(mut xs: List<i64>) { xs[0] = 9 }
+fn fresh() -> List<i64> { return [1, 2, 3] }
+test "literals are values" {
+    let a = [1, 2, 3]
+    var b = a
+    b[0] = 5
+    first_nine(mut b)
+    assert a == [1, 2, 3] and b == [9, 2, 3] and fresh() == a
+    var grid = [[0; 3]; 2]
+    grid[0][1] = 7
+    let copy = grid
+    grid[1][2] = 8
+    assert grid == [[0, 7, 0], [0, 0, 8]] and copy == [[0, 7, 0], [0, 0, 0]]
+    var rows = [a, a]
+    rows[0][0] = 4
+    assert rows[1][0] == 1 and a[0] == 1
+    var order = [3, 1, 2]
+    let was = order
+    sort(mut order)
+    assert order == [1, 2, 3] and was == [3, 1, 2]
+}
+struct Known { a: List<i64>, n: i64 }
+fn lengths(n: i64) -> i64 {
+    if n < 5 or n > 1000 { return 0 }
+    var xs = [0; n]
+    xs[4] = 1
+    prove xs.len == n
+    let ys = [1, 2, 3]
+    prove ys.len == 3
+    var zs: List<i64> = []
+    prove zs.len == 0
+    let g = Known{a: [1, 2], n: 3}
+    prove g.a.len == 2
+    let c = xs
+    prove c.len == n
+    return xs[4] + ys[2] + g.a[1]
+}
+fn turns() -> i64 {
+    var s = 0
+    for i, a in [7, 8, 9] { prove i < 3; s += a }
+    return s
+}
+test "lengths that are known" { assert lengths(9) == 6 and lengths(2) == 0 and turns() == 24 }

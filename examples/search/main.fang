@@ -106,12 +106,12 @@ fn collect(mut stats: Stats, job: Job, r: Report) {
 }
 
 fn batch(o: Options, jobs: []Job, mut stats: Stats) {
-    let reports = [Report{}; jobs.len]
+    var reports = [Report{}; jobs.len]
     // The runtime divides a range into at most 256 contiguous chunks.
     // Give each chunk a large file early, filling gaps with small ones.
     let stride = (jobs.len + 255) / 256
-    let order = [-1; jobs.len]
-    let slot = [0; jobs.len]
+    var order = [-1; jobs.len]
+    var slot = [0; jobs.len]
     var big = 0
     var small = 0
     for i, job in jobs {
@@ -158,13 +158,13 @@ fn walk(o: Options, jobs: []Job, root: i64, depth: i64, mut stats: Stats) {
             return
         }
         let pending = dirs.view()
-        let lists = [Listing{}; pending.len]
+        var lists = [Listing{}; pending.len]
         if pending.len == 1 { lists[0] = Listing{jobs: expand(o, pending[0], root)} } else {
             par for i in 0..pending.len { lists[i] = Listing{jobs: expand(o, pending[i], root)} }
         }
         var size = jobs.len - dirs.len
         for group in lists { size += group.jobs.len }
-        let next = [Job{}; size]
+        var next = [Job{}; size]
         var k = 0
         var j = 0
         for job in jobs {

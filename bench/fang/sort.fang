@@ -8,9 +8,9 @@ fn next(mut s: u64) -> u64 {
 fn main() {
     var s: u64 = 42
     let n = 10000000
-    let a = [0 as u64; n]
+    var a = [0 as u64; n]
     for i in 0..n { a[i] = next(mut s) }
-    sort(a)
+    sort(mut a)
     for i in 1..n { assert a[i - 1] <= a[i] }
     var t: u64 = 0
     for i in 0..n { t = t +% (a[i] ^ i as u64) }

@@ -69,7 +69,7 @@ fn open_ui(title: str, width: i64, height: i64) -> Result<Ui, str> {
 fn test_ui(width: i64, height: i64) -> Ui {
     if width < 1 or height < 1 or width > 16384 or height > 16384 { panic("{width} x {height} is not a size for a page") }
     let n = width * height
-    let room = [0 as u32; n]
+    var room = [0 as u32; n]
     return __ui_on(Window{width: width, height: height, scale: 1.0, pixels: room, __room: room, __raw: [0; 4], mouse_x: -1, mouse_y: -1}, true)
 }
 fn __ui_on(w: Window, testing: bool) -> Ui {
@@ -1166,7 +1166,7 @@ fn Ui.dialog(self, title: str, width: i64) {
 //     if let path = ui.file(mut files) { ... }
 //
 // An existing file is only given back by `save` after asking. To be called outside of `scratch` blocks.
-struct FileChoice { asking: bool, saving: bool, name: str, folder: str, __typed: str, __list: List<str>, __from: i64, __sure: str, __said: str, __fresh: bool, __want: str, __shown: List<str>, __new: bool }
+struct FileChoice { asking: bool, saving: bool, name: str, folder: str, __typed: str = "", __list: List<str> = [], __from: i64 = 0, __sure: str = "", __said: str = "", __fresh: bool = false, __want: str = "", __shown: List<str> = [], __new: bool = false }
 fn FileChoice.open(mut self, folder: str) {
     self.__start(folder)
     self.saving = false

@@ -8,10 +8,10 @@ extern "./odd.c" {
 }
 
 fn order(a: i64, b: i64) -> i32 {
-    let x = [0 as i32]
-    let y = [0 as i32]
-    c_read(a, x)
-    c_read(b, y)
+    var x = [0 as i32]
+    var y = [0 as i32]
+    c_read(a, mut x)
+    c_read(b, mut y)
     return y[0] - x[0]
 }
 
@@ -27,17 +27,17 @@ test "calls" {
     assert p.x == 2.0 and p.y == 4.0 and odd_middle([], 0).x == 0.0
     odd_move(mut p, 0.5)
     assert p.x == 2.5 and p.y == 4.5
-    let room = [0 as u8; 40]
-    assert odd_read(room, 8) == 8 and room[7] == 7 and room[8] == 0
-    let xs = [3 as i32, 9, 1, 7]
-    odd_sort(xs, 4, none)
+    var room = [0 as u8; 40]
+    assert odd_read(mut room, 8) == 8 and room[7] == 7 and room[8] == 0
+    var xs = [3 as i32, 9, 1, 7]
+    odd_sort(mut xs, 4, none)
     assert xs[0] == 3
-    odd_sort(xs, 4, order)
+    odd_sort(mut xs, 4, order)
     assert xs[0] == 9 and xs[3] == 1
     odd_each(none, 0)
     odd_each(|i, name, data| { assert c_text(name)! == if i == 1 { "one" } else { "two" } and data == 5 }, 5)
     assert sum3(3, 1 << 40, 2, -3) == (1 << 40) - 1
-    let n = show(room, 40, "%.2f %s", 2.5, "text")
+    let n = show(mut room, 40, "%.2f %s", 2.5, "text")
     assert n == 9 and c_bytes(c_address(room), n as i64) == "2.50 text"
 }
 test "handles" {
@@ -59,13 +59,13 @@ test "a struct with everything" {
     assert c_text(b.title)! == "a title" and b.corners[0].x == 1.25 and b.more == 200 and b.any[0] == 0x1122334455667788 and b.grid[0][1] == 0.5 and b.colour == ODD_PINK
     assert b.inner.a == -5 and b.next != 0
     // read it again from where C sees it
-    let copy = [Odd_box{}]
-    c_read(b.next, copy)
+    var copy = [Odd_box{}]
+    c_read(b.next, mut copy)
     assert copy[0].more == 200
-    let room = c_new(1, odd_box_size() as i64)
+    var room = c_new(1, odd_box_size() as i64)
     c_write(room, copy)
-    let back = [Odd_box{}]
-    c_read(room, back)
+    var back = [Odd_box{}]
+    c_read(room, mut back)
     assert back[0].corners[0].x == 1.25
     c_free(room)
 }
@@ -76,8 +76,8 @@ test "numbers as C has them" {
 }
 test "types that differ only in capitals, arrays, sizes" {
     assert odd_pair_sum([Odd_pair{x: 1.5, y: 2.0}]) == 3.5 and odd_pair_add([Odd_pair2{x: 1, y: 2}]) == 3
-    let two = [0 as i32; 3]
-    odd_two(two)
+    var two = [0 as i32; 3]
+    odd_two(mut two)
     assert two[0] == 11 and two[1] == 22 and two[2] == 0
     assert odd_quadruple(1 << 40) == 1 << 42 and odd_tiny_of(1) as i64 == ODD_TB and odd_tiny_of(5) as i64 == ODD_TC
 }

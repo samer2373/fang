@@ -95,11 +95,12 @@ fn new_app(dir: str) {
         eprint("error: cannot create `{dir}`: choose a folder name that does not exist yet")
         exit(1)
     }
-    write_file("{dir}/main.fang", APP_MAIN)
-    write_file("{dir}/page.html", APP_PAGE)
-    write_file("{dir}/test.sh", APP_TEST)
-    write_file("{dir}/README.md", APP_READ)
-    write_file("{dir}/.gitignore", "data/\napp\n")
+    for file in [["main.fang", APP_MAIN], ["page.html", APP_PAGE], ["test.sh", APP_TEST], ["README.md", APP_READ], [".gitignore", "data/\napp\n"]] {
+        if not write_file("{dir}/{file[0]}", file[1]) {
+            eprint("error: cannot write `{dir}/{file[0]}`")
+            exit(1)
+        }
+    }
     print("created {dir}: a web app with accounts, a JSON API and storage\n\n  cd {dir}\n  fang run main.fang        then open http://127.0.0.1:8080\n  sh test.sh                its tests\n")
     exit(0)
 }

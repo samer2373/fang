@@ -115,7 +115,7 @@ fn at_once<T>(n: i64, most: i64, f: fn(i64) -> T) -> List<?T> {
             }
             continue
         }
-        let polls = [0; going.len]
+        var polls = [0; going.len]
         for i in 0..going.len { polls[i] = going[i].__pipe | 1 << 32 }
         __syscall(7, __ptr(polls), going.len, -1, 0, 0, 0)
         for j in 0..polls.len {

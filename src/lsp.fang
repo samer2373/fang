@@ -518,7 +518,7 @@ fn Desk.find_roots(self, path: str) {
     }
     for f in without { with_main.push(f) }
     if with_main.len == 0 { with_main.push(path) }
-    self.roots.put(path, with_main.join("\n"))
+    let _ = self.roots.put(path, with_main.join("\n"))
 }
 const PROJECT = 20000
 fn project_files(dir: str, depth: i64, mut out: List<str>) {
@@ -549,7 +549,7 @@ fn Desk.check(self, path: str) {
     if r.out == "" and r.err.starts_with("error: ") { by.set(path, ["\{\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":0,\"character\":1\}\},\"severity\":1,\"source\":\"fang\",\"message\":{to_json(r.err.trim()[7..])}\}"]) }
     // files that were marked because of this one and are fine now
     for old in (self.marked.get(path) ?? "").lines() { if not by.has(old) { by.set(old, []) } }
-    self.marked.put(path, by.keys.join("\n"))
+    let _ = self.marked.put(path, by.keys.join("\n"))
     for file, list in by { say("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{to_json(uri_of(real_file(file)))},\"diagnostics\":[{list.join(",")}]\}\}") }
 }
 fn word_at(s: str, at: i64) -> i64 {
@@ -648,7 +648,7 @@ fn language_server(me: str) {
     exit(0)
 }
 // The library as shown by `real_file` is right as it is.
-fn Desk.look_later(self, path: str) { if not path.contains("/fang/{VERSION}/std/") { self.late.put(self.root(path), "") } }
+fn Desk.look_later(self, path: str) { if not path.contains("/fang/{VERSION}/std/") { let _ = self.late.put(self.root(path), "") } }
 // One message. true: this was the last.
 fn Desk.serve(self, body: str) -> bool {
     let m = from_json<Json>(body) else { return false }
@@ -658,7 +658,7 @@ fn Desk.serve(self, body: str) -> bool {
     match what {
         "initialize" => {
             let folder = path_of_uri(js(m, "params.rootUri"))
-            if folder.len > 1 { self.roots.put("", if folder.ends_with("/") { folder } else { "{folder}/" }) }
+            if folder.len > 1 { let _ = self.roots.put("", if folder.ends_with("/") { folder } else { "{folder}/" }) }
             reply(id, "\{\"capabilities\":\{\"textDocumentSync\":\{\"openClose\":true,\"change\":2,\"save\":true\},\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\"\\\"\",\"/\"]\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}\},\"serverInfo\":\{\"name\":\"fang\",\"version\":\"{VERSION}\"\}\}")
             return false
         }
@@ -668,7 +668,7 @@ fn Desk.serve(self, body: str) -> bool {
             return false
         }
         "textDocument/didOpen" => {
-            self.docs.put(path, js(m, "params.textDocument.text"))
+            let _ = self.docs.put(path, js(m, "params.textDocument.text"))
             self.find_roots(path)
             self.look_later(path)
             return false
@@ -684,7 +684,7 @@ fn Desk.serve(self, body: str) -> bool {
                     text = "{text[0..from]}{js(c, "text")}{text[to..]}"
                 }
             }
-            self.docs.put(path, text)
+            let _ = self.docs.put(path, text)
             self.look_later(path)
             return false
         }

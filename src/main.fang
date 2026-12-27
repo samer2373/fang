@@ -1,4 +1,5 @@
 // The Fang compiler driver.
+use "std/growing"
 use "tools"
 use "ast"
 use "habits"
@@ -20,13 +21,13 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.2.0"
+const VERSION = "0.3.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work"
+const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -35,6 +36,7 @@ fn module_text(name: str) -> str {
         "regex" => embed("../std/regex.fang"),
         "zip" => embed("../std/zip.fang"),
         "work" => embed("../std/work.fang"),
+        "growing" => embed("../std/growing.fang"),
         "postgres" => embed("../std/postgres.fang"),
         "image" => embed("../std/image.fang"),
         "time" => embed("../std/time.fang"),
@@ -251,7 +253,7 @@ fn usage() {
     print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
     print("  fang prove FILE          show which checks were proven away")
     print("  fang copies FILE         show where lists, maps and what holds them are copied")
-    print("  fang profile FILE [args] run it and show which lines and functions take the time (Linux)")
+    print("  fang profile FILE [args] run it and show which lines and functions take the time, with --memory which take the memory (Linux)")
     print("  fang audit FILE          list everything the program can touch, with proof")
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
     print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
@@ -262,6 +264,7 @@ fn usage() {
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
     print("  --release / --dev        choose the backend for run, build and test")
+    print("  --locked                 refuse packages that are not in fang.pkgs, or not exactly the version it names")
     print("  --allow none|read,write,run,net,connect,window   refuse, at compile time and in the kernel, anything else")
     print("  --grade                  with hunt: plant bugs and see whether the contracts notice")
     print("  --only NAME, --runs N    with hunt: one function, inputs per function; with test: only tests whose name contains NAME")
@@ -532,6 +535,8 @@ fn main() {
     var runs = 10000
     var patch = ""
     var quiet = false
+    var by_memory = false
+    var locked = false
     var debug = false
     var grade = false
     let own = platform()
@@ -583,7 +588,7 @@ fn main() {
             debug = true
             release = true
             asked = true
-        } else if a == "--quiet" { quiet = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
+        } else if a == "--quiet" { quiet = true } else if a == "--memory" and cmd == "profile" { by_memory = true } else if a == "--locked" { locked = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
             release = true
             asked = true
         } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
@@ -636,6 +641,7 @@ fn main() {
         if (allow & 32) != 0 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
         c.entry = "__main"
     }
+    if locked { check_locked(pkg_root(file), c.units[..]) }
     c.test_mode = cmd == "test"
     c.tests_like = if cmd == "test" { only } else { "" }
     c.debug = debug
@@ -706,6 +712,7 @@ fn main() {
         } else { out = "{tmpbase}{exe_ending(target)}" }
     } else if target.starts_with("windows") and not out.ends_with(".exe") { out = "{out}.exe" }
     if cmd == "profile" { c.profile = "{tmpbase}.samples" }
+    c.by_memory = by_memory
     if release {
         if not make_c(mut c, "{tmpbase}.c", out, target, if debug { 0 } else if cmd == "build" or asked { 3 } else { 1 }, generic, strict) {
             if cmd == "build" or tmpbase.len > 0 { drop_private_dir(tmpdir) }
@@ -733,7 +740,10 @@ fn main() {
         exit(r.code)
     }
     if cmd == "profile" {
-        write_file(c.profile, "")
+        if not write_file(c.profile, "") {
+            eprint("error: cannot write `{c.profile}`")
+            exit(1)
+        }
         // Ctrl+C is for the program; this one goes on and reports
         let code = run_patiently(av.view())
         let data = read_file(c.profile) ?? ""
@@ -850,14 +860,20 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         cc.push(made)
         if windows { cc.push("-Wl,--stack,16777216") }
         let mac = apart and not windows
-        if mac { write_file("{src}.calls", "\0".repeat(8)) }
+        if mac and not write_file("{src}.calls", "\0".repeat(8)) {
+            eprint("error: cannot write `{src}.calls`")
+            exit(1)
+        }
         code = run_process(cc.view())
         if mac and code == 0 {
             // the program is linked again: now with the table, and without the notes about notes
             let notes = "{src}.dSYM"
             run_capture(["dsymutil", out, "-o", notes], "")
             let table = mac_table(c, out, "{notes}/Contents/Resources/DWARF/{out[dir_of(out).len..].replace("/", "")}")
-            if table != "" { write_file("{src}.calls", table) }
+            if table != "" and not write_file("{src}.calls", table) {
+                eprint("error: cannot write `{src}.calls`")
+                exit(1)
+            }
             cc.push("-Wl,-S")
             code = run_process(cc.view())
             remove_file("{src}.calls")

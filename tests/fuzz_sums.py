@@ -52,7 +52,7 @@ class G:
         elif r.random() < .15: loop = f"    for y in 0..3 {{\n    for i in {lo}..{n} {{\n{B}\n    }}\n    }}"
         else: loop = f"    for i in {lo}..{n} {{\n{B}\n    }}"
         def cast(v, a, b): return v
-        return f"fn k{i}(a: []{t}, b: []{t}, mut o: [mut]{t}, w: {t}, m: i64, t0: {tt}, c0: i64) {{\n    var t: {tt} = t0\n    var c = c0\n    {pre}{loop}\n    print(\"{{t}} {{c}}\")\n}}\n", t, tt
+        return f"fn k{i}(a: []{t}, b: []{t}, o: [mut]{t}, w: {t}, m: i64, t0: {tt}, c0: i64) {{\n    var t: {tt} = t0\n    var c = c0\n    {pre}{loop}\n    print(\"{{t}} {{c}}\")\n}}\n", t, tt
 LIM = lambda t: (0, 2**int(t[1:]) - 1) if t[0] == "u" else (-2**(int(t[1:]) - 1), 2**(int(t[1:]) - 1) - 1)
 def one(seed):
     r = random.Random(seed); g = G(r); ks = []; src = ""
@@ -62,7 +62,7 @@ def one(seed):
     for i, (t, tt, _) in enumerate(ks):
         lo, hi = LIM(t); L, H = LIM(tt); u = "u64"; low = "(0 - (1 << 62)) * 2" if tt == "i64" else str(L); top = str(H) if tt != "u64" else "(0 as u64 -% 1)"
         val = lambda: f"((s >> 11) % (size as u64 + 1)) as {t}" if t[0] == "u" else f"(((s >> 11) % (size as u64 * 2 + 1)) as i64 - size) as {t}"
-        src += f"    if which == {i} {{\n        let a = [0 as {t}; n]\n        let b = [0 as {t}; n]\n        var o = [0 as {t}; n]\n        for i in 0..n {{\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            a[i] = {val()}\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            b[i] = {val()}\n            o[i] = a[i]\n        }}\n        var t0: {tt} = 5\n        if edge == 1 {{ t0 = {top} -% 1000 }}\n        if edge == 2 {{ t0 = {low} }}\n        if edge == 3 {{ t0 = {top} }}\n        k{i}(a, b, mut o, 3, n - 1, t0, if edge == 3 {{ 9223372036854775807 - 20 }} else {{ 0 }})\n        var h = 0\n        for x in o {{ h = h *% 31 +% x as i64 }}\n        print(h)\n    }}\n"
+        src += f"    if which == {i} {{\n        var a = [0 as {t}; n]\n        var b = [0 as {t}; n]\n        var o = [0 as {t}; n]\n        for i in 0..n {{\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            a[i] = {val()}\n            s = s *% 6364136223846793005 +% 1442695040888963407\n            b[i] = {val()}\n            o[i] = a[i]\n        }}\n        var t0: {tt} = 5\n        if edge == 1 {{ t0 = {top} -% 1000 }}\n        if edge == 2 {{ t0 = {low} }}\n        if edge == 3 {{ t0 = {top} }}\n        k{i}(a, b, mut o, 3, n - 1, t0, if edge == 3 {{ 9223372036854775807 - 20 }} else {{ 0 }})\n        var h = 0\n        for x in o {{ h = h *% 31 +% x as i64 }}\n        print(h)\n    }}\n"
     src += "}\n"; src = src.replace(" -% 1000", " - 100")
     p = f"{tmp}/q{seed}.fang"; open(p, "w").write(src); exe = {}
     for m in ("dev", "release"):

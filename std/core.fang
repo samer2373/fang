@@ -1079,6 +1079,11 @@ fn __test_ok() {
 // A copy that shares no list with the original. The body is generated per type.
 fn __dup<T>(x: T) -> T { return x }
 fn __dup_flat<T>(xs: []T) -> List<T> { return __list_of(copy(xs)) }
+fn __list_rep<T>(x: T, n: i64) -> List<T> {
+    let xs: [mut]T = [x; n]
+    when T is Lists { for i in 1..n { xs[i] = __dup(x) } }
+    return __list_of(xs)
+}
 fn __list_of<T>(xs: [mut]T) -> List<T> { return List<T>{items: xs, len: xs.len} }
 fn __str_cmp(a: str, b: str) -> i64 {
     let n = min(a.len, b.len)

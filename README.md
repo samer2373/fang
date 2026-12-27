@@ -63,12 +63,14 @@ An agent writes code faster than anyone can review it. So Fang moves the review 
    practical because a compile takes 2 to 3 ms.
 3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
    compile time, and lock the process in the kernel as well.
-4. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
-5. **`fang profile`** runs the optimized program and says which lines and functions took the time (Linux). Its first use on the compiler
+4. **What failed cannot be overlooked.** A `Result` nobody looks at, an enum field nobody set, a contract that changes something and a call
+   that can never fulfil its contract are errors, and a list is a value everywhere: no other variable changes with it.
+5. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
+6. **`fang profile`** runs the optimized program and says which lines and functions took the time, or with `--memory` the memory (Linux). Its first use on the compiler
    itself found a function that took half the time of `fang check`; now that takes 110 ms for the compiler instead of 182.
 
 Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
-them in one compiler that takes 3 ms, with nothing to install, configure or write.
+them in one compiler that takes 3 ms, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
 
 No garbage collector, no lifetimes, no `unsafe`: memory lives in arenas, `scratch { }` gives it back, and the
 compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
@@ -156,7 +158,7 @@ compiles its own 17,700 lines in about 68 ms (debug build); the optimized build 
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 857 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 1042 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.

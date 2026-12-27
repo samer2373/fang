@@ -1427,6 +1427,35 @@ fn Comp.last_call(self, body: i64, ps: []Param) -> i64 {
     }
     return sym
 }
+fn Comp.speaks_type(self, n: i64, sym: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.TName and nd.sym as i64 == sym { return true }
+    for k in [nd.a, nd.b, nd.c] {
+        var s = k as i64
+        while s != 0 {
+            if self.speaks_type(s, sym) { return true }
+            s = self.nodes[s].next
+        }
+    }
+    return false
+}
+// `level: Level = .Guest`: a function that gives this value. It is called wherever a struct is built without the field.
+fn Comp.default_fn(mut self, t: i64, of: TypeDecl) -> i64 {
+    let pos = self.pos()
+    let e = self.expr()
+    let en = self.nodes[e]
+    if en.kind == NK.None or en.kind == NK.ArrayLit and en.a == 0 or en.kind == NK.Int and en.x == 0 { return -1 }
+    let name = self.intern("__default{self.fns.len}")
+    let ret = self.node(NK.Return, pos, e, 0)
+    let body = self.node(NK.Block, pos, ret, 0)
+    self.nodes[body].x = pos
+    self.sym_fn[name] = self.fns.len as i32
+    // only the type parameters that the field is about: the others could not be found out from it
+    let tps = self.tpsyms.len
+    for i in 0..of.ntparams { if self.speaks_type(t, self.tpsyms[of.tparams + i]) { self.tpsyms.push(self.tpsyms[of.tparams + i]) } }
+    self.fns.push(FnDecl{sym: name as i32, pos: pos as i32, file: self.cur_file as i32, tparams: tps as i32, ntparams: (self.tpsyms.len - tps) as i32, params: self.params.len as i32, ret: t as i32, body: body as i32})
+    return name
+}
 fn Comp.type_decl(mut self, is_enum: bool) {
     self.p += 1
     let pos = self.pos()
@@ -1444,6 +1473,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
         let fname = self.ident(if is_enum { "a variant name" } else { "a field name" })
         var t = 0
         var last = 0
+        var made = 0
         if is_enum {
             if self.eat(P.LParen) {
                 while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
@@ -1459,9 +1489,10 @@ fn Comp.type_decl(mut self, is_enum: bool) {
         } else {
             self.want(P.Colon, "after field name")
             t = self.parse_type()
+            if self.eat(P.Assign) { made = self.default_fn(t, d) }
         }
         for f in fs { self.not_twice(fpos, fname, f.sym, if is_enum { "a variant" } else { "a field" }) }
-        fs.push(FieldT{pos: fpos as i32, sym: fname as i32, node: t as i32})
+        fs.push(FieldT{init: made as i32, pos: fpos as i32, sym: fname as i32, node: t as i32})
         let c = self.eat(P.Comma)
         self.skip_nl()
         if self.p == p0 { self.p += 1 }

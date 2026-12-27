@@ -167,7 +167,7 @@ fn main() {
     let fwd = v(0.0, 0.75, 0.0).sub(eye).unit()
     let right = fwd.cross(v(0.0, 1.0, 0.0)).unit()
     let up = right.cross(fwd)
-    let img = [0 as u8; w * h * 3]
+    var img = [0 as u8; w * h * 3]
     let t0 = clock_ns()
     par for y, row in rows(img, w * 3) {
         for x in 0..w {

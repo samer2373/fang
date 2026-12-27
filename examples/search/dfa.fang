@@ -7,9 +7,9 @@ struct Edge { input: i64, output: i64 }
 
 fn machine(code: []Node, start: i64, ic: bool) -> Machine {
     if code.len > 63 { return Machine{} }
-    let masks = [0; 256]
-    let reach = [0; code.len]
-    let targets = [0; code.len]
+    var masks = [0; 256]
+    var reach = [0; code.len]
+    var targets = [0; code.len]
     var ascii = false
     reach[0] = 1
     for i in 1..code.len {
