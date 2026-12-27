@@ -269,3 +269,26 @@ test "an element from outside of `scratch`, changed by a function" {
     change(mut gs[0], mut gs[1])
     assert gs[0].name == "b2" and gs[1].tags.len == 1 and gs[1].seen == 4
 }
+struct Field { cells: List<List<i64>>, gains: List<i64> }
+fn blur(f: &Field) -> List<List<i64>> {
+    let h = f.cells.len
+    var out = [[0; 3]; h]
+    par for y in 0..h {
+        let g = f.gains[y]
+        for x in 0..3 { out[y][x] = g * (f.cells[y][x] + f.cells[(y + 1) % h][x]) }
+    }
+    return out
+}
+test "one grid into another" {
+    let f = new Field{cells: [[1, 2, 3], [4, 5, 6]], gains: [1, 10]}
+    let b = blur(f)
+    assert b[0][0] == 5 and b[1][2] == 90 and f.cells[0][0] == 1
+}
+test "a copy stays what it is when a kept slice is written through" {
+    var a = [1, 1, 1]
+    let ws = [a.view_mut()]
+    let m = a
+    let o: ?List<i64> = a
+    ws[0][0] = 77
+    assert m[0] == 1 and (o ?? [0])[0] == 1 and a[0] == 77
+}

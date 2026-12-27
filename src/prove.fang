@@ -12,7 +12,7 @@ struct Lin { t: i64, c: i64 }
 
 struct Reach { lo: i64, hi: i64 }
 
-struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: [mut]i64, stamp: [mut]i64, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, only: bool, loose: Map<i64, i64> }
+struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: List<i64>, stamp: List<i64>, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, only: bool, loose: Map<i64, i64> }
 
 const INF = 4611686018427387904
 const LEN_MAX = 140737488355328

@@ -2,13 +2,16 @@
 
 ## 0.4.1
 
-**Please update: 0.4.0 and older versions have two holes that this one closes.** Found by the reviewers and by the tests made after their finding.
+**Please update: 0.4.0 and older versions have holes that this one closes.** Found by the reviewers and by the tests made after their finding.
 
 - Memory safety: a function got an element as `mut`, and next to it a list, map, struct or enum in a variable, holding a writable slice of the same list
   (`let ws = [base.view_mut()]`, `put(mut base[0], ws, mut xs)`). The compiler took them to be apart and left out a check: a release build could read and write outside of a list.
   It is an `aliased-mut` now, whatever holds the slice.
 - A race: a `par for` that wrote to a list and read it through a slice kept in another list or map (`vs[0][k]`). The result changed from run to run. It is a `par-alias` now.
+- A copy that was none: `let ws = [xs.view_mut()]`, `let m = xs`, and a write through `ws[0]` showed in `m`; also when a function wrote through it, or the list was an argument.
 - `contract-effect` also when a contract changes something through a slice or reference that it first puts into a list or struct of its own.
+
+A call that has to work on a copy because of such a slice says so (warning `copies`): with a large value and many calls that costs time and memory.
 
 These rules go by what could be, so some harmless programs are refused, too: when the slices in the list look into something else altogether. Bind the slice to a `let` before
 the call or loop, or keep lists instead of slices in there.
@@ -19,6 +22,9 @@ the call or loop, or keep lists instead of slices in there.
   element held a text or a list, which servers met all the time.
 - `swap(mut users[0], mut users[1])`, `f(mut p.pos.x, mut p.size)`: places that cannot overlap, by what is written there. It was an `aliased-mut`.
 - A slice given in `new` can be taken again.
+- `par for` over lists of lists: `out[y][x] = f.cells[y][x]` when `out` lies in a variable and the other grid elsewhere, also behind a reference. It was a `par-alias`.
+
+Checking large programs is about a sixth faster again.
 
 ## 0.4.0
 

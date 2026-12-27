@@ -99,7 +99,7 @@ fn Comp.tmp_let(mut self, init0: i64) -> i64 {
     if o > 0 {
         self.locals[l].origin = o as i32
         self.locals[l].source = self.source_of(init) as i32
-        self.locals[l].far = self.behind(init)
+        self.locals[l].far = self.behind(init) or self.slices_kept(l, o, ty)
     }
     return n
 }
@@ -339,6 +339,7 @@ fn Comp.settle_later(mut self) {
         for what in does[l.inst] { if self.touched(what, both) { hit = true } }
         if not hit { continue }
         fixed[l.node] = true
+        if l.kept { self.warn_kept(l) }
         // the node becomes the copy of what it was
         let was = self.nodes[l.node]
         self.nodes.push(was)
@@ -366,7 +367,7 @@ fn Comp.touched(self, what: i64, ts: List<i32>) -> bool {
     for t in ts { if what == t or what >> 31 == 1 and self.is_list(t) and self.tylist[self.types[t].args] as i64 == what & 0x7FFFFFFF { return true } }
     return false
 }
-fn Comp.put_off(mut self, node: i64, ty: i64, inst: i64, arg: i64) { self.later.push(Later{map: self.map_of(node) as i32, arg: arg as i32, node: node as i32, ty: ty as i32, inst: inst as i32, depth: self.loop_depth as i32, owner: self.cur_inst as i32}) }
+fn Comp.put_off(mut self, node: i64, ty: i64, inst: i64, arg: i64, kept: bool) { self.later.push(Later{map: self.map_of(node) as i32, arg: arg as i32, node: node as i32, ty: ty as i32, inst: inst as i32, depth: self.loop_depth as i32, owner: self.cur_inst as i32, kept: kept}) }
 // A method of lists and maps changes the list itself, and leaves alone what is in the values that it moves around.
 fn Comp.only_moves(self, args: List<i64>, d: FnDecl) -> bool {
     if d.recv == 0 or not self.files[d.file].is_std { return false }
@@ -417,7 +418,7 @@ fn Comp.lists_in(mut self, t: i64, mut out: List<i32>) {
         else => {}
     }
 }
-// The types of all lists that a function could change through references in a value of type `t`.
+// The types of all lists that a function could change through references and writable slices in a value of type `t`.
 fn Comp.lists_far(mut self, t: i64, mut seen: List<i32>, mut out: List<i32>) {
     if seen.has(t as i32) { return }
     seen.push(t as i32)
@@ -428,7 +429,15 @@ fn Comp.lists_far(mut self, t: i64, mut seen: List<i32>, mut out: List<i32>) {
             if ty.mutable { self.lists_in(ty.elem, mut out) }
             self.lists_far(ty.elem, mut seen, mut out)
         }
-        .Slice, .Array, .Opt => { self.lists_far(ty.elem, mut seen, mut out) }
+        .Slice => {
+            if ty.mutable {
+                // whose list it is, nobody knows
+                out.push(self.named_type(self.sym_type[self.s_List], [ty.elem]) as i32)
+                self.lists_in(ty.elem, mut out)
+            }
+            self.lists_far(ty.elem, mut seen, mut out)
+        }
+        .Array, .Opt => { self.lists_far(ty.elem, mut seen, mut out) }
         .Struct, .Enum => {
             if self.is_list(t) or self.is_map(t) {
                 for i in 0..ty.nargs { self.lists_far(self.tylist[ty.args + i], mut seen, mut out) }
@@ -498,7 +507,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
     self.locals[l].origin = r as i32
     self.locals[l].source = self.source_of(init) as i32
     self.names_now()
-    let far = self.behind(init)
+    let far = self.behind(init) or self.slices_kept(l, r, self.locals[l].ty)
     self.locals[l].far = far
     self.locals[l].map = self.map_of(init) as i32
     self.views.push(View{far: far, map: self.locals[l].map, ty: self.locals[l].ty, local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
@@ -1404,6 +1413,14 @@ fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
     let what = if self.nodes[arg].kind == NK.Local { "`{self.syms[self.locals[self.nodes[arg].x].name]}`" } else { "the first value" }
     self.warns.push(Diag{code: "copies", msg: "this call of `{name}` copies all of {what}, because a later argument changes it", pos: pos, fix: "work out that argument in a `let` on the line before", warn: true})
 }
+// The function changes lists like these through a slice kept in another argument. Whose they are cannot be seen, so it works on a copy.
+fn Comp.warn_kept(mut self, l: Later) {
+    let pos = self.nodes[l.node].pos as i64
+    if self.quiet or self.in_library(pos) or self.warns.len >= 20 or not is_path(self.nodes[l.node].kind) { return }
+    for w in self.warns { if w.pos == pos { return } }
+    let what = if self.nodes[l.node].kind == NK.Local { "`{self.syms[self.locals[self.nodes[l.node].x].name]}`" } else { "this value" }
+    self.warns.push(Diag{code: "copies", msg: "this call copies all of {what}: it also gets a `{self.type_name(l.arg)}`, which keeps a writable slice that may look into it", pos: pos, fix: "keep a `List<T>` there instead of a `[mut]T`", warn: true})
+}
 // `var l = m.get(k) ?? []`, `l.push(x)`, `m.set(k, l)`: with many for one key the time grows with the square.
 fn Comp.warn_map(mut self, pos: i64, name: str) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
@@ -1474,18 +1491,21 @@ fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
 // Is argument `i`, passed by value, part of a variable that the same call changes?
 fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i64) -> bool {
     let o = self.origin(arg)
-    // `f(r.xs, r)`: the function may change the list through the reference
-    if self.listy(self.nodes[arg].ty) and self.behind(arg) {
+    // `f(r.xs, r)`: the function may change the list through the reference; `f(xs, [xs.view_mut()])`: or through a slice that is kept somewhere
+    if self.listy(self.nodes[arg].ty) {
+        let far = self.behind(arg)
         var mine = List<i32>{}
         self.lists_in(self.nodes[arg].ty, mut mine)
         if self.map_of(arg) != 0 { mine.push(self.map_of(arg) as i32) }
         for j in 0..args.len {
             if j == i { continue }
             let t = self.nodes[args[j]].ty as i64
+            // (where a slice comes from that is an argument itself, is known)
+            if not far and self.types[t].kind == TyK.Slice and not self.holds_slice(self.types[t].elem, -1) { continue }
             var may = false
             for l in self.reached(t) { if mine.has(l) { may = true } }
             if may and (self.files[d.file].is_std or d.ext != 0) { return true }
-            if may { self.put_off(arg, self.nodes[arg].ty, inst, t) }
+            if may { self.put_off(arg, self.nodes[arg].ty, inst, t, not far) }
         }
     }
     if o <= 0 {
@@ -4819,7 +4839,7 @@ fn Comp.in_own(mut self, u: ParUse, w: i64, r: Region) -> bool {
 // Two lists, one of which lies in a variable and not behind a slice or reference: everybody has their own, so these are the same only in the same
 // place. The other one may lie behind a reference (that never leads to a variable), but not in a slice.
 fn Comp.lists_apart(self, a: i64, b: i64) -> bool {
-    if self.nodes[b].kind != NK.Index or not self.is_list(self.nodes[a].ty) or not self.is_list(self.nodes[b].ty) { return false }
+    if not self.is_list(self.nodes[a].ty) or not self.is_list(self.nodes[b].ty) { return false }
     let p = self.steps_of(a)
     let q = self.steps_of(b)
     if self.nodes[p[0]].kind != NK.Local or self.nodes[q[0]].kind != NK.Local { return false }
@@ -4908,7 +4928,9 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
             for j in 0..self.paruses.len {
                 let r = self.paruses[j]
                 if r.region == rg and i != j {
-                    if w.deep and not self.apart(r.path, w.path) and not (self.in_own(r, w.path, self.regions[rg]) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
+                    // (`out[y][x] = data[y][x]`, both lists of lists)
+                    let others = r.ty > 0 and not r.wr and not self.holds_slice(r.ty, -1) and self.lists_apart(w.path, if self.nodes[r.path].kind == NK.Index and self.nodes[r.path].ty == r.ty { self.nodes[r.path].a as i64 } else { r.path as i64 })
+                    if w.deep and not others and not self.apart(r.path, w.path) and not (self.in_own(r, w.path, self.regions[rg]) or self.same_path(w.path, r.path) and r.wr) and (r.ty < 0 or self.may_reach(w.ty, r.ty) or self.may_reach(r.ty, w.ty) or r.ty == w.ty) {
                         self.err(self.nodes[r.path].pos, "par-alias", "this may look into a list that another iteration is changing", "build the new lists in a separate variable, then assign them to `[i]`")
                         continue
                     }
@@ -4921,7 +4943,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     } else if r.ty == w.ty {
                         if self.stable_path(rp) and self.same_path(w.path, rp) {
                             if not own and not r.wr { self.err(self.nodes[r.path].pos, "data-race", "this reads elements that other iterations write", "read from a separate copy, or only use `[i]`") }
-                        } else if self.lists_apart(w.path, rp) {
+                        } else if not self.stable_path(rp) and self.lists_apart(w.path, rp) {
                         } else if not self.stable_path(rp) {
                             self.err(self.nodes[r.path].pos, "par-alias", "cannot rule out overlap with the slice being written", "bind this slice to a `let` before the loop")
                             told = true

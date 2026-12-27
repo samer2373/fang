@@ -161,7 +161,7 @@ def script(name, *a):
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
     took.append((time.time() - t, " ".join([name, *a])))
 scripts = [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect"),
-    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]
+    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("table_values.py",), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600")]
 # many at once, but never more than half of the processors: some of them measure time
 n += len(scripts)
 with cf.ThreadPoolExecutor(max(4, min(10, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))
@@ -217,6 +217,19 @@ tool("who asked", ["check", "--json", f"{tmp}/pair.fang"], 1, "in `larger<P>`, c
 tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,"code":"copies","at":')
 open(f"{tmp}/w2.fang", "w", encoding="utf-8").write("fn main() {\n    var m = Map<i64, List<i64>>{}\n    for i in 0..9 {\n        var l = m.get(i % 2) ?? []\n        l.push(i)\n        m.set(i % 2, l)\n    }\n    print(m)\n}\n")
 tool("copies out of a map", ["check", "--json", f"{tmp}/w2.fang"], 0, '"code":"copies","at":', "out of the map to put it back", "w2.fang:6:")
+open(f"{tmp}/w3.fang", "w", encoding="utf-8").write("struct Work { dist: [mut]i64 }\nfn far(xs: List<i64>, mut w: Work) -> i64 {\n    w.dist[0] = 7\n    return xs[0]\n}\nfn main() {\n    let xs = [1, 2, 3]\n    var w = Work{dist: [0; 3]}\n    print(far(xs, mut w) + xs[1])\n}\n")
+tool("copies for a kept slice", ["check", "--json", f"{tmp}/w3.fang"], 0, '"code":"copies","at":', "copies all of `xs`", "gets a `Work`", "w3.fang:9:")
+if sys.platform == "linux":
+    # the compiler once copied its whole state at every `if` of its own source and took all the memory there was
+    n += 1
+    p = subprocess.Popen([fang, "emit-c", "--generic", f"{here}/../src/main.fang"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    most = 0
+    while p.poll() is None:
+        try: most = max(most, int(open(f"/proc/{p.pid}/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE"))
+        except (OSError, IndexError): pass
+        if most > 1 << 30: p.kill()
+        time.sleep(0.005)
+    if p.returncode or most > 1 << 30: bad.append(f"the compiler translates itself: exit {p.returncode}, {most >> 20} MB")
 tool("list of copies", ["copies", "--json", f"{tmp}/w.fang"], 0, '"code":"copy","at":', "w.fang:2:15", "copies this `List<i64>`")
 for m in ("--dev", "--release"):          # stops at the limit instead of taking all memory
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])

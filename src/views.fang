@@ -1684,12 +1684,15 @@ fn Comp.check_views(mut self) {
         at += 1
     }
     // those called come first; then again whoever calls one that turned out to do more
+    var order: List<i64> = []
+    var met: List<bool> = [false; self.insts.len]
+    for i in 0..todo.len { callers_first(callers, todo[todo.len - 1 - i], mut met, mut order) }
     var again = yes
     for round in 0..40 {
         var more = false
-        at = todo.len - 1
+        at = order.len - 1
         while at >= 0 {
-            let i = todo[at]
+            let i = order[at]
             at -= 1
             if not again[i] { continue }
             again[i] = false
@@ -1710,6 +1713,13 @@ fn Comp.check_views(mut self) {
         self.vw_fn(mut v, i)
     }
     self.cur_inst = cur
+}
+
+fn callers_first(callers: List<List<i64>>, i: i64, mut met: List<bool>, mut order: List<i64>) {
+    if met[i] { return }
+    met[i] = true
+    for c in callers[i] { callers_first(callers, c, mut met, mut order) }
+    order.push(i)
 }
 
 // ---- contracts that change something ----

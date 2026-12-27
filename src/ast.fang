@@ -72,7 +72,8 @@ struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32
 // and for one behind a reference the type of the list, or of what is in it
 struct Changed { at: i32, depth: i32, by: i32, ty: i32, elem: i32, inst: i32 }
 // a copy that is needed only if the function `inst`, given an `arg`, changes a list that a value of type `ty` holds, or a `map` it is a part of; both decided when all is checked
-struct Later { node: i32, ty: i32, map: i32, inst: i32, arg: i32, depth: i32, owner: i32 }
+// `kept`: because of a slice that lies in what is passed along
+struct Later { node: i32, ty: i32, map: i32, inst: i32, arg: i32, depth: i32, owner: i32, kept: bool }
 // changes from..to are followed by leaving all loops from this depth on: those loops do not see them
 struct Quit { from: i32, to: i32, depth: i32 }
 // a par loop and the range of `calls` made inside it (for the I/O check)

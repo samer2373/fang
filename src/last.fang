@@ -487,6 +487,23 @@ fn Comp.slices_about(mut self, l: i64, t: i64, gone: bool) -> bool {
     }
     return self.holds_slice(self.locals[l].ty, of)
 }
+// `let ws = [xs.view_mut()]`: is there something like it that may hold a writable slice of the lists in `root`, of type `t`? What is written
+// through that shows in `xs`, and nobody can tell from the place that is written. (`l`: does not count itself.)
+fn Comp.slices_kept(mut self, l: i64, root: i64, t: i64) -> bool {
+    var of: List<i64> = []
+    var lists: List<i32> = []
+    self.lists_in(t, mut lists)
+    for x in lists { for k in 0..self.types[x].nargs { of.push(self.tylist[self.types[x].args + k]) } }
+    for i in self.first_own..self.locals.len {
+        let v = self.locals[i]
+        if i == l or i == root or v.sym == 0 { continue }
+        // a slice in a variable of its own is known to look into `origin`
+        if self.types[v.ty].kind == TyK.Slice and not v.is_param and not self.holds_slice(self.types[v.ty].elem, -1) { continue }
+        for e in of { if self.holds_slice(v.ty, e) and self.may_write(v.ty, e) { return true } }
+    }
+    for o in self.slice_out { for e in of { if self.holds_slice(o, e) and self.may_write(o, e) { return true } } }
+    return false
+}
 fn Comp.holds_slice(mut self, t: i64, of: i64) -> bool {
     let k = t << 32 | of + 1
     if let known = self.sliced.get(k) { return known }
