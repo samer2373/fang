@@ -1,5 +1,7 @@
 # voxel
 
+Play it in a browser: https://samer2373.github.io/fang/#world (made by `python3 examples/voxel/site.py`; run it again after changes here).
+
 A small 3D engine and a game on top of it: a world of 512 x 64 x 512 blocks to walk through, swim in, dig in and build on.
 860 lines of Fang, no graphics library and no graphics card: every point of the picture is found by following light with the processor.
 
