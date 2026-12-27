@@ -20,7 +20,7 @@ fn main() {
 }
 ```
 
-One statement per line, no semicolons. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
+One statement per line; several on one line need a `;` between them. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
 Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
 Words of the language, which cannot be names: `fn struct enum const use test let var if else while for par in return break continue match scratch assert
 prove requires ensures mut new as and or not true false none try when is print write`.
@@ -63,7 +63,7 @@ called as `add_row(mut page, x)`. `fang copies FILE` lists every place where a l
 If a program is slow, do not guess: `fang profile FILE [args]` runs it optimized and then says which lines and which functions took the time,
 with what they called in the library (Linux; Ctrl+C ends a server and shows what it did). Only work counts, not waiting.
 
-Operands and arguments are evaluated from left to right. An assignment evaluates the value first, then the place.
+Operands and arguments are evaluated from left to right: in `save(job, job.finish())`, `save` gets `job` as it was before (`fang check` warns). An assignment evaluates the value first, then the place.
 
 ## Variables and control flow
 
@@ -285,6 +285,7 @@ text that reads back exactly.
 
 Always there:
 
+- `table(rows)` puts rows of text (`List<List<str>>`) into straight columns, numbers to the right.
 - `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
 - `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
@@ -381,6 +382,9 @@ The handler runs from the top again for each `work` that finished, so what comes
 second time, for what must happen only once. Several calls in a row are fine, but make the same ones in the same order each time.
 The lambda runs in a copy of the program: it sees everything and gives back only its result, any value with a JSON form. It cannot answer the
 request or change a store. `srv.limit_work(jobs, seconds)`: how many at a time (64, more wait) and how long each (60 s, then the client gets 504).
+Variables made inside the `scratch` of the loop are gone after the request. What the server has to remember, such as jobs or who is there,
+belongs in a store: `open_store(file)`, or `memory_store()` if a restart may forget it.
+
 On Windows such a copy can compute and use files, but neither the network nor other programs: at the first try it gives up, and `f` runs again
 in the server while the others wait.
 
@@ -439,7 +443,9 @@ no names with `*`.
 let db = must(open_store("data/app.db"))      // one file; memory_store() for tests
 db.save("user:{id}", user)                    // any value that has a JSON form
 let u = db.load<User>("user:{id}") else { return }
-for k in db.keys("user:") { ... }             // sorted; looks at every key in the store
+for k in db.keys("user:") { ... }             // sorted; takes only as long as there are such keys
+let k = db.first("job:")                      // the first of them, or `none`; also last(prefix), count(prefix)
+let page = db.keys_from("user:", from, 20)    // up to 20 of them, beginning with `from` or the next after it
 let id = db.next_id("user")                   // 1, 2, 3, ...
 db.remove("user:7")
 ```
@@ -450,6 +456,9 @@ as long as the disk needs. One program at a time can open a file. A last write t
 opened next, and its bytes are kept in `app.db.lost`; damage anywhere else is an `Err` and changes nothing.
 `put`, `save` and `remove` give false when the change could not be saved: check it where it matters. `db.keys("")` also lists the
 counters of `next_id`.
+
+The keys are in the order of their bytes, so a number in one wants leading zeros: `job:{id:08}`. Then a store is also a queue, `first` and
+`remove` take a millionth of a second each, however long it is.
 
 Changes that belong together go into a batch. All of them are saved or none, also when the program is killed in between:
 
@@ -540,13 +549,27 @@ comments, and a mistake ends the program with a message and code 2. Fields are n
 values, and `?T` and `List<T>` of these. A name of one letter gets one dash: `-n 5`. `rest` takes the words that are no option, and all after `--`; without
 such a field they are a mistake. `parse_args(start, words)` gives a `Result` instead and never ends the program.
 
+### std/work
+
+```
+use "std/work"
+let pages = at_once(urls.len, 8, |i| page(urls[i]))      // f(0), f(1), ...: eight at a time, the results in order
+let w = start(|| slow_report(year))                            // goes on beside what follows
+if let r = w.wait() { print(r) }                               // also w.ready(), w.stop()
+```
+
+For things that take time: downloads, other programs, long computations that differ from each other. Each runs in a copy of the program as it is at that
+moment: it sees everything, may print and use files and the network, and gives back only its result, any value with a JSON form. What it changes in variables, the
+others do not see. A result is `none` if its copy crashed. For computing on a list `par for` is faster, it needs no copies. On Windows a copy
+cannot use the network or start programs; then `f` runs in the program itself, one after the other. In a web server use `req.work`.
+
 ### std/crypto, std/random, std/time, std/fs, std/csv
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
-- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()`, and prints as `2026-12-25T23:59:59Z`; all in UTC. `parse_date` reads this
+- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()` (0 is Monday), and prints as `2026-12-25T23:59:59Z`; all in UTC. `parse_date` reads this
   form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
 - fs: `exists is_link make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`;
   `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;
@@ -794,7 +817,7 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 |---|---|
 | `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
 | `f(x)` for a `mut` parameter | `f(mut x)` |
-| `List<i64>{1, 2}` | `var xs = [1, 2]`: a list if it grows (`xs.push(3)`) or is returned as one, else a fixed-length `[mut]i64`; `var xs: List<i64> = [1, 2]` always is one |
+| `List<i64>{1, 2}` | `var xs = [1, 2]`: a list if it grows (`xs.push(3)`) or is returned as one, else a fixed-length `[mut]i64`; where a list is expected, that is copied into one |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
 | `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |

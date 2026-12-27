@@ -282,3 +282,31 @@ test "an array that grows is a list" {
     same_one[0] = 5
     assert fixed[0] == 5
 }
+enum Kind { A(List<i64>), B(List<i64>), None_ }
+// given away in one branch or the other, which needs no copy, and used behind them, which does
+fn ways(k: i64) -> List<Kind> {
+    var out: List<Kind> = []
+    for i in 0..3 {
+        var x = [i]
+        x.push(1)
+        if k == 0 { out.push(.A(x)) } else if i == 1 { out.push(.B(x)) } else { out.push(.None_) }
+        var y = [i]
+        y.push(2)
+        out.push(if k == 1 { Kind.A(y) } else { Kind.B(y) })
+        y[0] = 50
+        var z = [i]
+        z.push(3)
+        match i {
+            0 => out.push(.A(z)),
+            1 => { out.push(.B(z)) }
+            else => out.push(.A(z)),
+        }
+        if k == 2 { z[0] = 60 }
+    }
+    return out
+}
+test "one way or the other" {
+    assert "{ways(0)}" == "[A([0, 1]), B([0, 2]), A([0, 3]), A([1, 1]), B([1, 2]), B([1, 3]), A([2, 1]), B([2, 2]), A([2, 3])]"
+    assert "{ways(1)}" == "[None_, A([0, 2]), A([0, 3]), B([1, 1]), A([1, 2]), B([1, 3]), None_, A([2, 2]), A([2, 3])]"
+    assert "{ways(2)}" == "[None_, B([0, 2]), A([0, 3]), B([1, 1]), B([1, 2]), B([1, 3]), None_, B([2, 2]), A([2, 3])]"
+}

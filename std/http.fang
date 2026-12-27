@@ -817,6 +817,7 @@ fn Request.work<T>(self, f: fn() -> T) -> ?T {
     if pid == 0 {
         __set_slot(22, 0)
         __set_slot(23, 1)
+        __set_slot(29, 0)
         __set_slot(11, 1)                              // the threads were not copied: `par for` runs in this one
         __syscall(157, 1, 9, 0, 0, 0, 0)               // ends with the server
         __syscall(3, from, 0, 0, 0, 0, 0)

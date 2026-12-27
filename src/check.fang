@@ -555,7 +555,7 @@ fn Comp.lend(mut self, n: i64, want: i64) -> bool {
                 return false
             }
             if self.has_ptr(self.types[want].elem, 0) {
-                self.err(pos, "scratch-escape", "`{nm}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out")
+                self.err(pos, "scratch-escape", "`{nm}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out; what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)")
                 return false
             }
         }
@@ -711,17 +711,17 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
     if h.kind == TyK.Slice and w.kind == TyK.Slice and h.elem == w.elem and h.mutable { kind = NK.Retype }
     if h.kind == TyK.Ref and w.kind == TyK.Ref and h.elem == w.elem and h.mutable { kind = NK.Retype }
     if h.kind == TyK.Str and w.kind == TyK.Slice and w.elem == self.t_u8 and not w.mutable { kind = NK.Retype }     // its bytes
-    if h.kind == TyK.Slice and h.mutable and self.is_list(want) and self.tylist[w.args] == h.elem and (self.nodes[n].kind == NK.ArrayLit or self.nodes[n].kind == NK.ArrayRep) {
-        // a fresh `[...]` where a List is wanted
+    if h.kind == TyK.Slice and (h.mutable or not self.in_std) and self.is_list(want) and self.tylist[w.args] == h.elem and (not self.in_std or self.nodes[n].kind == NK.ArrayLit or self.nodes[n].kind == NK.ArrayRep) {
+        // a fresh `[...]` where a List is wanted, or a copy of one that is not fresh
         let nx = self.nodes[n].next
         self.nodes[n].next = 0
-        let c = self.mk_call(pos, "__list_of", n)
+        let c = self.mk_call(pos, "__list_of", if h.mutable { n } else { self.tnode(NK.Retype, pos, n, 0, self.slice_of(h.elem, true)) })
         let std0 = self.in_std
         self.in_std = true
         self.check(c, want)
         self.in_std = std0
         self.nodes[c].next = nx
-        return c
+        return if self.nodes[n].kind == NK.ArrayLit or self.nodes[n].kind == NK.ArrayRep { c } else { self.dup(c) }
     }
     if h.kind == TyK.Ref and h.elem == want and (self.in_std or self.trusted) { kind = NK.Deref }
     if w.kind == TyK.Slice and self.is_list(have) and self.tylist[h.args] == w.elem {
@@ -749,7 +749,6 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if h.kind == TyK.Ref and h.elem == want { fix = "pass the value's fields, or make the parameter a reference `&T`" }
-        if self.is_list(want) and h.kind == TyK.Slice and h.elem == self.elem_of(want) { fix = "`[...]` alone has a fixed size; say that it is a list where it begins, `var x: {wn} = [...]`, or fill one: `var x = {wn}\{\}`, `x.append(...)`" }
         if w.kind == TyK.Slice and w.elem == have { fix = "one where several are wanted: `[x]`; a list takes one with `push(x)`" }
         if w.kind == TyK.Fn and h.kind != TyK.Fn { fix = "a function is wanted here, such as `|x| x == 1`; `xs.index_of(x)` finds a value, `xs.has(x)` says whether it is there" }
         if want == self.t_u8 and have == self.t_str { fix = "one character stands in single quotes: `'a'`" }
@@ -1002,7 +1001,7 @@ fn Comp.unify(mut self, tn: i64, t: i64, d: FnDecl, bind: [mut]i32) {
                     a = self.nodes[a].next
                     i += 1
                 }
-            }
+            } else if ty.kind == TyK.Slice and nd.sym == self.s_List and not self.in_std { self.unify(nd.a, ty.elem, d, bind) }
         }
         .TSlice => {
             if ty.kind == TyK.Slice { self.unify(nd.a, ty.elem, d, bind) } else if self.is_list(t) { self.unify(nd.a, self.tylist[ty.args], d, bind) }
@@ -1193,10 +1192,11 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
         } else {
             if marked and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", if self.types[pt].kind == TyK.Slice and self.types[pt].mutable { "`{name}` takes a slice, which needs no `mut`" } else { "`{name}` does not modify this argument" }, "remove `mut`") }
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
+            let stale = not self.in_std and self.nodes[arg].kind == NK.Local and self.warn_before(args, arg, i, name)
             if not self.in_std and self.listy(pt) {
                 if name == "set" and self.nodes[arg].kind == NK.Local and self.locals[self.nodes[arg].x].got and self.files[d.file].is_std { self.warn_map(self.nodes[arg].pos, self.syms[self.locals[self.nodes[arg].x].name]) }
                 if self.keeps(d, pt) { arg = self.own(arg) } else if self.altered(arg, args, i) {
-                    self.warn_copy(pos, arg, name)
+                    if not stale { self.warn_copy(pos, arg, name) }
                     arg = self.dup(arg)
                 } else if self.clashes(args, arg, i, d, inst) { arg = self.dup(arg) }
             }
@@ -1270,6 +1270,41 @@ fn Comp.fix_numbers(mut self, place: i64, before: i64) -> i64 {
     return stmts
 }
 // `x.f(x.pop()!)`: x is read first and changed after, so the call gets a copy of all of it.
+// `save(job, job.finish())`: `job` is worked out first, so `save` gets it as it was before. Right, but hardly ever meant.
+fn Comp.warn_before(mut self, args: List<i64>, arg: i64, i: i64, name: str) -> bool {
+    let k = self.types[self.nodes[arg].ty].kind
+    let l = self.nodes[arg].x
+    if k != TyK.Struct and k != TyK.Enum or not self.locals[l].mutable and not self.locals[l].by_ref { return false }
+    let pos = self.nodes[arg].pos as i64
+    if self.quiet or self.in_library(pos) or self.warns.len >= 20 or self.is_list(self.nodes[arg].ty) { return false }
+    for j in i + 1..args.len {
+        if not self.changes(args[j], l, 0) { continue }
+        for w in self.warns { if w.pos == pos { return true } }
+        let what = self.syms[self.locals[l].name]
+        self.warns.push(Diag{code: "stale", msg: "`{name}` gets `{what}` as it was before a later argument changes it", pos: pos, fix: "arguments are worked out from left to right: if the changed `{what}` is meant, make the change in a statement before", warn: true})
+        return true
+    }
+    return false
+}
+// Does working out `n` call something that changes the variable `l`?
+fn Comp.changes(self, n: i64, l: i64, depth: i64) -> bool {
+    if n == 0 or depth > 50 { return false }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .OrElse, .Wrap, .New => { return self.changes(nd.a, l, depth + 1) or self.changes(nd.b, l, depth + 1) or self.changes(nd.c, l, depth + 1) }
+        .Call => {
+            var a = nd.b as i64
+            while a != 0 {
+                let x = self.nodes[a]
+                if x.kind == NK.Local and x.x == l and x.flag == 1 or self.changes(a, l, depth + 1) { return true }
+                a = x.next
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
 fn Comp.warn_copy(mut self, pos: i64, arg: i64, name: str) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 or not is_path(self.nodes[arg].kind) { return }
     for w in self.warns { if w.pos == pos { return } }
@@ -1397,7 +1432,7 @@ fn Comp.mut_arg(mut self, n: i64, t: i64) {
                 if self.has_ptr(t, 1) { self.err(self.nodes[n].pos, "data-race", "this value can change memory that other iterations also reach", "build a new value inside the loop and assign it to `[i]`") }
             } else if self.has_ptr(t, 0) {
                 let nm = self.syms[self.locals[root].name]
-                self.err(self.nodes[n].pos, "scratch-escape", "`{nm}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out")
+                self.err(self.nodes[n].pos, "scratch-escape", "`{nm}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out; what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)")
             }
         }
         ri = r.parent
@@ -2153,8 +2188,14 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if t == 0 {
                 if self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) } else { t = self.check(nd.b, 0) }
             }
+            let ways = self.other_ways.len
+            let from = self.begins(nd.b)
+            self.not_this_way(nd.c)
             self.nodes[n].b = self.check_to(nd.b, t, "`if` value") as i32
+            self.other_ways.truncate(ways)
+            self.other_way(from, self.begins(nd.c))
             self.nodes[n].c = self.check_to(nd.c, t, "`else` value") as i32
+            self.other_ways.truncate(ways)
             if exp != 0 and self.nodes[self.nodes[n].b].ty != exp { return self.nodes[self.nodes[n].b].ty }
             return t
         }
@@ -3227,6 +3268,15 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
             if only.kind == NK.ExprStmt and only.next == 0 { body = only.a }
         }
         let bk = self.nodes[body].kind
+        // the arms before and after this one
+        let ways = self.other_ways.len
+        self.other_way(self.nodes[nd.b].pos, ad.pos)
+        if ad.next != 0 {
+            var last = ad.next as i64
+            while self.nodes[last].next != 0 { last = self.nodes[last].next }
+            self.other_way(self.nodes[ad.next].pos, self.nodes[last].pos)
+            self.not_this_way(self.nodes[last].b)
+        }
         if bk == NK.Block {
             self.check_block(body)
             if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", "end it with `return`, or use `=> value`") }
@@ -3253,6 +3303,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
             }
         }
         self.nodes[arm].b = body as i32
+        self.other_ways.truncate(ways)
         self.pop_scope(ab)
         arm = ad.next
     }
@@ -3663,8 +3714,16 @@ fn Comp.is_panic(self, n: i64) -> bool {
     let nd = self.nodes[n]
     if nd.kind == NK.Seq { return self.is_panic(nd.b) }
     if nd.kind != NK.Call or nd.flag == 4 { return false }
-    let s = self.syms[self.fns[self.insts[nd.x].decl].sym]
-    return s == "panic" or s == "exit"
+    // `panic`, `exit`, or a function that ends by calling one of these
+    var d = self.insts[nd.x].decl as i64
+    for step in 0..20 {
+        let f = self.fns[d]
+        if self.files[f.file].is_std and (self.syms[f.sym] == "panic" or self.syms[f.sym] == "exit") { return true }
+        if f.ends_in == 0 { return false }
+        d = self.sym_fn[self.seen(f.ends_in, f.pos)]
+        if d == 0 { return false }
+    }
+    return false
 }
 fn Comp.diverges(self, n: i64) -> bool {
     if n == 0 { return false }
@@ -3817,8 +3876,15 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
         }
         .If => {
             self.nodes[n].a = self.check_to(nd.a, self.t_bool, "condition") as i32
+            let ways = self.other_ways.len
+            self.not_this_way(nd.c)
             self.check_block(nd.b)
-            if nd.c != 0 { self.check_stmt(nd.c) }
+            self.other_ways.truncate(ways)
+            if nd.c != 0 {
+                self.other_way(self.nodes[nd.b].pos, self.nodes[nd.c].pos)
+                self.check_stmt(nd.c)
+                self.other_ways.truncate(ways)
+            }
         }
         .IfLet => {
             let t = self.check(nd.a, 0)
@@ -3831,9 +3897,16 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             self.scope_to = outer
             self.locals[self.nodes[n].x].got = self.loop_depth > 0 and self.listy(et) and self.from_map(nd.a)
             self.look(self.nodes[n].x, nd.a, n, true)
+            let ways = self.other_ways.len
+            self.not_this_way(nd.c)
             self.check_block(nd.b)
             self.pop_scope(base)
-            if nd.c != 0 { self.check_stmt(nd.c) }
+            self.other_ways.truncate(ways)
+            if nd.c != 0 {
+                self.other_way(self.nodes[nd.b].pos, self.nodes[nd.c].pos)
+                self.check_stmt(nd.c)
+                self.other_ways.truncate(ways)
+            }
         }
         .While => {
             self.nodes[n].flag = 0
@@ -3963,8 +4036,7 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         // `var xs = [1, 2]`, and further on `xs.push(3)` or `return xs`: a list
         let t = self.check(nd.b, 0)
         if self.types[t].kind == TyK.Slice {
-            want = self.named_type(self.sym_type[self.s_List], [self.types[t].elem])
-            self.layout(want)
+            want = self.listed(nd.b)
         }
     }
     let what = "variable `{self.syms[nd.sym]}`"
@@ -3990,6 +4062,33 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
 }
 
 // Is the variable `sym` used in the statements from `n` on as only a List can be: does it grow, or is it returned as one?
+// The type of the list that the checked literal `n` becomes; literals in it become lists, too.
+fn Comp.listed(mut self, n: i64) -> i64 {
+    var elem = self.types[self.nodes[n].ty].elem as i64
+    let first = if self.nodes[n].kind == NK.ArrayLit { self.nodes[n].a as i64 } else { 0 }
+    var inner = first
+    while inner != 0 and self.nodes[inner].kind != NK.ArrayLit { inner = self.nodes[inner].next }
+    if inner != 0 and self.types[elem].kind == TyK.Slice {
+        elem = self.listed(inner)
+        var last = 0
+        var c = first
+        while c != 0 {
+            let next = self.nodes[c].next
+            if c != inner and self.nodes[c].kind == NK.ArrayLit {
+                if self.nodes[c].a == 0 { self.nodes[c].ty = self.slice_of(self.elem_of(elem), true) as i32 } else { self.listed(c) }
+            }
+            let l = self.coerce(c, elem, "an element")
+            self.nodes[l].next = next
+            if last == 0 { self.nodes[n].a = l as i32 } else { self.nodes[last].next = l as i32 }
+            last = l
+            c = next
+        }
+        self.nodes[n].ty = self.slice_of(elem, true) as i32
+    }
+    let list = self.named_type(self.sym_type[self.s_List], [elem as i32])
+    self.layout(list)
+    return list
+}
 fn Comp.grows(self, n: i64, sym: i64) -> bool {
     var s = n
     var does = false
@@ -4461,6 +4560,7 @@ fn Comp.check_inst(mut self, id: i64) {
     self.cur_ret = fi.ret
     self.views.clear()
     self.turns.clear()
+    self.other_ways.clear()
     self.changed.clear()
     self.change_at.clear()
     self.quits.clear()
@@ -4766,7 +4866,7 @@ fn Comp.io_check(mut self) {
                     at = next
                     by = " (through `{self.syms[self.fns[self.insts[at].decl].sym]}`)"
                 }
-                self.err(s.pos, "par-io", if by.contains("`__handle`") { "{nm} uses a store, connection, font or the like, which belongs to one thread, and cannot run inside `par for`" } else { "{nm} performs I/O{by} and cannot run inside `par for`" }, if by.contains("`__handle`") { "read what is needed into a list before the loop" } else { "collect results into a slice and print after the loop" })
+                self.err(s.pos, "par-io", if by.contains("`__handle`") { "{nm} uses a store, connection, font or the like, which belongs to one thread, and cannot run inside `par for`" } else { "{nm} performs I/O{by} and cannot run inside `par for`" }, if by.contains("`__handle`") { "read what is needed into a list before the loop" } else { "print after the loop; for downloads and the like side by side there is `at_once(n, 8, |i| ...)` of `std/work`" })
                 break
             }
         }

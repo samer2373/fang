@@ -891,13 +891,11 @@ fn Comp.block(mut self) -> i64 {
         if self.toks[self.p].kind != TK.Newline and not self.at(P.RBrace) and not self.at(P.Semi) and not braced {
             let got = self.tok_text()
             let tip = self.habit(P.Zero)
-            self.err(self.pos(), "syntax", "expected end of line, found `{got}`", if tip.len > 0 { tip } else { "put each statement on its own line" })
+            self.err(self.pos(), "syntax", "expected end of line, found `{got}`", if tip.len > 0 { tip } else { "put each statement on its own line, or `;` between them" })
             self.sync()
         }
-        if self.at(P.Semi) {
-            self.err(self.pos(), "no-semicolon", "Fang has no semicolons", "remove `;`")
-            self.p += 1
-        }
+        // between two statements on one line; at the end of a line it does nothing
+        while self.at(P.Semi) { self.p += 1 }
         self.skip_nl()
         if self.p == p0 { self.p += 1 }
     }
@@ -1101,6 +1099,7 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.at(P.For) { return self.for_stmt(false) }
     if self.eat(P.Par) { return self.for_stmt(true) }
     if self.eat(P.Return) {
+        self.returned = true
         var e = 0
         if self.toks[self.p].kind != TK.Newline and not self.at(P.RBrace) and not self.at(P.Comma) { e = self.expr() }
         return self.node(NK.Return, pos, e, 0)
@@ -1271,7 +1270,11 @@ fn Comp.fn_decl(mut self, ext: i64) {
         let r = self.node(NK.Return, epos, e, 0)
         d.body = self.node(NK.Block, epos, r, 0) as i32
         self.nodes[d.body].x = epos
-    } else { d.body = self.block() as i32 }
+    } else {
+        self.returned = false
+        d.body = self.block() as i32
+        if d.ret == 0 and not self.returned { d.ends_in = self.last_call(d.body, ps) as i32 }
+    }
     let id = self.fns.len
     self.fns.push(d)
     if d.recv != 0 {
@@ -1282,6 +1285,26 @@ fn Comp.fn_decl(mut self, ext: i64) {
         if self.sym_fn[name] != 0 and not self.shared_name(name, self.fns[self.sym_fn[name]].pos) { self.err(npos, "duplicate", "function `{self.syms[name]}` is already defined", "rename or remove one of them") }
         self.sym_fn[name] = id as i32
     }
+}
+// The name of the function that the last statement of a body calls, or 0. A variable may have the same name.
+fn Comp.last_call(self, body: i64, ps: []Param) -> i64 {
+    var last = 0
+    var s = self.nodes[body].a as i64
+    while s != 0 {
+        last = s
+        s = self.nodes[s].next
+    }
+    if last == 0 or self.nodes[last].kind != NK.ExprStmt { return 0 }
+    let call = self.nodes[self.nodes[last].a]
+    if call.kind != NK.Call or self.nodes[call.a].kind != NK.Name { return 0 }
+    let sym = self.nodes[call.a].sym
+    for p in ps { if p.sym == sym { return 0 } }
+    s = self.nodes[body].a
+    while s != 0 {
+        if self.nodes[s].kind == NK.Let and self.nodes[s].sym == sym { return 0 }
+        s = self.nodes[s].next
+    }
+    return sym
 }
 fn Comp.type_decl(mut self, is_enum: bool) {
     self.p += 1

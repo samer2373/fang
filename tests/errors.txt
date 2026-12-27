@@ -840,12 +840,6 @@ fn main() {
     var xs = [3, 1, 2]
     sort(mut xs)
 }
-### type-mismatch
-fn tidy(xs: List<i64>) -> i64 { return xs.len }
-fn main() {
-    let xs = [3, 1, 2]
-    print(tidy(xs))
-}
 ### map-place
 fn main() {
     var m = Map<str, i64>{}
@@ -960,3 +954,22 @@ fn main() {
     let s = `a \`b\` c`
     print(s)
 }
+### missing-return
+fn exit(code: i64) { print("{code}") }
+fn die() { exit(1) }
+fn f() -> i64 { die() }
+fn main() { print(f()) }
+### missing-return
+fn ping() { pong() }
+fn pong() { ping() }
+fn f() -> i64 { ping() }
+fn main() { print(f()) }
+### missing-return
+fn stop(x: i64) {
+    if x > 0 { return }
+    exit(1)
+}
+fn f() -> i64 { stop(1) }
+fn main() { print(f()) }
+### syntax
+fn main() { print(1) print(2) }

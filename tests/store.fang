@@ -193,3 +193,38 @@ test "batches" {
     remove_file(p)
     remove_file("{p}.lost")
 }
+
+test "keys in order" {
+    let db = memory_store()
+    var m = Map<str, i64>{}
+    var rr = rng(7)
+    for i in 0..20000 {
+        let k = "{["a:", "b:", "", "a:x"][rr.range(0, 4)]}{rr.range(0, 6000)}"
+        if rr.range(0, 3) == 0 { db.remove(k); m.remove(k) } else { db.put(k, "{i}"); m[k] = i }
+        if i % 2000 == 77 {
+            for p in ["", "a:", "b:", "a:x", "a:x1", "zz", "5"] {
+                var want: List<str> = []
+                for x in m.keys { if x.starts_with(p) { want.push(x) } }
+                sort(want.view_mut())
+                let got = db.keys(p)
+                assert got.join(",") == want.join(",")
+                assert db.count(p) == want.len
+                assert (db.first(p) ?? "-") == (want.first() ?? "-") and (db.last(p) ?? "-") == (want.last() ?? "-")
+                if want.len > 9 {
+                    let f = db.keys_from(p, want[5], 3)
+                    assert f.join(",") == "{want[5]},{want[6]},{want[7]}"
+                    assert db.keys_from(p, want[want.len - 1] + "\0", 3).len == 0
+                }
+                for x in got { assert db.get(x)! == "{m[x]}" }
+            }
+        }
+    }
+    // as a queue
+    for i in 0..5000 { db.put("q:{i * 7919 % 5000:05}", "{i}") }
+    for i in 0..5000 {
+        assert db.first("q:")! == "q:{i:05}"
+        db.remove("q:{i:05}")
+    }
+    assert db.count("q:") == 0 and db.first("q:") == none
+    db.close()
+}

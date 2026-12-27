@@ -3,7 +3,35 @@
 struct User { name: str, posts: List<i64> }
 struct Page { note: ?List<i64> }
 enum Job { Idle, Run(done: List<i64>) }
+struct Tree { all: List<i64>, kids: List<Tree> }
+fn depth(t: Tree) -> i64 {
+    var at = t
+    var n = 0
+    while at.kids.len > 0 {
+        at = at.kids[0]
+        n += 1
+    }
+    return n + at.all.len
+}
+struct Work { left: List<i64>, right: List<i64>, n: i64 }
+struct Done { left: List<i64>, right: List<i64> }
+fn done(n: i64) -> Done {
+    var w = Work{left: [0; 100_000], right: [0; 100_000], n: n}
+    w.left[0] = n
+    if n % 2 == 0 { return Done{left: w.left, right: w.right} }
+    return Done{left: w.right, right: w.left}
+}
+fn walks() {
+    // looks only
+    let t = Tree{all: [0; 1000], kids: [Tree{all: [0; 1000], kids: [Tree{all: [0; 1000], kids: []}]}]}
+    var sum = 0
+    for i in 0..40_000 { sum += depth(t) }
+    // 1.6 MB a round, once
+    for i in 0..20 { sum += done(i).left.len }
+    print(sum)
+}
 fn main() {
+    walks()
     let n = 40_000
     var j: Job = .Run([])
     var u = User{name: "a"}

@@ -2,7 +2,7 @@
 """Random functions that hand lists around: parameters that change, slices that come in and go out, ways out in the middle, maps, loops.
 The answers come from the same compiler built with `can_take` and `too_late` (src/last.fang) switched off, and every look at a list a copy, which copies whenever it is in doubt.
 usage: fuzz_share.py FANG COUNT [SEED]"""
-import random, subprocess, sys, os, tempfile, concurrent.futures as cf
+import random, shutil, subprocess, sys, os, tempfile, concurrent.futures as cf
 fang, count = os.path.abspath(sys.argv[1]), int(sys.argv[2]); seed0 = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); tmp = tempfile.mkdtemp(prefix="fang-fuzzs-")
 PRE = """struct H { x: List<i64>, y: List<i64>, r: List<List<i64>>, m: Map<i64, List<i64>> }
@@ -55,7 +55,7 @@ def alias(r, k):
     def lst():
         z = r.random()
         if z < .12: return f"[{r.randint(1, 9)}, {r.randint(1, 9)}]"
-        if z < .2: return f"id({r.choice(L + ro)})"
+        if z < .2: return f"id({r.choice(L + ro)}{r.choice(['', '', '[..]', '.view()'])})"
         if z < .27: return f"(if n % 2 == 0 {{ {r.choice(L + ro)} }} else {{ {r.choice(L + ro)} }})"
         if z < .32: return f"at({r.choice(R)}, n)"
         if z < .36: return f"(try may({r.choice(L + ro)}, n))"
@@ -101,6 +101,25 @@ def alias(r, k):
                     seen = True; pad = t[:len(t) - len(t.lstrip())]; c += [pad + "if n < 99 {", "    " + t, pad + "    " + r.choice(ch), pad + f'    print("{{w{i}}}")', pad + "}"]
                 else: c.append(t)
             return c
+        if r.random() < .15:
+            # given away in one or the other branch, or in both, and maybe used behind them
+            k = f"b{i}"; o = f"g{i}"; nd = f"n % 3 == {i % 3}"
+            def way(d=1):
+                z = r.random(); x = r.choice([k, k, k, o])
+                if d and z < .2: return f"if n % 2 == {i % 2} {{ {way(0)} }} else {{ {way(0)} }}"
+                if z < .5: return f"{r.choice(R)}.push({x})"
+                if z < .6: return f"e = {r.choice(['.On(@)', '.Two(@, [@])', '.Two(@, [])']).replace('@', x)}"
+                if z < .7: return f"{r.choice(L)} = {x}"
+                if z < .8: return f"set(mut {x}, 7)"
+                return r.choice([f'print("{{{x}}}")', f"us[0].posts = {x}", f"n = (n + {x}.len) % 40", f"hs.push(H{{x: {x}, y: {r.choice([k, o])}}})"])
+            b = [p + f"var {k}: List<i64> = {r.choice([lst(), '[3, 4]'])}", p + f"var {o} = {r.choice([k, 'id([5])', lst()])}"]; y = r.random()
+            if y < .4: b += [p + f"if {nd} {{ {way()} }} else {r.choice(['', 'if n > 3 { ' + way() + ' } else '])}{{ {way()} }}"]
+            elif y < .6: b += [p + f"match n % 3 {{", p + f"    0 => {{ {way()} }}", p + f"    1 => rows.push({r.choice([k, o])}),", p + f"    else => {{ {way()} }}", p + "}"]
+            elif y < .8: b += [p + f"rows.push(if {nd} {{ {r.choice([k, o, f'id({k})'])} }} else {{ {r.choice([k, o])} }})"]
+            else: b += [p + f"hs.push(if {nd} {{ H{{x: {k}, y: {r.choice([k, o])}}} }} else {{ H{{x: {o}, r: [{k}]}} }})"]
+            b += [p + r.choice([f"set(mut {k}, 8)", f"set(mut {o}, 9)", f'print("{{{r.choice([k, o])}}}")', f"sets(mut rows, rows.len - 1, {i})", f"if n % 2 == 1 {{ set(mut {k}, 5) }}"]) for _ in range(r.randint(0, 2))]
+            if r.random() < .3: b = [p + f"for r{i} in 0..2 {{"] + ["    " + x for x in b] + [p + "}"]
+            return b
         if r.random() < .12:
             # the fields of something go different ways
             k = f"d{i}"; v = [f"{k}.x", f"{k}.y", f"{k}.x", f"{k}.y", f"{k}.r[0]", l0 := r.choice(L)]
@@ -245,4 +264,6 @@ with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         elif m:
             bad += 1
             if bad <= 4: print("--- " + m)
-print(f"{count - bad - refused} of {count - refused} programs share nothing they should not, {refused} refused"); sys.exit(bad > 0)
+print(f"{count - bad - refused} of {count - refused} programs share nothing they should not, {refused} refused")
+if not bad: shutil.rmtree(tmp)
+sys.exit(bad > 0)

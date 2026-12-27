@@ -1,0 +1,131 @@
+// Several things at once that take time: downloads, other programs, long computations.
+//
+//     let pages = at_once(urls.len, 8, |i| fetch(urls[i]))        // eight at a time; the results in order
+//
+//     let report = start(|| slow_report(year))                    // goes on beside what follows
+//     ...
+//     if let r = report.wait() { print(r) }
+//
+// Each `f` runs in a copy of the program as it is at that moment: it sees everything, may print, read and write files and use
+// the network, and gives back only its result, any value with a JSON form. What it changes in variables is not seen by the others.
+// A result is `none` if its copy crashed or was stopped. For pure computing on lists `par for` is faster: it needs no copies.
+// On Windows a copy cannot use the network or start programs: at the first try it gives up, and `f` runs in the program itself,
+// one after the other. WebAssembly has no copies: everything runs one after the other.
+use "std/json"
+
+struct Work<T> { __pipe: i64, __pid: i64, __f: fn() -> T, __got: List<u8> }
+
+fn start<T>(f: fn() -> T) -> Work<T> {
+    var w = Work{__pipe: -1, __pid: -1, __f: f, __got: List<u8>{}}
+    let fds = [0]
+    flush()
+    if platform() == "wasm" or __syscall(293, __ptr(fds), 0x80000, 0, 0, 0, 0) != 0 { return w }
+    let from = fds[0] & 0xFFFFFFFF
+    let to = fds[0] >> 32
+    let pid = __syscall(57, 0, 0, 0, 0, 0, 0)
+    if pid == 0 {
+        __set_slot(22, 0)
+        __set_slot(23, 1)
+        __set_slot(29, 0)                              // a crash in here fails no test
+        __set_slot(11, 1)                              // the threads were not copied: `par for` runs in this one
+        __syscall(157, 1, 9, 0, 0, 0, 0)               // ends with the program
+        __syscall(3, from, 0, 0, 0, 0, 0)
+        let x = f()
+        __set_slot(24, 1)
+        let text = to_json(x)
+        let n = [text.len]
+        if __write_fd(to, __mem(__ptr(n), 8)) { __write_fd(to, text) }
+        flush()
+        __syscall(231, 0, 0, 0, 0, 0, 0)
+    }
+    __syscall(3, to, 0, 0, 0, 0, 0)
+    if pid < 0 {
+        __syscall(3, from, 0, 0, 0, 0, 0)
+        return w
+    }
+    w.__pipe = from
+    w.__pid = pid
+    return w
+}
+// Reads what has come; true at the end.
+fn Work<T>.__hear(mut self) -> bool {
+    let b = [0 as u8; 16384]
+    let n = __syscall(0, self.__pipe, __ptr(b), 16384, 0, 0, 0)
+    if n > 0 { self.__got.add(__mem(__ptr(b), n)) }
+    return n == 0 or n < 0 and n != -4
+}
+fn Work<T>.__result(mut self) -> ?T {
+    var code = 0
+    __syscall(3, self.__pipe, 0, 0, 0, 0, 0)
+    __wait(self.__pid, mut code)
+    self.__pipe = -2
+    let all = self.__got.str()
+    if all.len < 8 and code == 153 and platform().starts_with("windows") { return (self.__f)() }
+    if all.len < 8 or __load(__ptr(all.bytes)) != all.len - 8 { return none }
+    __set_slot(24, 1)
+    let r = read_json<T>(all[8..all.len])
+    __set_slot(24, 0)
+    return must(r)
+}
+// Is the result there, so that `wait` does not have to?
+fn Work<T>.ready(mut self) -> bool {
+    while self.__pipe >= 0 {
+        let p = [self.__pipe | 1 << 32]
+        if __syscall(7, __ptr(p), 1, 0, 0, 0, 0) <= 0 { return false }
+        if self.__hear() { return true }
+    }
+    return true
+}
+// Waits for the result, which is given out once.
+fn Work<T>.wait(mut self) -> ?T {
+    if self.__pipe == -1 {
+        // there was no copy
+        self.__pipe = -2
+        return (self.__f)()
+    }
+    if self.__pipe < 0 { return none }
+    while not self.__hear() {}
+    return self.__result()
+}
+fn Work<T>.stop(mut self) {
+    if self.__pipe >= 0 {
+        __syscall(62, self.__pid, 9, 0, 0, 0, 0)
+        while not self.__hear() {}
+        var code = 0
+        __syscall(3, self.__pipe, 0, 0, 0, 0, 0)
+        __wait(self.__pid, mut code)
+    }
+    self.__pipe = -2
+}
+// f(0), f(1), ... f(n - 1), at most `most` at a time, and what they gave, in this order.
+fn at_once<T>(n: i64, most: i64, f: fn(i64) -> T) -> List<?T> {
+    var out = List<?T>{}
+    for i in 0..n { out.push(none) }
+    var going = List<Work<T>>{}
+    var which = List<i64>{}
+    var next = 0
+    while next < n or going.len > 0 {
+        if next < n and going.len < max(most, 1) {
+            let i = next
+            next += 1
+            var w = start(|| f(i))
+            if w.__pipe < 0 { out[i] = w.wait() } else {
+                going.push(w)
+                which.push(i)
+            }
+            continue
+        }
+        let polls = [0; going.len]
+        for i in 0..going.len { polls[i] = going[i].__pipe | 1 << 32 }
+        __syscall(7, __ptr(polls), going.len, -1, 0, 0, 0)
+        for j in 0..polls.len {
+            let i = polls.len - 1 - j
+            if polls[i] >> 48 != 0 and going[i].__hear() {
+                out[which[i]] = going[i].__result()
+                going.remove(i)
+                which.remove(i)
+            }
+        }
+    }
+    return out
+}

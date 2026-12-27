@@ -14,13 +14,15 @@ struct Store { __id: i64 }
 // 8 file length, 9 bytes of live records, 10 used length to reach before another try at rewriting,
 // 11 where the records start in the file, 12 up to where the disk has set room aside (-1: it cannot),
 // 13 bytes of old values that the last __squeeze could not give back, 14 size of the largest
-// record or batch in the file.
+// record or batch in the file, 15 the keys in order (0: nobody asked yet), 16 how many leaves that has, 17 room for how many.
 // A record is laid out as in the file: check, key length, value length (-1 = deleted), key, value.
 // Two special ones, told by their key length, exist only in the file:
 //   -2: a batch. The value is a row of records with check 0; they count together or not at all.
 //   -3: only as the first record. The value length is the place where the records go on; what lies between is gone.
 const __HEAD = 24
-const __WORDS = 120
+const __WORDS = 144
+// The keys in order: a list of leaves, each one with the number of its records and then up to __LEAF of them.
+const __LEAF = 510
 const __BATCH = -2
 const __SKIP = -3
 // Kept free behind the records, together with the size of the largest one, so that on a full disk things can still be
@@ -219,6 +221,10 @@ fn __place(s: i64, key: str, rec: i64) {
         let old = __load(__load(s) + i * 8)
         __store(s + 72, __load(s + 72) - __rec_size(old))
         __store(__load(s) + i * 8, rec)
+        if __load(s + 120) != 0 {
+            let at = __spot(s, key)
+            __store(__load(__load(s + 120) + (at >> 16) * 8) + 8 + (at & 0xFFFF) * 8, rec)
+        }
         __heap_put(old, __rec_size(old))
         return
     }
@@ -240,6 +246,7 @@ fn __place(s: i64, key: str, rec: i64) {
     }
     if __settle(__load(s), __load(s + 8), rec) { __store(s + 24, __load(s + 24) + 1) }
     __store(s + 16, __load(s + 16) + 1)
+    if __load(s + 120) != 0 { __order(s, rec) }
 }
 // Puts a new record in the first free place; true if that place was never used.
 fn __settle(t: i64, size: i64, rec: i64) -> bool {
@@ -254,11 +261,151 @@ fn __drop(s: i64, key: str) -> bool {
     if i < 0 { return false }
     let r = __load(__load(s) + i * 8)
     __store(s + 72, __load(s + 72) - __rec_size(r))
+    if __load(s + 120) != 0 { __unorder(s, key) }
     __heap_put(r, __rec_size(r))
     __store(__load(s) + i * 8, 1)
     __store(s + 16, __load(s + 16) - 1)
     return true
 }
+// ---- the keys in order ----
+// Copies whole words between places that may overlap.
+fn __move(to: i64, from: i64, n: i64) {
+    if to < from { for i in 0..n / 8 { __store(to + i * 8, __load(from + i * 8)) } } else {
+        var i = n - 8
+        while i >= 0 {
+            __store(to + i, __load(from + i))
+            i -= 8
+        }
+    }
+}
+// The first place whose key is not before `key`: leaf << 16 | place in it. (Behind the last one: the end of the last leaf.)
+fn __spot(s: i64, key: str) -> i64 {
+    let ls = __load(s + 120)
+    // the last leaf that begins at or before it
+    var lo = 0
+    var hi = __load(s + 128)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if __rec_key(__load(__load(ls + mid * 8) + 8)) <= key { lo = mid } else { hi = mid }
+    }
+    let leaf = __load(ls + lo * 8)
+    let n = __load(leaf)
+    var a = 0
+    var b = n
+    while a < b {
+        let mid = (a + b) / 2
+        if __rec_key(__load(leaf + 8 + mid * 8)) < key { a = mid + 1 } else { b = mid }
+    }
+    return if a == n and lo + 1 < __load(s + 128) { (lo + 1) << 16 } else { lo << 16 | a }
+}
+// Makes room for a leaf at place `at`.
+fn __new_leaf(s: i64, at: i64) -> i64 {
+    let n = __load(s + 128)
+    if n == __load(s + 136) {
+        let more = __heap_get(n * 16)
+        __copy(more, __load(s + 120), n * 8)
+        __heap_put(__load(s + 120), n * 8)
+        __store(s + 120, more)
+        __store(s + 136, n * 2)
+    }
+    let ls = __load(s + 120)
+    __move(ls + at * 8 + 8, ls + at * 8, (n - at) * 8)
+    let leaf = __heap_get(8 + __LEAF * 8)
+    __store(leaf, 0)
+    __store(ls + at * 8, leaf)
+    __store(s + 128, n + 1)
+    return leaf
+}
+fn __order(s: i64, rec: i64) {
+    var at = __spot(s, __rec_key(rec))
+    // behind the end of a leaf is better than before the start of the next one: many keys come in order
+    if (at & 0xFFFF) == 0 and at > 0 { at = ((at >> 16) - 1) << 16 | __load(__load(__load(s + 120) + ((at >> 16) - 1) * 8)) }
+    var leaf = __load(__load(s + 120) + (at >> 16) * 8)
+    var i = at & 0xFFFF
+    if __load(leaf) == __LEAF {
+        // full: the second half goes into a new one, or nothing if this comes behind all of it
+        let next = __new_leaf(s, (at >> 16) + 1)
+        let keep = if i == __LEAF { __LEAF } else { __LEAF / 2 }
+        __copy(next + 8, leaf + 8 + keep * 8, (__LEAF - keep) * 8)
+        __store(next, __LEAF - keep)
+        __store(leaf, keep)
+        if i > keep or i == __LEAF {
+            i -= keep
+            leaf = next
+        }
+    }
+    let p = leaf + 8 + i * 8
+    __move(p + 8, p, (__load(leaf) - i) * 8)
+    __store(p, rec)
+    __store(leaf, __load(leaf) + 1)
+}
+fn __unorder(s: i64, key: str) {
+    let at = __spot(s, key)
+    let ls = __load(s + 120)
+    let leaf = __load(ls + (at >> 16) * 8)
+    let n = __load(leaf) - 1
+    let p = leaf + 8 + (at & 0xFFFF) * 8
+    __move(p, p + 8, (n - (at & 0xFFFF)) * 8)
+    __store(leaf, n)
+    if n == 0 and __load(s + 128) > 1 {
+        let many = __load(s + 128) - 1
+        __move(ls + (at >> 16) * 8, ls + (at >> 16) * 8 + 8, (many - (at >> 16)) * 8)
+        __store(s + 128, many)
+        __heap_put(leaf, 8 + __LEAF * 8)
+    }
+}
+// Puts all keys in order when somebody asks for the first time; from then on they stay so.
+fn __in_order(s: i64) {
+    if __load(s + 120) != 0 { return }
+    scratch {
+        var all = List<i64>{}
+        for i in 0..__load(s + 8) {
+            let r = __load(__load(s) + i * 8)
+            if r > 1 { all.push(r) }
+        }
+        sort_by(all.view_mut(), |a, b| __rec_key(a) < __rec_key(b))
+        let many = max((all.len + 383) / 384, 1)
+        let ls = __heap_get(many * 8)
+        for l in 0..many {
+            let leaf = __heap_get(8 + __LEAF * 8)
+            let n = min(384, all.len - l * 384)
+            __store(leaf, n)
+            for i in 0..n { __store(leaf + 8 + i * 8, all[l * 384 + i]) }
+            __store(ls + l * 8, leaf)
+        }
+        __store(s + 120, ls)
+        __store(s + 128, many)
+        __store(s + 136, many)
+    }
+}
+// The key at this place, or `none` behind the last one.
+fn __key_at(s: i64, at: i64) -> ?str {
+    let leaf = __load(__load(s + 120) + (at >> 16) * 8)
+    if (at & 0xFFFF) >= __load(leaf) { return none }
+    return __rec_key(__load(leaf + 8 + (at & 0xFFFF) * 8))
+}
+fn __after(s: i64, at: i64) -> i64 {
+    if (at & 0xFFFF) + 1 < __load(__load(__load(s + 120) + (at >> 16) * 8)) or (at >> 16) + 1 == __load(s + 128) { return at + 1 }
+    return ((at >> 16) + 1) << 16
+}
+// Where the keys with this prefix end: at the first one that is not before the prefix with its last byte one higher.
+fn __past(s: i64, prefix: str) -> i64 {
+    var n = prefix.len
+    while n > 0 and prefix[n - 1] == 255 { n -= 1 }
+    if n == 0 {
+        let last = __load(s + 128) - 1
+        return last << 16 | __load(__load(__load(s + 120) + last * 8))
+    }
+    var at = 0
+    scratch {
+        var b = List<u8>{}
+        b.add(prefix[0..n])
+        b[n - 1] += 1
+        at = __spot(s, b.str())
+    }
+    return at
+}
+
 // Appends a record to the file. On failure the file is put back as it was.
 fn __log(s: i64, r: i64, n: i64) -> bool {
     let fd = __load(s + 32)
@@ -434,16 +581,54 @@ fn Store.remove(self, key: str) -> bool {
     __tidy(s)
     return true
 }
-// All keys that start with `prefix`, sorted.
-fn Store.keys(self, prefix: str) -> List<str> {
+// All keys that start with `prefix`, sorted. The first call puts the keys in order; after that it takes only as long as
+// there are keys to give, however large the store is.
+fn Store.keys(self, prefix: str) -> List<str> { return self.keys_from(prefix, prefix, -1) }
+// The same from the key `from` on (itself, too, if it is there), and at most `most` of them (-1: all): one page of a long list.
+fn Store.keys_from(self, prefix: str, from: str, most: i64) -> List<str> {
     let s = __handle(self.__id, "store")
+    __in_order(s)
     var out = List<str>{}
-    for i in 0..__load(s + 8) {
-        let r = __load(__load(s) + i * 8)
-        if r > 1 and __rec_key(r).starts_with(prefix) { out.push(__keep(__rec_key(r))) }
+    var at = __spot(s, if from < prefix { prefix } else { from })
+    while out.len != most {
+        let k = __key_at(s, at) else { break }
+        if not k.starts_with(prefix) { break }
+        out.push(__keep(k))
+        at = __after(s, at)
     }
-    sort(out.view_mut())
     return out
+}
+// The first and the last key that start with `prefix`: with keys such as `"ready:{9 - priority}:{id:012}"` this is a queue.
+fn Store.first(self, prefix: str) -> ?str {
+    let s = __handle(self.__id, "store")
+    __in_order(s)
+    let k = __key_at(s, __spot(s, prefix)) else { return none }
+    return if k.starts_with(prefix) { __keep(k) } else { none }
+}
+fn Store.last(self, prefix: str) -> ?str {
+    let s = __handle(self.__id, "store")
+    __in_order(s)
+    let at = __past(s, prefix)
+    var l = at >> 16
+    var i = (at & 0xFFFF) - 1
+    if i < 0 {
+        if l == 0 { return none }
+        l -= 1
+        i = __load(__load(__load(s + 120) + l * 8)) - 1
+    }
+    let k = __key_at(s, l << 16 | i) else { return none }
+    return if k.starts_with(prefix) { __keep(k) } else { none }
+}
+// How many keys start with `prefix`.
+fn Store.count(self, prefix: str) -> i64 {
+    let s = __handle(self.__id, "store")
+    if prefix == "" { return __load(s + 16) }
+    __in_order(s)
+    let a = __spot(s, prefix)
+    let b = __past(s, prefix)
+    var n = (b & 0xFFFF) - (a & 0xFFFF)
+    for l in a >> 16..b >> 16 { n += __load(__load(__load(s + 120) + l * 8)) }
+    return n
 }
 // Any value that `std/json` can write.
 fn Store.save<T>(self, key: str, val: T) -> bool {
@@ -527,6 +712,10 @@ fn Store.close(self) {
     }
     if __load(s + 32) >= 0 { __syscall(3, __load(s + 32), 0, 0, 0, 0, 0) }
     __heap_put(t, __load(s + 8) * 8)
+    if __load(s + 120) != 0 {
+        for l in 0..__load(s + 128) { __heap_put(__load(__load(s + 120) + l * 8), 8 + __LEAF * 8) }
+        __heap_put(__load(s + 120), __load(s + 136) * 8)
+    }
     __buf_free(s + 40)
     __heap_put(s, __WORDS)
     __handle_end(self.__id)

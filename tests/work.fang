@@ -1,0 +1,39 @@
+use "std/work"
+use "std/time"
+struct R { n: i64, s: str }
+
+test "several at once" {
+    let all = at_once(10, 4, |i| R{n: i * i, s: "x{i}"})
+    assert all.len == 10
+    for i in 0..10 { assert all[i]!.n == i * i and all[i]!.s == "x{i}" }
+    let big = at_once(3, 3, |i| "{i}".repeat(3000000))
+    for i in 0..3 { assert big[i]!.len == 3000000 and big[i]!.ends_with("{i}") }
+    assert at_once(0, 3, |i| i).len == 0 and at_once(3, 0, |i| i)[2]! == 2
+}
+test "at the same time" {
+    if platform() == "wasm" { return }
+    let t = now_ms()
+    at_once(8, 8, |i| { sleep_ms(400); return i })
+    assert now_ms() - t < 3000
+}
+test "beside the program" {
+    var seen = 5
+    var w = start(|| seen + 1)
+    seen = 50
+    let r = w.wait()!
+    assert r == 6 or platform() == "wasm" and r == 6
+    assert w.wait() == none and w.ready()
+    if platform() == "wasm" { return }
+    var slow = start(|| { sleep_ms(60000); return 1 })
+    assert not slow.ready()
+    slow.stop()
+    assert slow.wait() == none
+    var hurt = start(|| { let xs = [1, 2]; return xs[seen] })
+    assert hurt.wait() == none
+    var in_par = start(|| {
+        var sum = 0
+        par for i in 0..100000 { sum += i }
+        return sum
+    })
+    assert in_par.wait()! == 4999950000
+}
