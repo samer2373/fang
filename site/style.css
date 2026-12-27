@@ -169,3 +169,22 @@ figure img[src$=png]{outline:1px solid #d2d2c4}
   .turned img{order:0}
 }
 @media(max-width:700px){.pair{grid-template-columns:1fr;gap:40px}}
+
+/* The 3D world that can be played on the page */
+.stage{position:relative;background:var(--ink);aspect-ratio:16/9}
+.turned .stage{order:2}
+.stage img,.stage iframe{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border:0}
+.play{position:absolute;left:clamp(14px,2vw,28px);bottom:clamp(14px,2vw,28px);margin:0;padding:17px 24px;background:var(--cut);color:var(--ink);font-size:18px}
+.play:hover{background:var(--paper)}
+[hidden]{display:none!important}
+.made .note{color:#5b5d52;margin-top:18px}
+.controls{display:flex;gap:28px;margin-top:12px}
+.controls button{margin:0;color:inherit;text-decoration:underline;text-underline-offset:5px}
+figure.playing{grid-template-columns:1fr;gap:28px}
+.playing .stage{order:0}
+.playing .play,.playing .stage img{display:none}
+.playing .note{max-width:70ch}
+@media(max-width:880px){.turned .stage{order:0}}
+@media(max-width:700px){.playing .stage{aspect-ratio:4/5;max-height:78vh;width:100%}}
+.playing h3,.playing figcaption>p:not(.note),.playing figcaption>a{display:none}
+.playing .note{margin-top:0}

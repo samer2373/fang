@@ -149,9 +149,14 @@ and nothing else: no other files, programs or network, no foreign code, no syste
       <img src="sheet.png" width="1440" height="900" loading="lazy" alt="A spreadsheet window with a yearly budget and a bar chart of what is left over each month">
       <figcaption><h3>A spreadsheet</h3><p>44 functions, charts, undo, and the clipboard of your system. 200,000 formulas take 40 milliseconds.</p><a href="https://github.com/samer2373/fang/tree/main/examples/sheet">Source of the spreadsheet</a></figcaption>
     </figure>
-    <figure class="turned">
-      <img src="voxel.jpg" width="1280" height="720" loading="lazy" alt="A world of blocks with trees, a lake and long shadows">
-      <figcaption><h3>A 3D world</h3><p>Shadows and reflections come from following light, on the processor alone. Dig in it, build on it.</p><a href="https://github.com/samer2373/fang/tree/main/examples/voxel">Source of the 3D world</a></figcaption>
+    <figure class="turned" id="world">
+      <div class="stage">
+        <img src="voxel.jpg" width="1280" height="720" loading="lazy" alt="A world of blocks with trees, a lake and long shadows">
+        <button type="button" class="button play" hidden>Play it here</button>
+      </div>
+      <figcaption><h3>A 3D world</h3><p>Shadows and reflections come from following light, on the processor alone. Dig in it, build on it.</p>
+        <p class="note" id="world-note" role="status">In your browser it runs on one processor core, so the picture is coarser than the one shown. The installed program uses them all.</p>
+        <div class="controls" hidden><button type="button" data-full>Full screen</button><button type="button" data-stop>Stop</button></div><a href="https://github.com/samer2373/fang/tree/main/examples/voxel">Source of the 3D world</a></figcaption>
     </figure>
     <div class="pair">
       <div><h3>An SQL database</h3><p>15,000 random queries gave the answers of SQLite. Point reads were faster in our test, joins and bulk inserts slower.</p><a href="https://github.com/samer2373/fang/tree/main/examples/sql">Source of the database</a></div>
@@ -181,7 +186,7 @@ cd fang
 </main>
 <footer class="wrap"><a href="#top"><img class="logo" src="horizontal.svg" alt="Fang"></a><a href="#top">Back to top <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22V2M3 11L12 2L21 11"/></svg></a></footer>
 <script>
-  const copy = document.querySelector('button');
+  const copy = document.querySelector('.shell button');
   if (navigator.clipboard) {
     copy.hidden = false;
     let timer;
@@ -199,6 +204,42 @@ cd fang
         status.textContent = '';
         copy.textContent = 'Copy commands';
       }, 3200);
+    };
+  }
+  // The 3D world, loaded only when someone wants to play.
+  {
+    const world = document.querySelector('#world'), stage = world.querySelector('.stage'), play = world.querySelector('.play');
+    const note = world.querySelector('#world-note'), controls = world.querySelector('.controls'), full = world.querySelector('[data-full]');
+    const about = note.textContent, touch = matchMedia('(pointer: coarse)').matches;
+    let frame;
+    play.hidden = false;
+    play.onclick = () => {
+      if (!WebAssembly?.Suspending) {
+        note.textContent = 'This needs a newer browser: Chrome or Edge 137, Firefox 153, Safari 27, or later.';
+        return;
+      }
+      frame = document.createElement('iframe');
+      frame.src = 'voxel/';
+      frame.title = 'A 3D world, made in Fang';
+      frame.allow = 'fullscreen';
+      stage.append(frame);
+      world.classList.add('playing');
+      controls.hidden = false;
+      full.hidden = !document.fullscreenEnabled;
+      note.textContent = touch ? 'Left thumb walks, right thumb looks around. Tap a block at the bottom to choose what to build with.' : 'Click the picture to start. W A S D walk, the mouse looks, Space jumps, F flies. Left click digs, right click builds. Escape gives the mouse back.';
+      stage.scrollIntoView({ block: 'center' });
+      frame.onload = () => frame.contentWindow.focus();
+      // It rests while it is out of sight.
+      new IntersectionObserver((seen, watch) => frame ? frame.contentWindow?.postMessage({ rest: !seen.at(-1).isIntersecting }, '*') : watch.disconnect()).observe(stage);
+    };
+    full.onclick = () => frame.requestFullscreen().then(() => frame.contentWindow.focus(), () => {});
+    controls.querySelector('[data-stop]').onclick = () => {
+      frame.remove();
+      frame = undefined;
+      world.classList.remove('playing');
+      controls.hidden = true;
+      note.textContent = about;
+      play.focus();
     };
   }
 </script>
