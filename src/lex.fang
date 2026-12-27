@@ -42,6 +42,7 @@ fn plain_brace(s: str, i: i64, to: i64) -> bool {
     j += 1
     // `"{"total":<12}"`: written to a width
     if j + 2 < to and s[j] == ':' and (s[j + 1] == '<' or s[j + 1] == '>') {
+        if s[j + 2] == '{' { return false }
         var k = j + 2
         while k < to and is_digit(s[k]) { k += 1 }
         if k > j + 2 and k < to and s[k] == '}' { return false }

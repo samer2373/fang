@@ -419,7 +419,7 @@ fn Comp.not_this_way(mut self, n: i64) {
     var x = n
     while (self.nodes[x].kind == NK.If or self.nodes[x].kind == NK.IfLet) and self.nodes[x].c != 0 { x = self.nodes[x].c }
     if self.nodes[x].kind == NK.If or self.nodes[x].kind == NK.IfLet { x = self.nodes[x].b }
-    self.other_way(self.begins(n), if self.nodes[x].kind == NK.Block and self.nodes[x].x > 0 { self.nodes[x].x } else { self.last_place(x) + 1 })
+    self.other_way(self.begins(n), if (self.nodes[x].kind == NK.Block or self.nodes[x].kind == NK.Seq) and self.nodes[x].x > 0 { self.nodes[x].x } else { self.last_place(x) + 1 })
 }
 fn Comp.other_way(mut self, from: i64, to: i64) {
     if from >= to { return }

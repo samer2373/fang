@@ -135,6 +135,9 @@ for m in ("--dev", "--release"):
     tool("several failing tests " + m, ["test", m, f"{tmp}/failing.fang"], 101, "3 passed, \033[31m4 failed\033[0m:\n  call\n  both\n  deep\n  leaves\n", "add(1, 2) == 4 }\n    left:  3\n", "    left:  hello\\nworld\n    right: hello 3\n", 'fang: test "leaves" ended the program', "last \033[32mok")
 tool("some of the tests", ["test", "--only", "one", f"{tmp}/failing.fang"], 0, "one \033[32mok\033[0m\n1 passed\n")
 tool("none of the tests", ["test", "--only", "nine", f"{tmp}/failing.fang"], 2, "has `nine` in its name")
+open(f"{tmp}/cmd.fang", "w", encoding="utf-8").write('use "std/args"\nstruct Serve { port: i64 }       // options\nstruct Add { kind: str, rest: List<str> }\nfn main() {\n    match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A queue of jobs.") {\n        "serve" => { print(read_args(Serve{port: 8080}, "Runs the server.")) }\n        else => { print(read_args(Add{kind: "sum"}, "Adds a job.")) }\n    }\n}\n')
+tool("commands", ["run", f"{tmp}/cmd.fang", "add", "a", "--kind", "x"], 0, "Add{kind: x, rest: [a]}"); tool("list of commands", ["run", f"{tmp}/cmd.fang", "--help"], 0, "COMMAND [OPTIONS]\n\n  serve  Runs the server.\n  add    Adds a job.\n")
+tool("no such command", ["run", f"{tmp}/cmd.fang", "serv"], 2, "did you mean `serve`?"); tool("options of a command", ["run", f"{tmp}/cmd.fang", "serve", "--port", "x"], 2, "cmd serve: `--port` needs")
 tool("debugger names", ["build", "-g", "debug_names.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0); tool("debug the compiler", ["build", "-g", "../src/main.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0)
 os.path.exists(f"{tempfile.gettempdir()}/fang-g{os.getpid()}") and os.unlink(f"{tempfile.gettempdir()}/fang-g{os.getpid()}")
 # a web server over real sockets, on both backends and inside the lock; random programs

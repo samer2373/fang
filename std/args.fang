@@ -15,16 +15,18 @@ struct Arg_ { name: str, kind: str, start: str, about: str }
 
 // Ends the program after `--help` (0) and with a message for whoever typed something wrong (2).
 fn read_args<T>(start: T, about: str) -> T {
-    let given = args()
-    let name = if given.len > 0 { __stem(given[0]) } else { "program" }
-    for a in given[min(1, given.len)..given.len] {
+    let words = args()
+    let skip = min(1 + __slot(42), words.len)               // behind the command, if `read_command` took one
+    let given = words[skip..]
+    let name = if words.len > 0 { "{__name_of(words[0])}{if skip > 1 { " {words[1]}" } else { "" }}" } else { "program" }
+    for a in given {
         if a == "--" { break }
         if a == "--help" or a == "-h" {
             write(args_help(start, name, about))
             exit(0)
         }
     }
-    match parse_args(start, given[min(1, given.len)..given.len]) {
+    match parse_args(start, given) {
         .Ok(o) => { return o }
         .Err(why) => {
             eprint("{name}: {why}\n`{name} --help` lists the options")
@@ -33,6 +35,42 @@ fn read_args<T>(start: T, about: str) -> T {
     }
     return start
 }
+// The first word, for programs like `queue serve ...` and `queue add ...`: one of the `all`, each with what it does. `read_args` then
+// reads what follows it. Without one, or with `--help`, the program shows the list and ends.
+//
+//     match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A queue of jobs.") {
+//         "serve" => { serve(read_args(ServeOptions{port: 8080}, "Runs the server.")) }
+//         else => { add(read_args(AddOptions{}, "Adds a job.")) }
+//     }
+fn read_command(all: List<List<str>>, about: str) -> str {
+    let given = args()
+    let name = if given.len > 0 { __name_of(given[0]) } else { "program" }
+    let said = if given.len > 1 { given[1] } else { "" }
+    var names = List<Arg_>{}
+    for c in all {
+        if c[0] == said {
+            __set_slot(42, 1)
+            return said
+        }
+        names.push(Arg_{name: c[0]})
+    }
+    if said != "" and said != "--help" and said != "-h" and said != "help" {
+        eprint("{name}: there is no command `{said}`{__closest("--{said}", names).replace("`--", "`")}\n`{name} --help` lists the commands")
+        exit(2)
+    }
+    var rows = List<List<str>>{}
+    for c in all { rows.push(["  {c[0]}", if c.len > 1 { c[1] } else { "" }]) }
+    let text = "{if about == "" { "" } else { "{about}\n\n" }}Usage: {name} COMMAND [OPTIONS]\n\n{table(rows)}\n`{name} COMMAND --help` shows the options of one.\n"
+    if said == "" {
+        __write_fd(2, text)
+        exit(2)
+    }
+    write(text)
+    exit(0)
+    return ""
+}
+// `fang run` starts a program that has no file of its own any more.
+fn __name_of(path: str) -> str { return if path.starts_with("/proc/self/fd/") { env("FANG_NAME") ?? "program" } else { __stem(path) } }
 fn __stem(path: str) -> str {
     var from = 0
     for i, c in path { if c == '/' or c == '\\' { from = i + 1 } }

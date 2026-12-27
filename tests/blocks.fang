@@ -1,0 +1,112 @@
+// The last expression in a block is its value wherever a value is wanted.
+enum Shape { Dot, Circle(r: i64), Box(w: i64, h: i64) }
+struct P { name: str, xs: List<i64> }
+fn die(msg: str) { eprint(msg); exit(3) }
+
+fn area(s: Shape) -> i64 {
+    match s {
+        .Dot => 0,
+        .Circle(r) => {
+            let q = r * r
+            q * 3
+        }
+        .Box(w, h) => { if w < 0 { return -1 }; w * h }
+    }
+}
+fn size(n: i64) -> str {
+    if n < 0 { return "negative" }
+    let big = n > 100
+    if big { "big" } else if n > 10 {
+        let half = n / 2
+        "about {half}"
+    } else { die("small"); "x" }
+}
+fn first(xs: List<i64>) -> ?i64 { if xs.len > 0 { xs[0] } else { none } }
+fn twice(n: i64) -> i64 { n * 2 }
+fn old(n: i64) -> i64 {
+    match n {
+        1 => { return 10 }
+        else => { return 20 }
+    }
+}
+fn look(xs: List<i64>) -> i64 {
+    let n = if let x = first(xs) { let y = x + 1; y * 2 } else { return -7 }
+    n + 1
+}
+fn lists(mut a: List<i64>) -> List<i64> {
+    let b = let_(a)
+    a.push(9)
+    b
+}
+fn let_(xs: List<i64>) -> List<i64> { xs }
+
+test "functions, if and match" {
+    assert area(.Dot) == 0 and area(.Circle(2)) == 12 and area(.Box(2, 5)) == 10 and area(.Box(-2, 5)) == -1
+    assert size(-1) == "negative" and size(200) == "big" and size(50) == "about 25"
+    assert twice(4) == 8 and old(1) == 10 and look([4]) == 11 and look([]) == -7
+    let n = 5
+    let what = if n > 3 {
+        var t = 0
+        for i in 0..n { t += i }
+        t
+    } else { 0 }
+    let s: ?str = if what == 10 { let a = "ten"; a } else { none }
+    let list: List<f64> = if n == 5 { let k = 2; [1.0, 2.0] } else { [] }
+    let small: u8 = if n == 5 { let k = 1; 7 } else { 8 }
+    assert what == 10 and s! == "ten" and list.len == 2 and small == 7
+}
+test "leaving from a branch" {
+    var got: List<i64> = []
+    for i in 0..10 {
+        let x = if i % 2 == 0 { i } else { continue }
+        let y = if x < 7 { let z = x * 10; z } else { break }
+        got.push(y)
+    }
+    assert got == [0, 20, 40, 60]
+}
+test "lambdas" {
+    let xs = [3, 1, 2]
+    let ys = xs.map(|x| {
+        let y = x * 10
+        y + 1
+    })
+    assert ys == [31, 11, 21]
+    let zs = xs.map(|x| { if x > 1 { "many" } else { let one = "one"; one } })
+    assert zs == ["many", "one", "many"]
+    assert xs.fold(0, |a, x| { let k = a + x; k }) == 6
+    let fs = xs.filter(|x| { if x == 1 { return false }; x > 0 })
+    assert fs.len == 2
+}
+test "nothing is shared" {
+    var a = [1, 2]
+    a.push(3)
+    var b = if a.len == 3 { let c = a; c } else { [] }
+    b[0] = 50
+    assert a[0] == 1 and b[0] == 50
+    var p = P{name: "p", xs: [1]}
+    var q = if p.xs.len == 1 { var t = P{name: "q", xs: p.xs}; t.xs.push(2); t } else { p }
+    q.xs[0] = 7
+    assert p.xs[0] == 1 and q.xs.len == 2
+    var rows: List<List<i64>> = []
+    let kept = if true { rows.push(a); a } else { a }
+    rows[0][0] = 99
+    assert kept[0] == 1 and a[0] == 1
+    var m = [1]
+    m.push(2)
+    let w = match m.len { 2 => { let v = m; m[0] = 8; v }, else => m }
+    assert w[0] == 1 and m[0] == 8
+}
+test "in the middle of an expression" {
+    let n = 3
+    let t = n + (if n > 2 { var k = 0; while k < 5 { k += 2 }; k } else { 0 }) * 2
+    assert t == 15 and max(n, if n == 3 { let z = 9; z } else { 1 }) == 9
+    assert "{if n == 3 { let z = n; z } else { 0 }}" == "3"
+}
+fn main() {}
+fn sum3(a: bool, b: bool) -> i64 { if a { 1 } else { 0 } + if b { 10 } else { 0 } }
+fn name(n: i64) -> str { match n { 1 => "One", else => "Many" }.lower() }
+test "a value that begins with if or match" {
+    assert sum3(true, true) == 11 and sum3(false, true) == 10 and name(1) == "one" and name(2) == "many"
+    let t = if sum3(true, false) == 1 { if name(1) == "one" { 2.0 } else { 1.0 } * 3.0 } else { 0.0 }
+    assert t == 6.0
+}

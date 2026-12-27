@@ -1,0 +1,61 @@
+// References where values are read, errors of any type, and `par for` beside other lists.
+struct Fault { at: i64, text: str }
+enum Expr { Num(i64), Bin(op: str, a: &Expr, b: &Expr) }
+struct Node { v: i64, xs: List<i64>, next: ?&Node }
+fn eval(e: Expr) -> i64 { match e { .Num(n) => n, .Bin(op, a, b) => if op == "+" { eval(a) + eval(b) } else { eval(a) * eval(b) } } }
+fn load(n: i64) -> Result<i64, str> { if n > 0 { .Ok(n) } else { .Err("small") } }
+fn both(n: i64) -> Result<i64, Fault> { let x = try load(n).or_fail(|e| Fault{at: n, text: e}); .Ok(x + 1) }
+fn total(n: Node) -> i64 { n.v + n.xs.len }
+struct Ctx { flags: List<bool> }
+fn get(c: Ctx, i: i64) -> bool = c.flags[i]
+fn inplace(mut out: List<bool>, c: Ctx) { par for i in 0..out.len { out[i] = not get(c, (i + 1) % out.len) } }
+fn look(xs: List<i64>, i: i64) -> i64 { xs[i] }
+
+test "a reference where a value is read" {
+    let two: &Expr = new Expr.Num(2)
+    let e: &Expr = new Expr.Bin("+", two, new Expr.Bin("*", two, new Expr.Num(5)))
+    assert eval(e) == 12
+    var n = new Node{v: 1, xs: [1, 2]}
+    var m: Node = n
+    m.xs.push(5)
+    n.xs[0] = 9
+    assert total(n) == 3 and m.xs == [1, 2, 5] and n.xs == [9, 2]
+    var all: List<Node> = [n]
+    all[0].xs[0] = 100
+    let o: ?Node = n
+    let look: Node = n
+    n.xs[1] = 77
+    assert all[0].xs == [100, 2] and o!.xs == [9, 2] and look.xs == [9, 2] and n.xs == [9, 77]
+}
+test "errors of other types" {
+    assert must(both(3)) == 4
+    let .Err(f) = both(0) else { panic("no error") }
+    assert f.at == 0 and f.text == "small"
+}
+test "par for beside lists of others" {
+    var c = Ctx{flags: [true, false, false]}
+    inplace(mut c.flags, c)
+    assert c.flags == [true, true, false]
+    var out: List<bool> = [false; 100]
+    var from = Ctx{flags: [false; 100]}
+    from.flags[7] = true
+    par for i in 0..100 { out[i] = get(from, 99 - i) }
+    assert out[92] and out.count(|x| x) == 1
+    var xs: List<i64> = []
+    for i in 0..1000 { xs.push(i) }
+    let was = xs
+    par for i in 0..1000 { xs[i] = look(was, 999 - i) }
+    assert xs[0] == 999 and xs[999] == 0 and was[0] == 0
+}
+test "how many a map has" {
+    var m = map_of(["a", "b"], [1, 2])
+    let r: &Map<str, i64> = new m
+    assert m.len == 2 and m.len() == 2 and r.len == 2
+}
+test "as wide as a number says" {
+    let w = 6
+    let x = 2.5
+    let xs = [3, 8]
+    assert "[{x:{w}.2}][{x:<{xs[1]}}][{1234:{w + 1},}][{7:{0 - 5}}]" == "[  2.50][2.5     ][  1,234][7]"
+}
+fn main() {}

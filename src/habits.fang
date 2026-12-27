@@ -76,7 +76,7 @@ fn method_habit(kind: str, name: str) -> str {
             "replace_all", "replaceAll", "gsub" => "`s.replace(old, new)` replaces all"
             "split_whitespace", "words", "fields" => "`s.split(' ')`, and leave out the empty ones"
             "splitlines", "split_lines" => "`s.lines()`"
-            "pad_left", "pad_right", "padStart", "padEnd", "ljust", "rjust", "zfill", "pad", "center" => "`\"\{s:8\}\"` fills up to 8 characters on the left, `\"\{s:<8\}\"` on the right, `\"\{n:08\}\"` with zeros"
+            "pad_left", "pad_right", "padStart", "padEnd", "ljust", "rjust", "zfill", "pad", "center" => "`\"\{s:8\}\"` fills up to 8 characters on the left, `\"\{s:<8\}\"` on the right, `\"\{s:<\{w\}\}\"` up to `w`, `\"\{n:08\}\"` with zeros"
             "join" => "it is the list that joins: `parts.join(\", \")`"
             "reverse", "reversed", "rev" => "`var cs = s.chars()`, then `cs.reverse()`"
             "isdigit", "is_numeric", "is_digit", "isalpha", "is_alpha", "isalnum", "is_alnum", "isspace", "is_space" => "`s.parse_int() != none`; for one character `is_digit(s[i])`, `is_alpha`, `is_alnum`, `is_space`, `is_upper`, `is_lower`"

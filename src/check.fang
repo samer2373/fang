@@ -723,7 +723,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         self.nodes[c].next = nx
         return if self.nodes[n].kind == NK.ArrayLit or self.nodes[n].kind == NK.ArrayRep { c } else { self.dup(c) }
     }
-    if h.kind == TyK.Ref and h.elem == want and (self.in_std or self.trusted) { kind = NK.Deref }
+    if h.kind == TyK.Ref and h.elem == want { kind = NK.Deref }
     if w.kind == TyK.Slice and self.is_list(have) and self.tylist[h.args] == w.elem {
         if w.mutable and not self.in_std and not self.lend(n, want) { return n }
         kind = NK.Slice
@@ -748,7 +748,6 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if want == self.t_str and self.is_list(have) and self.elem_of(have) == self.t_u8 { fix = "add `.str()`" }
         if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
-        if h.kind == TyK.Ref and h.elem == want { fix = "pass the value's fields, or make the parameter a reference `&T`" }
         if w.kind == TyK.Slice and w.elem == have { fix = "one where several are wanted: `[x]`; a list takes one with `push(x)`" }
         if w.kind == TyK.Fn and h.kind != TyK.Fn { fix = "a function is wanted here, such as `|x| x == 1`; `xs.index_of(x)` finds a value, `xs.has(x)` says whether it is there" }
         if want == self.t_u8 and have == self.t_str { fix = "one character stands in single quotes: `'a'`" }
@@ -838,7 +837,9 @@ fn Comp.region_check(mut self, n: i64, t: i64, exp: i64) {
                 if self.has_ptr(t, 1) and not (ro and elem != 0 and not self.has_ptr(elem, 1)) {
                     let nm = self.syms[self.locals[root].name]
                     let tn = self.type_name(t)
-                    self.err(self.nodes[n].pos, "par-capture", "`{nm}` gives write access (`{tn}`) and cannot be shared with a `par for` body", "access it only as `{nm}[i]` with the loop variable, or pass it where a read-only `[]T` is expected")
+                    let read_ty = if self.types[t].kind == TyK.Ref { self.ref_to(self.types[t].elem, false) } else { t }
+                    let readable = self.type_name(read_ty)
+                    self.err(self.nodes[n].pos, "par-capture", "`{nm}` gives write access (`{tn}`) and cannot be shared with a `par for` body", if self.types[t].kind == TyK.Ref { "to read it, say so where it is made: `let {nm}: {readable} = ...`" } else { "access it only as `{nm}[i]` with the loop variable, or pass it where a read-only `[]T` is expected" })
                 }
                 let sub = self.nodes[n].kind == NK.Slice and self.types[self.nodes[self.nodes[n].a].ty].kind != TyK.Array
                 // a sub-slice is covered by the use of its base, recorded below
@@ -1699,7 +1700,9 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
         self.guess = -1
         self.cur_region = 0
         self.loop_depth = 0
-        self.check_block(self.clone(self.nodes[n].b))
+        let body = self.clone(self.nodes[n].b)
+        self.give_last(body)
+        self.check_block(body)
         let found = self.guess
         self.guess = was
         self.cur_region = region
@@ -2186,7 +2189,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             var t = exp
             if exp == 0 { t = self.either_type(nd.b, nd.c) }
             if t == 0 {
-                if self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) } else { t = self.check(nd.b, 0) }
+                if (self.is_lit(nd.b) and not self.is_lit(nd.c)) or self.nodes[nd.b].kind == NK.Block { t = self.check(nd.c, 0) } else { t = self.check(nd.b, 0) }
             }
             let ways = self.other_ways.len
             let from = self.begins(nd.b)
@@ -2200,6 +2203,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return t
         }
         .Match => { return self.check_match(n, nd, exp) }
+        .Seq, .Block => { return self.block_value(n, nd, exp) }
         .Lambda => { return self.lambda(n, exp) }
         else => {
             self.err(nd.pos, "not-a-value", "this cannot be used as a value", "")
@@ -2207,6 +2211,45 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
     }
     return self.t_err
+}
+
+// `{ let a = f(); a + 1 }` as a value, or a block that leaves: `{ return none }`.
+fn Comp.block_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
+    let outer = self.cur_stmt
+    if nd.kind == NK.Block {
+        self.check_block(n)
+        self.cur_stmt = outer
+        if not self.diverges(n) {
+            self.err(nd.pos, "no-value", "this block has no value", "end it with an expression, or leave it with `return`, `break` or `continue`")
+            return self.t_err
+        }
+        let t = if exp != 0 { exp } else { self.t_void }
+        let block = self.clone_flat(n)
+        self.nodes[n] = Node{kind: NK.Seq, pos: nd.pos, a: block as i32, next: self.nodes[n].next, ty: t as i32}
+        if t != self.t_void { self.nodes[n].b = self.tnode(NK.Default, nd.pos, 0, 0, t) as i32 }
+        return t
+    }
+    let base = self.locals.len
+    let to = self.scope_to
+    if nd.x > 0 { self.scope_to = nd.x }
+    var s = nd.a as i64
+    while s != 0 {
+        self.check_stmt(s)
+        s = self.nodes[s].next
+    }
+    self.cur_stmt = outer
+    self.check(nd.b, exp)
+    if exp != 0 { self.nodes[n].b = self.coerce(nd.b, exp, "the value of this block") as i32 }
+    self.pop_scope(base)
+    self.scope_to = to
+    return self.nodes[self.nodes[n].b].ty
+}
+// The node alone, somewhere else.
+fn Comp.clone_flat(mut self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    self.nodes.push(nd)
+    self.nodes[self.nodes.len - 1].next = 0
+    return self.nodes.len - 1
 }
 
 // `if let x = value { a } else { b }`, as a value: { let $o = value; if $o has one { let x = $o!; a } else { b } }
@@ -2223,7 +2266,7 @@ fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let o = self.nodes[first].x
     var t = exp
     if exp == 0 { t = self.either_type(nd.b, nd.c) }
-    if t == 0 and self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) }
+    if t == 0 and (self.is_lit(nd.b) and not self.is_lit(nd.c) or self.nodes[nd.b].kind == NK.Block) { t = self.check(nd.c, 0) }
     let inner = self.locals.len
     let et = self.types[vt].elem as i64
     let value = self.tnode(NK.Unwrap, pos, self.local_node(pos, o), 0, et)
@@ -2572,6 +2615,13 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if nd.sym == self.s_bytes and k == TyK.Str {
         self.nodes[n].kind = NK.Retype
         return self.slice_of(self.t_u8, false)
+    }
+    if nd.sym == self.s_len and self.is_map(t) {
+        // as many as it has keys
+        let keys = self.node(NK.Field, nd.pos, self.nodes[n].a, 0)
+        self.nodes[keys].sym = self.intern("keys") as i32
+        self.nodes[n].a = keys as i32
+        return self.check_field(n, self.nodes[n], exp)
     }
     let f = self.find_field(t, nd.sym)
     if f >= 0 {
@@ -3185,6 +3235,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     var has_else = false
     var rt = if as_stmt { self.t_void } else { exp }
     var arm = nd.b as i64
+    if rt != self.t_void {
+        while arm != 0 {
+            if self.nodes[self.nodes[arm].b].kind == NK.Block { self.nodes[arm].b = self.way(self.nodes[arm].b) as i32 }
+            arm = self.nodes[arm].next
+        }
+        arm = nd.b
+    }
     if rt == 0 and self.first_char(self.nodes[arm].b) {
         var b = self.nodes[arm].next as i64
         while b != 0 and rt == 0 {
@@ -3279,7 +3336,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
         }
         if bk == NK.Block {
             self.check_block(body)
-            if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", "end it with `return`, or use `=> value`") }
+            if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", "end it with an expression, or leave it with `return`") }
         } else if as_stmt {
             let es = self.node(NK.ExprStmt, self.nodes[body].pos, body, 0)
             self.check_stmt(es)
@@ -3380,6 +3437,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             let commas = spec & 1 << 25 != 0
             let tk = self.types[t].kind
             if t != self.t_err and (base != 0 and tk != TyK.Int or (zero or commas) and tk != TyK.Int and tk != TyK.Float) { self.err(pd.pos, "bad-interpolation", "`{if commas { "," } else if zero { "0" } else if base == 4 { "b" } else { "x" }}` is for {if zero or commas { "" } else { "whole " }}numbers, and this is a `{self.type_name(t)}`", "") }
+            if pd.b != 0 { self.nodes[p].b = self.check_to(pd.b, self.t_i64, "width") as i32 }
             var mark = 0
             if t != self.t_err and commas and (zero or base != 0) { self.err(pd.pos, "bad-interpolation", "`,` goes with a width and decimals only", "") }
             if width > 0 or commas {
@@ -3402,7 +3460,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             if width > 0 {
                 let r2 = self.local_node(pd.pos, bl)
                 let m1 = self.local_node(pd.pos, mark)
-                self.nodes[m1].next = self.int_node(pd.pos, width, self.t_i64) as i32
+                self.nodes[m1].next = if pd.b != 0 { self.nodes[p].b } else { self.int_node(pd.pos, width, self.t_i64) as i32 }
                 let ps = self.mk_method(pd.pos, r2, if spec & 1 << 20 != 0 { "pad_right" } else if zero { "pad_zero" } else { "pad_left" }, m1)
                 self.check_stmt(ps)
                 stmts = self.link(stmts, ps)
@@ -3714,16 +3772,7 @@ fn Comp.is_panic(self, n: i64) -> bool {
     let nd = self.nodes[n]
     if nd.kind == NK.Seq { return self.is_panic(nd.b) }
     if nd.kind != NK.Call or nd.flag == 4 { return false }
-    // `panic`, `exit`, or a function that ends by calling one of these
-    var d = self.insts[nd.x].decl as i64
-    for step in 0..20 {
-        let f = self.fns[d]
-        if self.files[f.file].is_std and (self.syms[f.sym] == "panic" or self.syms[f.sym] == "exit") { return true }
-        if f.ends_in == 0 { return false }
-        d = self.sym_fn[self.seen(f.ends_in, f.pos)]
-        if d == 0 { return false }
-    }
-    return false
+    return self.never(self.insts[nd.x].decl)
 }
 fn Comp.diverges(self, n: i64) -> bool {
     if n == 0 { return false }
@@ -4156,7 +4205,13 @@ fn Comp.check_return(mut self, n: i64, nd: Node) {
     let end0 = self.ret_end
     self.ret_end = self.last_place(nd.a) + 1
     let top = self.locals.len
-    let e = self.own(self.check_to(nd.a, self.cur_ret, "return value"))
+    let vt = self.check(nd.a, self.cur_ret)
+    if vt == self.t_void and nd.flag == 1 {
+        // the last statement, taken for a value
+        self.nodes[nd.a].ty = self.t_err as i32
+        self.err(if self.cur_body != 0 { self.nodes[self.cur_body].x } else { nd.pos as i64 }, "missing-return", "not every path returns a value", "add a `return`, or end the function with the value")
+    }
+    let e = self.own(self.coerce(nd.a, self.cur_ret, "return value"))
     self.moving = false
     self.ret_end = end0
     if self.listy(self.cur_ret) { for i in self.insts[self.cur_inst].first_local as i64..top { self.locals[i].moved = false } }
@@ -4453,6 +4508,35 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
     self.check_block(n)
 }
 
+// Is this place a list in a variable, reached without going through a slice or a reference? Then only a slice or a reference can lead
+// there from elsewhere: whatever else holds lists holds its own.
+fn Comp.in_a_list(self, n: i64) -> bool {
+    var x = n
+    while true {
+        let nd = self.nodes[x]
+        if nd.kind == NK.Local { return self.is_list(self.locals[nd.x].ty) or x != n and not self.locals[nd.x].far }
+        if nd.kind == NK.Slice and x == n and nd.b == 0 and nd.c == 0 and self.is_list(self.nodes[nd.a].ty) or nd.kind == NK.Field { x = nd.a } else { return false }
+    }
+    return false
+}
+// Does `t` hold a slice that may show elements `of` a list, or (if `refs`) a reference behind which that list may lie?
+fn Comp.points_to(mut self, t: i64, of: i64, refs: bool) -> bool {
+    if self.holds_slice(t, of) { return true }
+    var seen: List<i64> = []
+    return refs and self.has_ref(t, mut seen)
+}
+fn Comp.has_ref(self, t: i64, mut seen: List<i64>) -> bool {
+    let ty = self.types[t]
+    if ty.kind == TyK.Ref or ty.kind == TyK.Fn { return true }
+    if ty.kind == TyK.Slice or ty.kind == TyK.Array or ty.kind == TyK.Opt { return self.has_ref(ty.elem, mut seen) }
+    if ty.kind != TyK.Struct and ty.kind != TyK.Enum or seen.has(t) { return false }
+    seen.push(t)
+    for i in 0..ty.nfields {
+        let f = self.fields[ty.fields + i]
+        if ty.kind == TyK.Struct { if self.has_ref(f.ty, mut seen) { return true } } else { for j in 0..f.nptys { if self.has_ref(self.tylist[f.ptys + j * 2], mut seen) { return true } } }
+    }
+    return false
+}
 // Can `p` not reach the lists inside the elements of `w`? True for variables that own their memory.
 fn Comp.apart(mut self, p: i64, w: i64) -> bool {
     let a = self.path_root(p)
@@ -4530,7 +4614,7 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
                     let rp = if own { self.nodes[r.path].a as i64 } else { r.path as i64 }
                     if r.ty < 0 {
                         if self.has_ptr(0 - r.ty, 3) { self.valued.push(ValueUse{pos: self.nodes[r.path].pos, ty: 0 - r.ty, elem: w.ty}) }
-                        if self.may_reach(0 - r.ty, w.ty) { self.err(self.nodes[r.path].pos, "par-alias", "this value may hold a slice of the list being written", "give what the loop needs in lists of its own instead of slices, or collect into another variable") }
+                        if self.may_reach(0 - r.ty, w.ty) and not (self.in_a_list(w.path) and not self.points_to(0 - r.ty, w.ty, self.locals[self.path_root(w.path)].is_param)) { self.err(self.nodes[r.path].pos, "par-alias", "this value may hold a slice of the list being written", "give what the loop needs in lists of its own instead of slices, or collect into another variable") }
                     } else if r.ty == w.ty {
                         if self.stable_path(rp) and self.same_path(w.path, rp) {
                             if not own and not r.wr { self.err(self.nodes[r.path].pos, "data-race", "this reads elements that other iterations write", "read from a separate copy, or only use `[i]`") }
@@ -4628,10 +4712,11 @@ fn Comp.check_inst(mut self, id: i64) {
         body = self.clone(d.body)
         self.cur_body = d.body
     }
+    if fi.ret != self.t_void and d.ext == 0 { self.give_last(body) }
     self.check_block(body)
     if fi.ret == self.t_void and d.enss != 0 and not self.diverges(body) { self.nodes[body].a = self.link(self.nodes[body].a, self.ensured()) as i32 }
     if pre != 0 { self.nodes[body].a = self.link(pre, self.nodes[body].a) as i32 }
-    if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`") }
+    if fi.ret != self.t_void and d.ext == 0 and not self.diverges(body) and fi.ret != self.t_err { self.err(self.nodes[d.body].x, "missing-return", "not every path returns a value", "add a `return`, or end the function with the value") }
     self.pop_scope(base)
     self.insts[id].body = body as i32
     self.insts[id].nlocals = (self.locals.len - base) as i32

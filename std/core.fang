@@ -144,7 +144,10 @@ fn str.split_on(self, sep: str) -> List<str> {
     out.push(self[from..self.len])
     return out
 }
-fn str.replace(self, old: str, new_: str) -> str { return self.split_on(old).join(new_) }
+fn str.replace(self, old: str, new_: str) -> str {
+    // most texts have nothing to replace
+    return if old.len > 0 and self.find(old) == none { self } else { self.split_on(old).join(new_) }
+}
 fn str.rfind(self, p: str) -> ?i64 {
     var i = self.len - p.len
     while i >= 0 {
@@ -1024,10 +1027,17 @@ fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
 // ---- results ----
 enum Result<T, E> { Ok(T), Err(E) }
 // The value of a result; stops the program with the error's message if it failed.
-fn must<T>(r: Result<T, str>) -> T {
+fn must<T, E>(r: Result<T, E>) -> T {
     match r {
         .Ok(v) => { return v }
-        .Err(e) => { panic(e) }
+        .Err(e) => { panic("{e}") }
+    }
+}
+// The same with another error, for `try`: `let t = try load(path).or_fail(|e| Fault{at: 0, text: e})`.
+fn Result<T, E>.or_fail<F>(self, f: fn(E) -> F) -> Result<T, F> {
+    return match self {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(f(e)),
     }
 }
 
@@ -1401,6 +1411,12 @@ fn any<T>(xs: []T, f: fn(T) -> bool) -> bool {
 fn all<T>(xs: []T, f: fn(T) -> bool) -> bool {
     for x in xs { if not f(x) { return false } }
     return true
+}
+// For how many?
+fn count<T>(xs: []T, f: fn(T) -> bool) -> i64 {
+    var n = 0
+    for x in xs { if f(x) { n += 1 } }
+    return n
 }
 // The first one for which this holds.
 fn find<T>(xs: []T, f: fn(T) -> bool) -> ?T {

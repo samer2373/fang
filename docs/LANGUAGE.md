@@ -75,6 +75,10 @@ b += 1
 
 if a > 0 and not done { ... } else { ... }
 let sign = if a < 0 { -1 } else { 1 }
+let price = if member {           // the last expression in a block is its value
+    let off = total / 10
+    total - off
+} else if total > 0 { total } else { return }        // or the block leaves
 while cond { ... }                // break, continue
 for i in 0..n { ... }
 for x in xs { ... }
@@ -91,13 +95,14 @@ match shape {                     // must cover every case
 }
 ```
 
-`match` works on enums, integers and strings, and can be used as an expression. For a single case there is a shorter way, in the four
+`match` works on enums, integers and strings, and can be used as an expression; its blocks have values, too. For a single case there is a shorter way, in the four
 forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
 
 ## Functions
 
 ```
 fn double(x: i64) -> i64 = x * 2
+fn half(x: i64) -> i64 { x / 2 }  // the last expression is returned; `return` leaves earlier
 fn bump(mut n: i64) { n += 1 }    // `mut` parameters change the caller's variable
 bump(mut count)                   // and are marked at the call
 fn largest<T>(xs: []T) -> T { ... }
@@ -106,10 +111,10 @@ fn Point.move(mut self, dx: i64) { self.x += dx }        // a method
 fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
 
-`x.f(y)` calls a method, or any function `f(x, y)`.
+`x.f(y)` calls a method, or any function `f(x, y)`. A function gives back one thing: for several, declare a `struct`.
 
 A lambda may use the variables around it. It takes a copy when it is made, so later changes on either side do not show on the other,
-and it cannot change them. It is an expression or a block; with a block, `return` leaves the lambda:
+and it cannot change them. It is an expression or a block with a value; `return` leaves the lambda:
 
 ```
 let limit = 10
@@ -150,6 +155,7 @@ b.push('x')
 b.add("yz")
 print(b.str())
 let order = [3, 1, 2]
+let zeros = [0; n]                // n times 0: a list if it grows or a list is wanted, `var out: List<bool> = [false; n]`
 sort(order)                       // in place; sort_by(order, |a, b| a > b) for another order; equal ones stay in their order
 ```
 
@@ -171,7 +177,23 @@ let n = try text.parse_int()                 // return none (or Err) from this f
 
 A function that can fail with a reason returns a `Result`: `fn half(n: i64) -> Result<i64, str>` with `return .Ok(n / 2)` and
 `return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)`,
-`let .Ok(x) = half(4) else { return }`, `if let .Err(why) = half(3) { ... }` or a `match`.
+`let .Ok(x) = half(4) else { return }`, `if let .Err(why) = half(3) { ... }` or a `match`. The error may be of any type; `try` passes it on as it is, and
+`try half(4).or_fail(|e| Fault{line: 3, text: e})` as another.
+
+## References
+
+Most programs need none: values may hold each other through `List` and `Map`. A reference is for something that several places share and change, or for a tree
+or graph whose parts are passed around a lot:
+
+```
+enum Expr { Num(i64), Add(&Expr, &Expr) }
+fn eval(e: Expr) -> i64 { match e { .Num(n) => n, .Add(a, b) => eval(a) + eval(b) } }     // a `&Expr` goes where an `Expr` is read
+let one: &Expr = new Expr.Num(1)          // `new` gives a `&mut T`; with `&T` it can only be read, also by all rounds of a `par for`
+print(eval(new Expr.Add(one, one)))
+```
+
+`x.name`, methods and `match` work through a reference as they do on the value. Passing a `&T` as a `T` copies nothing; keeping it as one (`let v: Expr = one`
+that is changed later, a field, a list) copies what lies there. `==` does not compare references.
 
 ## Memory
 
@@ -192,6 +214,17 @@ The compiler rejects programs in which memory from a `scratch` block could still
 (`scratch-escape`). Copy plain values out instead. Lists and maps from outside can be read inside. `return`,
 `break` and `continue` may leave the block; `try` may not. Memory used outside any `scratch` lives until the program
 ends, so a loop that runs for ever needs one.
+
+With a lot of data: a list that grows moves to a place twice as large, and what it leaves is only given back by a `scratch`; `[x; n]` has its full size at once.
+Do not collect a large output in one text, `write` it in parts:
+
+```
+var i = 0
+while i < rows.len {
+    scratch { for r in rows[i..min(i + 1000, rows.len)] { write(csv_row(r)) } }
+    i += 1000
+}
+```
 
 `fang run`, `fang test` and the like stop a program that wants more than half of the computer's memory (on Linux). Nothing limits one made with
 `fang build`: `FANG_MEMORY=500` stops it with a message when a thread needs more than
@@ -275,7 +308,7 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
+`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
 a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts; there is no `+=` for text, because
 in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
@@ -287,18 +320,18 @@ text that reads back exactly.
 Always there:
 
 - `table(rows)` puts rows of text (`List<List<str>>`) into straight columns, numbers to the right.
-- `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
+- `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error, whatever its type. `"{e}"` of an enum is the name of its variant.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
 - `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
 - characters: `is_digit(s[i]) is_alpha is_alnum is_space is_upper is_lower`, for ASCII
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
-- `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
+- `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
 `pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
-**Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
+**Map** `set get has remove bump clear len`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
 **str** `len split(u8) split_on(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
@@ -550,6 +583,15 @@ comments, and a mistake ends the program with a message and code 2. Fields are n
 values, and `?T` and `List<T>` of these. A name of one letter gets one dash: `-n 5`. `rest` takes the words that are no option, and all after `--`; without
 such a field they are a mistake. `parse_args(start, words)` gives a `Result` instead and never ends the program.
 
+For a program with commands, such as `queue serve --port 80` and `queue add ...`:
+
+```
+match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A queue of jobs.") {
+    "serve" => { serve(read_args(Serve{port: 8080}, "Runs the server.")) }      // reads what stands behind the command
+    else => { add(read_args(Add{}, "Adds a job.")) }
+}
+```
+
 ### std/work
 
 ```
@@ -570,7 +612,8 @@ cannot use the network or start programs; then `f` runs in the program itself, o
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
-- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()` (0 is Monday), and prints as `2026-12-25T23:59:59Z`; all in UTC. `parse_date` reads this
+- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()` (0 is Monday), and prints as `2026-12-25T23:59:59Z`; all in UTC. What the clocks here show: `local_zone().text(now(), "D MMM YYYY, hh:mm")`; `zone("Europe/Berlin")` is
+  another one, or `none` (Windows knows no names); `z.offset(seconds)` is how far it is ahead of UTC, `z.seconds(date)` the moment at which its clocks show a date. `parse_date` reads this
   form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
 - fs: `exists is_link make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`;
   `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;

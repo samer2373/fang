@@ -743,6 +743,9 @@ fn main() {
         eprint(profile_text(c, read_profile(c, c.noted, data)))
         exit(code)
     }
+    // what the program calls itself in its messages, see `__name_of` in std/args
+    let d = dir_of(file)
+    set_env("FANG_NAME", file[d.len..].replace(".fang", ""))
     let code = run_once(av.view())
     if code == 139 { eprint("fang: the program crashed with a segmentation fault: most likely a stack overflow from deep recursion") }
     exit(code)

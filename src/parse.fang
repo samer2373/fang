@@ -47,7 +47,7 @@ fn Comp.want(mut self, p: P, what: str) {
     self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", self.habit(p))
     self.sync()
 }
-const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:,\}` 1,234,567"
+const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:<\{w\}\}` as wide as `w` says, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:,\}` 1,234,567"
 fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' or c == ',' }
 // Habits from other languages: what to write instead. `want` is what the parser expected.
 fn Comp.habit(self, want: P) -> str {
@@ -205,6 +205,11 @@ fn Comp.type_in(mut self) -> i64 {
         var r = 0
         if self.eat(P.Arrow) { r = self.parse_type() }
         return self.node(NK.TFn, pos, first, r)
+    }
+    if self.at(P.LParen) {
+        self.err(pos, "syntax", "expected a type, found `(`", "there are no tuples: give several results a name, `struct Found \{ at: i64, text: str \}`, and return `Found\{at: i, text: s\}`")
+        self.sync()
+        return self.node(NK.TName, pos, 0, 0)
     }
     let name = self.ident("a type")
     let n = self.node(NK.TName, pos, 0, 0)
@@ -494,7 +499,28 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
             var spec = 0
             var e = j
             var k = j - 1
-            while k > i and is_spec(self.src[k]) { k -= 1 }
+            // `{x:<{w}}`, `{x:{w}.2}`: as wide as a number says; from `wide` to `wide_end`
+            var wide = 0
+            var wide_end = 0
+            while k > i and (is_digit(self.src[k]) or self.src[k] == '.' or self.src[k] == ',') { k -= 1 }
+            if k > i and self.src[k] == '}' {
+                wide_end = k
+                var depth = 0
+                while k > i {
+                    if self.src[k] == '}' { depth += 1 } else if self.src[k] == '{' {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                    k -= 1
+                }
+                wide = k + 1
+                if k > i + 2 and (self.src[k - 1] == '<' or self.src[k - 1] == '>') { k -= 1 }
+                if k > i + 1 and self.src[k - 1] == ':' { k -= 1 } else { wide = 0 }
+            }
+            if wide == 0 {
+                k = j - 1
+                while k > i and is_spec(self.src[k]) { k -= 1 }
+            }
             if self.src[k] == ':' and k + 1 < j {
                 e = k
                 var width = 0
@@ -502,10 +528,15 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
                 var seen = false
                 var more = 0
                 var at = 0
+                if wide > 0 {
+                    width = 1
+                    more = 1 << 26
+                }
                 for q in k + 1..j {
+                    if wide > 0 and q >= wide - 1 and q <= wide_end { continue }
                     let ch = self.src[q]
                     let was = self.src[q - 1]
-                    if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = 1 << 20 } } else if ch == ',' and not seen and at == 0 {
+                    if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = more | 1 << 20 } } else if ch == ',' and not seen and at == 0 {
                         more = more | 1 << 25
                         at = q
                     } else if at > 0 and ch != '.' and not seen {
@@ -537,8 +568,16 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
             self.nostruct = ns
             if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after expression in `\{}`", if self.at(P.Colon) { FORMS } else { "" }) }
             self.toks.truncate(saven)
+            var w = 0
+            if wide > 0 {
+                self.p = saven
+                self.lex(wide, wide_end, false)
+                w = self.expr()
+                if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after the width", FORMS) }
+                self.toks.truncate(saven)
+            }
             self.p = savep
-            let part = self.node(NK.FieldInit, i, x, 0)
+            let part = self.node(NK.FieldInit, i, x, w)
             self.nodes[part].x = spec
             if first == 0 { first = part } else { self.nodes[last].next = part as i32 }
             last = part
@@ -671,20 +710,9 @@ fn Comp.primary(mut self) -> i64 {
             }
         } else { c = self.expr() }
         self.nostruct = ns
-        self.want(P.LBrace, "after `if` condition")
-        self.skip_nl()
-        let a = self.expr()
-        self.skip_nl()
-        self.want(P.RBrace, "after `if` value")
+        let a = self.way(self.block())
         self.want(P.Else, "(an `if` used as a value needs both branches)")
-        var b = 0
-        if self.at(P.If) { b = self.primary() } else {
-            self.want(P.LBrace, "after `else`")
-            self.skip_nl()
-            b = self.expr()
-            self.skip_nl()
-            self.want(P.RBrace, "after `else` value")
-        }
+        let b = if self.at(P.If) { self.primary() } else { self.way(self.block()) }
         if w != 0 {
             self.arms(w, a, b)
             return w
@@ -827,6 +855,91 @@ fn Comp.arms(mut self, m: i64, yes: i64, no: i64) {
     self.nodes[other].sym = self.s_wild as i32
     self.nodes[first].next = self.node(NK.Arm, pos, other, if no != 0 { no } else { self.node(NK.Block, pos, 0, 0) }) as i32
 }
+// ---- blocks as values: the last expression in one is its value ----
+// Does this statement, not checked yet, have a value? Not if it is a call that never returns.
+fn Comp.has_value(self, s: i64) -> bool {
+    if s == 0 { return false }
+    let nd = self.nodes[s]
+    match nd.kind {
+        .ExprStmt => {
+            let e = self.nodes[nd.a]
+            if e.kind == NK.Match {
+                var arm = e.b as i64
+                while arm != 0 {
+                    let b = self.nodes[arm].b as i64
+                    if self.nodes[b].kind != NK.Block and not self.gives_up(b) or self.has_value(b) { return true }
+                    arm = self.nodes[arm].next
+                }
+                return false
+            }
+            return not self.gives_up(nd.a)
+        }
+        .Block => { return self.has_value(self.last_of(nd.a)) }
+        .If, .IfLet => { return nd.c != 0 and (self.has_value(nd.b) or self.has_value(nd.c)) }
+        else => { return false }
+    }
+    return false
+}
+fn Comp.last_of(self, first: i64) -> i64 {
+    var s = first
+    while s != 0 and self.nodes[s].next != 0 { s = self.nodes[s].next }
+    return s
+}
+// A call of `panic`, `exit` or a function that ends in one of them, before it is checked.
+fn Comp.gives_up(self, e: i64) -> bool {
+    let nd = self.nodes[e]
+    if nd.kind != NK.Call or self.nodes[nd.a].kind != NK.Name { return false }
+    let f = self.nodes[nd.a]
+    return self.sym_local[f.sym] == 0 and self.never(self.sym_fn[self.seen(f.sym, f.pos)])
+}
+fn Comp.never(self, fn_: i64) -> bool {
+    var d = fn_
+    for step in 0..20 {
+        if d == 0 { return false }
+        let f = self.fns[d]
+        if self.files[f.file].is_std and (self.syms[f.sym] == "panic" or self.syms[f.sym] == "exit") { return true }
+        if f.ends_in == 0 { return false }
+        d = self.sym_fn[self.seen(f.ends_in, f.pos)]
+    }
+    return false
+}
+// The value of a statement that has one.
+fn Comp.value_of(mut self, s: i64) -> i64 {
+    let nd = self.nodes[s]
+    if nd.kind == NK.ExprStmt { return nd.a }
+    self.nodes[s].kind = NK.IfExpr
+    self.nodes[s].b = self.way(nd.b) as i32
+    self.nodes[s].c = self.way(nd.c) as i32
+    return s
+}
+// A branch of an `if` that is a value: its value, with the statements before it if there are any; a block if it has none, because it leaves.
+fn Comp.way(mut self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.If or nd.kind == NK.IfLet or nd.kind == NK.ExprStmt { return if self.has_value(n) { self.value_of(n) } else { self.node(NK.Block, nd.pos, n, 0) } }
+    if not self.has_value(n) { return n }
+    let last = self.last_of(nd.a)
+    let v = self.value_of(last)
+    if nd.a == last { return v }
+    var s = nd.a as i64
+    while self.nodes[s].next != last { s = self.nodes[s].next }
+    self.nodes[s].next = 0
+    self.nodes[n].kind = NK.Seq
+    self.nodes[n].b = v as i32
+    return n
+}
+// The body of a function that gives something back: a value at the end of it is returned.
+fn Comp.give_last(mut self, body: i64) {
+    let last = self.last_of(self.nodes[body].a)
+    if not self.has_value(last) { return }
+    let pos = self.nodes[last].pos as i64
+    let r = self.node(NK.Return, pos, self.value_of(last), 0)
+    self.nodes[r].flag = 1
+    if self.nodes[body].a == last { self.nodes[body].a = r as i32 } else {
+        var s = self.nodes[body].a as i64
+        while self.nodes[s].next != last { s = self.nodes[s].next }
+        self.nodes[s].next = r as i32
+    }
+}
 fn Comp.match_expr(mut self) -> i64 {
     let pos = self.pos()
     self.p += 1
@@ -885,7 +998,13 @@ fn Comp.block(mut self) -> i64 {
     self.skip_nl()
     while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
         let p0 = self.p
-        let s = self.stmt()
+        let word = self.at(P.If) or self.at(P.Match)
+        var s = self.stmt()
+        if word and (self.binop() != Op.None or self.at(P.Dot)) and self.toks[self.p].pos > 0 {
+            // `if a { 1 } else { 0 } + 1` is a value after all
+            self.p = p0
+            s = self.node(NK.ExprStmt, self.pos(), self.expr(), 0)
+        }
         if first == 0 { first = s } else { self.nodes[last].next = s as i32 }
         last = s
         // a statement may follow a closing brace on the same line

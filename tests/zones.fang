@@ -1,0 +1,33 @@
+use "std/time"
+
+fn at(s: str) -> i64 { return parse_date(s)!.seconds() }
+
+test "zones by their rule" {
+    let z = zone("CET-1CEST,M3.5.0,M10.5.0/3")!
+    let form = "YYYY-MM-DD hh:mm:ss"
+    assert z.offset(at("2026-01-01")) == 3600 and z.offset(at("2026-07-01")) == 7200
+    assert z.text(at("2026-03-29T00:59:59Z"), form) == "2026-03-29 01:59:59"
+    assert z.text(at("2026-03-29T01:00:00Z"), form) == "2026-03-29 03:00:00"
+    assert z.text(at("2026-10-25T00:59:59Z"), form) == "2026-10-25 02:59:59"
+    assert z.text(at("2026-10-25T01:00:00Z"), form) == "2026-10-25 02:00:00"
+    // back: what was skipped, and what comes twice
+    assert z.seconds(parse_date("2026-07-01T12:00")!) == at("2026-07-01T10:00")
+    assert z.seconds(parse_date("2026-03-29T02:30")!) == at("2026-03-29T01:30")
+    assert z.seconds(parse_date("2026-10-25T02:30")!) == at("2026-10-25T00:30")
+    let south = zone("AEST-10AEDT,M10.1.0,M4.1.0/3")!
+    assert south.offset(at("2026-01-01")) == 39600 and south.offset(at("2026-06-01")) == 36000
+    assert zone("<+0545>-5:45")!.offset(0) == 20700 and zone("EST5EDT")!.offset(at("2026-07-01")) == -14400 and zone("UTC")!.offset(5) == 0
+    let j = zone("AAA3BBB,J60/0,J300/0")!
+    assert j.offset(at("2024-03-01T02:59:59Z")) == -10800 and j.offset(at("2024-03-01T03:00:00Z")) == -7200
+    for bad in ["Nowhere/Land", "../../etc/passwd", "/etc/passwd", "x"] { assert zone(bad) == none }
+}
+test "zones of the system" {
+    if let z = zone("America/New_York") {
+        assert z.offset(at("2026-07-04")) == -14400 and z.offset(at("2040-01-04")) == -18000 and z.offset(at("1950-01-01")) == -18000
+    }
+    if let z = zone("Asia/Kolkata") { assert z.offset(at("2026-07-04")) == 19800 }
+    let here = local_zone()
+    let t = at("2026-07-04T12:00")
+    assert here.offset(t) >= -43200 and here.offset(t) <= 50400 and here.offset(t) % 900 == 0
+    assert here.seconds(date_of(t + here.offset(t))) == t
+}

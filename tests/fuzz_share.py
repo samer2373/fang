@@ -57,6 +57,7 @@ def alias(r, k):
         if z < .12: return f"[{r.randint(1, 9)}, {r.randint(1, 9)}]"
         if z < .2: return f"id({r.choice(L + ro)}{r.choice(['', '', '[..]', '.view()'])})"
         if z < .27: return f"(if n % 2 == 0 {{ {r.choice(L + ro)} }} else {{ {r.choice(L + ro)} }})"
+        if z < .3: return r.choice(["(if n % 2 == 0 { let w = A; W } else { B })", "(if n % 3 == 0 { var w = A; set(mut w, 6); w } else { let w = B; w })", "(match n % 3 { 0 => A, 1 => { let w = B; W }, else => { var w: List<i64> = B; w.push(n); w } })", "(if n % 2 == 1 { set(mut A, 5); A } else { B })", "(if let w = u.o { set(mut A, 3); w } else { B })"]).replace("A", r.choice(L)).replace("B", r.choice(L + ro)).replace("W", r.choice(["w", "w", "id(w)"]))
         if z < .32: return f"at({r.choice(R)}, n)"
         if z < .36: return f"(try may({r.choice(L + ro)}, n))"
         if z < .39: return f"(h.m.get({r.randint(0, 3)}) ?? [])"
@@ -76,6 +77,7 @@ def alias(r, k):
             ch = r.choice([f"poke({g2}, {i})", f"poke({g2}, {i})", f"over({g2}, {r.choice([l, g + '.name', g + '.' + f, '[6]'])})", f"set(mut {g2}.{f}, {i})", f"{g2}.{f} = {lst()}", f"{g2}.{f} = {g}.{f}"])
             if y < .35: return [p + f"{r.choice(['let', 'var'])} {k} = {g}.{f}", p + ch, p + f"print(\"{{{k}}}\")" if r.random() < .8 else p + f"{l} = {k}"]
             if y < .5: return [p + f"{r.choice([l + ' =', 'let ' + k + ' ='])} both({r.choice([g + '.' + f, l, g + '.name'])}, {g2}, {i})", p + f"poke({g}, {i})"]
+            if y < .56: return [p + r.choice([f"us[n % 2] = {g}", f"u = {g}", f"var {k}: U = {g}\n{p}set(mut {k}.{f}, 4)\n{p}print(\"{{{k}.{f}}}\")", f"let {k}: U = {g}\n{p}{ch}\n{p}print(\"{{{k}}}\")"]), p + ch]
             if y < .62: return [p + f"for x{i} in {g}.{f} {{", p + f"    n = (n + x{i} + 1) % 40", p + f"    print(\"{{x{i}}}\")", p + "    " + ch, p + f"    if n > {r.choice([12, 25])} {{ break }}", p + "}"]
             if y < .74: return [p + f"match {g}.e {{", p + "    .On(l) => {", p + "        " + r.choice([ch, f"{g2}.e = {r.choice(['.On([3])', '.Off', '.On(' + l + ')'])}"]), p + "        " + r.choice([f"print(\"{{l}}\")", f"{l} = l"]), p + "    }", p + "    else => {}", p + "}"]
             if y < .84: return [p + f"rows.push({g}.{f})", p + ch]

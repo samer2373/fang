@@ -185,3 +185,178 @@ fn Date.format(self, form: str) -> str {
     }
     return b.str()
 }
+
+// ---- time zones ----
+// `file`: what the system knows about the zone (TZif, RFC 9636); `rule`: how it goes on after that, as in TZ="CET-1CEST,M3.5.0,M10.5.0/3"
+struct Zone { __file: str, __rule: str, __windows: bool }
+
+// The zone this computer is set to; UTC if that cannot be found out.
+fn local_zone() -> Zone {
+    if platform().starts_with("windows") { return Zone{__windows: true} }
+    var set = env("TZ") ?? "/etc/localtime"
+    if set.starts_with(":") { set = set[1..] }
+    return (if set.starts_with("/") { __zone_at(set) } else { zone(set) }) ?? Zone{}
+}
+// A zone by name, such as "Europe/Berlin", or by its rule. `none` if the system does not know it; Windows knows no names.
+fn zone(name: str) -> ?Zone {
+    if name == "UTC" or name == "" { return Zone{} }
+    if name.contains("..") or name[0] == '/' { return none }
+    for at in ["/usr/share/zoneinfo/", "/var/db/timezone/zoneinfo/", "/usr/lib/zoneinfo/"] {
+        if let z = __zone_at("{at}{name}") { return z }
+    }
+    var at = 0
+    if __tz_name(name, mut at) and at < name.len and __tz_time(name, mut at) != none { return Zone{__rule: name} }
+    return none
+}
+fn __zone_at(path: str) -> ?Zone {
+    let file = try read_file(path)
+    return if file.len >= 44 and file[0..4] == "TZif" { __zone_parts(file) } else { none }
+}
+fn __big(s: str, at: i64, n: i64) -> i64 {
+    var v = if s[at] >= 128 { -1 } else { 0 }
+    for i in 0..n { v = v << 8 | s[at + i] as i64 }
+    return v
+}
+// The part with times of 64 bits, without what stands before it, and the line at the end.
+fn __zone_parts(file: str) -> ?Zone {
+    if file[4] < '2' { return none }
+    let n = __zone_counts(file, 0)
+    for x in n { if x < 0 or x > file.len { return none } }
+    let second = 44 + n[3] * 5 + n[4] * 6 + n[5] + n[2] * 8 + n[1] + n[0]
+    if file.len < second + 44 or file[second..second + 4] != "TZif" { return none }
+    let m = __zone_counts(file, second)
+    for x in m { if x < 0 or x > file.len { return none } }
+    let end = second + 44 + m[3] * 9 + m[4] * 6 + m[5] + m[2] * 12 + m[1] + m[0]
+    if end >= file.len or file[end] != '\n' or m[4] == 0 { return none }
+    for i in 0..m[3] { if file[second + 44 + m[3] * 8 + i] as i64 >= m[4] { return none } }
+    return Zone{__file: file[second..end], __rule: file[end + 1..].trim()}
+}
+// isut, isstd, leap, changes, kinds, letters
+fn __zone_counts(file: str, at: i64) -> List<i64> {
+    var n = List<i64>{}
+    for i in 0..6 { n.push(__big(file, at + 20 + i * 4, 4)) }
+    return n
+}
+// How many seconds the clocks of the zone are ahead of UTC at this moment.
+fn Zone.offset(self, at: i64) -> i64 {
+    if self.__windows {
+        let r = __syscall(1043, at, 0, 0, 0, 0, 0)
+        return if r > -100000 and r < 100000 { r } else { 0 }
+    }
+    let f = self.__file
+    if f.len > 0 {
+        let n = __zone_counts(f, 0)
+        let kinds = 44 + n[3] * 9
+        if n[3] == 0 or at < __big(f, 44, 8) {
+            if n[3] > 0 or self.__rule == "" { return __big(f, kinds, 4) }
+        } else if at < __big(f, 44 + (n[3] - 1) * 8, 8) or self.__rule == "" {
+            // the last change that is not later
+            var lo = 0
+            var hi = n[3]
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if __big(f, 44 + mid * 8, 8) <= at { lo = mid } else { hi = mid }
+            }
+            return __big(f, kinds + f[44 + n[3] * 8 + lo] as i64 * 6, 4)
+        }
+    }
+    return if self.__rule == "" { 0 } else { __tz_offset(self.__rule, at) }
+}
+// "D MMM YYYY, hh:mm" as the clocks of the zone show it, see `Date.format`.
+fn Zone.text(self, at: i64, form: str) -> str { return date_of(at + self.offset(at)).format(form) }
+// The moment at which the clocks of the zone show this date. One that is skipped in spring counts as if they had not been changed yet;
+// of one that comes twice in autumn, it is the first.
+fn Zone.seconds(self, d: Date) -> i64 {
+    let s = d.seconds()
+    let before = self.offset(s - 86400)
+    let after = self.offset(s + 86400)
+    if self.offset(s - before) == before { return s - before }
+    if self.offset(s - after) == after { return s - after }
+    return s - before
+}
+
+// "CET" or "<+03>"
+fn __tz_name(s: str, mut at: i64) -> bool {
+    let from = at
+    if at < s.len and s[at] == '<' {
+        while at < s.len and s[at] != '>' { at += 1 }
+        at += 1
+        return at <= s.len and at - from > 2
+    }
+    while at < s.len and is_alpha(s[at]) { at += 1 }
+    return at - from >= 3
+}
+fn __tz_number(s: str, mut at: i64) -> ?i64 {
+    let from = at
+    var v = 0
+    while at < s.len and is_digit(s[at]) and at - from < 4 {
+        v = v * 10 + (s[at] - '0') as i64
+        at += 1
+    }
+    return if at > from { v } else { none }
+}
+// "-1", "2:30", "+5:45:00", in seconds
+fn __tz_time(s: str, mut at: i64) -> ?i64 {
+    var sign = 1
+    if at < s.len and (s[at] == '-' or s[at] == '+') {
+        if s[at] == '-' { sign = -1 }
+        at += 1
+    }
+    var v = (try __tz_number(s, mut at)) * 3600
+    var unit = 60
+    while unit > 0 and at < s.len and s[at] == ':' {
+        at += 1
+        v += (try __tz_number(s, mut at)) * unit
+        unit /= 60
+    }
+    return v * sign
+}
+// ",M3.5.0/2", ",J60", ",59": seconds from the start of the year, by the clocks before the change
+fn __tz_change(s: str, mut at: i64, year: i64) -> ?i64 {
+    if at >= s.len or s[at] != ',' { return none }
+    at += 1
+    let start = days(year, 1, 1)
+    var day = 0
+    if at < s.len and s[at] == 'M' {
+        at += 1
+        let month = try __tz_number(s, mut at)
+        at += 1
+        let week = try __tz_number(s, mut at)
+        at += 1
+        let weekday = try __tz_number(s, mut at)             // 0 = Sunday
+        if month < 1 or month > 12 or week < 1 or week > 5 or weekday > 6 { return none }
+        let first = days(year, month, 1)
+        day = 1 + ((weekday - first - 4) % 7 + 7) % 7 + (week - 1) * 7
+        if day > days_in(year, month) { day -= 7 }
+        day += first - 1 - start
+    } else if at < s.len and s[at] == 'J' {
+        // 1 to 365, and 29 February is never counted
+        at += 1
+        day = (try __tz_number(s, mut at)) - 1
+        if day >= 59 and days_in(year, 2) == 29 { day += 1 }
+    } else { day = try __tz_number(s, mut at) }
+    var time = 7200
+    if at < s.len and s[at] == '/' {
+        at += 1
+        time = try __tz_time(s, mut at)
+    }
+    return day * 86400 + time
+}
+fn __tz_offset(rule: str, when: i64) -> i64 {
+    var at = 0
+    if not __tz_name(rule, mut at) { return 0 }
+    let usual = 0 - (__tz_time(rule, mut at) ?? 0)
+    if at >= rule.len or not __tz_name(rule, mut at) { return usual }
+    var summer = usual + 3600
+    if at < rule.len and rule[at] != ',' { summer = 0 - (__tz_time(rule, mut at) ?? 0 - summer) }
+    let changes = if at < rule.len { rule[at..] } else { ",M3.2.0,M11.1.0" }
+    let year = date_of(when + usual).year
+    at = 0
+    let begin = __tz_change(changes, mut at, year) else { return usual }
+    let end = __tz_change(changes, mut at, year) else { return usual }
+    let start = days(year, 1, 1) * 86400
+    let from = start + begin - usual
+    let to = start + end - summer
+    let is_summer = if from < to { when >= from and when < to } else { when >= from or when < to }
+    return if is_summer { summer } else { usual }
+}

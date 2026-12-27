@@ -523,6 +523,10 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 59: return rt_become_new((char **)c);
   case 62: return a > 0 && a <= 1024 && rt_child[a - 1].h && TerminateProcess(rt_child[a - 1].h, 137) ? 0 : -3;
   case 1042: return rt_stop_after(a, b);
+  case 1043: { // how far the clocks here are ahead of UTC at this second
+    u64 q = (u64)(a + 11644473600ll) * 10000000; FILETIME u = {(DWORD)q, (DWORD)(q >> 32)}, l; SYSTEMTIME x, y;
+    if (a < -11644473600ll || !FileTimeToSystemTime(&u, &x) || !SystemTimeToTzSpecificLocalTime(0, &x, &y) || !SystemTimeToFileTime(&y, &l)) return 0;
+    return (i64)(((u64)l.dwHighDateTime << 32 | l.dwLowDateTime) / 10000000 - 11644473600ll) - a; }
   case 61: return rt_wait_program(a, b);
   case 72: NEED(); if (x->kind == 2 && b <= 2) { if (b == 1) return x->how; x->how = (i32)c; return 0; } if (b == 4 && x->kind == 5) { DWORD m = PIPE_NOWAIT; SetNamedPipeHandleState(x->h, &m, 0, 0); x->how = 1; } return 0;
   case 73: { NEED(); OVERLAPPED o = {0}; o.OffsetHigh = 0x40000000; return LockFileEx(x->h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o) ? 0 : -11; } // a byte far behind the end: these locks also stop readers
