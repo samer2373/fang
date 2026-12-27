@@ -80,6 +80,40 @@ with ThreadPoolExecutor(4) as pool:
     for x in pool.map(layout, range(24)):
         n += 1
         if x: bad.append(x)
+# where the time goes: the line that takes it, the function around it, a program that crashes, one in several threads
+if linux:
+    open(f"{t}/spend.fang", "w", encoding="utf-8").write("""struct Word { text: str }
+fn place(words: List<Word>, w: str) -> i64 {
+    for i, x in words { if x.text == w { return i } }
+    return -1
+}
+fn heavy(words: List<Word>, n: i64) -> i64 {
+    var t = 0
+    for i in 0..n { t += place(words, "word{i % 9000}") }
+    return t
+}
+fn light(n: i64) -> i64 {
+    var t = 0
+    for i in 0..n { t = t *% 31 +% i }
+    return t
+}
+fn main() {
+    var words = List<Word>{}
+    for i in 0..9000 { words.push(Word{text: "word{i}"}) }
+    print(heavy(words, 40000) + light(20000000) > 0)
+    var out = [0; 64]
+    if args().len > 1 { par for i in 0..64 { out[i] = heavy(words, 4000) } }
+    print(words[out[0]].text)
+}
+""")
+    for how in ("one thread", "threads"):
+        out = subprocess.run([fang, "profile", f"{t}/spend.fang"] + (["x"] if how == "threads" else []), capture_output=True, text=True); n += 1
+        rows = [x.split() for x in out.stderr.replace("\x1b", " ").splitlines()]; part = {}
+        for r in rows:
+            if len(r) == 3 and r[0].endswith("%"): part[r[2]] = (float(r[0][:-1]), float(r[1][:-1]))
+        top = next((" ".join(r) for r in rows if len(r) > 2 and r[0].endswith("%")), "")
+        ok = out.returncode == (101 if how == "threads" else 0) and "spend.fang:3" in top and part.get("main", (0, 0))[0] > 95 and part.get("place", (0, 0))[1] > 70 and part.get("heavy", (0, 100))[1] < 25
+        if not ok: bad.append(f"profile, {how}: exit {out.returncode}\n{out.stdout}{out.stderr}")
 scripts = [
     ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
     ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),

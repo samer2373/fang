@@ -2123,6 +2123,11 @@ fn run_once(argv: []str) -> i64 {
     if pid > 0 { __wait(pid, mut code) }
     return code
 }
+// The same for `fang profile`, whose file stays: Ctrl+C ends only the program, which takes care of that itself.
+fn run_patiently(argv: []str) -> i64 {
+    __syscall(13, 2, __ptr([1, 0, 0, 0]), 0, 8, 0, 0)
+    return run_process(argv)
+}
 struct TestRun { code: i64, failed: List<i64>, ended: List<i64> }
 // Runs a program of `count` tests that is not needed afterwards, again after each test that failed. `ended`: those that ended the
 // program although nothing failed. `code`: how the first one ended.

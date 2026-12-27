@@ -505,10 +505,34 @@ fn Comp.same_expr(self, a: i64, b: i64) -> bool {
 }
 
 // Collect locals written anywhere under `n`. up[l] tracks direction: 1 only grows, 2 only shrinks, 3 both/unknown.
-fn Comp.writes(self, n: i64, mut out: Map<i64, i64>) {
+// Of a statement with others inside the answer is kept: every loop and branch around it asks again, and more than once.
+fn Comp.writes(mut self, n: i64, mut out: Map<i64, i64>) {
     var s = n
     while s != 0 {
         let nd = self.nodes[s]
+        let k = nd.kind
+        if k == NK.Block or k == NK.While or k == NK.ForRange or k == NK.ForIn or k == NK.ParFor or k == NK.If or k == NK.IfLet or k == NK.Match {
+            if not self.wrote.has(s) {
+                var w = Map<i64, i64>{}
+                self.writes(nd.a, mut w)
+                self.writes(nd.b, mut w)
+                self.writes(nd.c, mut w)
+                if k == NK.ParFor { self.writes(nd.d, mut w) }
+                var list = List<i64>{}
+                for l, dir in w {
+                    list.push(l)
+                    list.push(dir)
+                }
+                self.wrote.set(s, list)
+            }
+            let at = self.wrote.index_of(s)
+            for i in 0..self.wrote.vals[at].len / 2 {
+                let l = self.wrote.vals[at][i * 2]
+                out.set(l, (out.get(l) ?? 0) | self.wrote.vals[at][i * 2 + 1])
+            }
+            s = nd.next
+            continue
+        }
         if nd.kind == NK.Assign {
             // (a `par for` total, flag 1, has no overflow check, so it may go either way)
             // storing into an element changes no variable and no length that facts talk about
@@ -536,7 +560,6 @@ fn Comp.writes(self, n: i64, mut out: Map<i64, i64>) {
         self.writes(nd.a, mut out)
         self.writes(nd.b, mut out)
         self.writes(nd.c, mut out)
-        if nd.kind == NK.ParFor { self.writes(nd.d, mut out) }
         s = nd.next
     }
 }
@@ -567,7 +590,7 @@ fn Comp.loop_head(mut self, mut p: Prover, a: i64, b: i64) {
 }
 
 // Facts worth re-checking at the end of both arms of an `if`: those the arms might invalidate.
-fn Comp.join_set(self, mut p: Prover, a: i64, b: i64) -> List<Fact> {
+fn Comp.join_set(mut self, mut p: Prover, a: i64, b: i64) -> List<Fact> {
     var out = List<Fact>{}
     var w = Map<i64, i64>{}
     self.writes(a, mut w)
@@ -605,11 +628,16 @@ fn Comp.check_cands(mut self, mut p: Prover) {
     }
     p.cand.truncate(j)
 }
-fn Comp.any_break(self, n: i64) -> bool {
+fn Comp.any_break(mut self, n: i64) -> bool {
     var s = n
     while s != 0 {
         let nd = self.nodes[s]
-        if nd.kind == NK.Break or self.any_break(nd.a) or self.any_break(nd.b) or self.any_break(nd.c) { return true }
+        if nd.kind == NK.Block {
+            // kept, as in `writes`
+            let known = self.breaks.get(s) ?? self.any_break(nd.a)
+            self.breaks.set(s, known)
+            if known { return true }
+        } else if nd.kind == NK.Break or self.any_break(nd.a) or self.any_break(nd.b) or self.any_break(nd.c) { return true }
         s = nd.next
     }
     return false

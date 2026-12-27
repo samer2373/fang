@@ -15,6 +15,7 @@ use "hunt"
 use "derive"
 use "pkg"
 use "trace"
+use "profile"
 use "bind"
 use "lsp"
 
@@ -246,6 +247,7 @@ fn usage() {
     print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
     print("  fang prove FILE          show which checks were proven away")
     print("  fang copies FILE         show where lists, maps and what holds them are copied")
+    print("  fang profile FILE [args] run it and show which lines and functions take the time (Linux)")
     print("  fang audit FILE          list everything the program can touch, with proof")
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
     print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
@@ -505,7 +507,7 @@ fn main() {
     var noprove = false
     var doprove = false
     var strict = false
-    var release = cmd == "build"
+    var release = cmd == "build" or cmd == "profile"
     var rest = List<str>{}
     var only = ""
     var runs = 10000
@@ -520,7 +522,7 @@ fn main() {
     var i = 2
     while i < argv.len {
         let a = argv[i]
-        if file.len > 0 and cmd == "run" { rest.push(a) } else if a == "-o" and i + 1 < argv.len {
+        if file.len > 0 and (cmd == "run" or cmd == "profile") { rest.push(a) } else if a == "-o" and i + 1 < argv.len {
             i += 1
             out = argv[i]
         } else if a == "--only" and i + 1 < argv.len {
@@ -582,16 +584,28 @@ fn main() {
         if not release { doprove = false }
         release = true
     }
-    if target != own and (cmd == "run" or cmd == "test" and out.len == 0) {
+    if target != own and (cmd == "run" or cmd == "profile" or cmd == "test" and out.len == 0) {
         eprint("a program for {target} cannot run on {own}: use `fang {if cmd == "run" { "build" } else { "test -o OUT" }} --target {target}`")
         exit(2)
     }
     match cmd {
-        "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit", "copies" => {}
+        "run", "build", "check", "test", "prove", "emit-c", "hunt", "audit", "copies", "profile" => {}
         else => {
             eprint("unknown command `{cmd}`")
             exit(2)
         }
+    }
+    if cmd == "profile" {
+        if own != "linux-x64" and own != "linux-arm64" {
+            eprint("fang profile works on Linux only (x64 and arm64) so far")
+            exit(2)
+        }
+        if allow >= 0 or debug {
+            eprint("fang profile cannot be used together with {if debug { "-g" } else { "--allow" }}")
+            exit(2)
+        }
+        release = true
+        asked = true
     }
     let t0 = clock_ns()
     if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
@@ -663,6 +677,7 @@ fn main() {
             if out.ends_with(".fang") { out = "{out[0..out.len - 5]}{exe_ending(target)}" }
         } else { out = "{tmpbase}{exe_ending(target)}" }
     } else if target.starts_with("windows") and not out.ends_with(".exe") { out = "{out}.exe" }
+    if cmd == "profile" { c.profile = "{tmpbase}.samples" }
     if release {
         if not make_c(mut c, "{tmpbase}.c", out, target, if debug { 0 } else if cmd == "build" or asked { 3 } else { 1 }, generic, strict) {
             if cmd == "build" or tmpbase.len > 0 { drop_private_dir(tmpdir) }
@@ -695,6 +710,17 @@ fn main() {
         } else if r.code == 0 and not quiet { print("{good} passed") }
         exit(r.code)
     }
+    if cmd == "profile" {
+        write_file(c.profile, "")
+        // Ctrl+C is for the program; this one goes on and reports
+        let code = run_patiently(av.view())
+        let data = read_file(c.profile) ?? ""
+        remove_file(c.profile)
+        remove_file(out)
+        drop_private_dir(tmpdir)
+        eprint(profile_text(c, read_profile(c, c.noted, data)))
+        exit(code)
+    }
     let code = run_once(av.view())
     if code == 139 { eprint("fang: the program crashed with a segmentation fault: most likely a stack overflow from deep recursion") }
     exit(code)
@@ -715,7 +741,7 @@ fn target_names() -> str {
 // Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
 fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
 
-    c.notes_for_trace = not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0"
+    c.notes_for_trace = c.profile != "" or not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0"
     if not write_file(src, emit_text(mut c)) {
         eprint("error: cannot write `{src}`")
         return false
@@ -741,10 +767,11 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             cc.push("-target")
             cc.push(triple(target))
         }
-        for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", if target.starts_with("macos") { "-fno-omit-frame-pointer" } else { "-fomit-frame-pointer" }, "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
+        for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", if target.starts_with("macos") or c.profile != "" { "-fno-omit-frame-pointer" } else { "-fomit-frame-pointer" }, "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
         if native { cc.push("-pthread") }
         if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
         if c.debug { cc.push("-g") }
+        if c.profile != "" { cc.push("-mno-omit-leaf-frame-pointer") }
         if c.notes_for_trace {
             cc.push("-gdwarf-4")
             cc.push("-gline-tables-only")
@@ -827,7 +854,10 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
     if c.notes_for_trace and windows {
         add_trace_exe(c, "{src}.o", out)
         remove_file("{src}.o")
-    } else if c.notes_for_trace and linux { add_trace(c, out) }
+    } else if c.notes_for_trace and linux {
+        if c.profile != "" { c.noted = read_file(out) ?? "" }
+        add_trace(c, out)
+    }
     if target == "web" {
         let code = read_file(made) ?? ""
         remove_file(made)

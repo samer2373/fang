@@ -58,6 +58,9 @@ Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out 
 page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
 called as `add_row(mut page, x)`. `fang copies FILE` lists every place where a list, a map or something that holds one is copied, those in loops first. In the same way build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
 
+If a program is slow, do not guess: `fang profile FILE [args]` runs it optimized and then says which lines and which functions took the time,
+with what they called in the library (Linux; Ctrl+C ends a server and shows what it did). Only work counts, not waiting.
+
 Operands and arguments are evaluated from left to right. An assignment evaluates the value first, then the place.
 
 ## Variables and control flow

@@ -618,7 +618,51 @@ static void rt_guard(i64 size) { ULONG keep = 65536; SetThreadStackGuarantee(&ke
 static void rt_guard(i64 size) { (void)size; }
 #elif RT_LINUX
 static void rt_on_fault(i32 n, i64 *info, void *more) { (void)n; rt_there_from(more); rt_fault(info[2], 0); }
+#ifdef FANG_PROFILE
+// `fang profile`, see src/profile.fang. After every millisecond of work: where are we, and who called? All into a file that both programs see,
+// so that it does not matter how this one ends. Its words: 0 where the next sample goes, 1 where `rt_table` is, 2 nanoseconds of work so far.
+enum { RT_ROOM = 8 << 20 };
+static i64 *rt_samples, rt_self_id;
+#if RT_CPU == 0
+#define RT_ASK(x64, arm64, ...) rt_syscall(x64, __VA_ARGS__)
+__asm__(".text\nrt_restore:\n mov $15,%eax\n syscall\n"); extern void rt_restore(void) __asm__("rt_restore");
+#else
+#define RT_ASK(x64, arm64, ...) rt_raw(arm64, __VA_ARGS__)
+#define rt_restore 0
+#endif
+static void rt_sample(i32 n, i64 *info, void *more) {
+  (void)n; (void)info; i64 *m = more, a[64], k = 0, time[2], near[2];
+#if RT_CPU == 0
+  i64 f = m[15], low = m[20]; a[k++] = m[21]; near[0] = ((i64 *)low)[0]; near[1] = ((i64 *)low)[1];
+#else
+  i64 f = m[52], low = m[54]; a[k++] = m[55]; near[0] = near[1] = m[53];
+#endif
+  while (k < 63 && f >= low && !(f & 7)) { // read by the system: nothing happens if there is no memory at that place
+    i64 two[2], to[2] = {(i64)two, 16}, from[2] = {f, 16};
+    if (RT_ASK(310, 270, rt_self_id, (i64)to, 1, (i64)from, 1, 0) != 16 || two[1] < 4096) break;
+    a[k++] = two[1]; low = f + 16; f = two[0];
+  }
+  i64 at = __atomic_fetch_add(&rt_samples[0], k + 3, __ATOMIC_RELAXED);
+  if (at + k + 3 > RT_ROOM) return;
+  rt_samples[at + 1] = near[0]; rt_samples[at + 2] = near[1]; // the way back, while a function has not made its frame yet
+  for (i64 i = 0; i < k; i++) rt_samples[at + 3 + i] = a[i];
+  rt_samples[at] = k;
+  if (!RT_ASK(228, 113, 2, (i64)time, 0, 0, 0, 0)) rt_samples[2] = time[0] * 1000000000 + time[1];
+}
+static void rt_profile(void) {
+  i64 fd = RT_ASK(257, 56, -100, (i64)FANG_PROFILE, 2, 0, 0, 0); if (fd < 0) return;
+  if (RT_ASK(77, 46, fd, RT_ROOM * 8ll, 0, 0, 0, 0)) return;
+  i64 p = RT_ASK(9, 222, 0, RT_ROOM * 8ll, 3, 1, fd, 0); RT_ASK(3, 57, fd, 0, 0, 0, 0, 0); if (p < 0 && p > -4096) return;
+  rt_samples = (i64 *)p; rt_samples[0] = 8; rt_samples[1] = (i64)rt_table; rt_self_id = RT_ASK(39, 172, 0, 0, 0, 0, 0, 0);
+  i64 act[4] = {(i64)rt_sample, 0x1C000004, (i64)rt_restore, 0}, plain[4] = {0}, every[4] = {0, 1000, 0, 1000};
+  RT_ASK(13, 134, 2, (i64)plain, 0, 8, 0, 0); // Ctrl+C ends this program, and `fang` then says where the time went
+  RT_ASK(13, 134, 27, (i64)act, 0, 8, 0, 0); RT_ASK(38, 103, 2, (i64)every, 0, 0, 0, 0);
+}
+#endif
 static void rt_guard(i64 size) {
+#ifdef FANG_PROFILE
+  if (size == 1ll << 30) rt_profile();
+#endif
   i64 m = rt_syscall(9, 0, 65536, 3, 0x22, -1, 0), small[3] = {m, 0, 65536}; if (m < 0 && m > -4096) return;
   rt_set(27, (i64)small); rt_set(28, size);
   // without a limit for the stack, a recursion that never ends would eat all memory of the computer first

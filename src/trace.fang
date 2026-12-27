@@ -638,24 +638,18 @@ fn mac_table(c: Comp, path: str, notes: str) -> str {
     for p in mach_parts(o, s.len) { if p.name.starts_with(".debug_") { parts.push(p) } }
     return trace_table(c, s + o, parts, s[4] == 12, true)
 }
-// Turns the notes in the program at `path` into the small table and removes them. Where something is not as expected the program stays as it is.
-fn add_trace(c: Comp, path: str) {
-    let s = read_file(path) ?? ""
-    if s.len < 64 or s[..4] != "\x7fELF" or s[4] != 2 or s[5] != 1 { return }
-    var h = NoteReader{s: s, at: 18, end: s.len}
-    let arm = h.num(2) == 183
-    h.at = 32
-    let heads = h.num(8)
+// The sections of a program for Linux; none if it is something else.
+fn elf_parts(s: str) -> List<ElfPart> {
+    var parts = List<ElfPart>{}
+    if s.len < 64 or s[..4] != "\x7fELF" or s[4] != 2 or s[5] != 1 { return parts }
+    var h = NoteReader{s: s, at: 40, end: s.len}
     let sections = h.num(8)
-    h.at = 56
-    let nheads = h.num(2)
-    h.num(2)
+    h.at = 60
     let nsections = h.num(2)
     let names = h.num(2)
-    if heads != 64 or heads + nheads * 56 > s.len or sections <= 0 or sections + nsections * 64 > s.len or names >= nsections { return }
+    if sections <= 0 or sections + nsections * 64 > s.len or names >= nsections { return parts }
     h.at = sections + names * 64 + 24
     let namesat = h.num(8)
-    var parts = List<ElfPart>{}
     for i in 0..nsections {
         h.at = sections + i * 64
         let name = h.num(4)
@@ -669,6 +663,20 @@ fn add_trace(c: Comp, path: str) {
         h.at = namesat + name
         parts.push(ElfPart{from: from, len: len, at: at, name: h.text()})
     }
+    return if h.bad { List<ElfPart>{} } else { parts }
+}
+// Turns the notes in the program at `path` into the small table and removes them. Where something is not as expected the program stays as it is.
+fn add_trace(c: Comp, path: str) {
+    let s = read_file(path) ?? ""
+    if s.len < 64 or s[..4] != "\x7fELF" or s[4] != 2 or s[5] != 1 { return }
+    var h = NoteReader{s: s, at: 18, end: s.len}
+    let arm = h.num(2) == 183
+    h.at = 32
+    let heads = h.num(8)
+    h.at = 56
+    let nheads = h.num(2)
+    let parts = elf_parts(s)
+    if heads != 64 or heads + nheads * 56 > s.len or parts.len == 0 { return }
     // what is loaded, in the file and in memory
     var used = 64 + nheads * 56
     var top = 0

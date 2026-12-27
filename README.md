@@ -64,6 +64,8 @@ An agent writes code faster than anyone can review it. So Fang moves the review 
 3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
    compile time, and lock the process in the kernel as well.
 4. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
+5. **`fang profile`** runs the optimized program and says which lines and functions took the time (Linux). Its first use on the compiler
+   itself found a function that took half the time of `fang check`; now that takes 110 ms for the compiler instead of 182.
 
 Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
 them in one compiler that takes 3 ms, with nothing to install, configure or write.
