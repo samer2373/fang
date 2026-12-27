@@ -41,6 +41,12 @@ fn plain_brace(s: str, i: i64, to: i64) -> bool {
     while j < to and s[j] != '"' and s[j] != '\n' { j += if s[j] == '\\' { 2 } else { 1 } }
     if j >= to or s[j] == '\n' { return true }
     j += 1
+    // `"{"total":<12}"`: written to a width
+    if j + 2 < to and s[j] == ':' and (s[j + 1] == '<' or s[j + 1] == '>') {
+        var k = j + 2
+        while k < to and is_digit(s[k]) { k += 1 }
+        if k > j + 2 and k < to and s[k] == '}' { return false }
+    }
     return not (j + 1 < to and (s[j] == '.' and is_ident(s[j + 1]) or s[j] == '['))
 }
 // The closing quote of the string that opens at `i`, or -1. Values inside may hold strings of their own.

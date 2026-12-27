@@ -904,8 +904,8 @@ enum R { Ok(a: i64), Off }
 fn main() { if let .No(a) = R.Off { print(a) } }
 ### syntax
 fn main() {
-    var n = 1
-    n = "4".parse_int() else { return }
+    var n = "4".parse_int() else { return }
+    n += 1 else { return }
 }
 ### aliased-mut
 struct S { rows: List<List<i64>> }
@@ -927,3 +927,31 @@ fn main() { print("{1:8.x}") }
 ### syntax
 test "" { assert true }
 fn main() {}
+### reserved-word
+struct Rule { category: str, test: i64 }
+fn main() {}
+### reserved-word
+fn main() { let match = 1 }
+### bad-escape
+fn main() { print("\u{D800}") }
+### bad-escape
+fn main() { print("\u20AC") }
+### bad-interpolation
+fn main() { print("{true:,}") }
+### bad-interpolation
+fn main() { print("{5:,8}") }
+### bad-interpolation
+fn main() { print("{5:08,}") }
+### args-type
+use "std/args"
+struct O { m: Map<str, i64> }
+fn main() { let o = read_args(O{}, "") }
+### args-type
+use "std/args"
+struct O { rest: str }
+fn main() { let o = read_args(O{}, "") }
+### else-diverge
+fn main() {
+    var x = 0
+    x = "1".parse_int() else { x = 2 }
+}

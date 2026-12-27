@@ -666,6 +666,18 @@ fn Comp.link(mut self, a: i64, b: i64) -> i64 {
     return a
 }
 
+// What two literals are counted in, if nothing else says so: whole numbers in i64, even if the first one is a character.
+fn Comp.lit_type(self, a: i64, b: i64) -> i64 { return if self.first_char(a) or self.first_char(b) { self.t_i64 } else { 0 } }
+fn Comp.first_char(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Name {
+        let c = if self.sym_local[nd.sym] == 0 { self.sym_const[self.seen(nd.sym, nd.pos)] as i64 } else { 0 }
+        return c != 0 and self.consts[c].tnode == 0 and self.consts[c].state == 0 and self.nodes[self.consts[c].node].kind != NK.Name and self.first_char(self.consts[c].node)
+    }
+    return nd.kind == NK.Int and nd.flag == 1 or (nd.kind == NK.Un or nd.kind == NK.Bin) and (self.first_char(nd.a) or nd.kind == NK.Bin and self.first_char(nd.b))
+}
+// The same for values of which one is chosen, or that stand in a list: `if c { 'a' } else { 1000 }`.
+fn Comp.either_type(mut self, a: i64, b: i64) -> i64 { return if b != 0 and self.is_lit(a) and self.is_lit(b) and self.first_char(a) != self.first_char(b) { self.t_i64 } else { 0 } }
 fn Comp.is_lit(mut self, n: i64) -> bool {
     let nd = self.nodes[n]
     if nd.kind == NK.Int or nd.kind == NK.Float { return true }
@@ -1897,7 +1909,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 self.strs.push("{v}.0")
                 return t
             }
-            if t == 0 or self.types[t].kind != TyK.Int { t = self.t_i64 }
+            if t == 0 or self.types[t].kind != TyK.Int { t = if nd.flag == 1 and nd.op != Op.Sub { self.t_u8 } else { self.t_i64 } }
             // 2^63 and up is only a u64; a minus sign needs a signed type
             let neg = nd.op == Op.Sub
             let big = if self.types[t].signed { nd.x < 0 and not neg or neg and nd.x > 0 } else { neg and nd.x != 0 }
@@ -2018,6 +2030,13 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             var first = 0
             var last = 0
             var a = nd.a as i64
+            if et == 0 and self.first_char(a) {
+                var b = self.nodes[a].next as i64
+                while b != 0 and et == 0 {
+                    et = self.either_type(a, b)
+                    b = self.nodes[b].next
+                }
+            }
             while a != 0 {
                 let nx = self.nodes[a].next as i64
                 self.nodes[a].next = 0
@@ -2115,7 +2134,8 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if nd.sym != 0 { return self.if_let_value(n, nd, exp) }
             self.nodes[n].a = self.check_to(nd.a, self.t_bool, "condition") as i32
             var t = exp
-            if exp == 0 {
+            if exp == 0 { t = self.either_type(nd.b, nd.c) }
+            if t == 0 {
                 if self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) } else { t = self.check(nd.b, 0) }
             }
             self.nodes[n].b = self.check_to(nd.b, t, "`if` value") as i32
@@ -2146,7 +2166,8 @@ fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let first = self.tmp_let(nd.a)
     let o = self.nodes[first].x
     var t = exp
-    if exp == 0 and self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) }
+    if exp == 0 { t = self.either_type(nd.b, nd.c) }
+    if t == 0 and self.is_lit(nd.b) and not self.is_lit(nd.c) { t = self.check(nd.c, 0) }
     let inner = self.locals.len
     let et = self.types[vt].elem as i64
     let value = self.tnode(NK.Unwrap, pos, self.local_node(pos, o), 0, et)
@@ -2307,7 +2328,8 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let t = self.check(nd.b, want)
         self.check(nd.a, t)
     } else {
-        let t = self.check(nd.a, want)
+        // two numbers that are written down: `'a' - 'z'` is -25
+        let t = self.check(nd.a, if want == 0 and la and lb and not cmp and not da { self.lit_type(nd.a, nd.b) } else { want })
         self.check(nd.b, if shift { 0 } else { t })
     }
     let at = self.nodes[nd.a].ty as i64
@@ -3107,6 +3129,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     var has_else = false
     var rt = if as_stmt { self.t_void } else { exp }
     var arm = nd.b as i64
+    if rt == 0 and self.first_char(self.nodes[arm].b) {
+        var b = self.nodes[arm].next as i64
+        while b != 0 and rt == 0 {
+            rt = self.either_type(self.nodes[arm].b, self.nodes[b].b)
+            b = self.nodes[b].next
+        }
+    }
     while arm != 0 {
         let ad = self.nodes[arm]
         let ab = self.locals.len
@@ -3281,11 +3310,13 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             let spec = pd.x
             let width = spec / 256 & 4095
             let zero = spec & 1 << 21 != 0
-            let base = spec >> 22
+            let base = spec >> 22 & 7
+            let commas = spec & 1 << 25 != 0
             let tk = self.types[t].kind
-            if t != self.t_err and (base != 0 and tk != TyK.Int or zero and tk != TyK.Int and tk != TyK.Float) { self.err(pd.pos, "bad-interpolation", "`{if zero { "0" } else if base == 4 { "b" } else { "x" }}` is for {if zero { "" } else { "whole " }}numbers, and this is a `{self.type_name(t)}`", "") }
+            if t != self.t_err and (base != 0 and tk != TyK.Int or (zero or commas) and tk != TyK.Int and tk != TyK.Float) { self.err(pd.pos, "bad-interpolation", "`{if commas { "," } else if zero { "0" } else if base == 4 { "b" } else { "x" }}` is for {if zero or commas { "" } else { "whole " }}numbers, and this is a `{self.type_name(t)}`", "") }
             var mark = 0
-            if width > 0 {
+            if t != self.t_err and commas and (zero or base != 0) { self.err(pd.pos, "bad-interpolation", "`,` goes with a width and decimals only", "") }
+            if width > 0 or commas {
                 let lenf = self.node(NK.Field, pd.pos, self.local_node(pd.pos, bl), 0)
                 self.nodes[lenf].sym = self.s_len as i32
                 self.check(lenf, 0)
@@ -3297,6 +3328,11 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             let s = if base != 0 and tk == TyK.Int { self.base_stmt(pd.pos, recv, pd.a, t, base) } else { self.show_stmt(pd.pos, recv, pd.a, t, spec % 256) }
             self.check_stmt(s)
             stmts = self.link(stmts, s)
+            if commas {
+                let gs = self.mk_method(pd.pos, self.local_node(pd.pos, bl), "group", self.local_node(pd.pos, mark))
+                self.check_stmt(gs)
+                stmts = self.link(stmts, gs)
+            }
             if width > 0 {
                 let r2 = self.local_node(pd.pos, bl)
                 let m1 = self.local_node(pd.pos, mark)
@@ -4420,7 +4456,9 @@ fn Comp.check_inst(mut self, id: i64) {
         body = d.body
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup" {
         body = self.node(NK.Block, d.pos, self.dup_body(d.pos, base), 0)
-    } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else {
+    } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {
+        body = self.gen_body(self.args_text(self.syms[d.sym], if self.syms[d.sym] == "__arg_value" { fi.ret as i64 } else { self.locals[base].ty as i64 }, d.pos))
+    } else {
         body = self.clone(d.body)
         self.cur_body = d.body
     }

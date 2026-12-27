@@ -1,4 +1,4 @@
-// Generated bodies of `__to_json` and `__from_json` in std/json: one per type, written as Fang source.
+// Generated bodies of `__to_json` and `__from_json` in std/json, and of those that read options in std/args: one per type, written as Fang source.
 use "types"
 
 fn Comp.json_err(mut self, pos: i64, t: i64, why: str) -> str {
@@ -161,6 +161,88 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
             o.add("else => \{ r.fail(\"not a variant of {tn}\") \}\n\}\n\}\nif n != 1 \{ r.fail(\"expected one variant of {tn}\") \}\nreturn v\n")
         }
         else => { return self.json_err(pos, t, "it has no text form") }
+    }
+    o.add("\}\n")
+    return o.str()
+}
+
+// ---- std/args ----
+fn Comp.args_err(mut self, pos: i64, t: i64, why: str) -> str {
+    self.err(pos, "args-type", "`{self.type_name(t)}` cannot be read from a command line: {why}", "options are fields of a struct: numbers, `str`, `bool`, enums without values, `?T` and `List<T>` of these")
+    return "\{ panic(\"args\") \}"
+}
+// What somebody has to type for a value of this type; "" for a switch.
+fn Comp.arg_kind(self, t: i64) -> str {
+    let ty = self.types[t]
+    if ty.kind == TyK.Opt { return self.arg_kind(ty.elem) }
+    if self.is_list(t) { return self.arg_kind(self.tylist[ty.args]) }
+    if ty.kind == TyK.Bool { return "" }
+    if ty.kind == TyK.Str { return "TEXT" }
+    if ty.kind == TyK.Enum {
+        var b = List<u8>{}
+        for i in 0..ty.nfields { b.add("{if i > 0 { "|" } else { "" }}{self.syms[self.fields[ty.fields + i].sym].lower()}") }
+        return b.str()
+    }
+    return "NUMBER"
+}
+// The comment behind a field, if the field has the line for itself.
+fn Comp.note_of(self, pos: i64) -> str {
+    var e = pos
+    while e < self.src.len and self.src[e] != '\n' and self.src[e] != '\r' { e += 1 }
+    let line = self.src[pos..e]
+    let at = line.find("//") else { return "" }
+    return line[at + 2..line.len].trim()
+}
+fn Comp.args_text(mut self, name: str, t: i64, pos: i64) -> str {
+    self.layout(t)
+    let ty = self.types[t]
+    let tn = self.type_name(t)
+    var o = List<u8>{}
+    o.add("\{\n")
+    if name == "__arg_value" {
+        match ty.kind {
+            .Str => { o.add("return text\n") }
+            .Bool => { o.add("if text != \"true\" and text != \"false\" \{ why = \"true or false\" \}\nreturn text == \"true\"\n") }
+            .Int => { o.add("let v = text.parse_int() else \{\nwhy = \"a whole number\"\nreturn 0\n\}\nif {if ty.bits == 64 and not ty.signed { "v < 0" } else { "v as {tn} as i64 != v" }} \{ why = \"a number that fits in {tn}\" \}\nreturn v as {tn}\n") }
+            .Float => { o.add("let v = text.parse_float() else \{\nwhy = \"a number\"\nreturn 0.0\n\}\nreturn v as {tn}\n") }
+            .Opt => { o.add("let v: __type_{ty.elem} = __arg_value(text, mut why)\nreturn v\n") }
+            .Enum => {
+                o.add("match text.lower() \{\n")
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    if f.nptys > 0 { return self.args_err(pos, t, "`{self.syms[f.sym]}` holds values") }
+                    o.add("\"{self.syms[f.sym].lower()}\" => \{ return .{self.syms[f.sym]} \}\n")
+                }
+                o.add("else => \{ why = \"one of {self.arg_kind(t).replace("|", ", ")}\" \}\n\}\nreturn .{self.syms[self.fields[ty.fields].sym]}\n")
+            }
+            else => { return self.args_err(pos, t, "it has no text form") }
+        }
+    } else {
+        if ty.kind != TyK.Struct or self.is_list(t) or self.is_map(t) or self.hidden(t) { return self.args_err(pos, t, "it is no struct of options") }
+        let put = name == "__arg_put"
+        o.add(if put { "match name \{\n" } else { "var o = List<Arg_>\{\}\n" })
+        for i in 0..ty.nfields {
+            let f = self.fields[ty.fields + i]
+            let nm = self.syms[f.sym]
+            let fty = self.types[f.ty]
+            let list = self.is_list(f.ty)
+            if nm == "rest" and not list { return self.args_err(pos, t, "`rest` takes what is no option, so it has to be a `List<str>`") }
+            if put {
+                o.add("\"{nm}\" => \{\nlet v: __type_{if list { self.tylist[fty.args] as i64 } else { f.ty as i64 }} = __arg_value(text, mut why)\n")
+                o.add(if list { "x.{nm}.push(v)\nreturn true\n\}\n" } else { "x.{nm} = v\nreturn true\n\}\n" })
+            } else {
+                let start = match fty.kind {
+                    .Bool => "if x.{nm} \{ \"on\" \} else \{ \"\" \}",
+                    .Opt => "if let v = x.{nm} \{ \"\{v\}\" \} else \{ \"\" \}",
+                    .Enum => "\"\{x.{nm}\}\".lower()",
+                    .Struct => "\"\"",
+                    else => "\"\{x.{nm}\}\"",
+                }
+                let note = self.note_of(f.pos).replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{")
+                o.add("o.push(Arg_\{name: \"{nm}\", kind: \"{self.arg_kind(f.ty)}\", start: {start}, about: \"{note}\"\})\n")
+            }
+        }
+        o.add(if put { "else => \{ return false \}\n\}\n" } else { "return o\n" })
     }
     o.add("\}\n")
     return o.str()

@@ -201,7 +201,7 @@ fn share(n: i64, of: i64) -> str {
 }
 fn Comp.title_of(self, f: i64) -> str {
     let d = self.fns[f - 1]
-    return if d.is_test { "test \"{self.strs[self.nodes[d.name_str].x]}\"" } else { self.fn_title(d) }
+    return if d.is_test { "test \"{self.strs[self.nodes[d.name_str].x]}\"" } else if self.syms[d.sym] == "lambda" { "the function in line {self.line_of(d.pos) - self.line_of(self.files[d.file].start) + 1} of {self.files[d.file].name}" } else { self.fn_title(d) }
 }
 fn Comp.line_at(self, file: i64, line: i64) -> str {
     let l = self.line_of(self.files[file].start) + line - 1

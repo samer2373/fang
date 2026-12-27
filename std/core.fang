@@ -1084,57 +1084,153 @@ fn __str_less(a: str, b: str) -> bool {
 // ---- sorting: stable merge sort ----
 fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
     let n = xs.len
-    let run = 12
-    var s = 0
-    while s < n {
-        let e = min(s + run, n)
-        var i = s + 1
-        while i < e {
+    var known = 1
+    while known < n {
+        if less(xs[known], xs[known - 1]) { break }
+        known += 1
+    }
+    if known >= n { return }
+    if n - known <= 20 and known < 400 {
+        for i in known..n {
             let x = xs[i]
             var j = i
-            while j > s {
+            while j > 0 {
                 let y = xs[j - 1]
                 if not less(x, y) { break }
                 xs[j] = y
                 j -= 1
             }
             xs[j] = x
-            i += 1
         }
-        s = e
+        return
     }
-    if n <= run { return }
-    let tmp = [xs[0]; n]
-    var width = run
-    while width < n {
+    // most of it is in order, as after adding to a sorted list: only the rest is sorted, and then goes where it belongs
+    let from = if known > n / 2 { known } else { 0 }
+    __merge_sort(xs[from..n], less)
+    if from == 0 { return }
+    let rest = copy(xs[from..n])
+    var i = from
+    var j = rest.len
+    while i > 0 and j > 0 {
+        if less(rest[j - 1], xs[i - 1]) {
+            i -= 1
+            xs[i + j] = xs[i]
+        } else {
+            j -= 1
+            xs[i + j] = rest[j]
+        }
+    }
+    for k in 0..j { xs[k] = rest[k] }
+}
+fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
+    let n = xs.len
+    var from = [xs[0]; n]
+    var to = xs
+    // four at a time, by five questions whose answers are only added up
+    let fours = n / 4 * 4
+    var s = 0
+    while s < fours {
+        let p = less(xs[s + 1], xs[s]) as i64
+        let q = less(xs[s + 3], xs[s + 2]) as i64
+        let a = s + p
+        let b = s + 1 - p
+        let c = s + 2 + q
+        let d = s + 3 - q
+        let u = 0 -% less(xs[c], xs[a]) as i64
+        let v = 0 -% less(xs[d], xs[b]) as i64
+        // the smallest is a or c, the largest b or d, and the two between are what is left
+        let least = a ^ ((a ^ c) & u)
+        let most = d ^ ((d ^ b) & v)
+        let m = b ^ ((b ^ c) & v)
+        let l2 = m ^ ((m ^ a) & u)
+        let g = c ^ ((c ^ b) & u)
+        let r = g ^ ((g ^ d) & v)
+        let w = 0 -% less(xs[r], xs[l2]) as i64
+        from[s] = xs[least]
+        from[s + 1] = xs[l2 ^ ((l2 ^ r) & w)]
+        from[s + 2] = xs[r ^ ((l2 ^ r) & w)]
+        from[s + 3] = xs[most]
+        s += 4
+    }
+    for i in fours..n {
+        let x = xs[i]
+        var j = i
+        while j > fours {
+            let y = from[j - 1]
+            if not less(x, y) { break }
+            from[j] = y
+            j -= 1
+        }
+        from[j] = x
+    }
+    // pieces that fit into the cache are finished first
+    var home = false
+    s = 0
+    while s < n {
+        home = __passes(from[s..min(s + 2048, n)], to[s..min(s + 2048, n)], 4, 2048, less)
+        s += 2048
+    }
+    if n > 2048 { home = __passes(if home { to } else { from }, if home { from } else { to }, 2048, n, less) != home }
+    if not home { for k in 0..n { xs[k] = from[k] } }
+}
+// Merges ordered pieces of `width` until they are `most` long. Is the result in `to`?
+fn __passes<T>(a: [mut]T, b: [mut]T, first: i64, most: i64, less: fn(T, T) -> bool) -> bool {
+    let n = a.len
+    var from = a
+    var to = b
+    var there = false
+    var width = first
+    while width < most {
         var lo = 0
-        while lo + width < n {
-            let mid = lo + width
+        while lo < n {
+            let mid = min(lo + width, n)
             let hi = min(mid + width, n)
-            if less(xs[mid], xs[mid - 1]) {
-                for k in lo..mid { tmp[k] = xs[k] }
-                var i = lo
-                var j = mid
-                var k = lo
-                while i < mid and j < hi {
-                    if less(xs[j], tmp[i]) {
-                        xs[k] = xs[j]
-                        j += 1
-                    } else {
-                        xs[k] = tmp[i]
-                        i += 1
-                    }
-                    k += 1
-                }
-                while i < mid {
-                    xs[k] = tmp[i]
-                    i += 1
-                    k += 1
-                }
-            }
+            if mid == hi or not less(from[mid], from[mid - 1]) {
+                for k in lo..hi { to[k] = from[k] }
+            } else if hi - mid != width or not __merge_both(from[lo..hi], to[lo..hi], less) { __merge_one(from, to, lo, mid, hi, less) }
             lo = hi
         }
+        let t = from
+        from = to
+        to = t
+        there = not there
         width = width * 2
+    }
+    return there
+}
+// Two ordered halves of the same length become one, from both ends at once and without a branch that depends on the order: nobody can
+// guess that one. False: the ends did not meet, as `less` contradicts itself.
+fn __merge_both<T>(from: [mut]T, to: [mut]T, less: fn(T, T) -> bool) -> bool {
+    let n = from.len
+    let half = n / 2
+    if to.len != n { return false }
+    var i = 0
+    var j = half
+    var p = half - 1
+    var q = n - 1
+    for k in 0..half {
+        let a = less(from[j], from[i]) as i64
+        to[k] = from[i ^ ((i ^ j) & (0 -% a))]
+        j = j +% a
+        i = i +% (a ^ 1)
+        let b = less(from[q], from[p]) as i64
+        to[n -% 1 -% k] = from[q ^ ((q ^ p) & (0 -% b))]
+        p = p -% b
+        q = q -% (b ^ 1)
+    }
+    return i == p + 1 and j == q + 1
+}
+fn __merge_one<T>(from: [mut]T, to: [mut]T, lo: i64, mid: i64, hi: i64, less: fn(T, T) -> bool) {
+    var i = lo
+    var j = mid
+    for k in lo..hi {
+        if j >= hi or i < mid and not less(from[j], from[i]) {
+            to[k] = from[i]
+            i += 1
+        } else {
+            to[k] = from[j]
+            j += 1
+        }
     }
 }
 // Sorts numbers by radix, everything else by merging.
@@ -1560,6 +1656,30 @@ fn List<T>.add_base(mut self, v: u64, bits: i64, base: i64, a: u8) {
         self.items[j] = t
         i += 1
         j -= 1
+    }
+}
+// 1234567.5 becomes 1,234,567.5, for what was written from `from` on.
+fn List<T>.group(mut self, from: i64) {
+    var a = from
+    if a < self.len and self.items[a] == '-' { a += 1 }
+    var e = a
+    while e < self.len and self.items[e] >= '0' and self.items[e] <= '9' { e += 1 }
+    let more = (e - a - 1) / 3
+    if more <= 0 { return }
+    for i in 0..more { self.push(',') }
+    var i = self.len - 1
+    while i >= e + more {
+        self.items[i] = self.items[i - more]
+        i -= 1
+    }
+    var to = e + more
+    for k in 0..e - a {
+        if k > 0 and k % 3 == 0 {
+            to -= 1
+            self.items[to] = ','
+        }
+        to -= 1
+        self.items[to] = self.items[e - 1 - k]
     }
 }
 fn List<T>.pad_left(mut self, from: i64, width: i64) {
@@ -2228,7 +2348,11 @@ fn run_once(argv: []str) -> i64 {
 // The same for `fang profile`, whose file stays: Ctrl+C ends only the program, which takes care of that itself.
 fn run_patiently(argv: []str) -> i64 {
     __syscall(13, 2, __ptr([1, 0, 0, 0]), 0, 8, 0, 0)
-    return run_process(argv)
+    if __host() >> 4 != 0 { return run_process(argv) }
+    var code = -1
+    let pid = __spawn(argv, [0, 1, 2, process_id()])
+    if pid > 0 { __wait(pid, mut code) }
+    return code
 }
 struct TestRun { code: i64, failed: List<i64>, ended: List<i64> }
 // Runs a program of `count` tests that is not needed afterwards, again after each test that failed. `ended`: those that ended the

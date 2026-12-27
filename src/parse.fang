@@ -47,8 +47,8 @@ fn Comp.want(mut self, p: P, what: str) {
     self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", self.habit(p))
     self.sync()
 }
-const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary"
-fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' }
+const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:,\}` 1,234,567"
+fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' or c == ',' }
 // Habits from other languages: what to write instead. `want` is what the parser expected.
 fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
@@ -73,6 +73,7 @@ fn Comp.habit(self, want: P) -> str {
     if word == "for" and want == P.RBrack { return "`xs.map(|x| ...)` and `xs.filter(|x| ...)` make a list of a list, or `for` with `push`" }
     if word == "by" or word == "step" { return "count the rounds: `for k in 0..n / 2 \{ let i = k * 2 ... \}`, or use `while`" }
     if t.kind == TK.Str and self.p > 0 and self.toks[self.p - 1].kind == TK.Str { return "text over several lines stands between two \x60, as it is" }
+    if self.p > 0 and self.toks[self.p - 1].kind == TK.Str and t.pos > 0 and self.src[t.pos as i64 - 1] == '"' and t.kind != TK.Str { return "in a text write `\\\"` and `\\\{` for these characters, or put the whole text between two \x60, as it is" }
     if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
     if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert` takes only the condition, and shows its text when it fails" } else { "there are no tuples: declare a `struct` with a name for each part" } }
     if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
@@ -125,6 +126,11 @@ fn Comp.sync(mut self) {
 fn Comp.skip_nl(mut self) {
     while self.toks[self.p].kind == TK.Newline { self.p += 1 }
 }
+// Does what follows show that the word before it is meant as a name?
+fn Comp.names_it(self, next: i64) -> bool {
+    for p in [P.Colon, P.Assign, P.Comma, P.RParen, P.RBrace, P.LParen, P.In] { if next == p as i64 { return true } }
+    return false
+}
 fn Comp.ident(mut self, what: str) -> i64 {
     let t = self.toks[self.p]
     if t.kind == TK.Ident and t.sym >= P.EndKw as i64 {
@@ -132,6 +138,11 @@ fn Comp.ident(mut self, what: str) -> i64 {
         return t.sym
     }
     let got = self.tok_text()
+    if t.sym > 0 and t.sym < P.EndKw as i64 and got.len > 0 and is_ident(got[0]) and self.p + 1 < self.toks.len and self.names_it(self.toks[self.p + 1].sym as i64) {
+        self.err(self.pos(), "reserved-word", "`{got}` is a word of the language, so nothing can be called that", "take another name, like `{got}_` or `my_{got}`")
+        self.p += 1
+        return self.s_wild
+    }
     self.err(self.pos(), "syntax", "expected {what}, found `{got}`", self.habit(P.Zero))
     self.sync()
     return self.s_wild
@@ -451,7 +462,20 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
                 v = hex_val(self.src[i + 2]) * 16 + hex_val(self.src[i + 3])
                 i += 2
             }
-            if v < 0 { self.err(i, "bad-escape", "unknown escape sequence", "valid escapes are \\n \\t \\r \\0 \\e \\xHH \\\\ \\\" \\\{ \\}") }
+            if self.src[i + 1] == 'u' and self.src[i + 2] == '{' {
+                // a character by its number: \u{20AC}
+                var k = i + 3
+                v = 0
+                while k < stop and k < i + 10 and hex_val(self.src[k]) >= 0 {
+                    v = v * 16 + hex_val(self.src[k])
+                    k += 1
+                }
+                if self.src[k] != '}' or k == i + 3 or v > 0x10FFFF or v >= 0xD800 and v < 0xE000 { self.err(i, "bad-escape", "this is no character", "`\\u\{20AC\}` has 1 to 6 hexadecimal digits, up to 10FFFF") } else { buf.add_char(v) }
+                i = max(k, i + 2)
+                if self.src[i] == '}' { i += 1 }
+                continue
+            }
+            if v < 0 { self.err(i, "bad-escape", "unknown escape sequence", "valid escapes are \\n \\t \\r \\0 \\e \\xHH \\u\{20AC\} \\\\ \\\" \\\{ \\}") }
             buf.push((v & 255) as u8)
             i += 2
         } else if c == '{' and not plain_brace(self.src, i, stop) {
@@ -475,10 +499,17 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
                 var prec = 0
                 var seen = false
                 var more = 0
+                var at = 0
                 for q in k + 1..j {
                     let ch = self.src[q]
                     let was = self.src[q - 1]
-                    if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = 1 << 20 } } else if (ch == 'x' or ch == 'X' or ch == 'b') and q == j - 1 and not seen { more = more | (if ch == 'x' { 1 << 22 } else if ch == 'X' { 1 << 23 } else { 1 << 24 }) } else if not is_digit(ch) and (ch != '.' or seen) {
+                    if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = 1 << 20 } } else if ch == ',' and not seen and at == 0 {
+                        more = more | 1 << 25
+                        at = q
+                    } else if at > 0 and ch != '.' and not seen {
+                        self.err(i, "bad-interpolation", "`{self.src[k..j]}` is no way to write a value", "the comma comes after the width: `\{x:12,\}`, `\{x:12,.2\}`")
+                        break
+                    } else if (ch == 'x' or ch == 'X' or ch == 'b') and q == j - 1 and not seen { more = more | (if ch == 'x' { 1 << 22 } else if ch == 'X' { 1 << 23 } else { 1 << 24 }) } else if not is_digit(ch) and (ch != '.' or seen) {
                         self.err(i, "bad-interpolation", "`{self.src[k..j]}` is no way to write a value", FORMS)
                         break
                     } else if ch == '0' and not seen and not is_digit(was) and more & 1 << 20 == 0 and q + 1 < j and is_digit(self.src[q + 1]) { more = more | 1 << 21 } else if ch == '.' { seen = true } else if seen { prec = min(prec * 10 + (ch - '0'), 9999) } else { width = min(width * 10 + (ch - '0'), 9999) }
@@ -541,7 +572,7 @@ fn Comp.primary(mut self) -> i64 {
         self.p += 1
         let n = self.node(NK.Int, pos, 0, 0)
         self.nodes[n].x = t.x
-        self.nodes[n].flag = 0
+        self.nodes[n].flag = t.sym as u8          // 1: written as a character
         return n
     }
     if t.kind == TK.Float {
@@ -906,6 +937,15 @@ fn Comp.assign_rest(mut self, lhs: i64) -> i64 {
     if s == P.ShrEq as i64 { op = Op.Shr }
     if s == P.CaretEq as i64 { op = Op.Xor }
     let rhs = self.expr()
+    if op == Op.None and self.eat(P.Else) {
+        // x = f() else { return }: the value, or away from here
+        let l = self.node(NK.Let, pos, 0, rhs)
+        let name = self.intern("$else{pos}")
+        self.nodes[l].sym = name as i32
+        self.nodes[l].c = self.block() as i32
+        self.nodes[l].next = self.node(NK.Assign, pos, lhs, self.name_node(pos, name)) as i32
+        return self.node(NK.Block, pos, l, 0)
+    }
     let n = self.node(NK.Assign, pos, lhs, rhs)
     self.nodes[n].op = op
     return n

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fang's test runner: language tests, compile errors and run-time traps on both backends."""
-import subprocess, sys, os, json, tempfile, time, concurrent.futures as cf
+import subprocess, sys, os, json, tempfile, time, shutil, concurrent.futures as cf
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix="fang-tests-")
+os.environ["TMPDIR"] = tmp  # what the programs and scripts started here leave behind goes away with it
 os.environ.pop("DISPLAY", None)  # no test opens a window on the screen of whoever runs this
 bad = []
 def cases(name):
@@ -191,4 +192,5 @@ if open(f"{tmp}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {
 tool("guide", ["guide"], 0, "# The Fang language")
 for b in bad: print(b)
 print(f"{n - len(bad)} passed, {len(bad)} failed")
+if not bad: shutil.rmtree(tmp, ignore_errors=True)
 sys.exit(bool(bad))

@@ -201,4 +201,4 @@ with ThreadPoolExecutor(os.cpu_count() or 4) as p:
         if rc not in (0, 1) or any(not d["fix"] for d in ds[:1]): bad.append(f"no advice for `{h}`: {rc} {ds[:1]}")
 shutil.rmtree(t, ignore_errors=True)
 for b in bad: print(b)
-print(f"habits: {len(H) - len(bad)} passed, {len(bad)} failed"); sys.exit(bool(bad))
+print(f"habits: {len(H) - len(bad)} passed, {len(bad)} failed"); bad or __import__("shutil").rmtree(t, ignore_errors=True); sys.exit(bool(bad))

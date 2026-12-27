@@ -193,4 +193,4 @@ def run(part):
     return f"{cs[0][1]}: {(r.stdout + r.stderr)[:500]}\n--- {p}\n"
 parts = [cs[i:i + 100] for kind in KINDS for cs in [[c for c in cases if c[0] == kind]] for i in range(0, len(cs), 100)]
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex: out = "".join(ex.map(run, enumerate(parts)))
-print(out, end=""); print(f"{len(cases)} cases, {'all right' if not out else 'some wrong'}"); sys.exit(bool(out))
+print(out, end=""); print(f"{len(cases)} cases, {'all right' if not out else 'some wrong'}"); out or __import__("shutil").rmtree(tmp, ignore_errors=True); sys.exit(bool(out))

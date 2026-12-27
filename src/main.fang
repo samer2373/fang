@@ -40,6 +40,7 @@ fn module_text(name: str) -> str {
         "random" => embed("../std/random.fang"),
         "crypto" => embed("../std/crypto.fang"),
         "csv" => embed("../std/csv.fang"),
+        "args" => embed("../std/args.fang"),
         "collections" => embed("../std/collections.fang"),
         "heap" => embed("../std/heap.fang"),
         "store" => embed("../std/store.fang"),
@@ -659,6 +660,14 @@ fn main() {
         write_out(emit_text(mut c))
         exit(0)
     }
+    var names = List<str>{}
+    if cmd == "test" {
+        for t in c.tests { names.push(c.strs[c.nodes[c.fns[c.insts[t].decl].name_str].x]) }
+        if names.len == 0 {
+            eprint(if only == "" { "no tests in {file}" } else { "no test in {file} has `{only}` in its name" })
+            exit(if only == "" { 0 } else { 2 })
+        }
+    }
     // others can write to /tmp too: work in a new folder that only we can enter
     var tmpbase = ""
     var tmpdir = ""
@@ -696,12 +705,6 @@ fn main() {
     av.push(if out.starts_with("/") or out.contains(":") { out } else { "./{out}" })
     for a in rest { av.push(a) }
     if cmd == "test" {
-        var names = List<str>{}
-        for t in c.tests { names.push(c.strs[c.nodes[c.fns[c.insts[t].decl].name_str].x]) }
-        if names.len == 0 {
-            eprint(if only == "" { "no tests in {file}" } else { "no test in {file} has `{only}` in its name" })
-            exit(if only == "" { 0 } else { 2 })
-        }
         let r = run_tests(av.view(), names.len)
         for i in r.ended { eprint("fang: test \"{names[i]}\" ended the program, so it does not count as passed") }
         let good = names.len - r.failed.len

@@ -105,3 +105,83 @@ fn parse_date(s: str) -> ?Date {
     if d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in(d.year, d.month) or d.hour > 23 or d.minute > 59 or d.second > 59 { return none }
     return d
 }
+
+// Dates in any other form. `YYYY` is the year, `MM` or `M` the month (`M` without a zero in front, and read with or without one), `MMM` its
+// English short name, `DD` or `D` the day, `hh` `mm` `ss` the time. Every other character stands for itself: "DD.MM.YYYY", "M/D/YYYY hh:mm".
+fn parse_date_as(s: str, form: str) -> ?Date {
+    var d = Date{year: 1970, month: 1, day: 1}
+    var at = 0
+    var i = 0
+    while i < form.len {
+        let n = __date_part(form, i)
+        if n == 0 {
+            if at >= s.len or s[at] != form[i] { return none }
+            at += 1
+            i += 1
+            continue
+        }
+        var v = 0
+        if form[i] == 'M' and n == 3 {
+            var k = 0
+            while k < 12 and (at + 3 > s.len or __MONTHS[k * 3..k * 3 + 3] != s[at..at + 3]) { k += 1 }
+            if k == 12 { return none }
+            v = k + 1
+            at += 3
+        } else {
+            let from = at
+            while at < s.len and at - from < max(n, 2) and s[at] >= '0' and s[at] <= '9' {
+                v = v * 10 + (s[at] - '0')
+                at += 1
+            }
+            if at - from < n { return none }
+        }
+        match form[i] {
+            'Y' => { d.year = v }
+            'M' => { d.month = v }
+            'D' => { d.day = v }
+            'h' => { d.hour = v }
+            'm' => { d.minute = v }
+            else => { d.second = v }
+        }
+        i += n
+    }
+    return if at == s.len and __date_exists(d) { d } else { none }
+}
+const __MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
+fn __date_exists(d: Date) -> bool { return d.month >= 1 and d.month <= 12 and d.day >= 1 and d.day <= days_in(d.year, d.month) and d.hour <= 23 and d.minute <= 59 and d.second <= 59 }
+// How long is the part of a date that begins at `i`? 0 if none does.
+fn __date_part(form: str, i: i64) -> i64 {
+    let c = form[i]
+    if c != 'Y' and c != 'M' and c != 'D' and c != 'h' and c != 'm' and c != 's' { return 0 }
+    var n = 1
+    while i + n < form.len and form[i + n] == c { n += 1 }
+    let fine = if c == 'Y' { n == 4 } else if c == 'M' { n <= 3 } else if c == 'D' { n <= 2 } else { n == 2 }
+    if not fine { panic("`{form}` is no form of a date: there are YYYY MMM MM M DD D hh mm ss") }
+    return n
+}
+fn Date.format(self, form: str) -> str {
+    var b = List<u8>{}
+    var i = 0
+    while i < form.len {
+        let n = __date_part(form, i)
+        if n == 0 {
+            b.push(form[i])
+            i += 1
+            continue
+        }
+        let v = match form[i] {
+            'Y' => self.year,
+            'M' => self.month,
+            'D' => self.day,
+            'h' => self.hour,
+            'm' => self.minute,
+            else => self.second,
+        }
+        if n == 4 {
+            __two(mut b, v / 100)
+            __two(mut b, v % 100)
+        } else if n == 3 { b.add(__MONTHS[(v - 1) * 3..v * 3]) } else if n == 2 { __two(mut b, v) } else { b.add("{v}") }
+        i += n
+    }
+    return b.str()
+}

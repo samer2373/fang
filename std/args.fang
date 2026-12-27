@@ -1,0 +1,146 @@
+// Options of a program that is started from a command line, read into a struct:
+//
+//     struct Options {
+//         limit: i64          // how many lines to show
+//         dry_run: bool       // only say what would happen
+//         since: ?str         // leave out what is older
+//         tag: List<str>      // may be given more than once
+//         rest: List<str>     // everything that is no option
+//     }
+//     let o = read_args(Options{limit: 20}, "Shows what happened.")
+//
+// understands `prog --limit 5 --dry-run --tag=a --tag b file.txt`. The values given to `read_args` hold where nothing else is said, and
+// `--help` prints them with the comments. A field with a name of one letter is used with one dash: `-n 5`.
+struct Arg_ { name: str, kind: str, start: str, about: str }
+
+// Ends the program after `--help` (0) and with a message for whoever typed something wrong (2).
+fn read_args<T>(start: T, about: str) -> T {
+    let given = args()
+    let name = if given.len > 0 { __stem(given[0]) } else { "program" }
+    for a in given[min(1, given.len)..given.len] {
+        if a == "--" { break }
+        if a == "--help" or a == "-h" {
+            write(args_help(start, name, about))
+            exit(0)
+        }
+    }
+    match parse_args(start, given[min(1, given.len)..given.len]) {
+        .Ok(o) => { return o }
+        .Err(why) => {
+            eprint("{name}: {why}\n`{name} --help` lists the options")
+            exit(2)
+        }
+    }
+    return start
+}
+fn __stem(path: str) -> str {
+    var from = 0
+    for i, c in path { if c == '/' or c == '\\' { from = i + 1 } }
+    let s = path[from..path.len]
+    return if s.ends_with(".exe") { s[0..s.len - 4] } else { s }
+}
+fn __dashed(name: str) -> str { return if name.len == 1 { "-{name}" } else { "--{name.replace("_", "-")}" } }
+// The same for words from anywhere, without ending the program. `given` begins after the name of the program.
+fn parse_args<T>(start: T, given: []str) -> Result<T, str> {
+    let all: List<Arg_> = __arg_list(start)
+    var x = start
+    var i = 0
+    var only_rest = false
+    while i < given.len {
+        let word = given[i]
+        i += 1
+        if only_rest or word.len < 2 or word[0] != '-' or word[1] >= '0' and word[1] <= '9' {
+            var why = ""
+            if not __arg_put(mut x, "rest", word, mut why) { return .Err("`{word}` is too much: only options are expected") }
+            continue
+        }
+        if word == "--" {
+            only_rest = true
+            continue
+        }
+        let eq = word.index('=')
+        let said = word[0..eq ?? word.len]
+        var at = -1
+        var off = false
+        for k, a in all {
+            if a.name == "rest" { continue }
+            if __dashed(a.name) == said { at = k }
+            if a.kind == "" and a.name.len > 1 and said == "--no-{__dashed(a.name)[2..]}" {
+                at = k
+                off = true
+            }
+        }
+        if at < 0 { return .Err("there is no option `{said}`{__closest(said, all)}") }
+        let a = all[at]
+        var value = "true"
+        if eq != none {
+            if off { return .Err("`{said}` takes no value") }
+            value = word[(eq ?? 0) + 1..word.len]
+        } else if a.kind == "" { value = if off { "false" } else { "true" } } else {
+            if i >= given.len { return .Err("`{said}` needs a value: {a.kind}") }
+            value = given[i]
+            i += 1
+        }
+        var why = ""
+        __arg_put(mut x, a.name, value, mut why)
+        if why.len > 0 { return .Err("`{said}` needs {why}, not `{value}`") }
+    }
+    return .Ok(x)
+}
+// The option that was meant, if one differs in a letter or two or begins like it.
+fn __closest(said: str, all: List<Arg_>) -> str {
+    var best = 3
+    var name = ""
+    for a in all {
+        let d = __dashed(a.name)
+        if a.name == "rest" or a.name.len < 2 { continue }
+        let n = if said.len > 3 and d.starts_with(said) { 0 } else { __apart(said, d) }
+        if n < best {
+            best = n
+            name = d
+        }
+    }
+    return if name == "" { "" } else { "; did you mean `{name}`?" }
+}
+// How many letters have to be added, taken away or changed to get from one to the other.
+fn __apart(a: str, b: str) -> i64 {
+    var row = List<i64>{}
+    for j in 0..b.len + 1 { row.push(j) }
+    for i in 0..a.len {
+        var left = row[0]
+        row[0] = i + 1
+        for j in 0..b.len {
+            let up = row[j + 1]
+            row[j + 1] = min(min(up, row[j]) + 1, left + if a[i] == b[j] { 0 } else { 1 })
+            left = up
+        }
+    }
+    return row[b.len]
+}
+fn args_help<T>(start: T, name: str, about: str) -> str {
+    let all: List<Arg_> = __arg_list(start)
+    var b = List<u8>{}
+    var rest = ""
+    var wide = 6
+    for a in all { if a.name == "rest" { rest = " [WORD ...]" } else { wide = max(wide, __dashed(a.name).len + a.kind.len + 1) } }
+    if about.len > 0 { b.add("{about}\n\n") }
+    b.add("Usage: {name} [OPTIONS]{rest}\n\n")
+    for a in all {
+        if a.name == "rest" {
+            if a.about.len > 0 { b.add("  {__wide("WORD", wide)}  {a.about}\n") }
+            continue
+        }
+        let more = if a.start.len > 0 { "{if a.about.len > 0 { " " } else { "" }}(default: {a.start})" } else { "" }
+        let line = "  {__wide("{__dashed(a.name)} {a.kind}".trim(), wide)}  {a.about}{more}"
+        b.add("{line.trim_end()}\n")
+    }
+    b.add("  {__wide("--help", wide)}  shows this\n")
+    return b.str()
+}
+// The compiler writes these for each type.
+fn __arg_list<T>(x: T) -> List<Arg_> { return [] }
+fn __arg_put<T>(mut x: T, name: str, text: str, mut why: str) -> bool { return false }
+fn __arg_value<T>(text: str, mut why: str) -> T { return __arg_zero() }
+struct ArgZero_<T> { v: T }
+fn __arg_zero<T>() -> T { return ArgZero_<T>{}.v }
+fn __wide(s: str, n: i64) -> str { return "{s}{" ".repeat(max(n - s.len, 0))}" }

@@ -1,0 +1,157 @@
+// What programs of every day need: options, tables, dates, numbers for people, sorting.
+use "std/args"
+use "std/csv"
+use "std/time"
+enum Level { Low, High }
+struct Options {
+    limit: i64        // how many lines
+    dry_run: bool     // only say "what" {would} \n happen
+    color: bool
+    since: ?str
+    size: u8
+    ratio: f64
+    level: Level
+    n: i64
+    tag: List<str>
+    ports: List<i64>
+    rest: List<str>   // files
+}
+fn opts(words: str) -> Result<Options, str> { return parse_args(Options{limit: 20, color: true, tag: ["x"]}, if words == "" { [] } else { words.split(' ').view() }) }
+fn why(words: str) -> str { return match opts(words) {
+    .Ok(o) => "fine",
+    .Err(e) => e,
+} }
+test "options" {
+    assert must(opts("")) == Options{limit: 20, color: true, tag: ["x"]}
+    let o = must(opts("--limit 5 --dry-run --no-color --since=a=b --size 200 --ratio 1e3 --level HIGH -n -7 --tag a --tag= --ports 80 a.txt -5 -- --limit"))
+    assert o == Options{limit: 5, dry_run: true, color: false, since: "a=b", size: 200, ratio: 1000.0, level: .High, n: -7, tag: ["x", "a", ""], ports: [80], rest: ["a.txt", "-5", "--limit"]}
+    assert must(opts("--dry-run=false --color=true")).color
+    assert why("--size 300") == "`--size` needs a number that fits in u8, not `300`"
+    assert why("--limt 5") == "there is no option `--limt`; did you mean `--limit`?"
+    assert why("--limit") == "`--limit` needs a value: NUMBER"
+    assert why("--limit 5x").contains("a whole number") and why("--level mid").contains("low, high") and why("--rest a").contains("no option")
+    assert why("--no-color=1").contains("no value") and why("--no-limit").contains("no option") and why("-x").contains("no option")
+}
+struct Few { quiet: bool }
+test "options without a rest" {
+    let .Err(e) = parse_args(Few{}, ["a"]) else { panic("no error") }
+    assert e.contains("`a` is too much") and must(parse_args(Few{}, ["--quiet"])).quiet
+}
+test "help" {
+    let h = args_help(Options{limit: 20}, "prog", "About.")
+    assert h.starts_with("About.\n\nUsage: prog [OPTIONS] [WORD ...]\n") and h.contains("  --limit NUMBER    how many lines (default: 20)\n")
+    assert h.contains("only say \"what\" \{would\} \\n happen\n") and h.contains("--level low|high  (default: low)\n") and h.contains("WORD              files\n")
+}
+test "tables" {
+    let t = must(csv_rows("\xEF\xBB\xBFa;b\r\n\r\n\"x;\ny\";1,5\nlast;\n", ';'))
+    assert t.len == 3 and t[0].fields == ["a", "b"] and t[0].line == 1
+    assert t[1].fields == ["x;\ny", "1,5"] and t[1].line == 3 and t[2].fields == ["last", ""] and t[2].line == 5
+    let .Err(e) = csv_rows("a\n\nb;\"c\n", ';') else { panic("no error") }
+    assert e.starts_with("line 3:")
+    assert csv_between("a;b,c;d\n,,,,") == ';' and csv_between("\"a,b,c\"\td") == '\t' and csv_between("") == ','
+    assert csv_line(["a;b", "c,d"], ';') == "\"a;b\";c,d\n" and csv_row(["a;b", "c,d"]) == "a;b,\"c,d\"\n"
+}
+test "dates in other forms" {
+    let d = parse_date_as("27.12.2026", "DD.MM.YYYY")!
+    assert d == parse_date("2026-12-27")! and parse_date_as("12/27/2026 09:05", "M/D/YYYY hh:mm")!.minute == 5
+    assert d.format("D MMM YYYY") == "27 Dec 2026" and parse_date_as("3 Feb 0999 23:59:58", "D MMM YYYY hh:mm:ss")!.show() == "0999-02-03T23:59:58Z"
+    for bad in ["27.13.2026", "7.12.2026", "31.02.2026", "27.12.2026 ", "27.12.26", "", "27.12.", "aa.bb.cccc"] { assert parse_date_as(bad, "DD.MM.YYYY") == none }
+    assert parse_date_as("1.1.2026", "D.M.YYYY") != none and parse_date_as("Foo 2026", "MMM YYYY") == none and parse_date_as("Ja", "MMM") == none
+    for form in ["YYYY-MM-DD hh:mm:ss", "D.M.YYYY, hh:mm:ss", "MMM D YYYY hhmmss", "YYYYMMDDhhmmss"] {
+        for i in 0..400 {
+            let x = date_of(i * 98765431)
+            assert parse_date_as(x.format(form), form)! == x
+        }
+    }
+}
+test "numbers for people" {
+    let most = -9223372036854775807 - 1
+    assert "{1234567:,} {-1234567:,} {999:,} {-100:,} {1000:,} {0:,}" == "1,234,567 -1,234,567 999 -100 1,000 0"
+    assert "{most:,} {1234567.891:,.2} [{1234.5:12,.2}] [{1234567:<12,}] [{12 as u8:5,}]" == "-9,223,372,036,854,775,808 1,234,567.89 [    1,234.50] [1,234,567   ] [   12]"
+    let s = "é"
+    assert "[{"net":<6}] [{"net":>6}] [{s:>3}]" == "[net   ] [   net] [  é]"
+    assert "\u{20AC}\u{41}\u{1F600}".len == 8 and "\u{e9}" == s
+}
+struct Form { age: i64, xs: List<i64> }
+fn fill(mut f: Form, a: str, b: str) -> bool {
+    f.age = a.parse_int() else { return false }
+    f.xs[0] = b.parse_int() else { return false }
+    return true
+}
+test "a value for what is there, or away" {
+    var f = Form{xs: [0]}
+    assert not fill(mut f, "x", "1") and f.age == 0 and not fill(mut f, "5", "") and f.age == 5 and f.xs[0] == 0 and fill(mut f, "6", "7") and f.xs[0] == 7
+    var x = 0
+    var sum = 0
+    for w in ["1", "b", "3"] {
+        x = w.parse_int() else { continue }
+        sum += x
+    }
+    assert sum == 4 and x == 3
+}
+struct R { k: i64, i: i64, l: List<i64> }
+test "sorting keeps everything and the order of equals" {
+    var h = 7
+    for n in 0..700 {
+        let len = if n < 600 { n % 130 } else { n * 9 }
+        let keys = 1 + n % 17 * (n % 5) * 3
+        var xs = List<R>{}
+        for i in 0..len {
+            h = (h *% 1103515245 +% 12345) & 0x7FFFFFFF
+            xs.push(R{k: (h >> 8) % keys, l: [0]})
+        }
+        if n % 7 == 0 { sort_by(xs, |a, b| a.k < b.k) }
+        if n % 14 == 0 { for i in 0..len / 9 { xs[len - 1 - i].k = i } }
+        for i in 0..len {
+            xs[i].i = i
+            xs[i].l[0] = i
+        }
+        sort_by(xs, |a, b| a.k < b.k)
+        for i in 0..len {
+            assert xs[i].l[0] == xs[i].i
+            if i > 0 { assert xs[i - 1].k < xs[i].k or xs[i - 1].k == xs[i].k and xs[i - 1].i < xs[i].i }
+        }
+        // answers that contradict themselves: nothing gets lost, nothing is there twice
+        sort_by(xs, |a, b| (a.i * 7 + b.i * 13) % 5 < 2)
+        let seen = [false; len]
+        for x in xs {
+            assert not seen[x.i] and x.l[0] == x.i
+            seen[x.i] = true
+        }
+        sort_by(xs, |a, b| a.i >= b.i)
+        for i in 0..len { assert xs[i].i == len - 1 - i }
+    }
+}
+const LETTER = 'a'
+fn same<T>(x: T) -> T { return x }
+test "a character is a u8 unless something else is wanted" {
+    let c = LETTER
+    let q: u8 = c
+    let r: u8 = same('c')
+    let m = match r { 1 => 'a', else => 'z' }
+    let w: u8 = m
+    assert 'a' - 'z' == -25 and 'a' * 100 == 9700 and -'a' == -97 and 'a' + 1 == 98 and 'a' << 8 == 24832
+    let x: i64 = 'a'
+    let y = x + 'b'
+    let z: f64 = 1.0
+    let s = "abc"
+    assert s[0] == 'a' and s[0] - 'a' == 0 and y == 195 and "{'a'}" == "97" and 'a' as i64 + 300 == 397
+    var o: ?u8 = 'x'
+    var l = ['a', 'b']
+    l[0] = s[1]
+    assert l[0] == 'b' and [1, 'a'].len == 2
+    let n = 1 + 'a' * 1000
+    assert n == 97001
+    let a = ['a', 'b']
+    let b: u8 = a[0]
+    for x in ['a', 'b'] { let f: u8 = x }
+    let g: u8 = if b == 'a' { 'x' } else { 'y' }
+    assert g == 'x'
+    // together with other numbers they are numbers
+    let h: i64 = if g == 'x' { 'a' } else { 1000 }
+    let i: i64 = ['a', 'b', 1000][1]
+    let j = match g { 'x' => LETTER, 'y' => 1, else => 1009 }
+    let k: i64 = j
+    assert h == 97 and i == 98 and k == 97 and g as i64 << (a[0] & 1) == 240
+}
+fn main() {}

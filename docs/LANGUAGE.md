@@ -22,6 +22,8 @@ fn main() {
 
 One statement per line, no semicolons. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
 Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
+Words of the language, which cannot be names: `fn struct enum const use test let var if else while for par in return break continue match scratch assert
+prove requires ensures mut new as and or not true false none try when is print write`.
 
 ## Types
 
@@ -147,7 +149,7 @@ b.push('x')
 b.add("yz")
 print(b.str())
 let order = [3, 1, 2]
-sort(order)                       // in place; sort_by(order, |a, b| a > b) for another order
+sort(order)                       // in place; sort_by(order, |a, b| a > b) for another order; equal ones stay in their order
 ```
 
 Strings compare with `==` and `<` (byte order). A list passed to a function can be changed only through a
@@ -157,6 +159,7 @@ Strings compare with `==` and `<` (byte order). A list passed to a function can 
 
 ```
 let n = text.parse_int() else { return }     // unwrap or leave
+form.age = text.parse_int() else { return }  // the same into something that is there already
 if let n = text.parse_int() { ... }
 while let x = list.pop() { ... }             // until there is none
 let s = if let n = text.parse_int() { "{n + 1}" } else { "-" }
@@ -270,7 +273,8 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary. `a + b` joins two texts; there is no `+=` for text, because
+`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
+a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts; there is no `+=` for text, because
 in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
 of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
@@ -440,7 +444,8 @@ db.remove("user:7")
 
 `put` and `get` store plain text. Everything lives in memory and every change is appended to the file with a
 checksum. If the program is killed, nothing written is lost. `db.sync()` also protects against a power cut, and takes
-as long as the disk needs. One program at a time can open a file.
+as long as the disk needs. One program at a time can open a file. A last write that a crash left unfinished is cut off when the store is
+opened next, and its bytes are kept in `app.db.lost`; damage anywhere else is an `Err` and changes nothing.
 `put`, `save` and `remove` give false when the change could not be saved: check it where it matters. `db.keys("")` also lists the
 counters of `next_id`.
 
@@ -515,16 +520,36 @@ for e in m.range("a", "g") { ... }       // "a" <= key < "g"
 `Deque` and `heap` are quick at their ends, `Sorted` finds, adds and removes in a few steps however large it is. All three are values, as
 lists are: an assignment gives an independent one, `==` compares what is in them, and they can be printed and given to `to_json`.
 
+### std/args
+
+```
+struct Options {
+    limit: i64          // how many lines to show
+    dry_run: bool       // only say what would happen
+    since: ?str         // leave out what is older
+    tag: List<str>      // may be given more than once
+    rest: List<str>     // files to read
+}
+let o = read_args(Options{limit: 20}, "Shows what happened.")
+```
+
+reads `prog --limit 5 --dry-run --tag=a --tag b file.txt`. What `read_args` is given holds where nothing else is said; `--help` shows it with the
+comments, and a mistake ends the program with a message and code 2. Fields are numbers, `str`, `bool` (`--no-dry-run` switches it off), enums without
+values, and `?T` and `List<T>` of these. A name of one letter gets one dash: `-n 5`. `rest` takes the words that are no option, and all after `--`; without
+such a field they are a mistake. `parse_args(start, words)` gives a `Result` instead and never ends the program.
+
 ### std/crypto, std/random, std/time, std/fs, std/csv
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
-- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()`, and prints as `2026-12-25T23:59:59Z`; all in UTC
+- time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()`, and prints as `2026-12-25T23:59:59Z`; all in UTC. `parse_date` reads this
+  form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
 - fs: `exists file_info is_link list_dir make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`, and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
-- csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`
+- csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`, which ends the line, too.
+  `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages; `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
 
 ### std/net
 
@@ -680,6 +705,7 @@ test "addition" { assert 1 + 1 == 2 }
 their name. When `assert a == b` (or `!= < <= > >=`) fails in a test, it says what both sides were. A test that ends the program with
 `exit` has not passed.
 
+`fang build FILE` takes its time (seconds) for a fast program; `fang build --dev`, `fang run` and `fang test` take milliseconds, for trying things.
 `fang build -g FILE` makes a program for gdb, lldb or an editor's debugger, with your lines, variables and fields. It is not optimized.
 
 ## Other systems

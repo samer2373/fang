@@ -1517,9 +1517,30 @@ fn Comp.self_calls(self, n: i64, i: i64, mut size: i64, mut calls: i64) -> bool 
     }
     return true
 }
+// A function that is given a function, as `sort_by` is, belongs into its caller: there the C compiler knows which one it is, so that
+// it costs no call for each element. How large may it be?
+fn Comp.takes_fn(self, i: i64) -> bool {
+    let f = self.insts[i]
+    if self.debug or self.fns[f.decl].ext != 0 { return false }
+    var any = false
+    for j in 0..f.nparams { if self.types[self.locals[f.first_local + j].ty].kind == TyK.Fn { any = true } }
+    var size = 0
+    return any and self.few_nodes(f.body, i, mut size)
+}
+fn Comp.few_nodes(self, n: i64, i: i64, mut size: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        size += 1
+        if size > 1500 or nd.kind == NK.Call and nd.flag != 4 and nd.x == i { return false }
+        if not self.few_nodes(nd.a, i, mut size) or not self.few_nodes(nd.b, i, mut size) or not self.few_nodes(nd.c, i, mut size) { return false }
+        s = nd.next
+    }
+    return true
+}
 fn Comp.proto_c(mut self, i: i64) {
     let f = self.insts[i]
-    self.w(if self.level > 0 { "static inline __attribute__((always_inline)) " } else { "static " })
+    self.w(if self.level > 0 or self.takes_fn(i) { "static inline __attribute__((always_inline)) " } else { "static " })
     self.cty(f.ret)
     self.w(if self.level > 0 { " F{i}_{self.level}(" } else { " F{i}(" })
     for j in 0..f.nparams {
