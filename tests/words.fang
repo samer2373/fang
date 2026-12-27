@@ -1,0 +1,66 @@
+// Words of the language are names where they cannot be meant as such.
+use "std/json"
+struct Rule { test: str, in: i64, when: ?i64, match: List<str>, use: bool, is: i64, print: str, struct: i64, new: bool, par: f64 }
+struct Log { text: List<u8> }
+fn Log.write(mut self, s: str) { self.text.add(s) }
+fn Log.print(self) -> str { return self.text.str() }
+fn Log.match(self, test: str) -> bool { return self.print() == test }
+fn Log.for(self, in: i64) -> i64 { return in + self.text.len }
+fn use(match: i64, scratch: i64) -> i64 { return match * scratch }
+fn shift<T>(when: T, in: i64) -> i64 {
+    when T is i64 {
+        return when + in
+    } else when T is str { return when.len + in } else { return in }
+}
+fn keep(requires: i64) -> i64
+    requires requires > 0
+    ensures result > requires
+{
+    let ensures = requires + 1
+    return ensures
+}
+
+test "as fields and methods" {
+    var r = Rule{test: "a", in: 3, when: 5, match: ["x"], use: true, is: 1, print: "p", struct: 2, new: true, par: 0.5}
+    r.in += 1
+    r.match.push("y")
+    r.when = none
+    assert r.in == 4 and r.match.len == 2 and r.when == none and r.use and r.is + r.struct == 3 and r.new and r.par * 2.0 == 1.0
+    assert to_json(r) == `{"test":"a","in":4,"when":null,"match":["x","y"],"use":true,"is":1,"print":"p","struct":2,"new":true,"par":0.5}`
+    assert must(read_json<Rule>(to_json(r))).in == 4
+    var log = Log{text: []}
+    log.write("ab")
+    assert log.print() == "ab" and log.match("ab") and log.for(1) == 3
+}
+test "as variables" {
+    var in = 5
+    in -= 1
+    in = in * 2
+    if in > 7 { in += 1 }
+    let when = in - 1
+    var test = [1, 2, 3]
+    test[0] = 9
+    test.push(4)
+    var sum = 0
+    for in in test { sum += in }
+    for match in test { sum += match }
+    for is, scratch in test { sum += is * scratch }
+    assert sum == 18 * 2 + 2 + 6 + 12 and "{in} {when} {test[0]:>3}" == "9 8   9"
+    let match = match in { 9 => "nine", else => "no" }
+    let is = match when { 8 => in, else => when }
+    let requires = test.map(|in| in * 2)
+    let scratch = requires.filter(|test| test > 4)
+    assert match == "nine" and is == 9 and scratch.len == 3 and use(2, 3) == 6 and use(in, when) == 72
+    scratch {
+        let par = if when == 8 { in } else { when }
+        assert par == 9
+        for i in 0..2 { scratch { assert par > i } }
+    }
+    var out = [0; 4]
+    par for i in 0..4 { out[i] = i * in }
+    assert out[3] == 27 and shift(in, 1) == 10 and shift("abc", when) == 11 and shift(true, 2) == 2
+    let prove = 3
+    prove prove > 2
+    let ensures = prove + 1
+    assert ensures == 4 and keep(prove) == 4
+}

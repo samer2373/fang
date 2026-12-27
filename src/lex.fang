@@ -82,7 +82,51 @@ fn brace_end(s: str, i0: i64, to: i64) -> i64 {
     }
     return -1
 }
+// Words of the language that are meant as names where they stand: `job.in`, `test: str`, `let when = now()`, `if in == "" { ... }`.
+fn Comp.soften(mut self, first: i64) {
+    for k in first..self.toks.len {
+        let t = self.toks[k]
+        if t.kind != TK.Ident or t.sym >= P.EndKw as i32 { continue }
+        let was = if k > first { self.toks[k - 1] } else { Tok{kind: TK.Newline} }
+        let next = if k + 1 < self.toks.len { self.toks[k + 1] } else { Tok{kind: TK.Newline} }
+        if self.is_name(t.sym as i64, was, next, k) { self.toks[k].sym = (t.sym as i64 - P.Fn as i64 + P.EndKw as i64) as i32 }
+    }
+}
+fn mark(t: Tok) -> P { return if (t.kind == TK.Punct or t.kind == TK.Ident) and t.sym < P.EndKw as i32 { t.sym as P } else { P.Zero } }
+fn Comp.is_name(self, word: i64, was: Tok, next: Tok, k: i64) -> bool {
+    let w = word as P
+    let p = mark(was)
+    let q = mark(next)
+    if p == P.Dot { return w != P.Or and (w != P.New or q != P.LParen) }
+    if q == P.Colon { return match w { .Fn, .Struct, .Enum, .Const, .Use, .Test, .Par, .In, .Match, .Scratch, .Prove, .Requires, .Ensures, .New, .When, .Is, .Print, .Write => true, else => false } }
+    if w == P.In or w == P.Is {
+        // `for x in xs`, `when T is i64`: behind a name or a value
+        let value = was.kind == TK.Int or was.kind == TK.Float or was.kind == TK.Str or was.kind == TK.Ident and p == P.Zero
+        return not value and p != P.RParen and p != P.RBrack and p != P.RBrace and p != P.True and p != P.False and p != P.None and p != P.Quest and p != P.Bang
+    }
+    if w == P.Par { return q != P.For }
+    match w {
+        .Match, .Prove, .Requires, .Ensures, .When, .Test, .Use, .Scratch => {}
+        else => { return false }
+    }
+    let starts = was.kind == TK.Newline or p == P.LBrace or p == P.RBrace or p == P.Semi or p == P.FatArrow
+    match p {
+        .Let, .Var, .Mut, .Fn, .For => { return true }
+        else => {}
+    }
+    if q == P.In and w == P.Match and k + 2 < self.toks.len and mark(self.toks[k + 2]) == P.LBrace { return false }      // `match in { ... }`
+    match q {
+        .Assign, .Dot, .Comma, .RParen, .RBrack, .EqEq, .NotEq, .Lt, .LtEq, .Gt, .GtEq, .Plus, .Star, .Slash, .Percent, .PlusEq, .MinusEq, .StarEq, .SlashEq, .Quest, .QuestQuest, .And, .Or, .As, .In, .Pipe, .RBrace, .Semi => { return true }
+        else => {}
+    }
+    if next.kind == TK.Newline { return true }
+    if w == P.Scratch { return not starts }
+    if w == P.When { return not (next.kind == TK.Ident and k + 2 < self.toks.len and mark(self.toks[k + 2]) == P.Is) }
+    if w == P.Test or w == P.Use { return not starts or q == P.LBrack }
+    return false
+}
 fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
+    let first = self.toks.len
     let s = self.src
     var i = from
     var depth = 0                       // open parentheses, inside which a line may go on; braces inside them start afresh
@@ -155,7 +199,8 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
         if is_ident(c) {
             while i < to and is_ident(s[i]) { i += 1 }
             let id = self.intern(s[start..i])
-            self.tok(TK.Ident, start, id, 0)
+            // every word of the language for now, see `soften`
+            self.tok(TK.Ident, start, if id < P.EndKw as i64 * 2 - P.Fn as i64 { id - P.EndKw as i64 + P.Fn as i64 } else { id }, 0)
             continue
         }
         if c == '"' {
@@ -228,4 +273,5 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
     }
     if nl { self.tok(TK.Newline, to, 0, 0) }
     self.tok(TK.Eof, to, 0, 0)
+    self.soften(first)
 }

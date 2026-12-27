@@ -69,6 +69,8 @@ fn Comp.habit(self, want: P) -> str {
     if word == "=>" or before == "lambda" { return "a function without a name is `|x| x + 1`" }
     if word == "is" or word == "instanceof" { return "the type of a value is known; which variant an enum has: `if let .Name(x) = e \{ ... \}` or `match`" }
     if word == "if" and want == P.Zero and self.p > head { return "`if c \{ a \} else \{ b \}` is a value, too" }
+    if word == "in" { return "whether a list or a map has something: `xs.has(x)`; a text: `s.contains(\"x\")`" }
+    if word == "of" and want == P.In { return "write `for x in xs \{ ... \}`" }
     if word == "->" and want == P.Zero { return "fields and methods come with a dot: `x.name`" }
     if word == "for" and want == P.RBrack { return "`xs.map(|x| ...)` and `xs.filter(|x| ...)` make a list of a list, or `for` with `push`" }
     if word == "by" or word == "step" { return "count the rounds: `for k in 0..n / 2 \{ let i = k * 2 ... \}`, or use `while`" }

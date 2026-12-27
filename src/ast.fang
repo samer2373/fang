@@ -254,12 +254,30 @@ fn Comp.intern(mut self, s: str) -> i64 {
         let n = self.symtab.len * 2
         self.symtab = [0 as i32; n]
         for k in 1..self.syms.len {
+            if k >= P.Fn as i64 and k < P.EndKw as i64 { continue }        // `as_names`
             var j = (hash_str(self.syms[k]) & (n - 1) as u64) as i64
             while self.symtab[j] != 0 { j = (j + 1) & (n - 1) }
             self.symtab[j] = k as i32
         }
     }
     return id
+}
+
+// The words of the language stand twice in `syms`: as such, and behind them as names, which is what `intern` finds.
+fn Comp.as_names(mut self) {
+    let first = P.Fn as i64
+    let end = P.EndKw as i64
+    for k in first..end {
+        self.syms.push(self.syms[k])
+        self.sym_fn.push(0)
+        self.sym_type.push(0)
+        self.sym_const.push(0)
+        self.sym_local.push(0)
+    }
+    for i in 0..self.symtab.len {
+        let e = self.symtab[i] as i64
+        if e >= first and e < end { self.symtab[i] = (e - first + end) as i32 }
+    }
 }
 
 // ---- how deep a program is nested: every later pass walks the tree recursively, so the parser sets a limit ----

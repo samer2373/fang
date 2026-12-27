@@ -922,10 +922,10 @@ fn main() { print("{1:8.x}") }
 test "" { assert true }
 fn main() {}
 ### reserved-word
-struct Rule { category: str, test: i64 }
+struct Rule { category: str, else: i64 }
 fn main() {}
 ### reserved-word
-fn main() { let match = 1 }
+fn main() { let while = 1 }
 ### bad-escape
 fn main() { print("\u{D800}") }
 ### bad-escape
@@ -973,3 +973,5 @@ fn f() -> i64 { stop(1) }
 fn main() { print(f()) }
 ### syntax
 fn main() { print(1) print(2) }
+### syntax
+fn main() { let x = in @ 3 }

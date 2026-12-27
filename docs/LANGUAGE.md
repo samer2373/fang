@@ -22,8 +22,9 @@ fn main() {
 
 One statement per line; several on one line need a `;` between them. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
 Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
-Words of the language, which cannot be names: `fn struct enum const use test let var if else while for par in return break continue match scratch assert
-prove requires ensures mut new as and or not true false none try when is print write`.
+Words of the language, which cannot be names of variables: `fn struct enum const let var if else while for return break continue assert mut new as and or not true false none try
+print write`. The words `in is match test use when par scratch prove requires ensures` can be both; which one is meant shows in where they stand (`if in == ""`, `job.when`).
+Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields except `let var if else while for return break continue assert mut as and or not true false none try`.
 
 ## Types
 

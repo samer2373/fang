@@ -89,6 +89,7 @@ fn new_comp() -> Comp {
     c.tylist.push(0)
     c.fields.push(FieldT{})
     for p in PNAMES.split(' ') { c.intern(p) }
+    c.as_names()
     c.t_err = c.mk_type(Ty{kind: TyK.Err, size: 8, align: 8, done: true})
     c.t_void = c.mk_type(Ty{kind: TyK.Void, done: true, align: 1})
     c.basic("i8", TyK.Int, 8, true)
