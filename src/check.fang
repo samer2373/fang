@@ -836,12 +836,22 @@ fn Comp.places_apart(self, a: i64, b: i64) -> bool {
         let x = self.nodes[p[i]]
         let y = self.nodes[q[i]]
         if x.kind != y.kind { return false }
-        if x.kind == NK.Field { if x.x != y.x { return true } } else if x.kind == NK.Index {
-            if self.nodes[x.b].kind != NK.Int or self.nodes[y.b].kind != NK.Int { return false }
-            if self.nodes[x.b].x != self.nodes[y.b].x { return true }
-        } else if x.kind != NK.Deref { return false }
+        if x.kind == NK.Index and (self.nodes[x.b].kind != NK.Int or self.nodes[y.b].kind != NK.Int) { return false }
+        let part = if x.kind == NK.Field { x.x != y.x } else { x.kind == NK.Index and self.nodes[x.b].x != self.nodes[y.b].x }
+        // from here on each must stay in what it owns: `xs[0]` and `xs[1]` may be references to the same thing
+        if part { return self.owned_from(p, i + 1) and self.owned_from(q, i + 1) }
+        if x.kind != NK.Field and x.kind != NK.Index and x.kind != NK.Deref { return false }
     }
     return false
+}
+fn Comp.owned_from(self, steps: List<i64>, start: i64) -> bool {
+    for i in start..steps.len {
+        let nd = self.nodes[steps[i]]
+        let t = self.nodes[nd.a].ty as i64
+        let k = self.types[t].kind
+        if nd.kind == NK.Deref or k != TyK.Struct and k != TyK.Array { return false }       // a list is a struct
+    }
+    return true
 }
 // The nodes of a path, from the variable on.
 fn Comp.steps_of(self, n: i64) -> List<i64> {

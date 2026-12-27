@@ -1584,3 +1584,29 @@ fn main() {
     var ps = [P{a: 1}, P{a: 2}]
     f(mut ps[1], mut ps[1].a)
 }
+### aliased-mut
+struct Box { data: List<i64> }
+fn change(mut xs: List<i64>, mut a: i64) { xs.push(9); a = 42 }
+fn main() {
+    let x = new Box{data: [1, 2]}
+    var xs = [x, x]
+    change(mut xs[0].data, mut xs[1].data[0])
+    print(x.data)
+}
+### aliased-mut
+fn two(mut a: i64, mut b: i64) { a = b + 1 }
+fn main() {
+    var one = [1, 2]
+    var vs = [one.view_mut(), one.view_mut()]
+    two(mut vs[0][0], mut vs[1][0])
+    print(one)
+}
+### aliased-mut
+struct Box { n: i64 }
+struct Two { a: &mut Box, b: &mut Box }
+fn two(mut a: i64, mut b: i64) { a = b + 1 }
+fn main() {
+    let x = new Box{n: 1}
+    let t = Two{a: x, b: x}
+    two(mut t.a.n, mut t.b.n)
+}

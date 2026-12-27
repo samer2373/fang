@@ -1852,7 +1852,9 @@ fn Comp.lent_out(mut self) {
         let to = given.get(o.node) ?? 0
         var asked: List<i64> = []
         if to != 0 and self.only_plain(to, mut asked) { continue }
-        self.err(self.nodes[o.node].pos, "scratch-escape", "`{self.syms[o.name]}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", "move it inside the block, or copy plain values out (a function that only writes numbers and the like into it is fine); what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)")
+        let added = to != 0 and self.files[self.fns[self.insts[to >> 16].decl].file].is_std
+        let fix = if added { "what is added in the block is gone after it: add it before the block (what is there already may be changed inside, if only numbers and the like are written); what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)" } else { "move it inside the block, or copy plain values out (a function that only writes numbers and the like into it is fine); what a server has to remember between requests belongs in a store (`std/store`; `memory_store()` for one without a file)" }
+        self.err(self.nodes[o.node].pos, "scratch-escape", "`{self.syms[o.name]}` holds pointers and lives outside this `scratch` block, so it cannot be modified here", fix)
     }
 }
 fn Comp.args_in(self, n0: i64, mut given: Map<i64, i64>) {
@@ -1910,6 +1912,8 @@ fn Comp.plain_node(mut self, n: i64, nd: Node, l: i64, mut asked: List<i64>) -> 
     if nd.kind == NK.Assign and self.leads_to(nd.a, l) {
         return not self.has_ptr(self.nodes[nd.a].ty, 0) and self.plain_way(nd.a, l, mut asked) and self.plain_in(nd.b, l, mut asked)
     }
+    // a slice that is only read: `first(self.names[0..2])`
+    if nd.kind == NK.Retype and nd.flag != 1 and self.leads_to(nd.a, l) and not self.has_ptr(nd.ty, 2) { return self.plain_way(nd.a, l, mut asked) }
     // a way there that is not followed
     if (nd.kind == NK.Retype or nd.kind == NK.Unwrap) and nd.flag == 1 and self.path_root(n) == l { return false }
     if nd.kind == NK.Assign and not is_path(self.nodes[nd.a].kind) and self.path_root(nd.a) == l { return false }

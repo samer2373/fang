@@ -14,6 +14,9 @@ fn sets(mut x: str, v: i64) { x = mk(v) }
 fn put(mut x: In, v: i64) { x.t = mk(v) }
 fn num(mut x: In, v: i64) { x.n = v }
 fn keep(r: &mut In, v: i64) { r.t = mk(v) }
+fn count(s: []str) -> i64 { return s.len + s[0].len }
+fn part(s: []str) -> List<str> { return s.to_list() }
+fn write_to(s: [mut]str, v: i64) { s[0] = mk(v) }
 fn seti(s: [mut]i64, v: i64) { s[0] = v }
 fn two(mut a: i64, mut b: str, v: i64) { a = v; b = mk(v) }
 fn gen<T>(mut a: T, b: T) { a = b }
@@ -29,6 +32,7 @@ BODIES = [
  ("yes", "num(mut self.rows[0], v)"), ("yes", "let t = \"{self.name} {self.rows.len}\"; self.n += t.len"), ("yes", "if v > 0 { self.act(v - 1) }; self.n += 1"),
  ("yes", "for r in self.rows { self.n += r.t.len }"), ("yes", "scratch { let t = mk(v); self.n += t.len }"), ("yes", "if let s = self.o { self.n += s.len }"),
  ("yes", "match self.e { .On(s) => { self.n += s.len }, else => {} }"), ("yes", "gen(mut self.n, v)"),
+ ("yes", "self.n += count(self.ss[0..1])"), ("yes", "self.n += count(self.ss)"), ("no", "write_to(self.ss[0..1], v)"), ("no", "self.ss = part(self.ss[0..1])"), ("", "let k = part(self.ss[0..1]); self.n += k[0].len"),
  ("no", "self.name = mk(v)"), ("no", "self.o = mk(v)"), ("no", "self.e = .On(mk(v))"), ("", "self.e = .Num(v)"), ("no", "self.ss[0] = mk(v)"), ("no", "self.ss.push(mk(v))"),
  ("no", "for i in 0..99 { self.xs.push(i) }"), ("no", "self.rows[0].t = mk(v)"), ("no", "put(mut self.rows[0], v)"), ("no", "sets(mut self.name, v)"), ("no", "gen(mut self.name, mk(v))"),
  ("no", "two(mut self.n, mut self.name, v)"), ("no", "self.m[mk(v)] = v"), ("", "self.m[\"k\"] = v"), ("no", "let k = v; self.f = |x| x + k"), ("no", "self.box.t = mk(v)"),
