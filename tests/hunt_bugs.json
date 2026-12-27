@@ -1,3 +1,4 @@
 {"search": ["ok", ""], "midpoint": ["bug", "midpoint(a, b)"], "insert_sort": ["bug", "= [1, 0]"], "area": ["bug", ".Rect("],
  "find": ["ok", ""], "P.grow": ["bug", "name: \"\", tag: none"], "spin": ["bug", "= 1"], "total": ["ok", ""],
- "Tree.depth": ["bug", ".Leaf"], "first_word": ["bug", "= \"\""], "avg_c": ["bug", "List<i64>{}"], "peek": ["ok", ""], "rare": ["unclear", ""]}
+ "Tree.depth": ["bug", ".Leaf"], "first_word": ["bug", "= \"\""], "avg_c": ["bug", "List<i64>{}"], "peek": ["ok", ""], "rare": ["unclear", ""],
+ "put_in": ["bug", "put_in<i64>(mut xs, x)"], "put_right": ["ok", ""], "either": ["ok", ""], "List.last_one": ["bug", "List<i64>{}"], "called": ["unclear", ""], "Stock.least": ["bug", "map_of<str, i64>([\"\"], [-1])"]}

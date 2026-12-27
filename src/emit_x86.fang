@@ -1199,7 +1199,11 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
     if nd.flag == 4 {
         self.rm(0, 0, 0xFF, 2, mem(RBP, code), false)
     } else {
-        if nd.x == self.rt_panic { self.store(mem(-1, SLOTS + 26 * 8), RBP) }
+        if nd.x == self.rt_panic {
+            // the frame that `panic` is about to make: the list begins with the function that called it
+            self.lea(RAX, mem(RSP, -16))
+            self.store(mem(-1, SLOTS + 26 * 8), RAX)
+        }
         self.call_inst(nd.x)
     }
     if self.trace != 0 {

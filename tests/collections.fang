@@ -209,3 +209,58 @@ test "loops over own types" {
     for x in (Steps{n: 4}) { n += x }
     assert n == 14
 }
+struct Counted { n: i64, xs: List<i64> }
+enum Kept { No, One(i64) }
+fn next(mut n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn nothing<T>() -> ?T { return none }
+test "optional elements" {
+    var l: List<?i64> = [none, 4]
+    assert l.pop()! == 4 and l.pop()! == none and l.pop() == none
+    var q = Deque<?i64>{}
+    q.push(none)
+    q.push(4)
+    assert q.get(1)! == 4 and q.pop()! == 4 and q.pop()! == none and q.len() == 0
+    var m = Sorted<i64, ?i64>{}
+    m.set(1, none)
+    assert m.get(1) != none and m.get(1)! == none and m.get(2) == none and m.remove(1)! == none
+    var rounds = 0
+    var h = heap<?i64>(|a, b| (a ?? 0) < (b ?? 0))
+    h.push(none)
+    h.push(-3)
+    while let x = h.pop() { rounds += if x == none { 10 } else { 1 } }
+    assert rounds == 11
+}
+test "containers of the library in a loop on all processors" {
+    var out: List<i64> = []
+    var prices = Sorted<i64, i64>{}
+    var line = Deque<i64>{}
+    for i in 0..200 {
+        out.push(0)
+        prices.set(i, i * 2)
+        line.push(i)
+    }
+    par for i in 0..200 { out[i] += (prices.get(i) ?? 0) + (line.get(i) ?? 0) }
+    assert sum(out.view()) == 3 * 199 * 100
+}
+test "heaps are equal if they give the same" {
+    var a = heap<i64>(|a, b| a < b)
+    var b = heap<i64>(|a, b| a < b)
+    for x in [3, 1, 2] { a.push(x) }
+    for x in [1, 2, 3] { b.push(x) }
+    assert a == b and hash(a) == hash(b)
+    b.push(4)
+    assert a != b
+}
+test "an assert works its sides out once and as elsewhere" {
+    var n = 0
+    let e: Kept = .One(1)
+    assert e == .One(next(mut n))
+    assert n == 1
+    let some: ?i64 = none
+    assert some == nothing()
+    let c: ?Counted = Counted{n: 1, xs: [2]}
+    assert c == from_json(`{"n": 1, "xs": [2]}`)
+}

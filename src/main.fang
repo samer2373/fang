@@ -1,6 +1,7 @@
 // The Fang compiler driver.
 use "tools"
 use "ast"
+use "habits"
 use "lex"
 use "parse"
 use "types"

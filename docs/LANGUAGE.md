@@ -138,6 +138,7 @@ let a = seen["a"]                 // stops the program if there is no "a"
 let c = seen.get("a") ?? 0
 seen.remove("a")                  // gives the old value or none; the last entry takes its place
 for k, n in seen { print("{k} {n}") }
+let codes = map_of(["one", "two"], [1, 2])      // keys and their values
 var groups = Map<str, List<Row>>{}
 groups[row.kind, []].push(row)    // into the list where it lies, or into a new one
 groups["a"][0].n = 5              // changes the row in the map
@@ -247,7 +248,7 @@ bounds, midpoints, `%`, `/`, scaled indices like `i * 8 + k`, and finds simple l
 `fang hunt FILE` calls every function that has a contract with thousands of generated inputs that satisfy
 its `requires`, and reports any trap, broken `ensures` or endless loop with the smallest input that causes
 it, written as a `test` you can paste into the file. Any function may be used in a contract, so write the
-specification as code:
+specification as code. A generic function is tried with `i64` for its types:
 
 ```
 fn my_sort(xs: [mut]i64) -> i64
@@ -269,7 +270,7 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` pads to 8, `{x:.3}` prints 3 decimals. `a + b` joins two texts; there is no `+=` for text, because
+`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary. `a + b` joins two texts; there is no `+=` for text, because
 in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
 of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
@@ -284,15 +285,15 @@ Always there:
 - `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
-- `min max abs sqrt floor sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
-- `sort sort_by reverse swap copy sum map filter hash`
+- `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
+- `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
 `pop last first index_of` give an optional. `has index_of join` also work on arrays and slices. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len()`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
-**str** `len split(u8) split_on(str) lines trim find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
+**str** `len split(u8) split_on(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
 repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. `lines()` and `read_line()` drop the end of a line, `\r\n` too.
 
 ### std/json

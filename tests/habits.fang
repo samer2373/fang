@@ -1,0 +1,163 @@
+// What src/habits.fang tells people to write instead of what they know from other languages: all of it has to work.
+use "std/collections"
+use "std/time"
+use "std/random"
+struct Row { key: i64, name: str }
+enum E { A, B(i64) }
+fn half(n: i64) -> Result<i64, str> {
+    if n % 2 != 0 { return .Err("odd") }
+    return .Ok(n / 2)
+}
+fn quarter(n: i64) -> Result<i64, str> { return half(try half(n)) }
+fn found(m: Map<str, i64>, k: str) -> Result<i64, str> {
+    let v = m.get(k) else { return .Err("no {k}") }
+    return .Ok(v)
+}
+fn bigger<T>(x: T) -> i64 {
+    when T is str { return x.len }
+    when T is Int { return x as i64 + 1 }
+    return 0
+}
+fn raise_it(mut n: i64) { n += 1 }
+
+test "lists" {
+    var xs: List<i64> = [3, 1, 2]
+    let ys: List<i64> = [7, 8]
+    assert xs.has(1) and xs.any(|x| x == 2) and not xs.any(|x| x > 3) and xs.all(|x| x > 0) and not xs.all(|x| x > 1)
+    xs.push(4)
+    xs.append(ys)
+    assert xs == [3, 1, 2, 4, 7, 8] and xs.len == 6
+    var sorted = xs
+    sorted.sort()
+    assert sorted == [1, 2, 3, 4, 7, 8] and xs[0] == 3
+    sorted.sort_by(|a, b| a > b)
+    assert sorted[0] == 8
+    sorted.reverse()
+    assert sorted[0] == 1 and xs.fold(0, |a, x| a + x) == 25
+    var total = 0
+    for x in xs { total += x }
+    for i, x in xs { total += i * x }
+    assert total == 25 + 1 + 4 + 12 + 28 + 40
+    assert xs[1..3] == [1, 2] and xs[..2] == [3, 1] and xs[4..] == [7, 8]
+    assert xs.remove(0) == 3 and xs.pop() == 8 and xs.first() == 1 and xs.last() == 7
+    xs.insert(0, 9)
+    assert xs.index_of(9) == 0 and xs.index_of(100) == none
+    assert xs.largest() == 9 and xs.smallest() == 1 and xs.find(|x| x < 9) == 1 and xs.find(|x| x < 0) == none
+    var none_there: List<i64> = []
+    assert none_there.largest() == none and none_there.smallest() == none and none_there.all(|x| x > 1) and not none_there.any(|x| true)
+    assert xs.map(|x| x as f64)[0] == 9.0 and xs.filter(|x| x > 4).len == 2
+    assert xs[xs.len - 1] == 7 and xs[xs.len - 1 - 1] == 4 and xs[..xs.len - 1].len == xs.len - 1
+    var q = Deque<i64>{}
+    q.push(1)
+    q.push_front(2)
+    assert q.pop_front() == 2
+    var seen = Map<i64, bool>{}
+    assert [1, 2, 1, 3, 2].filter(|x| x != 1).len == 3
+    for x in [1, 2, 1] { seen.set(x, true) }
+    assert seen.len() == 2 and seen.has(1)
+    // what `find` and `fold` give is a value of its own
+    var rows: List<List<i64>> = [[1], [2, 3]]
+    var second = rows.find(|r| r.len == 2)!
+    second[0] = 9
+    var all = rows.fold(List<i64>{}, |a, r| {
+        var b = a
+        b.append(r)
+        return b
+    })
+    all[0] = 5
+    assert rows == [[1], [2, 3]] and all == [5, 2, 3] and second == [9, 3]
+}
+test "maps" {
+    var m = map_of(["a", "b"], [1, 2])
+    m.set("c", 3)
+    m["d"] = 4
+    assert m.has("a") and m.len() == 4 and m.vals == [1, 2, 3, 4] and (m.get("z") ?? 7) == 7
+    m["e", 0] += 1
+    var groups = Map<str, List<i64>>{}
+    groups["x", []].push(1)
+    assert groups["x"] == [1] and m.remove("a") == 1 and not m.has("a")
+    let other = map_of(["b"], [20])
+    for k, v in other { m[k] = v }
+    assert m["b"] == 20
+    assert map_of<str, i64>([], []).len() == 0
+    var lists: List<List<i64>> = [[1], [2]]
+    var by = map_of([1, 2], lists.view())
+    by[1][0] = 9
+    assert lists[0] == [1] and by[1] == [9]
+}
+test "text" {
+    let s = "  Ab c,d "
+    assert s.trim() == "Ab c,d" and s.trim_start() == "Ab c,d " and s.trim_end() == "  Ab c,d" and "".trim_end() == "" and "  ".trim_start() == ""
+    let t = s.trim()
+    assert t[0..2] == "Ab" and t.upper() == "AB C,D" and t.lower() == "ab c,d" and t.chars().len == 6 and t.chars()[0] == 'A'
+    assert "12".parse_int() == 12 and "1.5".parse_float() == 1.5 and "x".parse_int() == none
+    assert t.starts_with("Ab") and t.ends_with("d") and t.after("Ab") == " c,d" and t.contains("c") and t.find("c") == 3 and t.index(',') == 4 and t.rfind("d") == 5
+    assert "a" + "b" == "ab" and "a-a".replace("-", "") == "aa" and t.split(' ').len == 2 and "a\nb".lines().len == 2 and ["a", "b"].join(", ") == "a, b"
+    let ab = "ab"
+    assert "{ab:<4}|{ab:4}|" == "ab  |  ab|" and "{1.234:.2}" == "1.23"
+    var b = List<u8>{}
+    b.add("x")
+    b.add_char(233)
+    assert b.str() == "xé"
+    var cs = "abc".chars()
+    cs.reverse()
+    assert cs[0] == 'c'
+    assert `a "quoted" {x}` == "a \"quoted\" \{x\}"
+}
+test "optional values and results" {
+    let x: ?i64 = 4
+    let no: ?i64 = none
+    assert x! == 4 and (no ?? 1) == 1 and x != none and no == none
+    assert (if let v = x { v + 1 } else { 0 }) == 5
+    assert must(half(4)) == 2
+    var seen = 0
+    if let .Ok(v) = half(8) { seen = v }
+    assert seen == 4 and (match half(3) { .Ok(v) => v, .Err(e) => e.len }) == 3
+    assert must(quarter(8)) == 2
+    assert (match found(Map<str, i64>{}, "k") { .Ok(v) => "", .Err(e) => e }) == "no k"
+}
+test "numbers" {
+    assert 3 as f64 == 3.0 and 3.7 as i64 == 3 and pow(2.0, 3.0) == 8.0 and popcount(7) == 3 and ctz(8) == 3 and clz(1) == 63 and abs(-2) == 2
+    assert 250 as u8 +% 10 as u8 == 4 and 1 as u8 -% 2 as u8 == 255 and 100 as u8 *% 3 as u8 == 44
+    assert round(2.5) == 3.0 and round(-2.5) == -3.0 and round(2.4) == 2.0 and round(-2.4) == -2.0 and round(0.49999999999999994) == 0.0 and round(4503599627370497.0) == 4503599627370497.0
+    assert ceil(2.1) == 3.0 and ceil(-2.1) == -2.0 and ceil(2.0) == 2.0 and floor(-2.1) == -3.0
+    let inf = 1e308 * 10.0
+    let nan = inf - inf
+    assert round(inf) == inf and round(0.0 - inf) == 0.0 - inf and round(nan) != round(nan) and ceil(inf) == inf
+    assert clamp(5, 1, 3) == 3 and clamp(0, 1, 3) == 1 and clamp(2, 1, 3) == 2 and clamp(0.5, 0.0, 1.0) == 0.5
+}
+test "everything else" {
+    var r = random_rng()
+    assert r.range(0, 10) < 10 and r.float() < 1.0 and now() > 0 and clock_ns() > 0
+    sleep_ms(1)
+    var n = 0
+    while true {
+        n += 1
+        if n == 3 { break }
+    }
+    for k in 0..4 / 2 { n += k * 2 }
+    raise_it(mut n)
+    assert n == 6 and (match n { 1 => 0, 2, 3 => 1, else => 2 }) == 2
+    let e = E.B(4)
+    var in_it = 0
+    if let .B(v) = e { in_it = v }
+    let twice = [1, 2].map(|x| x * 2)
+    assert in_it == 4 and twice == [2, 4] and bigger("abc") == 3 and bigger(4) == 5
+    var a = Row{key: 1, name: "a"}
+    var b = a
+    b.key = 2
+    assert a.key == 1 and env("NO_SUCH_NAME") == none
+}
+struct Tag { n: i64 }
+fn Tag.show(self) -> str { return "<{self.n}>" }
+test "ways to write a value" {
+    let name = "äb"
+    let n = -42
+    let small: u8 = 7
+    let one: i32 = -1
+    assert "{name:5}|{name:<5}|{name:>5}" == "   äb|äb   |   äb"
+    assert "{n:6}|{n:<6}|{n:06}|{small:02}|{123:02}" == "   -42|-42   |-00042|07|123"
+    assert "{255:x}|{255:X}|{255:04x}|{5:08b}|{one:x}|{small:<6x}|{0:x}|{-1:x}" == "ff|FF|00ff|00000101|ffffffff|7     |0|ffffffffffffffff"
+    assert "{3.14159:.2}|{3.14159:8.2}|{-3.14159:08.2}|{3.14159:<8.2}|{1.5:<6}" == "3.14|    3.14|-0003.14|3.14    |1.5   "
+    assert "{Tag{n: 3}:<6}|{true:6}" == "<3>   |  true"
+}

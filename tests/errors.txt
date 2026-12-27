@@ -914,3 +914,16 @@ fn main() {
     let s = new S{rows: [[1]]}
     f(mut s.rows[0], s)
 }
+### negative-index
+fn main() { let xs = [1, 2]
+ print(xs[-1]) }
+### negative-index
+fn main() { let s = "abc"
+ print(s[..-1]) }
+### bad-interpolation
+fn main() { print("{1.5:x}") }
+### bad-interpolation
+fn main() { print("{1:8.x}") }
+### syntax
+test "" { assert true }
+fn main() {}

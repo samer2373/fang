@@ -47,11 +47,45 @@ fn Comp.want(mut self, p: P, what: str) {
     self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", self.habit(p))
     self.sync()
 }
+const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary"
+fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' }
 // Habits from other languages: what to write instead. `want` is what the parser expected.
 fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
     let was = if self.p > 0 { self.toks[self.p - 1].sym as i64 } else { 0 }
     if self.tok_text() == "else" and want == P.Zero { return "a new value cannot come with `else \{ ... \}`, only `let` can: `let y = x else \{ return \}`, then `z = y`. An `else` of an `if` belongs on the line of the brace before it" }
+    // the first word of this line
+    var head = self.p
+    while head > 0 and self.toks[head - 1].kind != TK.Newline and self.toks[head - 1].sym != P.LBrace as i32 and self.toks[head - 1].sym != P.RBrace as i32 { head -= 1 }
+    let next = if self.p + 1 < self.toks.len { self.toks[self.p + 1].sym as i64 } else { 0 }
+    if self.toks[head].kind == TK.Ident and self.p <= head + 1 {
+        let at = self.toks[head]
+        let tip = line_habit(self.syms[at.sym], if self.p > head { self.tok_text() } else { "" })
+        if tip.len > 0 { return tip }
+    }
+    let word = self.tok_text()
+    let before = if self.p > 0 and self.toks[self.p - 1].kind == TK.Ident { self.syms[self.toks[self.p - 1].sym] } else { "" }
+    if self.at(P.Colon) and next == P.Colon as i64 { return "`Type.name`, with a dot: `E.A`, and `f<i64>(x)` to name a type" }
+    if word == "=>" or before == "lambda" { return "a function without a name is `|x| x + 1`" }
+    if word == "is" or word == "instanceof" { return "the type of a value is known; which variant an enum has: `if let .Name(x) = e \{ ... \}` or `match`" }
+    if word == "if" and want == P.Zero and self.p > head { return "`if c \{ a \} else \{ b \}` is a value, too" }
+    if word == "->" and want == P.Zero { return "fields and methods come with a dot: `x.name`" }
+    if word == "for" and want == P.RBrack { return "`xs.map(|x| ...)` and `xs.filter(|x| ...)` make a list of a list, or `for` with `push`" }
+    if word == "by" or word == "step" { return "count the rounds: `for k in 0..n / 2 \{ let i = k * 2 ... \}`, or use `while`" }
+    if t.kind == TK.Str and self.p > 0 and self.toks[self.p - 1].kind == TK.Str { return "text over several lines stands between two \x60, as it is" }
+    if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
+    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert` takes only the condition, and shows its text when it fails" } else { "there are no tuples: declare a `struct` with a name for each part" } }
+    if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
+    if self.at(P.LParen) and (was == P.Let as i64 or was == P.Var as i64) { return "there are no tuples: return a `struct`, and read its fields" }
+    if self.at(P.LParen) and was == P.For as i64 and self.p + 2 < self.toks.len and self.toks[self.p + 2].sym == P.Comma as i32 { return "`for i, x in xs \{ ... \}`, without parentheses" }
+    if self.at(P.Assign) and want == P.In { return "write `for i in 0..n \{ ... \}`" }
+    if self.at(P.Amp) { return "a parameter that may change is `mut x: T`, and is passed as `f(mut x)`; something that many share is `new T\{...\}` of the type `&T`" }
+    if self.at(P.Star) and want == P.Zero and was != P.Star as i64 { return "nothing has to be followed by hand: `x.name` works through a `&T`" }
+    if self.at(P.Const) and self.p == head { return "`const` stands outside of functions; in here use `let`" }
+    if self.at(P.Quest) and want == P.Assign { return "an optional type is `?i64`" }
+    if self.at(P.New) and was == P.Dot as i64 { return "an empty one is `List<i64>\{\}`, a struct is `Name\{field: value\}`" }
+    if word == "or" and was == P.Dot as i64 { return "`x ?? default`" }
+    if self.at(P.LBrace) and was == P.Try as i64 { return "there are no exceptions: a function that can fail returns a `Result<T, E>`, and `try f()` passes its error on" }
     if self.at(P.Comma) and want == P.Zero { return "put each statement on its own line; `assert` takes only the condition, and shows its text when it fails" }
     if self.tok_text() == "else" { return "`else` belongs on the line of the brace before it: `\} else \{`" }
     if self.at(P.Assign) {
@@ -73,7 +107,7 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
     if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }
     if self.at(P.LBrace) and want == P.Zero { return "a map starts empty: `var m = Map<str, i64>\{\}`, then `m.set(key, value)`" }
-    if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "a list with elements is `var xs: List<i64> = [1, 2]`" } }
+    if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "fields have names, `P\{x: 1, y: 2\}`; a list with elements is `var xs: List<i64> = [1, 2]`" } }
     if self.p == 0 or self.toks[self.p - 1].kind == TK.Newline {
         let w = self.tok_text()
         if w == "def" or w == "func" or w == "function" or w == "pub" or w == "async" { return "a function starts with `fn`" }
@@ -430,23 +464,29 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
                 self.err(i, "bad-interpolation", "unclosed `\{` in string", "write \\\{ for a literal brace")
                 return self.str_node(start, "")
             }
-            // format spec: {expr:.3} or {expr:8.3}
+            // how to write it: {x:8} {x:<8} {x:08} {x:.3} {x:8.3} {x:x} {x:02X} {x:b}
             var spec = 0
             var e = j
             var k = j - 1
-            while k > i and (is_digit(self.src[k]) or self.src[k] == '.') { k -= 1 }
+            while k > i and is_spec(self.src[k]) { k -= 1 }
             if self.src[k] == ':' and k + 1 < j {
                 e = k
                 var width = 0
                 var prec = 0
                 var seen = false
+                var more = 0
                 for q in k + 1..j {
                     let ch = self.src[q]
-                    if ch == '.' { seen = true } else if seen { prec = min(prec * 10 + (ch - '0'), 9999) } else { width = min(width * 10 + (ch - '0'), 9999) }
+                    let was = self.src[q - 1]
+                    if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = 1 << 20 } } else if (ch == 'x' or ch == 'X' or ch == 'b') and q == j - 1 and not seen { more = more | (if ch == 'x' { 1 << 22 } else if ch == 'X' { 1 << 23 } else { 1 << 24 }) } else if not is_digit(ch) and (ch != '.' or seen) {
+                        self.err(i, "bad-interpolation", "`{self.src[k..j]}` is no way to write a value", FORMS)
+                        break
+                    } else if ch == '0' and not seen and not is_digit(was) and more & 1 << 20 == 0 and q + 1 < j and is_digit(self.src[q + 1]) { more = more | 1 << 21 } else if ch == '.' { seen = true } else if seen { prec = min(prec * 10 + (ch - '0'), 9999) } else { width = min(width * 10 + (ch - '0'), 9999) }
                 }
                 spec = width * 256
                 if width > 1000 or prec > 250 { self.err(i, "bad-interpolation", "a width can be at most 1000 and a precision at most 250", "") }
                 if seen { spec += min(prec, 250) + 1 }
+                spec += more
             }
             if buf.len > 0 {
                 let sn = self.str_node(start, buf.str())
@@ -462,7 +502,7 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
             self.nostruct = false
             let x = self.expr()
             self.nostruct = ns
-            if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after expression in `\{}`", "") }
+            if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after expression in `\{}`", if self.at(P.Colon) { FORMS } else { "" }) }
             self.toks.truncate(saven)
             self.p = savep
             let part = self.node(NK.FieldInit, i, x, 0)
@@ -680,6 +720,16 @@ fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
     while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
         let fpos = self.pos()
         let p0 = self.p
+        if self.at(P.Assign) {
+            self.err(self.pos(), "syntax", "expected `:` after the name of the field, found `=`", "`Name\{x: 1\}`")
+            self.sync()
+            break
+        }
+        if self.at(P.DotDot) {
+            self.err(self.pos(), "syntax", "expected a field name, found `..`", "copy it, then change the copy: `var b = a`, `b.x = 1`")
+            self.sync()
+            break
+        }
         let name = self.ident("a field name")
         var e = 0
         if self.eat(P.Colon) {
@@ -1290,6 +1340,7 @@ fn Comp.parse_file(mut self) {
                 self.sync()
                 continue
             }
+            if t.x - t.pos <= 2 { self.err(t.pos, "syntax", "a test needs a name", "say what it checks: `test \"empty lists\" \{ ... \}`") }
             self.p += 1
             let s = self.str_node(t.pos, self.src[t.pos + 1..max(t.x - 1, t.pos + 1)])
             var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, is_test: true, name_str: s as i32}

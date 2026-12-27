@@ -56,6 +56,30 @@ fn Tree.depth(self) -> i64 ensures result < 3 {
 fn first_word(s: str) -> str ensures not result.contains(" ") { return s[0..s.index(' ')!] }
 fn avg(xs: List<i64>) -> i64 { return sum(xs.view()) / xs.len }
 fn avg_c(xs: List<i64>) -> i64 requires xs.len < 100 ensures true { return sum(xs.view()) / xs.len }
+// generic functions are tried with whole numbers; maps, also inside of other things
+struct Stock { shelf: Map<str, i64>, open: bool }
+fn rising<T>(xs: List<T>) -> bool {
+    for i in 1..xs.len { if xs[i] < xs[i - 1] { return false } }
+    return true
+}
+fn put_in<T>(mut xs: List<T>, x: T) requires rising(xs) ensures rising(xs) {
+    var i = xs.len
+    while i > 1 and x < xs[i - 1] { i -= 1 }       // bug: should be i > 0
+    xs.insert(i, x)
+}
+fn put_right<T>(mut xs: List<T>, x: T) requires rising(xs) ensures rising(xs) {
+    var i = xs.len
+    while i > 0 and x < xs[i - 1] { i -= 1 }
+    xs.insert(i, x)
+}
+fn either<K, V>(m: Map<K, V>, k: K, other: V) -> V ensures m.has(k) or result == other { return m.get(k) ?? other }
+fn List<T>.last_one(self) -> T ensures true { return self[self.len - 1] }
+fn called<T>(x: T) -> str ensures result.len > 0 { return x.name }
+fn Stock.least(self) -> i64 requires self.open ensures result >= 0 {
+    var n = 0
+    for _k, v in self.shelf { n = min(n, v) }
+    return n
+}
 // the kernel hides files from hunted code
 fn peek(n: i64) -> i64 requires n >= 0 ensures result == 0 { return (read_file("/etc/passwd") ?? "").len }
 fn rare(a: i64, b: i64) -> i64 requires a > 0, b == a *% 7919 +% 13 ensures true { return a }

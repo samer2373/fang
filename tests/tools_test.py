@@ -120,6 +120,7 @@ scripts = [
     ("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine"),
     ("encryption", [sys.executable, f"{here}/tls_test.py", fang, "--release"], "checks passed"),
     ("reading headers of C", [sys.executable, f"{here}/bind_test.py", fang], "checks passed"),
+    ("habits from other languages", [sys.executable, f"{here}/habits_test.py", fang], "0 failed"),
     ("editors", [sys.executable, f"{here}/lsp_test.py", fang], "0 failed"),
     ("https server", [sys.executable, f"{here}/https_test.py", fang, "--release"], "checks passed"),
     ("live connections over https", [sys.executable, f"{here}/over_tls.py", fang, "http_live_test.py", "--release"], "checks passed"),

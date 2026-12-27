@@ -229,8 +229,8 @@ side changes in up to six ways, 78,170 programs in all. The other side must stay
 - The dev backend runs `par for` on one thread.
 - A crash names its line; the way there (which function called which) is shown on Linux (x64, and arm64 with `--release`), Windows and macOS, but not in programs for macOS that were built on another system, nor on FreeBSD, RISC-V and the web.
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
-- `hunt` finds bugs, it does not show their absence. It skips generic functions, maps and function
-  parameters, and cannot meet very narrow `requires`.
+- `hunt` finds bugs, it does not show their absence. It tries generic functions with whole numbers only,
+  skips functions that take functions, and cannot meet very narrow `requires`.
 - `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything.
 - Not measured: Anthropic's Rattle, whose bootstrap needs 32 GB of memory and four to six hours. It proves programs down to their machine code, which Fang does not attempt.
 

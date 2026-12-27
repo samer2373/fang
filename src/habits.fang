@@ -1,0 +1,181 @@
+use "ast"
+
+// What people and models write out of habit from other languages, and what it is in Fang. An error that says so saves a round.
+
+// `x.name(...)` or `x.name`, where `kind` is list, slice, map, text, number or other.
+fn method_habit(kind: str, name: str) -> str {
+    let lists = kind == "list" or kind == "slice"
+    if name == "to_string" or name == "toString" or name == "to_str" or name == "string" or name == "str" and kind != "list" { return "any value as text: `\"\{x\}\"`" }
+    if name == "clone" or name == "to_owned" or name == "dup" or name == "deepcopy" or name == "to_vec" { return "`var b = a` is a copy of its own already" }
+    if name == "len" or name == "length" or name == "size" or name == "count" { return if kind == "map" { "`m.len()`" } else if kind == "text" { "`s.len`, in bytes; `s.chars().len` counts characters" } else if lists { "`xs.len`" } else { "" } }
+    if name == "is_empty" or name == "isEmpty" or name == "empty" { return if kind == "map" { "`m.len() == 0`" } else if kind == "text" { "`s.len == 0`" } else { "`xs.len == 0`" } }
+    if name == "format" and kind == "text" { return "values go right into the text: `\"\{x\} of \{y\}\"`, with `\{x:8\}` for a width and `\{x:.2\}` for decimals" }
+    if lists {
+        return match name {
+            "contains", "includes", "exists" => "`xs.has(x)`, or `xs.any(|x| ...)` for a condition"
+            "push_back", "append", "add", "enqueue", "push_all" => "`xs.push(x)` for one, `xs.append(ys)` for many"
+            "extend", "extend_from_slice", "add_all", "concat", "addAll" => "`xs.append(ys)`"
+            "sorted" => "`var ys = xs`, then `ys.sort()`"
+            "sort_unstable", "sort_by_key", "sort_unstable_by" => "`xs.sort()`, or `xs.sort_by(|a, b| a.key < b.key)`"
+            "reduce", "inject", "aggregate" => "`xs.fold(0, |a, x| a + x)`"
+            "iter", "into_iter", "iter_mut", "values" => "`for x in xs \{ ... \}`; `map`, `filter`, `any`, `all`, `find` and `fold` work on the list itself"
+            "enumerate", "entries", "each_with_index" => "`for i, x in xs \{ ... \}`"
+            "for_each", "forEach", "each" => "`for x in xs \{ ... \}`"
+            "slice", "subslice", "sublist", "take" => "`xs[a..b]`, `xs[..n]`"
+            "skip", "drop" => "`xs[n..]`"
+            "get", "at", "nth", "elementAt" => "`xs[i]`; look at `xs.len` first if there may be none"
+            "remove_at", "removeAt", "delete", "splice", "swap_remove", "erase" => "`xs.remove(i)`"
+            "pop_back", "pop_last", "remove_last" => "`xs.pop()`"
+            "pop_front", "shift", "dequeue", "remove_first" => "`xs.remove(0)`; a queue is `Deque<T>` in `use \"std/collections\"`"
+            "unshift", "push_front", "prepend" => "`xs.insert(0, x)`; a queue is `Deque<T>` in `use \"std/collections\"`"
+            "index", "indexOf", "position", "find_index", "findIndex" => "`xs.index_of(x)`, which gives `none` if it is not there"
+            "back", "last_mut", "peek" => "`xs.last()`"
+            "front" => "`xs.first()`"
+            "max", "maximum" => "`xs.largest()`, which gives `none` if there is nothing"
+            "min", "minimum" => "`xs.smallest()`, which gives `none` if there is nothing"
+            "reversed", "rev" => "`var ys = xs`, then `ys.reverse()`; or count down: `xs[xs.len - 1 - i]`"
+            "zip" => "`for i, x in xs \{ let y = ys[i] ... \}`"
+            "unwrap", "collect" => "nothing needs to be collected: `map` and `filter` give a list"
+            "dedup", "unique", "distinct" => "a `Map<T, bool>` knows what was there already"
+            "reserve", "capacity", "with_capacity" => "a list grows by itself"
+            else => ""
+        }
+    }
+    if kind == "map" {
+        return match name {
+            "contains", "contains_key", "has_key", "containsKey", "exists", "includes" => "`m.has(k)`"
+            "insert", "put", "add", "store" => "`m.set(k, v)` or `m[k] = v`"
+            "values" => "`m.vals`, or `for k, v in m \{ ... \}`"
+            "items", "entries", "iter", "pairs", "into_iter", "iter_mut" => "`for k, v in m \{ ... \}`"
+            "delete", "erase", "pop", "take", "del" => "`m.remove(k)`"
+            "get_or", "get_or_default", "getOrDefault", "get_default", "get_or_else" => "`m.get(k) ?? default`"
+            "setdefault", "or_insert", "get_or_insert" => "`m[k, start]` puts `start` there first if `k` is new: `m[word, 0] += 1`, `m[key, []].push(x)`"
+            "update", "extend", "merge", "append" => "`for k, v in other \{ m[k] = v \}`"
+            else => ""
+        }
+    }
+    if kind == "text" {
+        return match name {
+            "substring", "substr", "slice", "sub", "mid" => "`s[a..b]`, counted in bytes"
+            "to_upper", "to_uppercase", "toUpperCase", "uppercase", "upcase", "to_ascii_uppercase" => "`s.upper()`"
+            "to_lower", "to_lowercase", "toLowerCase", "lowercase", "downcase", "to_ascii_lowercase" => "`s.lower()`"
+            "strip", "trim_ascii", "strip_edges" => "`s.trim()`"
+            "lstrip", "trimStart", "trim_left", "ltrim" => "`s.trim_start()`"
+            "rstrip", "trimEnd", "trim_right", "rtrim", "chomp" => "`s.trim_end()`"
+            "to_int", "parse", "to_i64", "to_integer", "toInt", "to_number", "as_int", "int" => "`s.parse_int()` or `s.parse_float()`, which give `none` if it is no number"
+            "to_float", "to_f64", "toFloat", "to_double", "float" => "`s.parse_float()`, which gives `none` if it is no number"
+            "char_at", "charAt", "at", "get", "nth" => "`s[i]` is a byte; `s.chars()[i]` is a character"
+            "bytes", "as_bytes", "to_bytes", "encode" => "a text is its bytes: `s[i]`, `for b in s \{ ... \}`"
+            "startswith", "startsWith", "has_prefix" => "`s.starts_with(t)`"
+            "endswith", "endsWith", "has_suffix" => "`s.ends_with(t)`"
+            "strip_prefix", "removeprefix", "trim_prefix" => "`s.after(prefix)`, which gives `none` if it does not begin with that"
+            "includes", "has", "include" => "`s.contains(t)`"
+            "index_of", "indexOf", "search" => "`s.find(t)`, or `s.index('c')` for one character"
+            "last_index_of", "lastIndexOf", "rindex" => "`s.rfind(t)`"
+            "concat", "append", "push", "push_str", "add" => "`a + b`, or `\"\{a\}\{b\}\"`; in a loop collect in a list: `var b = List<u8>\{\}`, `b.add(s)`, at the end `b.str()`"
+            "replace_all", "replaceAll", "gsub" => "`s.replace(old, new)` replaces all"
+            "split_whitespace", "words", "fields" => "`s.split(' ')`, and leave out the empty ones"
+            "splitlines", "split_lines" => "`s.lines()`"
+            "pad_left", "pad_right", "padStart", "padEnd", "ljust", "rjust", "zfill", "pad", "center" => "`\"\{s:8\}\"` fills up to 8 characters on the left, `\"\{s:<8\}\"` on the right, `\"\{n:08\}\"` with zeros"
+            "join" => "it is the list that joins: `parts.join(\", \")`"
+            "reverse", "reversed", "rev" => "`var cs = s.chars()`, then `cs.reverse()`"
+            "isdigit", "is_numeric", "is_digit" => "`s.parse_int() != none`; for one character `c >= '0' and c <= '9'`"
+            else => ""
+        }
+    }
+    if kind == "optional" {
+        return match name {
+            "unwrap", "expect", "get", "value" => "`x!` stops the program if it is `none`; `x ?? default` and `if let v = x` do not"
+            "unwrap_or", "or", "unwrap_or_default", "or_else", "unwrap_or_else", "get_or" => "`x ?? default`"
+            "is_some", "is_ok", "has_value", "isPresent" => "`x != none`"
+            "is_none", "is_err" => "`x == none`"
+            "map", "and_then" => "`if let v = x \{ ... \} else \{ none \}`"
+            "ok_or" => "`let v = x else \{ return .Err(...) \}`"
+            else => "unwrap it first: `x!`, `x ?? default` or `if let v = x`"
+        }
+    }
+    if kind == "result" {
+        return match name {
+            "unwrap", "expect" => "`must(r)` gives the value or stops with the error"
+            "is_ok", "is_err", "unwrap_or", "map_err", "ok" => "`if let .Ok(v) = r \{ ... \}`, or `match r \{ .Ok(v) => ..., .Err(e) => ... \}`"
+            else => ""
+        }
+    }
+    if kind == "number" {
+        return match name {
+            "to_int", "to_i64", "toInt" => "`x as i64`"
+            "to_float", "to_f64", "toFloat" => "`x as f64`"
+            "powi", "powf" => "`pow(x, y)`"
+            "to_fixed", "toFixed" => "`\"\{x:.2\}\"`"
+            "wrapping_add", "wrapping_mul", "wrapping_sub" => "`a +% b`, `a -% b`, `a *% b` go round"
+            "count_ones" => "`popcount(x)`"
+            "leading_zeros" => "`clz(x)`"
+            "trailing_zeros" => "`ctz(x)`"
+            else => ""
+        }
+    }
+    return ""
+}
+
+// `name(...)`, a function that does not exist.
+fn call_habit(name: str) -> str {
+    return match name {
+        "println", "printf", "puts", "echo", "console" => "use `print(\"...\")`; values go into the text: `print(\"\{x\}\")`"
+        "eprintln", "log" => "use `eprint(\"...\")`"
+        "sprintf", "format", "String", "str", "string", "to_string", "repr" => "any value as text: `\"\{x\}\"`"
+        "len", "length", "size" => "use `x.len`"
+        "int", "i64", "Int", "integer" => "`x as i64` for a number, `s.parse_int()` for a text"
+        "float", "f64", "Float", "double" => "`x as f64` for a number, `s.parse_float()` for a text"
+        "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32" => "`x as {name}`"
+        "bool" => "compare: `x != 0`, `s.len > 0`"
+        "chr", "char" => "`var b = List<u8>\{\}`, `b.add_char(code)`, `b.str()`"
+        "ord" => "a character in single quotes is its number: `'a'`; `s[i]` is one, too"
+        "Some" => "a value of an optional type is written as it is: `return x`, or `return none`"
+        "Ok", "Err" => "write `return .{name}(...)` in a function that returns a `Result<T, E>`"
+        "range", "xrange" => "use `for i in 0..n`"
+        "enumerate" => "`for i, x in xs \{ ... \}`"
+        "zip" => "`for i, x in xs \{ let y = ys[i] ... \}`"
+        "input", "readline", "read" => "use `read_line()`"
+        "open", "fopen", "slurp" => "`read_file(path)` gives all of it or `none`; `write_file(path, text)`"
+        "sorted" => "`var ys = xs`, then `ys.sort()`"
+        "reversed" => "`var ys = xs`, then `ys.reverse()`"
+        "list", "vec", "array", "make" => "`var xs: List<i64> = []`"
+        "dict", "HashMap", "make_map" => "`var m = Map<str, i64>\{\}`, or `map_of([...], [...])`"
+        "set", "Set", "HashSet" => "`var seen = Map<str, bool>\{\}`, `seen.set(x, true)`, `seen.has(x)`"
+        "sleep", "delay", "usleep" => "`sleep_ms(ms)` in `use \"std/time\"`"
+        "time", "clock" => "`clock_ns()` to measure; `now()` in `use \"std/time\"` for the date"
+        "random", "rand", "randint", "random_int" => "`use \"std/random\"`: `var r = random_rng()`, `r.range(0, 10)`, `r.float()`"
+        "malloc", "alloc", "calloc" => "memory comes by itself: `[0; n]`, `List<T>\{\}`, `new T\{...\}`; `scratch \{ ... \}` gives it back"
+        "free", "drop", "delete" => "memory is given back at the end of `scratch \{ ... \}`, or of the program"
+        "typeof", "type", "sizeof" => "types are known when the program is compiled; `when T is ... \{\}` chooses in a generic function"
+        "assert_eq", "assertEqual", "expect", "assert_equal" => "`assert a == b`, which shows both sides in a test"
+        "abort", "todo", "unimplemented", "unreachable", "die", "fatal" => "`panic(\"...\")`"
+        "getenv" => "`env(\"NAME\")`, which gives `none` if it is not set"
+        "system", "exec", "popen" => "`run_process([\"ls\", \"-l\"])`, or `run_capture` for its output"
+        "fabs" => "`abs(x)`"
+        "super", "this" => "there is no inheritance; the value of a method is `self`"
+        else => ""
+    }
+}
+
+// A line that begins with `word`, which is no word of Fang; `next` is what did not fit behind it.
+fn line_habit(word: str, next: str) -> str {
+    return match word {
+        "loop", "forever" => "an endless loop is `while true \{ ... \}`"
+        "do" => "`while true \{ ...; if not again \{ break \} \}`"
+        "switch", "case" => "`match x \{ 1 => \{ ... \}, 2, 3 => \{ ... \}, else => \{ ... \} \}`"
+        "throw", "raise" => "return a `Result<T, str>` with `return .Err(\"...\")`, and `try f()` passes it on; `panic(\"...\")` stops the program"
+        "defer", "finally" => "there is no `defer`: files and connections of the library are closed at once or by `close()`, memory at the end of `scratch`"
+        "import", "from", "include", "using", "require" => "`use \"file\"` or `use \"std/json\"` at the top of the file"
+        "unsafe" => "there is nothing unsafe to allow; C is called through `extern`"
+        "unless", "until" => "`if not ...` and `while not ...`"
+        "foreach", "parallel" => "`for x in xs \{ ... \}`, or `par for i in 0..n \{ ... \}` on all processors"
+        "elif", "elsif", "elseif" => "`else if`, on the line of the brace before it"
+        "del", "delete" => "`xs.remove(i)`, `m.remove(k)`"
+        "yield", "await", "async", "go", "spawn" => "there are no coroutines: `par for` for work, `req.work(...)` in a web server"
+        "echo", "puts" => "use `print(\"...\")`"
+        "static", "global", "nonlocal" => "there are no global variables: keep the state in a struct and pass it with `mut`"
+        "int", "i64", "float", "f64", "string", "str", "bool", "auto", "char", "double", "long", "u8", "i32", "u64", "u32", "size_t", "String" => if next.len > 0 and is_ident(next[0]) { "declare a variable with `let x = ...`, or `var x = ...` if it changes; with a type `var x: i64 = 0`" } else { "" }
+        else => ""
+    }
+}

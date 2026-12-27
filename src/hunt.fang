@@ -18,8 +18,12 @@ fn Comp.cannot_make(mut self, t: i64, depth: i64) -> str {
         }
         .Struct => {
             if self.is_list(t) { return self.cannot_make(self.elem_of(t), depth + 1) }
-            if self.type_name(t).starts_with("Map<") { return "it takes a Map" }
             self.layout(t)
+            if self.type_name(t).starts_with("Map<") {
+                let r = self.cannot_make(self.map_part(t, true), depth + 1)
+                return if r.len > 0 { r } else { self.cannot_make(self.map_part(t, false), depth + 1) }
+            }
+            for i in 0..self.types[t].nfields { if self.syms[self.fields[self.types[t].fields + i].sym].starts_with("__") { return "it takes a {self.type_name(t)}, and only the library knows how to make one" } }
             for i in 0..self.types[t].nfields {
                 let r = self.cannot_make(self.fields[self.types[t].fields + i].ty, depth + 1)
                 if r.len > 0 { return r }
@@ -40,6 +44,14 @@ fn Comp.cannot_make(mut self, t: i64, depth: i64) -> str {
         else => { return "it takes a function" }
     }
     return ""
+}
+// The type of the keys or of the values of a map.
+fn Comp.map_part(self, t: i64, keys: bool) -> i64 {
+    for i in 0..self.types[t].nfields {
+        let f = self.fields[self.types[t].fields + i]
+        if self.syms[f.sym] == (if keys { "keys" } else { "vals" }) { return self.elem_of(f.ty) }
+    }
+    return 0
 }
 fn Gen.want(mut self, t: i64) {
     if not self.made.has(t) {
@@ -121,6 +133,14 @@ fn Comp.gen_type(mut self, mut g: Gen, t: i64) {
                 g.want(e)
                 g.w("    h.depth += 1\n    var a = {nm}\{\}\n    for i in 0..h.len() \{ a.push(__make_{e}(mut h)) \}\n    h.depth -= 1\n    return a\n")
                 lit.add("    b.push('[')\n    for i in 0..x.len \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{e}(mut b, x[i])\n    \}\n    b.push(']')\n")
+            } else if nm.starts_with("Map<") {
+                let k = self.map_part(t, true)
+                let v = self.map_part(t, false)
+                g.want(k)
+                g.want(v)
+                g.w("    h.depth += 1\n    var a = {nm}\{\}\n    for i in 0..h.len() \{ a.set(__make_{k}(mut h), __make_{v}(mut h)) \}\n    h.depth -= 1\n    return a\n")
+                lit.add("    if x.len() == 0 \{\n        b.add(\"{nm}\\\{\\\}\")\n        return\n    \}\n    b.add(\"map_of<{nm[4..]}([\")\n    for i in 0..x.len() \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{k}(mut b, x.keys[i])\n    \}\n    b.add(\"], [\")\n")
+                lit.add("    for i in 0..x.len() \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{v}(mut b, x.vals[i])\n    \}\n    b.add(\"])\")\n")
             } else {
                 g.w("    h.depth += 1\n")
                 for i in 0..ty.nfields {
@@ -194,17 +214,32 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         }
     }
     var k = 0
-    for d in self.fns {
+    // a generic function is hunted with whole numbers for its types, if that compiles
+    var with_int = Map<i64, bool>{}
+    for di in 1..self.fns.len {
+        let d = self.fns[di]
         if d.pos == 0 or self.files[d.file].is_std or self.files[d.file].unit != 0 or (d.reqs == 0 and d.enss == 0) or d.ntparams == 0 { continue }
         let title = self.fn_title(d)
         if only.len > 0 and only != title { continue }
-        calls.add("    h.s[2] = 0\n    h.s[3] = 0\n    h.say(\"unclear\", \"{title}\", \"{self.locate(d.pos)}\", \"not hunted: it is generic. A function that uses it with a certain type can be hunted\", \"\")\n")
+        var types = List<i32>{}
+        for i in 0..d.ntparams { types.push(self.t_i64 as i32) }
+        let id = self.instantiate(di, types.view())
+        self.check_rest(id)
+        if self.diags.len == 0 { with_int.set(id, true) } else {
+            var why = List<u8>{}
+            for x in self.diags[0].msg {
+                if x == '"' or x == '\\' or x == '{' or x == '}' { why.push('\\') }
+                why.push(x)
+            }
+            self.diags = []
+            calls.add("    h.s[2] = 0\n    h.s[3] = 0\n    h.say(\"unclear\", \"{title}\", \"{self.locate(d.pos)}\", \"not hunted: it is generic, and with i64 for its types, which is what is tried, it does not compile: {why.str()}. A function that uses it with another type can be hunted\", \"\")\n")
+        }
     }
     let count = self.insts.len
     for i in 1..count {
         let fi = self.insts[i]
         let d = self.fns[fi.decl]
-        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 and not with_int.has(i) { continue }
         let title = self.fn_title(d)
         if only.len > 0 and only != title { continue }
         let at = self.locate(d.pos)
@@ -249,16 +284,17 @@ fn Comp.hunt_text(mut self, only: str, runs: i64, quiet: bool, json: bool) -> st
         }
         let method = d.recv != 0 and fi.nparams > 0
         let callee = if method { "{self.syms[self.params[d.params].sym]}." } else if d.recv != 0 { "{self.syms[d.recv]}." } else { "" }
+        let types = if d.ntparams > 0 and not method { "<{"i64, ".repeat(d.ntparams - 1)}i64>" } else { "" }
         let shown = if method { "it." } else { callee }
         body.add("        if __h.show \{\n            __h.b.add(\"test \\\"{title}\\\" \\\{\\n\")\n{show.str()}")
-        body.add("            __h.b.add(\"    {shown}{self.syms[d.sym]}({args.str()})\\n\\\}\\n\")\n            return\n        \}\n")
+        body.add("            __h.b.add(\"    {shown}{self.syms[d.sym]}{types}({args.str()})\\n\\\}\\n\")\n            return\n        \}\n")
         var r = d.reqs as i64
         while r != 0 {
             let x = self.nodes[r].x
             body.add("        if not ({self.src[x >> 32..x & 0xFFFFFFFF]}) \{ return \}\n")
             r = self.nodes[r].next
         }
-        body.add("        __h.s[3] += 1\n        __h.s[0] = 1\n        {callee}{self.syms[d.sym]}({args.str()})\n        return\n    \}\n")
+        body.add("        __h.s[3] += 1\n        __h.s[0] = 1\n        {callee}{self.syms[d.sym]}{types}({args.str()})\n        return\n    \}\n")
         k += 1
     }
     var i = 0
@@ -281,7 +317,7 @@ fn Comp.mutants(mut self) -> List<Mutant> {
     var out = List<Mutant>{}
     for i in 1..self.fns.len {
         let d = self.fns[i]
-        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) or d.ntparams > 0 { continue }
+        if self.files[d.file].is_std or self.files[d.file].unit != 0 or d.is_test or (d.reqs == 0 and d.enss == 0) { continue }
         let title = self.fn_title(d)
         let from = self.nodes[d.body].pos as i64
         var to = self.nodes[d.body].x
