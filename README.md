@@ -104,35 +104,35 @@ struct or optional result was written through a wrong pointer). It is fixed, tes
 
 ## Speed
 
-i7-11800H, all compilers at their optimizing settings, best of 11 interleaved rounds, seconds, measured on 26 December 2026. Fang asks
+i7-11800H, all compilers at their optimizing settings, best of 9 interleaved rounds, seconds, measured on 27 December 2026. Fang asks
 Linux for huge pages, which the others do not; "4k" is Fang without that.
 
 | | Fang | Fang 4k | Rust 1.99.1 | Odin 2026-12 | Blood 0.0.23 | C (clang 21) |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 0.524 | 0.524 | **0.510** | 0.547 | 0.867 | 0.547 |
-| nbody | 0.598 | 0.598 | 0.706 | 0.606 | 0.644 | **0.546** |
-| spectral | 0.158 | **0.158** | 0.161 | 0.161 | 0.369 | 0.159 |
-| mandel | **0.736** | 0.737 | 0.935 | 0.935 | 0.939 | 0.940 |
-| matmul | **0.147** | 0.156 | 0.171 | 0.174 | 0.177 | 0.170 |
-| sieve | **0.065** | 0.080 | 0.100 | 0.138 | 0.142 | 0.080 |
-| trees | 0.287 | **0.286** | 0.364 | 0.385 | 0.416 | 0.372 |
-| hashmap | **0.052** | 0.067 | 0.077 | 0.069 | 0.068 | 0.065 |
-| sort | **0.151** | 0.173 | 0.182 | 0.253 | 0.201 | 0.203 |
-| dot | 0.332 | 0.355 | 0.366 | 0.351 | **0.320** | 0.322 |
-| spectral_par | 0.023 | **0.023** | 0.026 | 0.030 | 0.058 | 0.026 |
-| mandel_par | 0.057 | **0.057** | 0.071 | 0.071 | 0.071 | 0.071 |
-| matmul_par | **0.022** | 0.026 | 0.030 | 0.028 | 0.031 | 0.024 |
-| dot_par | 0.196 | 0.178 | **0.172** | 0.176 | 0.178 | 0.175 |
+| fib | **0.425** | 0.426 | 0.509 | 0.546 | 0.865 | 0.546 |
+| nbody | 0.549 | 0.549 | 0.704 | 0.605 | 0.645 | **0.545** |
+| spectral | 0.164 | 0.163 | 0.172 | 0.164 | 0.382 | **0.161** |
+| mandel | 0.747 | **0.739** | 0.938 | 0.952 | 0.942 | 0.945 |
+| matmul | **0.151** | 0.161 | 0.180 | 0.179 | 0.186 | 0.179 |
+| sieve | **0.062** | 0.084 | 0.101 | 0.143 | 0.142 | 0.083 |
+| trees | **0.212** | 0.214 | 0.389 | 0.398 | 0.441 | 0.391 |
+| hashmap | **0.053** | 0.067 | 0.076 | 0.068 | 0.068 | 0.064 |
+| sort | **0.149** | 0.178 | 0.178 | 0.252 | 0.198 | 0.199 |
+| dot | **0.294** | 0.321 | 0.350 | 0.335 | 0.325 | 0.310 |
+| spectral_par | 0.024 | **0.023** | 0.027 | 0.031 | 0.060 | 0.026 |
+| mandel_par | **0.057** | **0.057** | 0.071 | 0.071 | 0.071 | 0.071 |
+| matmul_par | **0.024** | 0.027 | 0.035 | 0.033 | 0.038 | 0.035 |
+| dot_par | 0.199 | 0.186 | 0.179 | **0.176** | 0.187 | 0.178 |
 
-Compared by geometric mean with huge pages off, Rust takes 12% longer than Fang, C 6%, Odin 17%, Blood 34%. With huge pages: 19%, 12%, 24%, 42%.
-**Fang loses** `nbody` to C, `fib` to Rust, `dot` narrowly to Blood and C, and `dot_par` to all of them. Without huge pages it also trails C in
-`hashmap` and `matmul_par`, and only ties with it in `sieve`. Its lead in
+Compared by geometric mean with huge pages off, Rust takes 19% longer than Fang, C 13%, Odin 23%, Blood 43%. With huge pages: 26%, 21%, 31%, 52%.
+**Fang loses** `dot_par` to all of them (by 6 to 13%), and `nbody` and `spectral` to C by 1 to 2%, which can turn around in the next run. Without huge
+pages it also trails C in `hashmap` and `dot` (4 to 5%) and only ties with it in `sieve`. Its lead in
 `mandel` comes from fusing `a*b+c` by default. Fang, Rust, Odin, Blood and C all use LLVM for this, so large
 differences should not be expected. See `bench/NOTES.md`.
 
-Debug build of these 14 small programs (median program, best of 7 builds each): **Fang 2.7 ms**, C 45 ms, Rust 52 ms, Odin 278 ms,
-Blood 558 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
-compiles its own 14,800 lines in 30 to 40 ms.
+Debug build of these 14 small programs (median program, best of 5 builds each): **Fang 3.6 ms**, C 48 ms, Rust 55 ms, Odin 293 ms,
+Blood 567 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
+compiles its own 17,700 lines in about 68 ms (debug build); the optimized build of the same program goes through clang and takes about 20 s.
 
 ## Platforms
 
@@ -154,7 +154,7 @@ compiles its own 14,800 lines in 30 to 40 ms.
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs 802 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs 842 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -199,6 +199,12 @@ reference changed when a function changed it under another reference, a second v
 `tests/behind.fang`, and `tests/fuzz_share.py` now makes such programs. Its own first version had a blind spot, which planted bugs showed.
 After that round four Claude agents wrote an app each (a job engine, a booking service, an interpreter with a VM, a container library).
 Their notes decided what was added next: patterns in `if let`, `if let` as a value, text between backticks, and the field name in JSON errors.
+
+None of them saw the next one, which turned up while reading the compiler: `var a = xs.first()!` gave a list that still shared memory with
+`xs`, so `a[0] = 9` changed both; the same with `must(...)`, `Json.at` and `xs.insert(i, a)`. The compiler believed a list of names that
+was wrong, and so did the careful compiler that `tests/fuzz_share.py` compares with, which is why the fuzzer was silent. Now a generic
+library function counts as making something new only if it is known to, and the two compilers no longer share that judgement: the changed
+test finds the mistake in 42 of 496 programs of the version before. Tests: `tests/handed_out.fang`.
 
 ## Limits
 

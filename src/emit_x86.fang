@@ -2618,10 +2618,15 @@ fn Comp.emit_x86(mut self) -> str {
     self.store(mem(-1, SLOTS + 27 * 8), RAX)
     self.call_inst(self.rt[9])
     if self.test_mode {
-        for t in self.tests {
-            let m = self.str_ro(self.strs[self.nodes[self.fns[self.insts[t].decl].name_str].x])
+        for i in 0..self.tests.len + 1 {
+            let t = if i < self.tests.len { self.tests[i] as i64 } else { 0 }
+            let m = self.str_ro(if t == 0 { "" } else { self.strs[self.nodes[self.fns[self.insts[t].decl].name_str].x] })
             self.rm(0, 1, 0x8D, RDI, m, false)
+            self.movi(RSI, i)
             self.call_inst(self.rt[8])
+            if t == 0 { break }
+            // test al, al; je past the two calls
+            for x in [0x84, 0xC0, 0x74, 10] { self.b(x) }
             self.call_inst(t)
             self.call_inst(self.rt[7])
         }

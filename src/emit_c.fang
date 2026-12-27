@@ -1673,12 +1673,15 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     }
     self.w("static void fang_main(void) \{ ")
     if self.test_mode {
-        for t in self.tests {
+        for i, t in self.tests {
             let d = self.fns[self.insts[t].decl]
-            self.w("F{self.rt[8]}(")
+            self.w("if (F{self.rt[8]}(")
             self.str_lit_c(self.strs[self.nodes[d.name_str].x])
-            self.w("); F{t}(); F{self.rt[7]}();\n")
+            self.w(",{i})) \{ F{t}(); F{self.rt[7]}(); \}\n")
         }
+        self.w("F{self.rt[8]}(")
+        self.str_lit_c("")
+        self.w(",{self.tests.len});\n")
     } else { self.w("F{self.main_inst}(); ") }
     self.w("F{self.rt[6]}(0); \}\n")
     let body = self.out.str()

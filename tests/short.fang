@@ -83,3 +83,30 @@ test "where the data is wrong" {
     let .Err(e) = read_csv("x\na,\"b\nc,d\n") else { panic("no error") }
     assert e.starts_with("line 2:") and must(read_csv("a,\"b\"\nc,d\n")).len == 2
 }
+enum Shade { Dark, Light(i64), Gone }
+fn number(c: Shade) -> i64 {
+    return match c {
+        .Dark => { 1 }
+        .Light(x) => { x * 2 }
+        .Gone => panic("gone")
+    }
+}
+test "arms with braces" {
+    assert number(.Dark) + number(.Light(4)) == 9
+    let v = match Shade.Gone {
+        .Dark => { "a" }
+        else => { "b" }
+    }
+    assert v == "b"
+}
+test "environment" {
+    let before = args().len
+    set_env("FANG_A", "x y=z")
+    assert env("FANG_A")! == "x y=z"
+    scratch { set_env("FANG_A", "2") }
+    set_env("FANG_B", "")
+    assert env("FANG_A")! == "2" and env("FANG_B")! == "" and args().len == before
+    if platform().starts_with("linux") or platform().starts_with("macos") {
+        assert run_capture(["sh", "-c", "echo $FANG_A; env | grep -c ^FANG_A="], "").out == "2\n1\n"
+    }
+}

@@ -275,8 +275,9 @@ text that reads back exactly.
 
 Always there:
 
-- `print write eprint panic exit args env flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
+- `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error.
 - `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
+- `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs sqrt floor sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
@@ -655,7 +656,9 @@ Screen readers see nothing of it, there are no right-to-left scripts, and no nat
 test "addition" { assert 1 + 1 == 2 }
 ```
 
-`fang test FILE` runs them.
+`fang test FILE` runs them all, also after one has failed, and lists those that failed at the end; `--only NAME` runs those with NAME in
+their name. When `assert a == b` (or `!= < <= > >=`) fails in a test, it says what both sides were. A test that ends the program with
+`exit` has not passed.
 
 `fang build -g FILE` makes a program for gdb, lldb or an editor's debugger, with your lines, variables and fields. It is not optimized.
 

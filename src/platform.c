@@ -569,6 +569,8 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 1000: return RT_HOST;
   case 16: { DWORD m; return GetConsoleMode(rt_f[1].h, &m) ? 0 : -25; }
   case 1002: return rt_start_program(a, b);
+  case 1008: { char *e = strchr((char *)a, '='); int k = MultiByteToWideChar(CP_UTF8, 0, (char *)a, -1, 0, 0); WCHAR *v = HeapAlloc(GetProcessHeap(), 0, 2 * k); // NAME=value, for programs started from here
+    if (!e || !v) return -12; MultiByteToWideChar(CP_UTF8, 0, (char *)a, -1, v, k); WCHAR *q = v; while (*q != '=') q++; *q = 0; SetEnvironmentVariableW(v, q + 1); HeapFree(GetProcessHeap(), 0, v); return 0; }
   case 1004: { // commit in steps: 1 MB, or an eighth of what is in use
     rt_thread *t = rt_me; i64 have = t->slot[1], more = (have - t->slot[6]) / 8; if (more < 1 << 20) more = 1 << 20;
     i64 top = t->slot[8]; if (a > top) { VirtualAlloc((void *)have, 65536, MEM_COMMIT, PAGE_READWRITE); return -12; }

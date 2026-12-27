@@ -106,6 +106,7 @@ fn Comp.tmp_let(mut self, init0: i64) -> i64 {
 // ---- value semantics ----
 // Lists and maps are values. Reading one shares its memory; a real copy is made wherever sharing could be noticed.
 
+const MAKES_NEW = " pop remove map filter copy view view_mut from_json read_json load all together work __dup __dup_flat __list_of __own_text "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -116,7 +117,11 @@ fn Comp.is_new(self, n: i64) -> bool {
             let d = self.fns[self.insts[nd.x].decl]
             if not self.files[d.file].is_std { return true }
             let nm = self.syms[d.sym]
-            return not (nm == "get" or nm == "last" or nm == "min" or nm == "max")
+            // `must(r)` passes on what is in `r`
+            if nm == "must" { return self.nodes[nd.b].kind != NK.Local and self.is_new(nd.b) }
+            if d.ntparams == 0 { return nm != "get" and nm != "at" }
+            // Something generic may hand out what it was given, unless it is known to make or take out what it returns.
+            return MAKES_NEW.contains(" {nm} ")
         }
         .Seq => { return self.is_new(nd.b) or self.gives_own(nd) }
         .IfExpr => { return self.is_new(nd.b) and self.is_new(nd.c) }
@@ -1152,7 +1157,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
             if not self.in_std and self.listy(pt) {
                 if name == "set" and self.nodes[arg].kind == NK.Local and self.locals[self.nodes[arg].x].got and self.files[d.file].is_std { self.warn_map(self.nodes[arg].pos, self.syms[self.locals[self.nodes[arg].x].name]) }
-                if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry") { arg = self.own(arg) } else if self.altered(arg, args, i) {
+                if self.files[d.file].is_std and (name == "push" or name == "set" or name == "entry" or name == "insert" or name == "bump") { arg = self.own(arg) } else if self.altered(arg, args, i) {
                     self.warn_copy(pos, arg, name)
                     arg = self.dup(arg)
                 } else if self.clashes(args, arg, i, d, inst) { arg = self.dup(arg) }
@@ -2806,7 +2811,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         for i in 0..IN.Count as i64 { if self.intrin[i] == c.sym { return self.check_intrin(n, nd, i as IN, exp) } }
         let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
         if f != 0 {
-            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted { self.err(nd.pos, "private", "`{self.syms[c.sym]}` is internal to the standard library", "") }
+            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" { self.err(nd.pos, "private", "`{self.syms[c.sym]}` is internal to the standard library", "") }
             return self.call_decl(n, f, nd.b, exp, false)
         }
         if self.syms[c.sym] == "embed" and nd.b != 0 and self.nodes[nd.b].kind == NK.Str {
@@ -3121,8 +3126,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
             p = pd.next
         }
         // body
-        let bk = self.nodes[ad.b].kind
         var body = ad.b as i64
+        if self.nodes[body].kind == NK.Block and not as_stmt and self.nodes[body].a != 0 {
+            // `=> { value }` is the same as `=> value`
+            let only = self.nodes[self.nodes[body].a]
+            if only.kind == NK.ExprStmt and only.next == 0 { body = only.a }
+        }
+        let bk = self.nodes[body].kind
         if bk == NK.Block {
             self.check_block(body)
             if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", "end it with `return`, or use `=> value`") }
@@ -3132,9 +3142,15 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
             body = self.tnode(NK.Block, self.nodes[body].pos, es, 0, self.t_void)
         } else {
             let t = self.check(body, rt)
-            if rt == 0 { rt = t }
-            body = self.coerce(body, rt, "match value")
-            self.nodes[arm].flag = 1
+            if t == self.t_void and self.is_panic(body) {
+                // gives no value, and needs none
+                let es = self.tnode(NK.ExprStmt, self.nodes[body].pos, body, 0, self.t_void)
+                body = self.tnode(NK.Block, self.nodes[body].pos, es, 0, self.t_void)
+            } else {
+                if rt == 0 { rt = t }
+                body = self.coerce(body, rt, "match value")
+                self.nodes[arm].flag = 1
+            }
         }
         if binds != 0 {
             if self.nodes[arm].flag == 1 { body = self.tnode(NK.Seq, ad.pos, binds, body, rt) } else {
@@ -3587,6 +3603,78 @@ fn Comp.check_stmt(mut self, n: i64) {
     } else { self.check_plain(n, nd) }
     self.cur_stmt = outer
 }
+// `assert a == b` in a test also says what the two sides were. What calls something is worked out once, in its order:
+//   { let $left = f(x); if not ($left == y) { __said("{$left}", "{y}") }; assert $left == y }
+fn Comp.shown(mut self, n: i64, nd: Node) -> bool {
+    let e = self.nodes[nd.a]
+    if e.kind != NK.Bin or (e.op as i64) < Op.Eq as i64 or e.op as i64 > Op.Ge as i64 { return false }
+    var first = 0
+    var last = 0
+    var side = [e.a as i64, e.b as i64]
+    let how = [self.told(e.a), self.told(e.b)]
+    if min(how[0], how[1]) < 0 or how[0] == 0 and how[1] == 0 { return false }
+    for i in 0..2 {
+        if how[i] == 2 or i == 0 and how[0] == 1 and how[1] == 2 {
+            let name = self.intern(if i == 0 { "$left" } else { "$right" })
+            let l = self.node(NK.Let, self.nodes[side[i]].pos, 0, side[i])
+            self.nodes[l].sym = name as i32
+            if last == 0 { first = l } else { self.nodes[last].next = l as i32 }
+            last = l
+            side[i] = self.name_node(self.nodes[side[i]].pos, name)
+        }
+    }
+    let again = self.node(NK.Bin, e.pos, self.clone1(side[0]), self.clone1(side[1]))
+    self.nodes[again].op = e.op
+    let no = self.node(NK.Un, e.pos, again, 0)
+    self.nodes[no].op = Op.Not
+    var args = [0, 0]
+    for i in 0..2 { args[i] = if how[i] == 0 { self.str_const(e.pos, "") } else { self.node(NK.Interp, e.pos, self.node(NK.FieldInit, e.pos, self.clone1(side[i]), 0), 0) } }
+    self.nodes[args[0]].next = args[1] as i32
+    let which = self.int_node(e.pos, min(how[0], 1) + 2 * min(how[1], 1), self.t_i64)
+    self.nodes[which].next = args[0] as i32
+    let say = self.node(NK.ExprStmt, e.pos, self.node(NK.Call, e.pos, self.name_node(e.pos, self.intern("__said")), which), 0)
+    let look = self.node(NK.If, e.pos, no, self.node(NK.Block, e.pos, say, 0))
+    if last == 0 { first = look } else { self.nodes[last].next = look as i32 }
+    self.nodes[nd.a].a = side[0] as i32
+    self.nodes[nd.a].b = side[1] as i32
+    self.nodes[side[0]].next = 0
+    self.nodes[side[1]].next = 0
+    let check = self.node(NK.Assert, nd.pos, nd.a, 0)
+    self.nodes[check].x = 1             // done
+    self.nodes[look].next = check as i32
+    self.nodes[n].kind = NK.Block
+    self.nodes[n].a = first as i32
+    self.nodes[n].ty = 0
+    return true
+}
+// 0: its value can be read in the text already, 1: names and fields, 2: something that may do more than look, -1: better left alone
+fn Comp.told(mut self, n: i64) -> i64 {
+    if self.is_lit(n) { return 0 }
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Name => 1
+        .Field => if self.told(nd.a) < 0 { -1 } else { max(1, self.told(nd.a)) }
+        .Index => if nd.c != 0 { 2 } else if min(self.told(nd.a), self.told(nd.b)) < 0 { -1 } else { max(1, max(self.told(nd.a), self.told(nd.b))) }
+        .Bin, .Un, .Cast, .Unwrap, .OrElse, .Call, .Method, .Slice, .Interp => 2
+        .Str, .Bool, .None, .DotName => 0
+        .StructLit, .ArrayLit => if self.only_looks(nd.a) and self.only_looks(nd.b) { 0 } else { -1 }
+        else => -1
+    }
+}
+// A list of literals, names and fields, which can be worked out twice.
+fn Comp.only_looks(self, n: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        match nd.kind {
+            .Int, .Float, .Str, .Bool, .None, .Name, .DotName, .TName => {}
+            .Bin, .Un, .FieldInit, .Field, .StructLit, .ArrayLit => { if not self.only_looks(nd.a) or not self.only_looks(nd.b) or nd.c != 0 or nd.d != 0 { return false } }
+            else => { return false }
+        }
+        s = nd.next
+    }
+    return true
+}
 fn Comp.check_plain(mut self, n: i64, nd: Node) {
     self.nodes[n].ty = self.t_void as i32
     match nd.kind {
@@ -3659,7 +3747,13 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             self.loop_depth = ld
             self.cur_region = save
         }
-        .Assert => { self.nodes[n].a = self.check_to(nd.a, self.t_bool, "assertion") as i32 }
+        .Assert => {
+            if nd.flag == 0 and nd.x == 0 and self.fns[self.insts[self.cur_inst].decl].is_test and self.shown(n, nd) {
+                self.check_block(n)
+                return
+            }
+            self.nodes[n].a = self.check_to(nd.a, self.t_bool, "assertion") as i32
+        }
         .Print => {
             let part = self.node(NK.FieldInit, nd.pos, nd.a, 0)
             let k = self.nodes[nd.a].kind
@@ -4329,7 +4423,11 @@ fn Comp.check_all(mut self, all: bool) {
     for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init", "__trap_fault"] { self.root_fn(nm) }
     let m = self.sym_fn[self.intern(if self.entry.len > 0 { self.entry } else { "main" })] as i64
     if self.test_mode {
-        for i in 1..self.fns.len { if self.fns[i].is_test and not self.files[self.fns[i].file].is_std and self.files[self.fns[i].file].unit == 0 { self.tests.push(self.instantiate(i, [0 as i32]) as i32) } }
+        for i in 1..self.fns.len {
+            let f = self.fns[i]
+            if not f.is_test or self.files[f.file].is_std or self.files[f.file].unit != 0 { continue }
+            if self.strs[self.nodes[f.name_str].x].contains(self.tests_like) { self.tests.push(self.instantiate(i, [0 as i32]) as i32) }
+        }
     } else if m != 0 {
         if self.fns[m].nparams != 0 { self.err(self.fns[m].pos, "main-args", "`main` takes no parameters", "use `args()`") } else {
             self.main_inst = self.instantiate(m, [0 as i32])

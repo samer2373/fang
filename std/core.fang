@@ -566,6 +566,39 @@ fn env(name: str) -> ?str {
     }
     return none
 }
+// For this program and for those that it starts from now on.
+fn set_env(name: str, value: str) {
+    if __slot(11) != 0 { panic("set_env cannot be used inside `par for`") }
+    if name.len == 0 or name.contains("=") or name.contains("\0") or value.contains("\0") { panic("set_env: this cannot be the name or value of a variable") }
+    let sp = __slot(3)
+    let n = __load(sp)
+    var at = sp + 16 + n * 8
+    var room = 24 + n * 8
+    while __load(at) != 0 {
+        at += 8
+        room += 8
+    }
+    // a new block that stays: count, arguments, 0, environment, 0
+    let b = __syscall(9, 0, room + 8 + name.len + value.len + 2, 3, 0x22, -1, 0)
+    if b < 0 and b > -4096 { panic("set_env: no memory") }
+    let text = b + room + 8
+    __copy(text, __ptr(name.bytes), name.len)
+    __copy(text + name.len, __ptr("=".bytes), 1)
+    __copy(text + name.len + 1, __ptr(value.bytes), value.len)
+    __copy(b, sp, 16 + n * 8)
+    var to = b + 16 + n * 8
+    at = sp + 16 + n * 8
+    while __load(at) != 0 {
+        if not __from_cstr(__load(at)).starts_with("{name}=") {
+            __store(to, __load(at))
+            to += 8
+        }
+        at += 8
+    }
+    __store(to, text)
+    __set_slot(3, b)
+    if __host() >> 4 == 2 { __syscall(1008, text, 0, 0, 0, 0, 0) }
+}
 fn __read_fd(fd: i64) -> ?str { return __read_all(fd, 0) }
 // Everything up to the end. `size`: how much is expected, if that is known.
 fn __read_all(fd: i64, size: i64) -> ?str {
@@ -688,11 +721,33 @@ fn __trap_msg(at: str, msg: str) { __trap("{at}: {msg}") }
 fn __trap(s: str) {
     __trap_first()
     eprint("fang: trap at {s}")
+    if __slot(40) != 0 { eprint(__mem(__slot(40), __slot(41))) }
     __trap_trace()
     __trap_hook()
     __syscall(231, 101, 0, 0, 0, 0, 0)
 }
 
+// What the two sides of an `assert a == b` in a test were, for the message that follows. `which`: 1 the left one, 2 the right one,
+// 3 both; the other can be read in the text of the test.
+fn __said(which: i64, a: str, b: str) {
+    // of long ones the part around the first difference
+    var k = 0
+    if which == 3 { while k < min(a.len, b.len) and a[k] == b[k] { k += 1 } }
+    var o = List<u8>{}
+    for i in 0..2 {
+        if which >> i & 1 == 0 { continue }
+        let s = if i == 0 { a } else { b }
+        let from = if s.len > 300 { max(0, min(k, s.len) - 60) } else { 0 }
+        let to = min(s.len, from + 300)
+        if o.len > 0 { o.push('\n') }
+        o.add(if i == 0 { "    left:  " } else { "    right: " })
+        if from > 0 { o.add("(from byte {from}) ...") }
+        o.add(if s == "" { "(empty)" } else { s[from..to].replace("\n", "\\n") })
+        if to < s.len { o.add("... ({s.len} bytes)") }
+    }
+    __set_slot(40, __ptr(o.str().bytes))
+    __set_slot(41, o.len)
+}
 // Several threads may fail at once: the first one speaks for all.
 fn __trap_first() {
     if __claim(__slot(10) + 1) != 0 {
@@ -963,11 +1018,23 @@ fn __print(s: str, nl: bool) {
     if nl { write_out("\n") }
 }
 fn __show<T>(mut b: List<u8>, x: T) {}
-fn __test_begin(name: str) {
+// Shall test number `i` run? `fang test` starts the program again after a test that failed, from the next one on (FANG_TESTS, which
+// also names a file where the number of the test at work is kept). A last call without a name says that all came to their end.
+fn __test_begin(name: str, i: i64) -> bool {
+    var on = true
+    scratch {
+        if let p = env("FANG_TESTS") {
+            let k = p.index(':') ?? 0
+            on = i >= (p[0..k].parse_int() ?? 0)
+            if on { write_file(p[k + 1..p.len], "{i}") }
+        }
+    }
+    if not on or name == "" { return false }
     write_out("  ")
     write_out(name)
     flush()
     __set_slot(29, 1)
+    return true
 }
 fn __test_ok() {
     write_out(" \e[32mok\e[0m\n")
@@ -2055,6 +2122,59 @@ fn run_once(argv: []str) -> i64 {
     __syscall(3, fd, 0, 0, 0, 0, 0)
     if pid > 0 { __wait(pid, mut code) }
     return code
+}
+struct TestRun { code: i64, failed: List<i64>, ended: List<i64> }
+// Runs a program of `count` tests that is not needed afterwards, again after each test that failed. `ended`: those that ended the
+// program although nothing failed. `code`: how the first one ended.
+fn run_tests(argv: []str, count: i64) -> TestRun {
+    let dir = argv[0][0..argv[0].rfind("/") ?? 0]
+    var t = TestRun{code: 0}
+    var note = "{dir}/at"
+    write_file(note, "")
+    var av = List<str>{}
+    av.append(argv)
+    var files = [0, 1, 2]
+    let linux = __host() >> 4 == 0
+    var fd = -1
+    var log = -1
+    if linux {
+        // both files go at once, so that nothing stays behind however this ends
+        let me = process_id()
+        fd = __syscall(2, __cstr(argv[0]), 0x80000, 0, 0, 0, 0)
+        log = __syscall(2, __cstr(note), 0x80000, 0, 0, 0, 0)
+        remove_file(argv[0])
+        remove_file(note)
+        drop_private_dir(dir)
+        if fd < 0 or log < 0 { return TestRun{code: -1} }
+        av[0] = "/proc/self/fd/{fd}"
+        note = "/proc/{me}/fd/{log}"
+        files = [0, 1, 2, me]
+    }
+    var from = 0
+    while from < count {
+        set_env("FANG_TESTS", "{from}:{note}")
+        var code = -1
+        let pid = __spawn(av.view(), files)
+        if pid > 0 { __wait(pid, mut code) }
+        if linux { __syscall(8, log, 0, 0, 0, 0, 0) }
+        let said = (if linux { __read_fd(log) } else { read_file(note) }) ?? ""
+        let at = said.parse_int() ?? -1
+        if at == count and code == 0 { break }
+        if t.code == 0 { t.code = if code != 0 { code } else { 1 } }
+        if at < from or at >= count { break }
+        if code == 0 { t.ended.push(at) }
+        t.failed.push(at)
+        from = at + 1
+    }
+    if linux {
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+        __syscall(3, log, 0, 0, 0, 0, 0)
+    } else {
+        remove_file(argv[0])
+        remove_file(note)
+        drop_private_dir(dir)
+    }
+    return t
 }
 struct Output { code: i64, out: str, err: str }
 // Runs a program with `input` as its standard input and collects what it prints.

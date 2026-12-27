@@ -49,8 +49,11 @@ def alias(r, k):
         if z < .32: return f"at({r.choice(R)}, n)"
         if z < .36: return f"(try may({r.choice(L + ro)}, n))"
         if z < .39: return f"(h.m.get({r.randint(0, 3)}) ?? [])"
+        # what the library hands out of something, or passes on
+        if z < .45: return f"({r.choice(R)}.{r.choice(['first', 'last', 'first', 'pop'])}() ?? {r.choice(['[]', r.choice(L)])})"
+        if z < .48: return r.choice(["must(res)", "must(res)", f"must(may({r.choice(L)}, 0))"])
         return r.choice(L + L + ro)
-    def rl(): return r.choice(R + R + [f"[{lst()}, {lst()}]", f"[{lst()}]"])
+    def rl(): return r.choice(R + R + [f"[{lst()}, {lst()}]", f"[{lst()}]"]) if r.random() < .85 else r.choice(R) + r.choice([".view().map(|x| x)", ".view().filter(|x| x.len > 0)", ".view().map(|x| id(x))"])
     def ev(l=None): return r.choice([".On(@)", ".On(@)", ".Two(@, [@])", ".Two([1], [@])", ".Off"]).replace("@", l or lst())
     def pl(): return r.choice(["u", "us[0]", "us[1]", "us[n % 2]"])
     def looks(d, p, i):
@@ -115,7 +118,9 @@ def alias(r, k):
         for _ in range(q):
             p = " " * ind; z = r.random(); n[0] += 1; i = n[0]
             if r.random() < .3: out.extend(t for t in looks(d, p, i) if t.strip()); continue
-            if z < .18: out.append(p + f"{r.choice(R)}.push({lst()})")
+            if z < .13: out.append(p + f"{r.choice(R)}.push({lst()})")
+            elif z < .16: out.append(p + f"{r.choice(R)}.insert(0, {lst()})")
+            elif z < .18: out.append(p + r.choice([f"res = .Ok({lst()})", f"h.m.set(n, {lst()})", f"h.m.entry({r.randint(0, 3)}, {lst()})", f"if rows.len > 1 {{ {r.choice(L)} = rows.remove(0) }}"]))
             elif z < .24:
                 # given away, and a new value, maybe with a way out in between
                 l = r.choice(L); out.append(p + f"{r.choice(R)}.push({l})")
@@ -143,7 +148,7 @@ def alias(r, k):
             else: out.append(p + f"print(\"{{{r.choice(L + ro + R + sl)}}}\")")
     st(2, 4, r.randint(6, 14), 0)
     # any slice of whole numbers in reach makes the compiler careful with all lists of them: most functions have none
-    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n" + "\n".join(out)
+    f = f"fn k{k}(mut p: List<i64>, mut q: List<List<i64>>{', s: []i64, mut o: []i64, k: &mut K' if sli else ''}, n0: i64) -> Result<i64, str> {{\n    var n = n0\n    var a: List<i64> = [1, 2]\n    var b: List<i64> = [3]\n    var rows: List<List<i64>> = [[4], [5, 6]]\n    var h = H{{x: [1], y: [2, 3], r: [[7]]}}\n    var hs: List<H> = []\n    var e: E = .On([1, 2])\n    var ho: ?List<i64> = p\n    var u = U{{name: [1], posts: [2, 3], e: .On([4]), o: [5], h: h}}\n    var us: List<U> = [u, U{{name: p, posts: a, e: .Two(b, rows), o: none, h: h}}]\n    let g1 = new u\n    let g2 = g1\n    let gs = [g1, new us[1]]\n    var res: Result<List<i64>, str> = .Ok(p)\n" + "\n".join(out)
     f += "\n    print(\"{a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]} " + " ".join("{%s}" % v for v in ro + sl) + "\")\n    set(mut p, 1)\n    sets(mut q, 0, 5)\n    print(\"{p} {q} {a} {b} {rows} {h} {hs} {e} {ho} {u} {us} {g1} {gs[1]}\")\n    return .Ok(0)\n}\n"
     g = f"fn go{k}(n: i64) {{\n    var p: List<i64> = [1, 1]\n    var q: List<List<i64>> = [[2], [3, 3]]\n    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{{s: first[..]}}\n    k{k}(mut p, mut q, p[..], mut o, k, n)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n    set(mut p, 3)\n    sets(mut q, 1, 3)\n    print(\"{{p}} {{q}} {{o}} {{k.s}}\")\n}}\n"
     if not sli: g = g.replace("    let first: List<i64> = [31, 32, 33]\n    var o = first[..]\n    let k = new K{s: first[..]}\n", "").replace(", p[..], mut o, k, n)", ", n)").replace(" {o} {k.s}", "")
@@ -170,7 +175,10 @@ text = open(f"{src}/src/last.fang").read()
 for mark in ("fn Comp.can_take(mut self, n: i64) -> bool {\n", "fn Comp.too_late(mut self, v: View, i: i64) -> bool {\n"): assert mark in text; text = text.replace(mark, mark + "    if self.guess >= 0 { return false }\n")
 open(f"{src}/src/last.fang", "w").write(text)
 text = open(f"{src}/src/check.fang").read()
-for a, b in (("    let r = self.origin(init)\n    if r < 0 {", "    let r = -1\n    if r < 0 {"), ("i: i64, d: FnDecl, inst: i64) -> bool {\n    let o = self.origin(arg)\n", "i: i64, d: FnDecl, inst: i64) -> bool {\n    if self.guess >= 0 { return true }\n    let o = self.origin(arg)\n")): assert text.count(a) == 1, a; text = text.replace(a, b)
+for a, b in (("    let r = self.origin(init)\n    if r < 0 {", "    let r = -1\n    if r < 0 {"), ("i: i64, d: FnDecl, inst: i64) -> bool {\n    let o = self.origin(arg)\n", "i: i64, d: FnDecl, inst: i64) -> bool {\n    if self.guess >= 0 { return true }\n    let o = self.origin(arg)\n"),
+    # nothing that comes out of a call counts as new, and what the library takes is always a copy
+    ("        .Call => {\n            if nd.flag == 4 { return true }\n", "        .Call => {\n            if self.guess >= 0 { return false }\n"),
+    ('(name == "push" or name == "set" or name == "entry" or name == "insert" or name == "bump") { arg = self.own(arg) }', 'd.recv != 0 { arg = self.own(arg) }')): assert text.count(a) == 1, a; text = text.replace(a, b)
 open(f"{src}/src/check.fang", "w").write(text)
 safe = f"{tmp}/safe"; q = run([fang, "build", "--quiet", "--dev", f"{src}/src/main.fang", "-o", safe]); assert q.returncode == 0, q.stderr
 bad = refused = 0

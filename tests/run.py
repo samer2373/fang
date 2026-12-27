@@ -128,6 +128,12 @@ if sys.platform == "linux":
 crashed("threads", "crash:3:55: index 2 out of bounds")
 crashed("deep threads", "fang: stack overflow")
 tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')
+# one test that fails does not keep the others from running, and one that ends the program has not passed
+import shutil; shutil.copy(f"{here}/failing.txt", f"{tmp}/failing.fang")
+for m in ("--dev", "--release"):
+    tool("several failing tests " + m, ["test", m, f"{tmp}/failing.fang"], 101, "3 passed, \033[31m4 failed\033[0m:\n  call\n  both\n  deep\n  leaves\n", "add(1, 2) == 4 }\n    left:  3\n", "    left:  hello\\nworld\n    right: hello 3\n", 'fang: test "leaves" ended the program', "last \033[32mok")
+tool("some of the tests", ["test", "--only", "one", f"{tmp}/failing.fang"], 0, "one \033[32mok\033[0m\n1 passed\n")
+tool("none of the tests", ["test", "--only", "nine", f"{tmp}/failing.fang"], 2, "has `nine` in its name")
 tool("debugger names", ["build", "-g", "debug_names.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0); tool("debug the compiler", ["build", "-g", "../src/main.fang", "-o", f"{tempfile.gettempdir()}/fang-g{os.getpid()}"], 0)
 os.path.exists(f"{tempfile.gettempdir()}/fang-g{os.getpid()}") and os.unlink(f"{tempfile.gettempdir()}/fang-g{os.getpid()}")
 # a web server over real sockets, on both backends and inside the lock; random programs

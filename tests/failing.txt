@@ -1,0 +1,23 @@
+fn add(a: i64, b: i64) -> i64 { return a + b }
+fn bump(mut n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn deep(n: i64) -> i64 { return if n < 0 { 0 } else { deep(n + 1) + 1 } }
+test "one" { assert 1 == 1 }
+test "call" { assert add(1, 2) == 4 }
+test "both" {
+    let a = "hello\nworld"
+    assert a == "hello {add(1, 2)}"
+}
+test "in order" {
+    var n = 1
+    assert n + 1 == bump(mut n)
+    assert n == 2
+    var xs: List<i64> = [1, 2]
+    assert xs.pop()! == 2
+    assert xs == [1]
+}
+test "deep" { print(deep(1)) }
+test "leaves" { exit(0) }
+test "last" { assert add(2, 2) == 4 }
