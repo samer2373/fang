@@ -1032,6 +1032,94 @@ fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
     return q
 }
 
+// ---- loops that give memory back, see src/tidy.fang ----
+// Since the loop began (`mark`) more than `limit` bytes were asked for. Phase 1 goes through what is still needed and adds it up (`seen`; `walked`: how
+// much there was to go through); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
+// before that, and then it is moved there. 0: not worth it.
+struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, walked: i64, most: i64, deep: i64, top: i64, to: i64, by: i64 }
+fn __moved(base: i64) -> Moved__ { return Moved__{mark: __slot(0), limit: base, base: base} }
+fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit }
+fn __carry<T>(mut x: T, mut m: Moved__) {}
+// Nothing is needed.
+fn __keep_none(mut m: Moved__) { __give_back(m.mark, m.base) }
+fn __give_back(to: i64, base: i64) {
+    let end = __slot(0)
+    if base < 4096 { for i in 0..(end - to) / 8 { __store(to + i * 8, -2459565876494606883) } }    // a test: whoever still looks there shall notice
+    if end > __slot(2) { __set_slot(2, end) }
+    __set_slot(0, to)
+}
+fn __keep_start(mut m: Moved__) {
+    m.phase = 1
+    m.seen = 0
+    m.walked = 0
+    m.deep = 0
+    m.top = __slot(0)
+    m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 2 }
+}
+fn __keep_worth(mut m: Moved__) -> bool {
+    let end = m.top + m.seen + 65536
+    if m.phase == 1 and m.seen <= m.top - m.mark and (end <= __slot(1) or __syscall(1004, end, 0, 0, 0, 0, 0) == 0) {
+        m.phase = 2
+        return true
+    }
+    m.phase = 0
+    m.limit = (m.top - m.mark) * 2
+    return false
+}
+fn __keep_put(mut m: Moved__) {
+    m.phase = 3
+    m.to = __slot(0)
+    m.by = m.top - m.mark
+}
+fn __keep_end(mut m: Moved__) {
+    let n = m.to - m.top
+    __copy(m.mark, m.top, n)
+    __give_back(m.mark + n, m.base)
+    // (a list that grows on takes three times its size at first)
+    m.limit = if m.base == 0 { n } else { n * 4 + max(m.base, m.walked * 2) }
+}
+// Was the list at `p` gone through before, as part of something else? And is it not too deep in others?
+fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {
+    if m.phase == 0 or n == 0 and m.phase == 1 { return true }
+    if m.phase == 2 and p >= m.top and p < __slot(0) or m.phase == 3 and p >= m.mark and p < m.top { return true }
+    m.deep += 1
+    if m.phase == 1 {
+        // only now can it be given up: later, half of it would have moved
+        m.walked += n * 16
+        if m.deep > 300 or m.walked > m.most * 8 { m.phase = 0 }
+    }
+    return m.phase == 0
+}
+fn __keep_items<T>(xs: [mut]T, n: i64, size: i64, mut m: Moved__) -> [mut]T {
+    let p = __ptr(xs)
+    if m.phase == 3 { return if p >= m.top and p < m.to { __shift(xs, m.by) } else { xs } }
+    // (the last list from before the loop may have grown in its place, into what came after)
+    if p >= m.top or p + xs.len * size <= m.mark or m.phase == 0 { return xs }
+    let bytes = n * size
+    if m.phase == 1 {
+        m.seen += (bytes + 15) & -16
+        if m.seen > m.most { m.phase = 0 }
+        return xs
+    }
+    if n == 0 { return xs[0..0] }
+    let q = __alloc(bytes)
+    __copy(q, p, bytes)
+    return __shift(xs[0..n], p - q)
+}
+fn __keep_text(s: str, mut m: Moved__) -> str {
+    let p = __ptr(s.bytes)
+    if m.phase == 3 { return if p >= m.top and p < m.to { __mem(p - m.by, s.len) } else { s } }
+    if p >= m.top or p + s.len <= m.mark or m.phase == 0 { return s }
+    if m.phase == 1 {
+        m.seen += (s.len + 15) & -16
+        if m.seen > m.most { m.phase = 0 }
+        return s
+    }
+    let q = __alloc(s.len)
+    __copy(q, p, s.len)
+    return __mem(q, s.len)
+}
+
 // ---- results ----
 enum Result<T, E> { Ok(T), Err(E) }
 // The value of a result; stops the program with the error's message if it failed.

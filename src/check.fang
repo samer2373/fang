@@ -4,9 +4,9 @@
 // `scratch` escape rules.
 
 enum IN {
-    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, MulHigh, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
+    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Shift, MulHigh, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
 }
-const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __mul_high sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
+const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __shift __mul_high sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
 
 fn Comp.clone(mut self, n: i64) -> i64 {
     if n == 0 { return 0 }
@@ -3556,7 +3556,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     match k {
         .Mem => { ret = self.t_str }
         .SetSlot, .Copy, .Zero, .Store => { ret = self.t_void }
-        .Ptr, .Str, .Grow => { any = true }
+        .Ptr, .Str, .Grow, .Shift => { any = true }
         .Sqrt, .Floor => {
             self.check(nd.b, if exp != 0 and self.types[exp].kind == TyK.Float { exp } else { self.t_f64 })
             ret = self.nodes[nd.b].ty
@@ -3598,6 +3598,10 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
         if k == IN.Grow and self.is_list(t) { self.err(nd.pos, "private", "`__grow` needs a slice", "") }
         if k != IN.Grow and self.is_list(t) { self.nodes[n].a = self.coerce(nd.b, self.slice_of(self.elem_of(t), false), "the argument") as i32 }
         if k == IN.Str { return self.t_str }
+        if k == IN.Shift {
+            self.check(self.nodes[nd.b].next, self.t_i64)
+            return t
+        }
         if k == IN.Grow {
             let nn = self.nodes[nd.b].next as i64
             self.check(nn, self.t_i64)
@@ -4357,6 +4361,7 @@ fn Comp.check_stmt(mut self, n: i64) {
     self.cur_stmt = n
     self.stmts.push(n)
     if nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor {
+        if nd.kind == NK.While or nd.kind == NK.ForRange { self.note_loop(n) }
         // which loop would a `break` in the head of a loop leave?
         let was = self.head_at
         self.head_at = self.loop_depth + 1
@@ -5296,6 +5301,8 @@ fn Comp.check_inst(mut self, id: i64) {
         body = d.body
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup" {
         body = self.node(NK.Block, d.pos, self.dup_body(d.pos, base), 0)
+    } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__carry" {
+        body = self.gen_body(self.keep_text(self.locals[base].ty))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {
         body = self.gen_body(self.args_text(self.syms[d.sym], if self.syms[d.sym] == "__arg_value" { fi.ret as i64 } else { self.locals[base].ty as i64 }, d.pos))
     } else {

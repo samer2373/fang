@@ -8,6 +8,7 @@ use "parse"
 use "types"
 use "check"
 use "last"
+use "tidy"
 use "views"
 use "keys"
 use "prove"
@@ -22,7 +23,7 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.4.2"
+const VERSION = "0.4.3"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
@@ -646,6 +647,9 @@ fn main() {
     c.test_mode = cmd == "test"
     c.tests_like = if cmd == "test" { only } else { "" }
     c.debug = debug
+    // (to try things out: after how many bytes a loop gives memory back; 0: in every round)
+    c.tidy_after = (env("FANG_TIDY") ?? "").parse_int() ?? 8388608
+    c.no_tidy = env("FANG_TIDY") == "off"
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
     if c.diags.len == 0 and allow >= 0 { refuse(mut c, allow) }
@@ -682,6 +686,7 @@ fn main() {
         prove_report(mut c)
         exit(0)
     }
+    c.tidy_loops()
     if cmd == "emit-c" {
         write_out(emit_text(mut c))
         exit(0)

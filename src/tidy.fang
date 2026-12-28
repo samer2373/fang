@@ -1,0 +1,332 @@
+// Loops give memory back.
+//
+//     var known = Map<str, i64>{}
+//     for line in read_stdin().lines() {
+//         let words = line.split(' ')          // gone after the round
+//         known.bump(words[0].upper(), 1)      // the text is needed longer
+//     }
+//
+// What a round of a loop has made can only be reached afterwards through variables from outside the loop that are changed in it. So when a
+// loop has made some MB since it began, what these variables hold of that is moved together, and the rest is given back: `__carry` in std/core
+// goes through them, a function per type that is written here. Memory from before the loop stays where it is, whoever looks at it.
+//
+// This works because lists and maps are values: nobody else sees what is in the variable, and wherever that would show there was a copy
+// before. It is left out where it does not hold: for what came in as `mut`, for what holds references or slices, and where a slice of texts
+// or lists might look into such a variable. Then memory is kept until the function's caller, or a `scratch`, gives it back.
+use "types"
+
+// A loop as it was checked: `keep` is a variable made for it, just before its own; all outside of it have lower numbers.
+struct Loop { node: i32, keep: i32, region: i32 }
+
+fn Comp.note_loop(mut self, n: i64) {
+    if self.in_std or self.trusted or self.guess != 0 or self.no_tidy { return }
+    if self.t_moved == 0 {
+        self.t_moved = self.named_type(self.sym_type[self.std_sym("Moved__")], [])
+        self.layout(self.t_moved)
+    }
+    let l = self.new_local(0, self.t_moved, true, self.nodes[n].pos)
+    self.loops_seen[n] = Loop{node: n as i32, keep: l as i32, region: self.cur_region as i32}
+}
+
+fn Comp.tidy_loops(mut self) {
+    if self.no_tidy or self.uses_c() { return }
+    self.makes = [0 as u8; self.insts.len]
+    let n = self.insts.len
+    for i in 1..n {
+        let f = self.insts[i]
+        if f.done and f.body != 0 and not self.files[self.fns[f.decl].file].is_std {
+            self.cur_inst = i
+            self.tidy_in(f.body, i)
+        }
+    }
+    self.cur_inst = 0
+    self.check_rest(n)
+}
+fn Comp.tidy_in(mut self, first: i64, inst: i64) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return }
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { self.tidy_in(k, inst) } }
+        if nd.kind == NK.While or nd.kind == NK.ForRange { if let l = self.loops_seen.get(n) { self.tidy(l, inst) } }
+        n = nd.next
+    }
+}
+
+// Does something in `first`, or what it calls, ask for memory?
+fn Comp.makes_any(mut self, first: i64) -> bool {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        match nd.kind {
+            .TName, .TSlice, .TArray, .TRef, .TOpt, .TFn => { return false }
+            .New, .ArrayRep, .ArrayLit, .Interp, .Lambda => { return true }
+            .Intrin => { if nd.x == IN.Grow as i64 { return true } }
+            .Call => {
+                if nd.flag == 4 { return true }
+                if self.inst_makes(nd.x) { return true }
+            }
+            else => {}
+        }
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 and self.makes_any(k) { return true } }
+        n = nd.next
+    }
+    return false
+}
+// (a function on its way to itself counts as one that does not: if it does, that is found on the way)
+fn Comp.inst_makes(mut self, i: i64) -> bool {
+    if i >= self.makes.len { return true }      // of a loop in this one, that got its `__carry` already
+    if self.makes[i] != 0 { return self.makes[i] == 2 }
+    self.makes[i] = 1
+    let f = self.insts[i]
+    let d = self.fns[f.decl]
+    let yes = self.files[d.file].is_std and self.syms[d.sym].starts_with("__alloc") or self.makes_any(f.body)
+    self.makes[i] = if yes { 2 } else { 1 }
+    return yes
+}
+
+// The variables from outside that the loop `l` names, if they all allow for it.
+fn Comp.kept_by(mut self, first: i64, l: Loop, mut roots: List<i64>) -> bool {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return true }
+        if nd.kind == NK.Local and nd.x < l.keep and not roots.has(nd.x) {
+            let v = self.locals[nd.x]
+            if v.mutable or v.by_ref {
+                if self.has_ptr(v.ty, 0) {
+                    if v.by_ref or v.origin != 0 or v.moves != 0 or not self.can_keep(v.ty) or self.crosses(l.region, v.region) { return false }
+                    roots.push(nd.x)
+                }
+            } else if self.has_ptr(v.ty, 2) { return false }
+        }
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 and not self.kept_by(k, l, mut roots) { return false } }
+        n = nd.next
+    }
+    return true
+}
+// Is there a `par for` between the regions? Then others work on the same variable.
+fn Comp.crosses(self, from: i64, to: i64) -> bool {
+    var r = from
+    while r != to and r != 0 {
+        if self.regions[r].kind == 1 { return true }
+        r = self.regions[r].parent
+    }
+    return r != to
+}
+// Can `__carry` go through a value of this type? Not with references, slices and functions in it, nor through the library's own things, some
+// of which note addresses as numbers.
+fn Comp.can_keep(mut self, t: i64) -> bool {
+    if let known = self.keepable.get(t) { return known }
+    self.keepable[t] = true
+    self.layout(t)
+    let ty = self.types[t]
+    var ok = true
+    match ty.kind {
+        .Slice, .Ref, .Fn, .Err => { ok = false }
+        .Opt, .Array => { ok = self.can_keep(ty.elem) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) {
+                for i in 0..ty.nargs { if not self.can_keep(self.tylist[ty.args + i]) { ok = false } }
+            } else {
+                let file = self.files[self.file_of(ty.decl)]
+                if (file.is_std or file.module) and self.has_ptr(t, 0) and not self.is_tuple(t) {
+                    let nm = self.syms[self.tdecls[ty.decl].sym]
+                    if not [ "Result", "Deque", "Sorted", "Entry", "Json", "Growing", "CsvRow", "Output" ].has(nm) { ok = false }
+                }
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    if ty.kind == TyK.Struct { if not self.can_keep(f.ty) { ok = false } } else { for j in 0..f.nptys { if not self.can_keep(self.tylist[f.ptys + j * 2]) { ok = false } } }
+                }
+            }
+        }
+        else => {}
+    }
+    // what was found out on the way about types that hold each other may be wrong now
+    if not ok {
+        self.keepable.clear()
+        self.keepable[t] = false
+    }
+    return ok
+}
+// Does `t` look at memory that is not its own, in which there are texts or lists?
+fn Comp.looks(mut self, t: i64, mut seen: List<i64>) -> bool {
+    if seen.has(t) { return false }
+    seen.push(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Slice, .Ref => { return self.has_ptr(ty.elem, 0) }
+        .Fn => { return true }
+        .Opt, .Array => { return self.looks(ty.elem, mut seen) }
+        .Struct, .Enum => {
+            if self.is_list(t) or self.is_map(t) {
+                for i in 0..ty.nargs { if self.looks(self.tylist[ty.args + i], mut seen) { return true } }
+                return false
+            }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { if self.looks(f.ty, mut seen) { return true } } else { for j in 0..f.nptys { if self.looks(self.tylist[f.ptys + j * 2], mut seen) { return true } } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+// The value that the variable `l` was given where it was declared, or 0.
+fn Comp.first_value(self, first: i64, l: i64) -> i64 {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Let and nd.x == l and nd.c == 0 { return nd.b }
+        if nd.kind as i64 >= NK.TName as i64 { return 0 }
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { if let v = self.first_value(k, l).nonzero() { return v } } }
+        n = nd.next
+    }
+    return 0
+}
+fn i64.nonzero(self) -> ?i64 { return if self == 0 { none } else { self } }
+
+// May a slice or reference from outside the loop look into one of `roots`?
+fn Comp.looked_into(mut self, l: Loop, roots: List<i64>, inst: i64) -> bool {
+    if roots.len == 0 { return false }
+    for i in self.insts[inst].first_local as i64..l.keep as i64 {
+        let v = self.locals[i]
+        // a parameter came before all variables in here; what is `mut` in there is not touched by this loop, or it would not come this far
+        if v.is_param or v.scope_end != 0 and v.scope_end <= l.keep { continue }
+        var seen: List<i64> = []
+        if not self.looks(v.ty, mut seen) { continue }
+        if v.origin != 0 {
+            if roots.has(v.origin) { return true }
+            continue
+        }
+        // of something new that no variable has
+        var init = self.first_value(self.insts[inst].body, i)
+        while self.nodes[init].kind == NK.Slice or self.nodes[init].kind == NK.Retype { init = self.nodes[init].a }
+        if self.types[v.ty].kind != TyK.Slice or init == 0 or not self.is_new(init) { return true }
+    }
+    return false
+}
+
+// Puts what is needed at the start of every round: there, no value is on its way.
+//     if __full(m) { __keep_start(mut m); __carry(mut a, mut m); if __keep_worth(mut m) { __carry(mut a, mut m); __keep_put(mut m); __carry(mut a, mut m); __keep_end(mut m) } }
+fn Comp.tidy(mut self, l: Loop, inst: i64) {
+    let n = l.node as i64
+    let nd = self.nodes[n]
+    let body = (if nd.kind == NK.While { nd.b } else { nd.c }) as i64
+    if not self.makes_any(body) and not (nd.kind == NK.While and self.makes_any(nd.a)) { return }
+    var roots: List<i64> = []
+    if not self.kept_by(body, l, mut roots) or nd.kind == NK.While and not self.kept_by(nd.a, l, mut roots) or self.looked_into(l, roots, inst) { return }
+    self.tidied += 1
+    let pos = nd.pos as i64
+    let k = l.keep as i64
+    let std0 = self.in_std
+    self.in_std = true
+    self.cur_region = 0
+    let start = self.node(NK.Let, pos, 0, self.keep_call(pos, "__moved", 0, self.int_node(pos, self.tidy_after, self.t_i64)))
+    self.nodes[start].x = k
+    self.nodes[start].flag = 1
+    self.nodes[start].ty = self.t_void as i32
+    var run = 0
+    if roots.len == 0 { run = self.keep_stmt(pos, "__keep_none", k) } else {
+        run = self.link(self.keep_stmt(pos, "__keep_start", k), self.keep_walk(pos, roots, k))
+        var more = self.link(self.keep_walk(pos, roots, k), self.keep_stmt(pos, "__keep_put", k))
+        more = self.link(more, self.link(self.keep_walk(pos, roots, k), self.keep_stmt(pos, "__keep_end", k)))
+        run = self.link(run, self.tnode(NK.If, pos, self.keep_call(pos, "__keep_worth", k, 0), self.tnode(NK.Block, pos, more, 0, self.t_void), self.t_void))
+    }
+    let check = self.tnode(NK.If, pos, self.keep_call(pos, "__full", k, 0), self.tnode(NK.Block, pos, run, 0, self.t_void), self.t_void)
+    let whole = self.tnode(NK.Block, pos, self.link(check, body), 0, self.t_void)
+    let loop = self.tnode(nd.kind, pos, 0, 0, self.t_void)
+    self.nodes[loop] = nd
+    self.nodes[loop].next = 0
+    if nd.kind == NK.While { self.nodes[loop].b = whole as i32 } else { self.nodes[loop].c = whole as i32 }
+    self.nodes[n] = Node{kind: NK.Block, pos: nd.pos, a: self.link(start, loop) as i32, next: nd.next, ty: nd.ty}
+    self.in_std = std0
+}
+// `f(mut root, mut k)`, `f(mut k)` or `f(value)`
+fn Comp.keep_call(mut self, pos: i64, f: str, k: i64, value: i64) -> i64 {
+    var args = value
+    if k != 0 {
+        let m = self.local_node(pos, k)
+        self.nodes[m].flag = 1
+        args = self.link(args, m)
+    }
+    let c = self.mk_call(pos, f, args)
+    self.check(c, 0)
+    return c
+}
+fn Comp.keep_stmt(mut self, pos: i64, f: str, k: i64) -> i64 { return self.tnode(NK.ExprStmt, pos, self.keep_call(pos, f, k, 0), 0, self.t_void) }
+fn Comp.keep_walk(mut self, pos: i64, roots: List<i64>, k: i64) -> i64 {
+    var out = 0
+    for r in roots {
+        let x = self.local_node(pos, r)
+        self.nodes[x].flag = 1
+        out = self.link(out, self.tnode(NK.ExprStmt, pos, self.keep_call(pos, "__carry", k, x), 0, self.t_void))
+    }
+    return out
+}
+
+// The body of `fn __carry<T>(mut x: T, mut m: Moved__)`
+fn Comp.keep_text(mut self, t: i64) -> str {
+    self.layout(t)
+    let ty = self.types[t]
+    var o = List<u8>{}
+    o.add("\{\n")
+    match ty.kind {
+        .Str => { o.add("x = __keep_text(x, mut m)\n") }
+        .Opt => { o.add("if let v = x \{\nvar w = v\n__carry(mut w, mut m)\nx = w\n\}\n") }
+        .Array => { o.add("for i in 0..{ty.n} \{ __carry(mut x[i], mut m) \}\n") }
+        .Struct => {
+            if self.is_list(t) {
+                let e = self.tylist[ty.args] as i64
+                self.layout(e)
+                let size = self.types[e].size
+                if not self.has_ptr(e, 0) { o.add("x.items = __keep_items(x.items, x.len, {size}, mut m)\n") } else {
+                    o.add("if __keep_known(__ptr(x.items), x.len, mut m) \{ return \}\n")
+                    o.add("if m.phase != 3 \{ x.items = __keep_items(x.items, x.len, {size}, mut m) \}\n")
+                    o.add("for i in 0..x.len \{\nif m.phase == 0 \{ return \}\n__carry(mut x.items[i], mut m)\n\}\n")
+                    o.add("if m.phase == 3 \{ x.items = __keep_items(x.items, x.len, {size}, mut m) \}\n")
+                    o.add("m.deep -= 1\n")
+                }
+            } else if self.is_map(t) {
+                o.add("x.slots = __keep_items(x.slots, x.slots.len, 8, mut m)\n__carry(mut x.keys, mut m)\n__carry(mut x.vals, mut m)\n")
+            } else {
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    if self.has_ptr(f.ty, 0) { o.add("__carry(mut x.{self.syms[f.sym]}, mut m)\n") }
+                }
+            }
+        }
+        .Enum => {
+            var plain = false
+            o.add("match x \{\n")
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                var any = false
+                for j in 0..f.nptys { if self.has_ptr(self.tylist[f.ptys + j * 2], 0) { any = true } }
+                if not any {
+                    plain = true
+                    continue
+                }
+                let nm = self.syms[f.sym]
+                var ps: List<str> = []
+                var qs: List<str> = []
+                for j in 0..f.nptys {
+                    ps.push("p{j}")
+                    qs.push("q{j}")
+                }
+                o.add(".{nm}({ps.join(", ")}) => \{\n")
+                for j in 0..f.nptys {
+                    o.add("var q{j} = p{j}\n")
+                    if self.has_ptr(self.tylist[f.ptys + j * 2], 0) { o.add("__carry(mut q{j}, mut m)\n") }
+                }
+                o.add("x = .{nm}({qs.join(", ")})\n\}\n")
+            }
+            if plain { o.add("else => \{\}\n") }
+            o.add("\}\n")
+        }
+        else => {}
+    }
+    o.add("\}\n")
+    return o.str()
+}

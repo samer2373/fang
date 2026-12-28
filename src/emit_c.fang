@@ -890,6 +890,16 @@ fn Comp.intrin_c(mut self, nd: Node) {
             self.ex(nd.a)
             return
         }
+        .Shift => {
+            self.w("(\{ ")
+            self.cty(nd.ty)
+            self.w(" s=")
+            self.ex(nd.a)
+            self.w("; s.p=(void*)((i64)s.p-(")
+            self.ex(self.nodes[nd.a].next)
+            self.w(")); s; \})")
+            return
+        }
         .Load => {
             self.w("(*(i64u*)")
             self.ex(nd.a)

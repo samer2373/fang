@@ -259,8 +259,14 @@ that is changed later, a field, a list) copies what lies there. `==` does not co
 ## Memory
 
 There is no garbage collector, no `free` and no lifetimes. Lists, strings and `new` take memory from a
-per-thread arena, which costs an add and a compare. A `scratch` block gives everything allocated inside
-it back at the end:
+per-thread arena, which costs an add and a compare.
+
+Loops give memory back by themselves. When the rounds of a loop have made more than 8 MB, what the variables outside of it still hold is moved
+together, and the rest is free again. This is left out, and memory kept until something further out gives it back, where a loop changes texts,
+lists or maps that came in as a `mut` parameter, or variables that hold slices, references, functions or a handle with text in it, where a slice
+of texts or lists still looks into something the loop changes, and in programs that call C.
+
+A `scratch` block gives everything allocated inside it back at the end, at once and always:
 
 ```
 for file in files {
@@ -274,10 +280,10 @@ for file in files {
 The compiler rejects programs in which memory from a `scratch` block could still be reached afterwards
 (`scratch-escape`). Copy plain values out instead. Lists and maps from outside can be read inside, and a function may get
 them as `mut` there if all it writes into them is numbers and the like: `users[i].touch()`. `return`,
-`break` and `continue` may leave the block; `try` may not. Memory used outside any `scratch` lives until the program
-ends, so a loop that runs for ever needs one.
+`break` and `continue` may leave the block; `try` may not. A server's loop
+should have one: it keeps each request's memory small and does not depend on the rules above.
 
-With a lot of data: a list that grows moves to a place twice as large, and what it leaves is only given back by a `scratch`; `[x; n]` has its full size at once.
+With a lot of data: a list that grows moves to a place twice as large, and what it leaves is given back later, by a loop or a `scratch`; `[x; n]` has its full size at once.
 Do not collect a large output in one text, `write` it in parts:
 
 ```

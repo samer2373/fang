@@ -1,5 +1,10 @@
 # Changes that may concern your programs
 
+## 0.4.3
+
+- Loops give memory back without a `scratch` block: when the rounds of a loop have made more than 8 MB, what is still needed is moved together and the rest is
+  free again. A calculator that a model wrote needed 965 MB for 300,000 lines and now needs 45 MB, in about a third of the time. The guide says where this is left out.
+
 ## 0.4.2
 
 - Fewer copies: after `let v = self.vel`, a write to `self.pos` no longer makes `v` a copy: another field of the same variable has lists of its own. In the compiler itself 12 of 81 copies went away.

@@ -1600,6 +1600,13 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.load(RAX, m)
         }
         .Str => { self.into(nd.a, off) }
+        .Shift => {
+            self.into(nd.a, off)
+            self.gen(self.nodes[nd.a].next)
+            self.load(RCX, mem(RBP, off))
+            self.rr(0, 1, 0x2B, RCX, RAX)
+            self.store(mem(RBP, off), RCX)
+        }
         .Mem => {
             self.gen(nd.a)
             self.store(mem(RBP, off), RAX)

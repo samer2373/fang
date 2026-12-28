@@ -125,7 +125,7 @@ crashed("must", "fang: panic: ", "\n    called from crash:15 in main\n")
 crashed("twice", "crash:33:", "\n    called from crash:28 in main\n", no=("crash:27 in",))
 crashed("sort", "crash:3:55: index 2 out of bounds", "\n    called from crash:18 in lambda\n", "\n    called from crash:18 in main\n")
 crashed("deep", "fang: stack overflow", "\n    called from crash:9 in deep\n", " more ...\n", "\n    called from crash:20 in main\n")
-crashed("full", "out of memory", "\n    called from crash:23 in main\n", env={**os.environ, "FANG_MEMORY": "100"})
+crashed("full", "out of memory", "\n    called from crash:23 in main\n", env={**os.environ, "FANG_MEMORY": "100", "FANG_TIDY": ""})
 if linux:
     # the same in a program that is linked with the system's C library, and from another thread
     n += 1; open(f"{tmp}/crashc.fang", "w", encoding="utf-8").write('extern "c" { fn abs(x: i32) -> i32 }\n' + open(crash, encoding="utf-8").read().replace("fn main() {", "fn main() { print(abs(-4 as i32))"))
@@ -163,7 +163,7 @@ def script(name, *a):
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
     took.append((time.time() - t, " ".join([name, *a])))
 scripts = [("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("packages_test.py",), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/stock/test.py", "1", "6000"), ("../examples/postgres/test.py",), ("bind_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect"),
-    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("table_values.py",), ("table_names.py",), ("table_fields.py", "--dev", "23"), ("table_fields.py", "--release", "401"), ("table_names.py", "--release", "20"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600"), ("fuzz_patterns.py", "300")]
+    ("fuzz_math.py", "2000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("table_values.py",), ("table_names.py",), ("table_fields.py", "--dev", "23"), ("table_fields.py", "--release", "401"), ("table_names.py", "--release", "20"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600"), ("fuzz_patterns.py", "300"), ("fuzz_tidy.py", "60")]
 # many at once, but never more than half of the processors: some of them measure time
 n += len(scripts)
 with cf.ThreadPoolExecutor(max(4, min(10, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))
@@ -233,11 +233,17 @@ if sys.platform == "linux":
         time.sleep(0.005)
     if p.returncode or most > 1 << 30: bad.append(f"the compiler translates itself: exit {p.returncode}, {most >> 20} MB")
 tool("list of copies", ["copies", "--json", f"{tmp}/w.fang"], 0, '"code":"copy","at":', "w.fang:2:15", "copies this `List<i64>`")
-for m in ("--dev", "--release"):          # stops at the limit instead of taking all memory
+for m in ("--dev", "--release"):
+    # a loop gives back what its rounds made
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
+    if r.stdout != "20000\n": bad.append(f"memory of a loop {m}: {r}")
+    # without that, it stops at the limit instead of taking all memory
+    off = {**os.environ, "FANG_TIDY": "off"}
+    n += 1; subprocess.run([fang, "build", m, "--quiet", f"{tmp}/w.fang", "-o", f"{tmp}/w"], env=off)
+    r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.returncode != 101 or "out of memory" not in r.stderr: bad.append(f"memory limit {m}: {r}")
-    n += 1; r = subprocess.run([fang, "build", m, "--quiet", f"{here}/no_copies.fang", "-o", f"{tmp}/w"]); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
+    n += 1; r = subprocess.run([fang, "build", m, "--quiet", f"{here}/no_copies.fang", "-o", f"{tmp}/w"], env=off); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.stdout != "42080000\n40000 40000 40000 20000 40000\n": bad.append(f"no copies {m}: {r}")
 import glob
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)
