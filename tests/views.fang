@@ -297,6 +297,23 @@ test "from one grid into another, both parameters" {
     blur_into(f.cells, mut f.cells)
     assert f.cells == out
 }
+fn put_out(mut v: i64, m: Map<str, i64>) -> i64 {
+    v = 2
+    return m.get("k") ?? 0
+}
+struct Named { m: Map<str, i64>, xs: List<i64> }
+fn put_in(mut to: List<i64>, n: &Named) -> i64 {
+    let was = n.xs
+    to[0] = 5
+    return was[0]
+}
+test "one object, two names" {
+    let p = new Named{m: Map<str, i64>{}, xs: [1]}
+    p.m["k"] = 1
+    let q = p
+    assert put_out(mut p.m["k"], q.m) == 1 and q.m.get("k") == 2
+    assert put_in(mut p.xs, q) == 1 and q.xs[0] == 5
+}
 test "a copy stays what it is when a kept slice is written through" {
     var a = [1, 1, 1]
     let ws = [a.view_mut()]

@@ -10,7 +10,7 @@
 - A race: a `par for` that wrote to a list and read it through a slice kept in another list or map (`vs[0][k]`). The result changed from run to run. It is a `par-alias` now.
 - A copy that was none: `let ws = [xs.view_mut()]`, `let m = xs`, and a write through `ws[0]` showed in `m`; also when a function wrote through it, or the list was an argument.
 - The same with one object under two names: in `merge(mut a.xs, b.xs)`, with `a` and `b` references to one object, `merge` saw its second parameter change; also `let src = f.xs` next to
-  a `mut` parameter that was that very list. The value is a copy now where the types and fields allow that they are the same (`fang copies` shows it).
+  a `mut` parameter that was that very list, or a number or struct out of it (`f(mut r.xs[0], r)`). The value is a copy now where the types and fields allow that they are the same (`fang copies` shows it).
 - `contract-effect` also when a contract changes something through a slice or reference that it first puts into a list or struct of its own.
 
 A call that has to work on a copy because of such a slice says so (warning `copies`): with a large value and many calls that costs time and memory.
@@ -23,6 +23,7 @@ the call or loop, or keep lists instead of slices in there.
 - `scratch { users[0].touch() }` with `users` from outside, when `touch` (and what it hands `self` on to) only writes numbers and the like. It was a `scratch-escape` whenever the
   element held a text or a list, which servers met all the time.
 - `swap(mut users[0], mut users[1])`, `f(mut p.pos.x, mut p.size)`: places that cannot overlap, by what is written there. It was an `aliased-mut`.
+- `add(mut self.pos, self.vel)` no longer copies `vel`: two fields are never the same list.
 - A slice given in `new` can be taken again.
 - `par for` over lists of lists: `out[y][x] = f.cells[y][x]` when `out` is a variable of the function and the other grid lies elsewhere, also behind a reference. It was a `par-alias`.
   With `mut out` as a parameter, take the other grid as a parameter, too (`cells: List<List<i64>>`): the call then sees to it that they differ.

@@ -10,6 +10,7 @@ enum E { No, Has(xs: List<i64>) }
 fn set(mut to: List<i64>) { to[0] = 77 }
 fn set2(mut to: List<i64>) { set(mut to) }
 fn put(mut x: i64) { x = 77 }
+fn trade(mut x: i64, mut y: i64) { let t = x; x = y; y = t }
 fn obj(mut o: Obj) { o.xs[0] = 77; o.x.xs[0] = 77; o.g[0][0] = 77 }
 fn far(o: &mut Obj) { obj(mut o) }
 fn In.touch(mut self) { self.xs[0] = 77 }
@@ -42,6 +43,30 @@ def program(names, where, body):
     return PRE + head + "\n    " + body.replace("\n", "\n    ") + "\n}\nfn main() {\n    let r = new Obj{xs: [1, 1], x: In{n: 0, xs: [1, 1]}, g: [[1, 1]]}\n    " + call + f"\n    print({where.replace('O', 'r')}[0])\n}}\n"
 jobs = [(program(n, w, f"{t}\n{x}\nprint({g})"), "1") for n in NAMES for w in WHERE for x in WRITE for t, g in TAKE] + [(program(n, w, b.replace("W", x.replace("\n", "; "))), "1") for n in NAMES for w in WHERE for x in WRITE for b in BLOCK]
 jobs += [(program(n, w, f"print({c})"), "1002" if c.startswith("grown") else "1") for n in NAMES for w in WHERE for c in CALL if not (c.startswith("part") and w != "O.x.xs" or c.startswith("rows") and w != "O.g[0]")]
+# the changed one is only a part of what lies in a list: a number, a struct, a whole row; it is a `mut` parameter, sometimes of a function further down
+PARTS = [("mut a: i64", "O.g[0][0]", "a", "O.g", "[0][0]"), ("mut a: List<i64>", "O.g[0]", "a[0]", "O.g", "[0][0]"), ("mut a: Num", "O.s[0]", "a.n", "O.s", "[0].n"), ("mut a: i64", "O.s[0].n", "a", "O.s", "[0].n"), ("mut a: Deep", "O.s[0].d", "a.z", "O.s", "[0].d.z"), ("mut a: i64", "O.c[1]", "a", "O.c", ".get(1)!"), ("mut a: i64", "O.xs[0]", "a", "O.xs", "[0]"), ("mut a: i64", "O.x.xs[0]", "a", "O.x", ".xs[0]")]
+HOW = ["P = 77", "P += 76", "put(mut P)", "let t = P\nP = t + 76", "trade(mut P, mut z)"]
+def piece(p, how, take, down, sees):
+    par, place, change, src, get = p; how = how.replace("P", change); src = src.replace("O", "b[0]" if sees.startswith("List") else "b")
+    ty = {"O.g": "List<List<i64>>", "O.s": "List<Num>", "O.c": "Map<i64, i64>", "O.xs": "List<i64>", "O.x": "In"}[p[3]]
+    pre = PRE.replace("c: Map<i64, i64> }", "c: Map<i64, i64>, s: List<Num> }\nstruct Num { n: i64, d: Deep }\nstruct Deep { z: i64 }")
+    if take == "ARG": work = f"fn last({par}, m: {ty}) -> i64 {{\n    var z = 77\n    {how.replace(chr(10), chr(10) + '    ')}\n    return m{get}\n}}\nfn work({par}, b: {sees}) -> i64 {{ return last(mut a, {src}) }}\n"
+    else: work = f"fn work({par}, b: {sees}) -> i64 {{\n    var z = 77\n    {take} m = {src}\n    {how.replace(chr(10), chr(10) + '    ')}\n    return m{get}\n}}\n"
+    if down: work += f"fn over({par}, b: {sees}) -> i64 {{ return work(mut a, b) }}\n"
+    return pre + work + "fn main() {\n    let r = new Obj{xs: [1, 1], x: In{n: 0, xs: [1, 1]}, g: [[1, 1]], s: [Num{n: 1, d: Deep{z: 1}}]}\n    r.c[1] = 1\n    print(" + f"{'over' if down else 'work'}(mut {place.replace('O', 'r')}, {'[r]' if sees.startswith('List') else 'r'}))\n    print({place.replace('O', 'r').replace('c[1]', 'c.get(1)!')}{'[0]' if place == 'O.g[0]' else '.n' if place == 'O.s[0]' else '.z' if place.endswith('.d') else ''})\n}}\n"
+# the call itself gets both: a piece, and what it lies in
+MORE = [("c: Map<i64, i64>", "O.c[1]", "i64", "x", "O.c", "Map<i64, i64>", ".get(1)!"), ("m: Map<str, Num>", 'O.ms["k"]', "Num", "x.n", "O.ms", "Map<str, Num>", '.get("k")!.n'), ("m", 'O.ms["k"].n', "i64", "x", "O.ms", "Map<str, Num>", '.get("k")!.n'), ("m", 'O.ms["k"].d', "Deep", "x.z", "O.ms", "Map<str, Num>", '.get("k")!.d.z'),
+ ("m", 'O.mm["k"]', "Map<str, i64>", 'x["j"]', "O.mm", "Map<str, Map<str, i64>>", '.get("k")!.get("j")!'), ("m", 'O.mm["k"]["j"]', "i64", "x", "O.mm", "Map<str, Map<str, i64>>", '.get("k")!.get("j")!'), ("m", 'O.mm["k"]["j"]', "i64", "x", 'O.mm.get("k")!', "Map<str, i64>", '.get("j")!'), ("m", 'O.mm["k"]["j"]', "i64", "x", 'O.mm["k"]', "Map<str, i64>", '.get("j")!'),
+ ("m", 'O.lm[0]["k"]', "i64", "x", "O.lm[0]", "Map<str, i64>", '.get("k")!'), ("m", 'O.lm[0]["k"]', "i64", "x", "O.lm", "List<Map<str, i64>>", '[0].get("k")!'), ("m", "O.lm[0]", "Map<str, i64>", 'x["k"]', "O.lm", "List<Map<str, i64>>", '[0].get("k")!'), ("m", 'O.ml["k"]', "List<i64>", "x[0]", "O.ml", "Map<str, List<i64>>", '.get("k")![0]'), ("m", 'O.ml["k"][0]', "i64", "x", "O.ml", "Map<str, List<i64>>", '.get("k")![0]'),
+ ("m", 'O.ml["k"][0]', "i64", "x", 'O.ml["k"]', "List<i64>", "[0]"), ("m", "O.g[0][0]", "i64", "x", "O.g", "List<List<i64>>", "[0][0]"), ("m", "O.g[0][0]", "i64", "x", "O.g[0]", "List<i64>", "[0]"), ("m", "O.s[0]", "Num", "x.n", "O.s", "List<Num>", "[0].n"), ("m", "O.s[0].d.z", "i64", "x", "O.s", "List<Num>", "[0].d.z"), ("m", "O.x.xs[0]", "i64", "x", "O.x", "In", ".xs[0]")]
+def next_to(p, names, how):
+    _, place, ty, change, src, sty, get = p; params, rd, wr, call = names
+    pre = PRE.replace("c: Map<i64, i64> }", "c: Map<i64, i64>, s: List<Num>, ms: Map<str, Num>, mm: Map<str, Map<str, i64>>, lm: List<Map<str, i64>>, ml: Map<str, List<i64>> }\nstruct Num { n: i64, d: Deep }\nstruct Deep { z: i64 }")
+    head = "fn work(r: &mut Obj) {\n    let p = r\n    let q = p" if params == "LOCAL" else f"fn Obj.work(mut self, {params[5:]}) {{" if params.startswith("SELF") else f"fn work({params}) {{"
+    a = src.replace("O", rd); say = {"arg": f"last(mut {place.replace('O', wr)}, {a})", "let": f"last(mut {place.replace('O', wr)}, m)", "in": f"held(mut {place.replace('O', wr)}, Keep{{m: {a}}})"}[how]
+    return pre + f"struct Keep {{ m: {sty} }}\nfn last(mut x: {ty}, m: {sty}) -> i64 {{\n    {change} = 77\n    return m{get}\n}}\nfn held(mut x: {ty}, m: Keep) -> i64 {{\n    {change} = 77\n    return m.m{get}\n}}\n" + head + (f"\n    let m = {a}" if how == "let" else "") + f"\n    print({say})\n}}\nfn main() {{\n    let r = new Obj{{xs: [1], x: In{{n: 0, xs: [1]}}, g: [[1]], s: [Num{{n: 1, d: Deep{{z: 1}}}}]}}\n    r.c[1] = 1\n    r.ms[\"k\"] = Num{{n: 1, d: Deep{{z: 1}}}}\n    var j = Map<str, i64>{{}}\n    j[\"j\"] = 1\n    r.mm[\"k\"] = j\n    var k = Map<str, i64>{{}}\n    k[\"k\"] = 1\n    r.lm.push(k)\n    r.ml[\"k\"] = [1]\n    {call}\n    let m = r{src[1:]}\n    print(m{get})\n}}\n"
+jobs += [(next_to(p, n, h), "1") for p in MORE for n in NAMES for h in ("arg", "let", "in")]
+jobs += [(piece(p, h, t, d, s), "1") for p in PARTS for h in HOW for t in ("let", "var", "ARG") for d in (False, True) for s in ("&Obj", "List<&Obj>")]
 jobs = [j for j in jobs if j[0]]
 def one(job):
     i, (src, want) = job; f = f"{tmp}/{i}.fang"; open(f, "w").write(src)

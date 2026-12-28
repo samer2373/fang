@@ -174,7 +174,7 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/table_apart.py`: 4,500 pairs of places given as `mut` together; those that can be the same must be refused.
 - `tests/table_reach.py`: a `mut` place next to everything that can hold a slice or reference that leads there, 1,560 programs; the prover relies on nobody else changing it.
 - `tests/table_race.py`: loops that write to a list and read it through whatever leads there, about 1,000 of them.
-- `tests/table_names.py`: one object under two names, a list taken as a value through one and changed through the other, 5,400 programs; the value must stay what it was.
+- `tests/table_names.py`: one object under two names, a list taken as a value through one and changed through the other, 6,450 programs; the value must stay what it was.
 - `tests/table_values.py`: every way to copy a list, while a slice of the original is kept in every kind of thing and written through; 4,065 programs.
 - `tests/fuzz_par.py`: nested `par for` loops with totals; what is accepted must give the same on one core, on eight, and in the build without threads.
 - `tests/fuzz_sums.py`: loops with numbers close to the limits of their types; both backends must stop, or give the same.

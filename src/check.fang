@@ -223,6 +223,8 @@ fn Comp.own(mut self, n: i64) -> i64 {
 const FAR = -7
 // and one of a list in a `mut` parameter: that is the caller's, and may be what a reference leads to; but never another `mut` parameter
 const LENT = -8
+// and one of a `mut` parameter as a whole, or of a number in it: some caller may have taken it out of a list
+const PART = -9
 // Does the value `n` lie behind a reference, where others may change it under another name?
 fn Comp.behind(self, n: i64) -> bool {
     var cur = n
@@ -254,6 +256,11 @@ fn Comp.change_far(mut self, n: i64, whole: bool, moves: bool) {
         cur = nd.a
     }
     let lent = not out and self.is_lent(cur)
+    if lent and self.nodes[cur].x >= self.first_own {
+        self.change(PART, 0)
+        self.change_at[self.change_at.len - 1].ty = self.locals[self.nodes[cur].x].ty
+        self.change_at[self.change_at.len - 1].elem = (self.nodes[cur].x - self.first_own + 1) as i32
+    }
     if not out and not lent { return }
     cur = n
     var known = false            // that it is in a slice
@@ -335,6 +342,19 @@ fn Comp.settle_later(mut self) {
             }
         }
     }
+    // which `mut` parameters are ever part of a list
+    var parts = Map<i64, bool>{}
+    var more = true
+    while more {
+        more = false
+        for p in self.parts {
+            let k = p.inst as i64 << 16 | p.param
+            if not parts.has(k) and (p.from == 0 or parts.has(p.from as i64 << 16 | p.by)) {
+                parts[k] = true
+                more = true
+            }
+        }
+    }
     var fixed = Map<i64, bool>{}
     for l in self.later {
         if fixed.has(l.node) { continue }
@@ -344,7 +364,7 @@ fn Comp.settle_later(mut self) {
         var hit = false
         var both = List<i32>{}
         for t in self.reached(l.arg) { if mine.has(t) { both.push(t) } }
-        for what in does[l.inst] { if self.touched(what, both) { hit = true } }
+        if l.part != 0 { hit = parts.has(l.owner as i64 << 16 | l.part) } else { for what in does[l.inst] { if self.touched(what, both) { hit = true } } }
         if not hit { continue }
         fixed[l.node] = true
         if l.kept { self.warn_kept(l) }
@@ -543,9 +563,14 @@ fn Comp.settle(mut self, v: View) {
     if not hit {
         // calls that may have changed it, depending on what these functions do
         if v.far or v.lent {
+            var sorts: List<i32> = []
             for i in v.from as i64..self.changed.len {
                 let c = self.change_at[i]
                 if c.inst != 0 and self.changed[i] == FAR and not self.unseen(v, i) and not self.too_late(v, i) { self.later.push(Later{node: if v.in_a { self.nodes[v.node].a } else { self.nodes[v.node].b }, ty: v.ty, map: v.map, inst: c.inst, arg: c.ty, depth: v.depth, owner: self.cur_inst as i32}) }
+                if v.far and self.changed[i] == PART and not sorts.has(c.elem) and not self.unseen(v, i) and not self.too_late(v, i) {
+                    sorts.push(c.elem)
+                    self.put_part(if v.in_a { self.nodes[v.node].a as i64 } else { self.nodes[v.node].b as i64 }, v.ty, v.map, c.ty, c.elem, v.depth)
+                }
             }
         }
         return
@@ -555,6 +580,35 @@ fn Comp.settle(mut self, v: View) {
     self.loop_depth = v.depth
     if v.in_a { self.nodes[v.node].a = self.dup(nd.a) as i32 } else { self.nodes[v.node].b = self.dup(nd.b) as i32 }
     self.loop_depth = depth
+}
+// `node`, of type `ty`, must be a copy if parameter `p` of this function, of type `t`, is ever part of a list like those in it.
+fn Comp.put_part(mut self, node: i64, ty: i64, map: i64, t: i64, p: i64, depth: i64) {
+    var mine: List<i32> = []
+    self.lists_in(ty, mut mine)
+    if map != 0 { mine.push(map as i32) }
+    for m in mine { for k in 0..self.types[m].nargs { if self.has_inside(self.tylist[self.types[m].args + k], t, 0) {
+        self.later.push(Later{node: node as i32, ty: ty as i32, map: map as i32, depth: depth as i32, owner: self.cur_inst as i32, part: p as i32})
+        return
+    } } }
+}
+// Notes for `put_part` what the `mut` parameter `i` of `inst` gets here.
+fn Comp.hand_part(mut self, arg: i64, inst: i64, i: i64) {
+    let p = self.steps_of(arg)
+    var from = 0
+    var by = 0
+    if self.nodes[p[0]].kind == NK.Local {
+        let l = self.nodes[p[0]].x
+        var inside = false
+        for s in p { if self.nodes[s].kind == NK.Index and self.types[self.nodes[self.nodes[s].a].ty].kind != TyK.Array { inside = true } }
+        if not inside {
+            if not self.locals[l].by_ref { return }
+            if l >= self.first_own {
+                from = self.cur_inst
+                by = l - self.first_own + 1
+            }
+        }
+    }
+    self.parts.push(Given{inst: inst as i32, param: (i + 1) as i32, from: from as i32, by: by as i32})
 }
 // `n` holds a List and is passed where a writable slice is wanted.
 fn Comp.lend(mut self, n: i64, want: i64) -> bool {
@@ -1287,6 +1341,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             } else if self.nodes[arg].ty != self.t_err {
                 if (marked or recv and i == 0) and self.lvalue(arg, "modify") {
                     if not self.in_std { self.change_far(arg, false, self.only_moves(args, d)) }
+                    self.hand_part(arg, inst, i)
                     self.mut_arg(arg, pt)
                 }
                 if not (self.types[pt].kind == TyK.Slice and self.nodes[arg].kind == NK.Local) and self.holds_slice(pt, -1) { self.slice_out.push(pt as i32) }
@@ -1518,7 +1573,10 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i6
     }
     // `merge(mut a.xs, b.xs)`: `a` and `b` may be the same object
     if not self.in_std and self.listy(self.nodes[arg].ty) { for j in 0..args.len {
-        if j != i and self.params[d.params + j].mutable and self.one_thing(args[j], arg) { return true }
+        if j == i or not self.params[d.params + j].mutable { continue }
+        if self.one_thing(args[j], arg) { return true }
+        let w = if is_path(self.nodes[args[j]].kind) { self.steps_of(args[j])[0] } else { 0 }
+        if w != 0 and self.is_lent(w) and self.nodes[w].x >= self.first_own and self.behind(arg) { self.put_part(arg, self.nodes[arg].ty, self.map_of(arg), self.locals[self.nodes[w].x].ty, self.nodes[w].x - self.first_own + 1, self.loop_depth) }
     } }
     if o <= 0 {
         // several possible sources, such as `if c { a } else { b }`
@@ -1528,7 +1586,9 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i6
     }
     for j in 0..args.len {
         let ty = self.types[self.nodes[args[j]].ty]
-        if j != i and (self.params[d.params + j].mutable or ty.kind == TyK.Slice and ty.mutable) and self.origin(args[j]) == o { return true }
+        if j == i or not (self.params[d.params + j].mutable or ty.kind == TyK.Slice and ty.mutable) or self.origin(args[j]) != o { continue }
+        // `add(mut self.pos, self.vel)`
+        if ty.kind == TyK.Slice or not is_path(self.nodes[args[j]].kind) or not is_path(self.nodes[arg].kind) or not self.places_apart(args[j], arg) { return true }
     }
     return false
 }
@@ -1553,7 +1613,11 @@ fn Comp.one_thing(mut self, w: i64, r: i64) -> bool {
     while k > 0 {
         let nd = self.nodes[p[k]]
         if nd.kind == NK.Deref { break }
-        if nd.kind == NK.Index and self.is_list(self.nodes[nd.a].ty) { ours.push(self.nodes[nd.a].ty) }
+        if nd.kind == NK.Index {
+            // (`m["k"]` is an element of the values that the map keeps)
+            let m = self.nodes[nd.a]
+            if m.kind == NK.Field and self.is_map(self.nodes[m.a].ty) { ours.push(self.nodes[m.a].ty) } else if self.is_list(m.ty) or self.is_map(m.ty) { ours.push(m.ty) }
+        }
         k -= 1
     }
     var mine: List<i32> = []
