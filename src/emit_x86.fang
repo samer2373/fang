@@ -1824,6 +1824,12 @@ fn Comp.scratch_end_x(mut self, m: i64) {
     self.bind(l)
     self.load(RCX, mem(RBP, m))
     self.store(mem(-1, SLOTS), RCX)
+    self.no_newest()
+}
+// No text may grow in its place from before a mark into what is given back later: slot 43, see __join2 in std/core.
+fn Comp.no_newest(mut self) {
+    self.movi(RCX, 0)
+    self.store(mem(-1, SLOTS + 344), RCX)
 }
 
 fn Comp.st_x(mut self, n: i64) {
@@ -1981,6 +1987,7 @@ fn Comp.st_x(mut self, n: i64) {
             let m = self.slot(8)
             self.load(RAX, mem(-1, SLOTS))
             self.store(mem(RBP, m), RAX)
+            self.no_newest()
             self.scr.push(m)
             self.st_x(nd.a)
             self.scr.truncate(self.scr.len - 1)

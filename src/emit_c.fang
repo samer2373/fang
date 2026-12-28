@@ -1601,7 +1601,7 @@ fn Comp.extern_c(mut self, i: i64) {
     if f.nparams == 0 { self.w("void") }
     if d.open as i64 == f.nparams as i64 and d.open > 0 { self.w(",...") }
     self.w(") __asm__(RT_C_NAME \"{if d.name_str != 0 { self.strs[self.nodes[d.name_str].x] } else { self.syms[d.sym] }}\"); ")
-    if copies { self.w("i64 m=rt_get(0); ") }
+    if copies { self.w("i64 m=rt_mark_get(); ") }
     if text { self.w("char *r=") } else if f.ret != self.t_void {
         self.cty(f.ret)
         self.w(" r=")

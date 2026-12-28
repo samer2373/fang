@@ -51,6 +51,57 @@ fn __own_text(s: str) -> str {
     __copy(p, __ptr(s.bytes), s.len)
     return __mem(p, s.len)
 }
+// `a + b`. Texts never change: the one that was joined last, if nothing was asked for since, grows in its place, so that `s = s + x` does not go
+// through all of `s` each time. The old `s` stays what it was, its end is only no longer the end. Slot 43 says where that text ends.
+fn __join2(a: str, b: str) -> str {
+    let p = __ptr(a.bytes)
+    let n = a.len + b.len
+    if __newest(a) {
+        __alloc_up_to(p + n)
+        __copy(p + a.len, __ptr(b.bytes), b.len)
+        __set_slot(43, p + n)
+        return __mem(p, n)
+    }
+    let q = __alloc(n)
+    __copy(q, p, a.len)
+    __copy(q + a.len, __ptr(b.bytes), b.len)
+    __set_slot(43, q + n)
+    return __mem(q, n)
+}
+fn __newest(a: str) -> bool {
+    let e = __ptr(a.bytes) + a.len
+    return a.len > 0 and e == __slot(43) and (e + 15) & -16 == __slot(0)
+}
+fn __alloc_up_to(end: i64) {
+    let e = (end + 15) & -16
+    if e > __slot(1) { __no_memory(e - __slot(0)) }
+    __set_slot(0, e)
+}
+// The same for `"{a}: {n}"`: the list in which it is put together takes over `a`, and gives back at the end what it did not need.
+fn __text_from(a: str) -> List<u8> {
+    let p = __ptr(a.bytes)
+    if not __newest(a) or p & 15 != 0 {
+        var b = List<u8>{}
+        b.add(a)
+        return b
+    }
+    __set_slot(43, 0)
+    let room = ((a.len + 15) & -16) + 256
+    __alloc_up_to(p + room)
+    let all: [mut]u8 = __mem(p, room)
+    return List<u8>{items: all, len: a.len}
+}
+fn __text_end(b: List<u8>) -> str {
+    let p = __ptr(b.items)
+    if b.len > 0 and p + ((b.items.len + 15) & -16) == __slot(0) {
+        if __slot(0) > __slot(2) { __set_slot(2, __slot(0)) }
+        __set_slot(0, p + ((b.len + 15) & -16))
+        __set_slot(43, p + b.len)
+    }
+    return __str(b.items[0..b.len])
+}
+fn __join3(a: str, b: str, c: str) -> str { return __join2(__join2(a, b), c) }
+fn __join4(a: str, b: str, c: str, d: str) -> str { return __join2(__join2(__join2(a, b), c), d) }
 fn List<T>.add(mut self, s: str) {
     let need = self.len + s.len
     if need > self.items.len { self.items = __grow(self.items, need * 2 + 24, 0) }
@@ -1041,7 +1092,10 @@ fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
 // much there was to go through); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
 // before that, and then it is moved there. 0: not worth it.
 struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, walked: i64, most: i64, deep: i64, top: i64, to: i64, by: i64 }
-fn __moved(base: i64) -> Moved__ { return Moved__{mark: __slot(0), limit: base, base: base} }
+fn __moved(base: i64) -> Moved__ {
+    __set_slot(43, 0)
+    return Moved__{mark: __slot(0), limit: base, base: base}
+}
 fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit }
 fn __carry<T>(mut x: T, mut m: Moved__) {}
 // Nothing is needed.
@@ -1051,6 +1105,7 @@ fn __give_back(to: i64, base: i64) {
     if base < 4096 { for i in 0..(end - to) / 8 { __store(to + i * 8, -2459565876494606883) } }    // a test: whoever still looks there shall notice
     if end > __slot(2) { __set_slot(2, end) }
     __set_slot(0, to)
+    __set_slot(43, 0)
 }
 fn __keep_start(mut m: Moved__) {
     m.phase = 1

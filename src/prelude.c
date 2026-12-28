@@ -584,13 +584,14 @@ __asm__(".globl _start\n_start:\n.option push\n.option norelax\n la gp,__global_
 //PLATFORM
 #endif
 // scratch blocks: a mark covers this thread and (outside par) every worker's arena
-INL i64 rt_mark_get(void) { return rt_get(0); }
+// (slot 43: a text that was joined last may grow in its place, see __join2 in std/core, but not from before a mark into what is given back)
+INL i64 rt_mark_get(void) { rt_set(43, 0); return rt_get(0); }
 #ifdef FANG_POISON // testing aid: given-back memory is overwritten, so a value that outlives its block shows
 #define RT_POISON(from, to) __builtin_memset((void *)(from), 0xDD, (to) - (from))
 #else
 #define RT_POISON(from, to) (void)0
 #endif
-INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); }
+INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); rt_set(43, 0); }
 //GLUE
 // Where the program stands, for the list of calls after a trap: slot 33 address in the code, 34 stack, 35 frame pointer, 36 way back (arm), 39 whether the message says where, 37 the
 // table that src/trace.fang makes, 38 how far the program lies from where it was made for. The first one to come here counts.
@@ -797,7 +798,7 @@ typedef struct { i64 cur;
 INL void rt_scratch_begin(rt_scratch *m) { m->cur = rt_mark_get();
 #ifdef FANG_PAR
   m->n = rt_get(11) ? -1 : rt_started ? rt_nthreads : 0;
-  for (i64 i = 1; i < m->n; i++) m->w[i] = rt_t[i].slot[0];
+  for (i64 i = 1; i < m->n; i++) { m->w[i] = rt_t[i].slot[0]; rt_t[i].slot[43] = 0; }
 #endif
 }
 INL void rt_scratch_end(rt_scratch *m) { rt_mark_put(m->cur);

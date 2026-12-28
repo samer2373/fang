@@ -1537,7 +1537,7 @@ fn Comp.from_map(self, n: i64) -> bool {
 fn Comp.warn_text(mut self, pos: i64, name: str) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
     for w in self.warns { if w.pos == pos { return } }
-    self.warns.push(Diag{code: "copies", msg: "each round of this loop copies all of `{name}`", pos: pos, fix: "collect the pieces in a list: `var b = List<u8>\{\}` before the loop, `b.add(...)` in it, `b.str()` after", warn: true})
+    self.warns.push(Diag{code: "copies", msg: "each round of this loop may copy all of `{name}`", pos: pos, fix: "collect the pieces in a list: `var b = List<u8>\{\}` before the loop, `b.add(...)` in it, `b.str()` after", warn: true})
 }
 // Will a later argument change the memory of `arg`, a list or map passed by value?
 fn Comp.altered(mut self, arg: i64, args: []i64, i: i64) -> bool {
@@ -2955,14 +2955,22 @@ fn Comp.join_text(mut self, n: i64, nd: Node) -> i64 {
         let xd = self.nodes[x]
         let more = xd.kind == NK.Bin and xd.op == Op.Add and (xd.ty == 0 or x == n)
         let e = if more { xd.b as i64 } else { x }
-        let t = self.check(e, 0)
-        if t != self.t_str {
-            if t != self.t_err { self.err(self.nodes[e].pos, "type-mismatch", "only text can be added to text, found `{self.type_name(t)}`", "put values into the text: `\"total: \{x\}\"`") }
-            return self.t_err
+        if self.nodes[e].kind == NK.Interp and self.nodes[e].ty == 0 {
+            // `s + "{i}: "` in one go, too
+            var last = self.nodes[e].a as i64
+            while self.nodes[last].next != 0 { last = self.nodes[last].next }
+            self.nodes[last].next = parts as i32
+            parts = self.nodes[e].a
+        } else {
+            let t = self.check(e, 0)
+            if t != self.t_str {
+                if t != self.t_err { self.err(self.nodes[e].pos, "type-mismatch", "only text can be added to text, found `{self.type_name(t)}`", "put values into the text: `\"total: \{x\}\"`") }
+                return self.t_err
+            }
+            let p = self.node(NK.FieldInit, self.nodes[e].pos, e, 0)
+            self.nodes[p].next = parts as i32
+            parts = p
         }
-        let p = self.node(NK.FieldInit, self.nodes[e].pos, e, 0)
-        self.nodes[p].next = parts as i32
-        parts = p
         if not more { break }
         x = xd.a
     }
@@ -2971,6 +2979,27 @@ fn Comp.join_text(mut self, n: i64, nd: Node) -> i64 {
     self.nodes[n].a = parts as i32
     self.nodes[n].b = 0
     return self.check_interp(n, self.nodes[n])
+}
+// Texts that are checked already.
+fn Comp.join_all(mut self, pos: i64, es: List<i64>) -> i64 {
+    let std0 = self.in_std
+    self.in_std = true
+    var e = es[0]
+    var i = 1
+    while i < es.len {
+        let k = min(es.len - i, 3)
+        var last = e
+        for j in i..i + k {
+            self.nodes[last].next = es[j] as i32
+            last = es[j]
+        }
+        self.nodes[last].next = 0
+        e = self.mk_call(pos, "__join{k + 1}", e)
+        self.check(e, self.t_str)
+        i += k
+    }
+    self.in_std = std0
+    return e
 }
 fn Comp.fold(mut self, n: i64, op: Op, a: i64, b: i64, t: i64) -> i64 {
     if let v = self.eval_int(op, a, b) {
@@ -3580,7 +3609,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     var ret = self.t_i64
     var any = false
     match k {
-        .Mem => { ret = self.t_str }
+        .Mem => { ret = if exp != 0 and self.types[exp].kind == TyK.Slice and self.types[exp].elem == self.t_u8 { exp } else { self.t_str } }
         .SetSlot, .Copy, .Zero, .Store => { ret = self.t_void }
         .Ptr, .Str, .Grow, .Shift => { any = true }
         .Sqrt, .Floor => {
@@ -3974,13 +4003,40 @@ fn Comp.mk_call(mut self, pos: i64, name: str, args: i64) -> i64 {
     return self.node(NK.Call, pos, f, args)
 }
 fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
+    // `"{a}{b}"` with nothing but texts is `a + b`
+    var es: List<i64> = []
+    var q = nd.a as i64
+    while q != 0 {
+        let x = self.nodes[q]
+        if x.kind != NK.Str and (x.x != 0 or x.b != 0) { break }
+        let e = if x.kind == NK.Str { q } else { x.a as i64 }
+        if self.check(e, 0) != self.t_str { break }
+        es.push(e)
+        q = x.next
+    }
+    if q == 0 and es.len > 1 {
+        self.nodes[n].kind = NK.Seq
+        self.nodes[n].a = 0
+        self.nodes[n].b = self.join_all(nd.pos, es) as i32
+        return self.t_str
+    }
     let std0 = self.in_std
     let base = self.locals.len
     let u8n = self.node(NK.TName, nd.pos, 0, 0)
     self.nodes[u8n].sym = self.intern("u8") as i32
     let ln = self.node(NK.TName, nd.pos, u8n, 0)
     self.nodes[ln].sym = self.std_sym("List") as i32
-    let init = self.node(NK.StructLit, nd.pos, ln, 0)
+    var init = self.node(NK.StructLit, nd.pos, ln, 0)
+    // it begins with a text: the one that this list may go on with
+    var p = nd.a as i64
+    if es.len > 0 and self.nodes[es[0]].kind != NK.Str {
+        p = self.nodes[p].next
+        self.nodes[es[0]].next = 0
+        init = self.mk_call(nd.pos, "__text_from", es[0])
+        self.in_std = true
+        self.check(init, 0)
+        self.in_std = std0
+    }
     let bsym = self.intern("$b")
     let lb = self.node(NK.Let, nd.pos, 0, init)
     self.nodes[lb].sym = bsym as i32
@@ -3989,7 +4045,6 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
     let bl = self.sym_local[bsym] as i64
     // user expressions must not see `$b` of an enclosing interpolation, so it is unbound while they are checked
     var stmts = lb
-    var p = nd.a as i64
     while p != 0 {
         let pd = self.nodes[p]
         self.nodes[p].next = 0
@@ -4039,9 +4094,10 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
         }
         p = pd.next
     }
-    let sm = self.node(NK.Method, nd.pos, self.local_node(nd.pos, bl), 0)
-    self.nodes[sm].sym = self.intern("str") as i32
+    let sm = self.mk_call(nd.pos, "__text_end", self.local_node(nd.pos, bl))
+    self.in_std = true
     self.check(sm, 0)
+    self.in_std = std0
     self.pop_scope(base)
     self.nodes[n].kind = NK.Seq
     self.nodes[n].a = stmts as i32
