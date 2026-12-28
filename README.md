@@ -3,7 +3,7 @@
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 0.2. Linux, macOS, Windows and WebAssembly.
+trusted by people, with what a web app needs built in. Version 0.4.2. Linux, macOS, Windows and WebAssembly.
 
 ```
 ./build.sh                                  # about 20 s; needs clang (Windows: ./build.ps1 and zig)
@@ -110,6 +110,11 @@ Round 4 (a Lisp, Markdown, a file system shell, poker, a ledger, calendars, a sc
 everything right at once, so it shows no difference between them; the tasks are others than in round 3, so the rounds do not compare exactly.
 With 0.3 the stricter rules cost no first try: the one failed build was again about `mut`, a rule that is older. The model's calculator has a mistake
 of its own in the end (it calls `x * 0` a division by zero).
+For 0.4.2 two smaller models wrote 80 programs in four rounds of new tasks, all ten of a round before the first was built, after reading the
+guide once. Of these first versions 50 build with 0.4.1 and 62 with 0.4.2; in the last round, whose tasks and programs nobody had seen while the language
+was changed, 10 and 17 of 20. The rounds differ a lot (8 to 19 of 20), the programs were written from the guide of the newer version, their tests are the
+models' own, and no other language was measured next to it: it shows that these changes help, not how Fang compares. What still fails most is `{` in a text.
+
 Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
 struct or optional result was written through a wrong pointer). It is fixed, tested and now fuzzed.
 
