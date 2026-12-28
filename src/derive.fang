@@ -34,6 +34,11 @@ fn Comp.to_json_text(mut self, t: i64, pos: i64) -> str {
             } else {
                 if self.hidden(t) and self.has_items(t) { return "\{ __to_json(mut b, x.items()) \}" }
                 if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
+                if self.is_tuple(t) {
+                    for i in 0..ty.nfields { o.add("b.push('{if i > 0 { "," } else { "[" }}')\n__to_json(mut b, x.{i})\n") }
+                    o.add("b.push(']')\n\}\n")
+                    return o.str()
+                }
                 o.add("b.push('\{')\n")
                 for i in 0..ty.nfields {
                     let nm = self.syms[self.fields[ty.fields + i].sym]
@@ -113,6 +118,12 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
                 if self.hidden(t) { return self.json_err(pos, t, "it is a handle") }
                 if not self.zeroable(t) { return self.json_err(pos, t, "it has a field without a zero value") }
                 o.add("var v: __type_{t} = __zero_of()\n")
+                if self.is_tuple(t) {
+                    o.add("var i = 0\nr.open('[')\nwhile r.item() \{\nmatch i \{\n")
+                    for i in 0..ty.nfields { o.add("{i} => \{ v.{i} = __from_json(mut r) \}\n") }
+                    o.add("else => \{ r.fail(\"expected {ty.nfields} elements\") \}\n\}\ni += 1\n\}\nif i < {ty.nfields} \{ r.fail(\"expected {ty.nfields} elements\") \}\nreturn v\n\}\n")
+                    return o.str()
+                }
                 for i in 0..ty.nfields { if self.types[self.fields[ty.fields + i].ty].kind != TyK.Opt or self.fields[ty.fields + i].init > 0 { o.add("var got{i} = false\n") } }
                 o.add("r.open('\{')\nwhile r.member() \{\nmatch r.key \{\n")
                 for i in 0..ty.nfields {

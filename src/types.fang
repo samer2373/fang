@@ -392,6 +392,12 @@ fn Comp.zeroable(mut self, t: i64) -> bool {
     return true
 }
 
+fn Comp.is_tuple(self, t: i64) -> bool {
+    let ty = self.types[t]
+    if ty.kind != TyK.Struct or ty.nargs < 2 { return false }
+    let f = self.tdecls[ty.decl].fields as i64
+    return self.syms[self.fields[f].sym] == "0"
+}
 fn Comp.type_name(self, t: i64) -> str {
     let ty = self.types[t]
     match ty.kind {
@@ -419,14 +425,15 @@ fn Comp.type_name(self, t: i64) -> str {
         }
         .Struct, .Enum => {
             var b = List<u8>{}
-            b.add(self.syms[self.tdecls[ty.decl].sym])
+            let tuple = self.is_tuple(t)
+            if not tuple { b.add(self.syms[self.tdecls[ty.decl].sym]) }
             if ty.nargs > 0 {
-                b.add("<")
+                b.add(if tuple { "(" } else { "<" })
                 for i in 0..ty.nargs {
                     if i > 0 { b.add(", ") }
                     b.add(self.type_name(self.tylist[ty.args + i]))
                 }
-                b.add(">")
+                b.add(if tuple { ")" } else { ">" })
             }
             return b.str()
         }

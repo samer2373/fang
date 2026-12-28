@@ -161,7 +161,7 @@ let q = lambda x: x
 let q = (x) => x + 1
 let q = fn(x: i64) -> i64 { return x }
 let q = (1, 2)
-let (a, b) = f()
+let (a, b) = xs
 var a, b = 1, 2
 try { } catch { }
 throw "x"

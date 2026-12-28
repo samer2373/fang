@@ -1843,3 +1843,85 @@ fn main() {
     var m = Map<str, i64>{}
     m["ab".after("a")] = 1
 }
+### not-a-tuple
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let (a, b, c) = f()
+}
+### not-a-tuple
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let (d, e) = 5
+}
+### not-a-tuple
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    for (i, x) in [1, 2] { print(i) }
+}
+### unknown-field
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    print(f().2)
+}
+### immutable
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let t = f()
+    t.0 = 5
+}
+### type-mismatch
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let w: (i64, str) = (1, 2)
+}
+### not-ordered
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    print(f() < (1, 2))
+}
+### syntax
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let (k) = 4
+}
+### syntax
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let t = (1, 2, 3, 4, 5)
+}
+### syntax
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    assert (1 == 1, "no")
+}
+### bad-match
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    match f() { else => {} }
+}
+### immutable
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let a = 1
+    var b = 2
+    (a, b) = (b, a)
+}
+### not-a-tuple
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    var a = 1
+    var b = 2
+    var c = 3
+    (a, b, c) = f()
+}
+### bad-pattern
+fn f() -> (i64, i64) { return (1, 2) }
+fn main() {
+    let r: Result<(i64, i64), (i64, i64)> = .Ok((1, 2))
+    match r { .Ok((a, b)), .Err((a, b)) => print(a) }
+}
+### not-iterable
+fn f() -> Result<List<i64>, str> { return .Ok([1]) }
+fn main() { for x in f() { print(x) } }
+### type-mismatch
+fn main() { print("a, b".split(", ").len) }

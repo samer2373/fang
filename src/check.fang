@@ -856,7 +856,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if w.kind == TyK.Slice and w.elem == have { fix = "one where several are wanted: `[x]`; a list takes one with `push(x)`" }
         if w.kind == TyK.Fn and h.kind != TyK.Fn { fix = "a function is wanted here, such as `|x| x == 1`; `xs.index_of(x)` finds a value, `xs.has(x)` says whether it is there" }
-        if want == self.t_u8 and have == self.t_str { fix = "one character stands in single quotes: `'a'`" }
+        if want == self.t_u8 and have == self.t_str { fix = if what.contains("`split`") { "`split_on(\"ab\")` splits at a longer text" } else { "one character stands in single quotes: `'a'`" } }
         self.err(pos, "type-mismatch", "{what}: expected `{wn}`, found `{hn}`", fix)
         return n
     }
@@ -2548,7 +2548,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         .Unwrap => {
             let t = self.check(nd.a, 0)
             if self.types[t].kind != TyK.Opt {
-                if t != self.t_err { self.err(nd.pos, "not-optional", "`!` unwraps an optional, but this is not one", "remove `!`") }
+                if t != self.t_err { self.err(nd.pos, "not-optional", "`!` unwraps an optional, but this is not one", if self.type_name(t).starts_with("Result<") { "`must(x)` takes out the value or stops the program; also `try x`, and `if let .Ok(v) = x`" } else { "remove `!`" }) }
                 return t
             }
             return self.types[t].elem
@@ -2556,7 +2556,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         .OrElse => {
             let t = self.check(nd.a, 0)
             if self.types[t].kind != TyK.Opt {
-                if t != self.t_err { self.err(nd.pos, "not-optional", "left side of `??` is not optional", "remove `??`") }
+                if t != self.t_err { self.err(nd.pos, "not-optional", "left side of `??` is not optional", if self.type_name(t).starts_with("Result<") { "`match x \{ .Ok(v) => v, .Err(_) => other \}`" } else { "remove `??`" }) }
                 return t
             }
             let bt = self.check(nd.b, self.types[t].elem)
@@ -2999,6 +2999,11 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     self.layout(t)
     if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
     let k = self.types[t].kind
+    if nd.x < 0 and t != self.t_err and not (self.is_tuple(t) and self.types[t].nfields as i64 == -nd.x) {
+        // `let (a, b) = x`
+        if self.syms[nd.sym] == "0" { self.err(nd.pos, "not-a-tuple", "`{self.type_name(t)}` does not come apart into {-nd.x} names", if k == TyK.Opt { "it may be missing: `if let (a, b) = x \{ ... \}`, or `let (a, b) = x else \{ return \}`" } else if self.is_tuple(t) { "it has {self.types[t].nfields} parts; `_` for one that is not needed" } else if self.loop_depth > 0 { "`for i, x in xs` gives the place and the element, `for k, v in m` the key and the value" } else if k == TyK.Slice or k == TyK.Array or self.is_list(t) { "`let a = xs[0]`, `let b = xs[1]`" } else if k == TyK.Struct { "`let a = x.name` for each field" } else { "" }) }
+        return self.t_err
+    }
     if nd.sym == self.s_len and (k == TyK.Str or k == TyK.Slice or k == TyK.Array) {
         if k == TyK.Array {
             self.nodes[n].kind = NK.Int
@@ -3044,7 +3049,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         for i in 0..ty.nfields {
             let fs = self.syms[self.fields[ty.fields + i].sym]
             let dist = edit_distance(fname, fs)
-            if dist < bd {
+            if dist < bd and not self.is_tuple(t) {
                 bd = dist
                 fix = "did you mean `{fs}`?"
             }
@@ -3149,7 +3154,7 @@ fn Comp.infer_struct(mut self, nd: Node, di: i64, exp: i64) -> i64 {
     var args = List<i32>{}
     for i in 0..td.ntparams {
         if bind[i] == 0 {
-            self.err(nd.pos, "cannot-infer", "cannot infer type parameter `{self.syms[self.tpsyms[td.tparams + i]]}` of `{self.syms[td.sym]}`", "write it out: `{self.syms[td.sym]}<...>\{ ... \}`")
+            if td.fields != 0 and self.syms[self.fields[td.fields].sym] == "0" { self.err(nd.pos, "cannot-infer", "cannot tell the type of part {i} of this tuple", "give it one: `let t: (i64, ?str) = (1, none)`") } else { self.err(nd.pos, "cannot-infer", "cannot infer type parameter `{self.syms[self.tpsyms[td.tparams + i]]}` of `{self.syms[td.sym]}`", "write it out: `{self.syms[td.sym]}<...>\{ ... \}`") }
             return self.t_err
         }
         args.push(bind[i])
@@ -3749,7 +3754,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     let is_enum = sty.kind == TyK.Enum
     if not is_enum and sty.kind != TyK.Int and sty.kind != TyK.Str {
         let tn = self.type_name(st)
-        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else { "" })
+        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else if self.is_tuple(st) { "`match` one part, and the other one in its arms; or `if a == 1 and b == 2 \{ ... \}`" } else { "" })
         return self.t_err
     }
     let base = self.locals.len
@@ -5004,7 +5009,7 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
     }
     if self.elem_of(t0) == 0 {
         let tn = self.type_name(t0)
-        self.err(nd.pos, "not-iterable", "cannot loop over `{tn}`", if self.types[t0].kind == TyK.Int { "write `for i in 0..n`" } else { "" })
+        self.err(nd.pos, "not-iterable", "cannot loop over `{tn}`", if self.types[t0].kind == TyK.Int { "write `for i in 0..n`" } else if self.types[t0].kind == TyK.Opt { "it may be missing: `for x in xs ?? []`, or `if let`" } else if tn.starts_with("Result<") { "take the value out first: `let xs = must(...)`, `try ...`, or `match`" } else { "" })
         return
     }
     var src = nd.a as i64

@@ -79,8 +79,6 @@ fn Comp.habit(self, want: P) -> str {
     if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
     if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "there are no tuples: declare a `struct` with a name for each part" } }
     if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
-    if self.at(P.LParen) and (was == P.Let as i64 or was == P.Var as i64) { return "there are no tuples: return a `struct`, and read its fields" }
-    if self.at(P.LParen) and was == P.For as i64 and self.p + 2 < self.toks.len and self.toks[self.p + 2].sym == P.Comma as i32 { return "`for i, x in xs \{ ... \}`, without parentheses" }
     if self.at(P.Assign) and want == P.In { return "write `for i in 0..n \{ ... \}`" }
     if self.at(P.Amp) { return "a parameter that may change is `mut x: T`, and is passed as `f(mut x)`; something that many share is `new T\{...\}` of the type `&T`" }
     if self.at(P.Star) and want == P.Zero and was != P.Star as i64 { return "nothing has to be followed by hand: `x.name` works through a `&T`" }
@@ -207,10 +205,17 @@ fn Comp.type_in(mut self) -> i64 {
         if self.eat(P.Arrow) { r = self.parse_type() }
         return self.node(NK.TFn, pos, first, r)
     }
-    if self.at(P.LParen) {
-        self.err(pos, "syntax", "expected a type, found `(`", "there are no tuples: give several results a name, `struct Found \{ at: i64, text: str \}`, and return `Found\{at: i, text: s\}`")
-        self.sync()
-        return self.node(NK.TName, pos, 0, 0)
+    if self.eat(P.LParen) {
+        // `(A, B)`
+        var parts = 0
+        while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+            parts = self.link(parts, self.parse_type())
+            if not self.eat(P.Comma) { break }
+        }
+        self.want(P.RParen, "after the types of a tuple")
+        let n = self.tuple_name(pos, self.length(parts))
+        self.nodes[n].a = parts as i32
+        return n
     }
     let name = self.ident("a type")
     let n = self.node(NK.TName, pos, 0, 0)
@@ -218,6 +223,83 @@ fn Comp.type_in(mut self) -> i64 {
     if self.at(P.Lt) and self.syms[name][0] >= 'A' and self.syms[name][0] <= 'Z' { self.nodes[n].a = self.type_args() as i32 }
     return n
 }
+// ---- tuples ----
+// `(a, b)` is a `Tuple2` of the library, with the fields `0` and `1`.
+fn Comp.tuple_name(mut self, pos: i64, n: i64) -> i64 {
+    if n < 2 or n > 4 { self.err(pos, "syntax", "a tuple has two to four parts, this has {n}", if n > 4 { "declare a `struct`: then the parts have names" } else { "write it without the parentheses" }) }
+    let t = self.node(NK.TName, pos, 0, 0)
+    self.nodes[t].sym = self.std_sym("Tuple{min(max(n, 2), 4)}") as i32
+    return t
+}
+fn Comp.tuple(mut self, pos: i64, first: i64) -> i64 {
+    var parts = 0
+    var p = first
+    var n = 0
+    while p != 0 {
+        let next = self.nodes[p].next as i64
+        self.nodes[p].next = 0
+        let f = self.node(NK.FieldInit, self.nodes[p].pos, p, 0)
+        self.nodes[f].sym = self.intern("{n}") as i32
+        parts = self.link(parts, f)
+        n += 1
+        p = next
+    }
+    return self.node(NK.StructLit, pos, self.tuple_name(pos, n), parts)
+}
+// The number behind the dot of `t.0`
+fn Comp.part_name(mut self) -> i64 {
+    let name = self.intern("{self.toks[self.p].x}")
+    self.p += 1
+    return name
+}
+fn Comp.part_of(mut self, pos: i64, sym: i64, i: i64) -> i64 {
+    let n = self.node(NK.Field, pos, self.name_node(pos, sym), 0)
+    self.nodes[n].sym = self.intern("{i}") as i32
+    return n
+}
+// `(a, b)` where names are declared: `whole` gets a name for the tuple, the result is `let a = whole.0` and `let b = whole.1`
+fn Comp.names_apart(mut self, changes: bool, mut whole: i64) -> i64 {
+    let pos = self.pos()
+    whole = self.intern("$t{pos}")
+    self.want(P.LParen, "")
+    var lets = 0
+    var n = 0
+    while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+        let at = self.pos()
+        let p0 = self.p
+        if self.at(P.LParen) {
+            var inner = 0
+            if self.nest > 250 {
+                self.too_deep(at)
+                self.p = self.toks.len - 1
+                break
+            }
+            self.nest += 1
+            let more = self.names_apart(changes, mut inner)
+            self.nest -= 1
+            lets = self.link(self.link(lets, self.let_node(at, inner, self.part_of(at, whole, n))), more)
+        } else {
+            let name = self.ident("a name")
+            let l = self.let_node(at, name, self.part_of(at, whole, n))
+            if changes { self.nodes[l].flag = 1 }
+            lets = self.link(lets, l)
+        }
+        n += 1
+        if self.p == p0 or not self.eat(P.Comma) { break }
+    }
+    self.want(P.RParen, "after the names")
+    // the checker looks whether the tuple has as many parts as there are names
+    var l = lets
+    while l != 0 {
+        let f = self.nodes[l].b as i64
+        if self.nodes[f].x == 0 { self.nodes[f].x = -n }
+        l = self.nodes[l].next
+    }
+    if n < 2 { self.err(pos, "syntax", "a tuple has two to four parts, this has {n}", "write it without the parentheses") }
+    return lets
+}
+fn Comp.put_first(mut self, body: i64, first: i64) { self.nodes[body].a = self.link(first, self.nodes[body].a) as i32 }
+
 fn Comp.type_args(mut self) -> i64 {
     self.want(P.Lt, "")
     var first = 0
@@ -399,8 +481,16 @@ fn Comp.postfix(mut self, e0: i64) -> i64 {
     while true {
         e = self.measure(e)
         let pos = self.pos()
-        if self.eat(P.Dot) {
-            let name = self.ident("a field or method name")
+        if self.at(P.Dot) and self.toks[self.p + 1].kind == TK.Float {
+            // `t.0.1`: the lexer takes `0.1` for one number
+            self.p += 1
+            for part in self.strs[self.toks[self.p].x].split('.') {
+                e = self.node(NK.Field, pos, e, 0)
+                self.nodes[e].sym = self.intern(part) as i32
+            }
+            self.p += 1
+        } else if self.eat(P.Dot) {
+            let name = if self.toks[self.p].kind == TK.Int { self.part_name() } else { self.ident("a field or method name") }
             var ta = 0
             if self.at(P.Lt) and self.generic_ahead(true) { ta = self.type_args() }
             if self.eat(P.LParen) {
@@ -637,7 +727,17 @@ fn Comp.primary(mut self) -> i64 {
     if self.eat(P.LParen) {
         let ns = self.nostruct
         self.nostruct = false
-        let e = self.expr()
+        var e = self.expr()
+        if self.at(P.Comma) {
+            var last = e
+            while self.eat(P.Comma) {
+                if self.at(P.RParen) { break }
+                let x = self.expr()
+                self.nodes[last].next = x as i32
+                last = x
+            }
+            e = self.tuple(pos, e)
+        }
         self.nostruct = ns
         self.want(P.RParen, "to close `(`")
         return e
@@ -678,11 +778,15 @@ fn Comp.primary(mut self) -> i64 {
         return n
     }
     if self.at(P.Pipe) or self.at(P.PipePipe) {
+        var apart = 0
         var first = 0
         var last = 0
         if self.eat(P.Pipe) {
-            while not self.at(P.Pipe) and self.toks[self.p].kind == TK.Ident {
-                let n = self.name_node(self.pos(), self.ident("a parameter"))
+            while self.toks[self.p].kind == TK.Ident or self.at(P.LParen) {
+                let at = self.pos()
+                var name = 0
+                if self.at(P.LParen) { apart = self.link(apart, self.names_apart(false, mut name)) } else { name = self.ident("a parameter") }
+                let n = self.name_node(at, name)
                 if self.eat(P.Colon) { self.nodes[n].b = self.type_in() as i32 }
                 if first == 0 { first = n } else { self.nodes[last].next = n as i32 }
                 last = n
@@ -693,9 +797,13 @@ fn Comp.primary(mut self) -> i64 {
         let block = self.at(P.LBrace)
         // a single statement such as `|x| print(x)` is a block too
         let one = self.at(P.Print) or self.at(P.Write) or self.at(P.Assert)
-        let body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt_among(), 0) } else { self.expr() }
+        var body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt_among(), 0) } else { self.expr() }
+        if apart != 0 {
+            if not (block or one) { body = self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, body, 0), 0) }
+            self.put_first(body, apart)
+        }
         let n = self.node(NK.Lambda, pos, first, body)
-        if block or one { self.nodes[n].flag = 1 }
+        if block or one or apart != 0 { self.nodes[n].flag = 1 }
         return n
     }
     if self.eat(P.If) {
@@ -758,6 +866,7 @@ fn Comp.fields_ahead(self, at: i64) -> bool {
 fn Comp.generic_ahead(self, call: bool) -> bool {
     var i = self.p
     var d = 0
+    var open = 0                        // parentheses of tuples, `<(A, B)>`
     var func = false                    // past an `fn`, so parentheses and `->` belong to a type
     while i < self.toks.len {
         let s = self.toks[i].sym as i64
@@ -769,7 +878,7 @@ fn Comp.generic_ahead(self, call: bool) -> bool {
         }
         if k == TK.Ident and s == P.Fn as i64 { func = true }
         if k == TK.Punct {
-            if func and (s == P.LParen as i64 or s == P.RParen as i64 or s == P.Arrow as i64) { } else if s == P.Lt as i64 { d += 1 } else if s == P.Gt as i64 {
+            if func and (s == P.LParen as i64 or s == P.RParen as i64 or s == P.Arrow as i64) { } else if s == P.LParen as i64 and self.tuple_ahead(i) { open += 1 } else if s == P.RParen as i64 and open > 0 { open -= 1 } else if s == P.Lt as i64 { d += 1 } else if s == P.Gt as i64 {
                 d -= 1
                 if d == 0 {
                     let n = self.toks[i + 1].sym as i64
@@ -778,6 +887,21 @@ fn Comp.generic_ahead(self, call: bool) -> bool {
             } else if s != P.Comma as i64 and s != P.LBrack as i64 and s != P.RBrack as i64 and s != P.Amp as i64 and s != P.Quest as i64 { return false }
         }
         i += 1
+    }
+    return false
+}
+
+// Does the parenthesis at the token `at` hold several things?
+fn Comp.tuple_ahead(self, at: i64) -> bool {
+    var d = 0
+    for i in at..self.toks.len {
+        let t = self.toks[i]
+        if t.kind == TK.Newline or t.kind == TK.Eof { return false }
+        if t.kind != TK.Punct { continue }
+        if t.sym == P.LParen as i32 { d += 1 } else if t.sym == P.RParen as i32 {
+            d -= 1
+            if d == 0 { return false }
+        } else if t.sym == P.Comma as i32 and d == 1 { return true }
     }
     return false
 }
@@ -847,7 +971,13 @@ fn Comp.pattern(mut self) -> i64 {
             while not self.at(P.RParen) and self.toks[self.p].kind != TK.Newline and self.toks[self.p].kind != TK.Eof {
                 let p0 = self.p
                 let named = self.toks[self.p].kind == TK.Ident and not (self.at(P.True) or self.at(P.False) or self.at(P.None))
-                parts = self.link(parts, if named { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() })
+                if self.at(P.LParen) {
+                    // `.Ok((a, b))`
+                    let at = self.pos()
+                    var whole = 0
+                    self.apart = self.link(self.apart, self.names_apart(false, mut whole))
+                    parts = self.link(parts, self.name_node(at, whole))
+                } else { parts = self.link(parts, if named { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() }) }
                 if self.p == p0 or not self.eat(P.Comma) { break }
             }
             self.want(P.RParen, "after pattern bindings")
@@ -862,15 +992,31 @@ fn Comp.pattern(mut self) -> i64 {
 }
 // `if let .Ok(x) = value`, at the dot: a `match` with one pattern, whose arms are added by the caller
 fn Comp.let_pattern(mut self, pos: i64, head: bool) -> i64 {
+    self.apart = 0
     let pat = self.pattern()
+    let apart = self.apart
     self.want(P.Assign, "after the pattern")
     let e = if head { self.header() } else { self.expr() }
-    return self.node(NK.Match, pos, e, self.node(NK.Arm, pos, pat, 0))
+    let arm = self.node(NK.Arm, pos, pat, 0)
+    self.nodes[arm].c = apart as i32
+    return self.node(NK.Match, pos, e, arm)
+}
+// What an arm does, after the names of the tuples in its pattern are there.
+fn Comp.with_names(mut self, apart: i64, body: i64) -> i64 {
+    if apart == 0 { return body }
+    if self.nodes[body].kind == NK.Block {
+        self.put_first(body, apart)
+        return body
+    }
+    let pos = self.nodes[body].pos as i64
+    return self.node(NK.Block, pos, self.link(apart, self.node(NK.ExprStmt, pos, body, 0)), 0)
 }
 // Fills in what happens when the pattern fits, and when it does not.
 fn Comp.arms(mut self, m: i64, yes: i64, no: i64) {
     let first = self.nodes[m].b as i64
-    self.nodes[first].b = yes as i32
+    let apart = self.nodes[first].c as i64
+    self.nodes[first].c = 0
+    self.nodes[first].b = self.with_names(apart, yes) as i32
     let pos = self.nodes[m].pos as i64
     let other = self.node(NK.Pat, pos, 0, 0)
     self.nodes[other].sym = self.s_wild as i32
@@ -1178,6 +1324,7 @@ fn Comp.match_expr(mut self) -> i64 {
         let p0 = self.p
         var pf = 0
         var pl = 0
+        self.apart = 0
         while true {
             let pat = self.pattern()
             if pf == 0 { pf = pat } else { self.nodes[pl].next = pat as i32 }
@@ -1186,6 +1333,8 @@ fn Comp.match_expr(mut self) -> i64 {
             self.skip_nl()
         }
         self.want(P.FatArrow, "after match pattern")
+        let apart = self.apart
+        if apart != 0 and self.nodes[pf].next != 0 { self.err(apos, "bad-pattern", "a tuple in one of several patterns", "write separate arms, or give the tuple a name: `.A(t), .B(t) => t.0`") }
         var body = 0
         if self.at(P.LBrace) { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) or self.at(P.Write) or self.at(P.Assert) or self.at(P.While) or self.at(P.For) or self.at(P.Scratch) {
             let s = self.stmt()
@@ -1197,7 +1346,7 @@ fn Comp.match_expr(mut self) -> i64 {
                 body = self.node(NK.Block, apos, s, 0)
             } else { body = e }
         }
-        let arm = self.node(NK.Arm, apos, pf, body)
+        let arm = self.node(NK.Arm, apos, pf, self.with_names(apart, body))
         if first == 0 { first = arm } else { self.nodes[last].next = arm as i32 }
         last = arm
         let c = self.eat(P.Comma)
@@ -1230,7 +1379,7 @@ fn Comp.block(mut self) -> i64 {
             s = self.node(NK.ExprStmt, self.pos(), self.expr(), 0)
         }
         if first == 0 { first = s } else { self.nodes[last].next = s as i32 }
-        last = s
+        last = self.last_of(s)          // `let (a, b) = ...` is several
         // a statement may follow a closing brace on the same line
         let braced = self.p > p0 and self.toks[self.p - 1].kind == TK.Punct and self.toks[self.p - 1].sym == P.RBrace as i64
         if self.toks[self.p].kind != TK.Newline and not self.at(P.RBrace) and not self.at(P.Semi) and not braced {
@@ -1263,6 +1412,27 @@ fn Comp.at_assign(self) -> bool {
     if t.kind != TK.Punct { return false }
     return t.sym == P.Assign as i64 or (t.sym >= P.PlusEq as i64 and t.sym <= P.CaretEq as i64)
 }
+fn Comp.is_tuple_lit(self, n: i64) -> bool { return self.nodes[n].kind == NK.StructLit and self.nodes[n].b != 0 and self.syms[self.nodes[self.nodes[n].b].sym] == "0" }
+// `a = whole.0`, `b = whole.1`
+fn Comp.put_parts(mut self, lhs: i64, whole: i64) -> i64 {
+    var out = 0
+    var i = 0
+    let n = self.length(self.nodes[lhs].b)
+    var f = self.nodes[lhs].b as i64
+    while f != 0 {
+        let to = self.nodes[f].a as i64
+        let pos = self.nodes[to].pos as i64
+        let from = self.part_of(pos, whole, i)
+        self.nodes[from].x = -n
+        if self.is_tuple_lit(to) {
+            let inner = self.intern("$t{pos}")
+            out = self.link(self.link(out, self.let_node(pos, inner, from)), self.put_parts(to, inner))
+        } else { out = self.link(out, if self.nodes[to].kind == NK.Name and self.nodes[to].sym as i64 == self.s_wild { self.let_node(pos, self.s_wild, from) } else { self.node(NK.Assign, pos, to, from) }) }
+        i += 1
+        f = self.nodes[f].next
+    }
+    return out
+}
 fn Comp.assign_rest(mut self, lhs: i64) -> i64 {
     let pos = self.pos()
     let s = self.toks[self.p].sym as i64
@@ -1280,6 +1450,13 @@ fn Comp.assign_rest(mut self, lhs: i64) -> i64 {
     if s == P.ShrEq as i64 { op = Op.Shr }
     if s == P.CaretEq as i64 { op = Op.Xor }
     let rhs = self.expr()
+    if op == Op.None and self.is_tuple_lit(lhs) {
+        // `(a, b) = (b, a)`: all the values first
+        let whole = self.intern("$t{pos}")
+        let l = self.let_node(pos, whole, rhs)
+        if self.eat(P.Else) { self.nodes[l].c = self.block() as i32 }
+        return self.node(NK.Block, pos, self.link(l, self.put_parts(lhs, whole)), 0)
+    }
     if op == Op.None and self.eat(P.Else) {
         // x = f() else { return }: the value, or away from here
         let l = self.node(NK.Let, pos, 0, rhs)
@@ -1313,10 +1490,13 @@ fn Comp.if_in(mut self) -> i64 {
             self.arms(w, yes, no)
             return self.node(NK.ExprStmt, pos, w, 0)
         }
-        let name = self.ident("a name")
+        var apart = 0
+        var name = 0
+        if self.at(P.LParen) { apart = self.names_apart(false, mut name) } else { name = self.ident("a name") }
         self.want(P.Assign, "in `if let`")
         let e = self.header()
         let a = self.block()
+        self.put_first(a, apart)
         var b = 0
         if self.eat(P.Else) { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
         let n = self.node(NK.IfLet, pos, e, a)
@@ -1336,9 +1516,11 @@ fn Comp.if_in(mut self) -> i64 {
 fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     let pos = self.pos()
     self.want(P.For, "")
-    let v1 = self.ident("a loop variable")
+    var apart = 0
+    var v1 = 0
     var v2 = 0
-    if self.eat(P.Comma) { v2 = self.ident("an element name") }
+    if self.at(P.LParen) and not ispar { apart = self.names_apart(false, mut v1) } else { v1 = self.ident("a loop variable") }
+    if apart == 0 and self.eat(P.Comma) { if self.at(P.LParen) and not ispar { apart = self.names_apart(false, mut v2) } else { v2 = self.ident("an element name") } }
     self.want(P.In, "after loop variable")
     if ispar and v2 != 0 {
         // par for i, row in rows(xs, w)
@@ -1368,6 +1550,7 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     }
     if ispar { self.err(pos, "par-form", "`par for` needs a range or `rows(slice, width)`", "write `par for i in 0..xs.len \{`") }
     let body = self.block()
+    self.put_first(body, apart)
     let n = self.node(NK.ForIn, pos, a, 0)
     self.nodes[n].c = body as i32
     self.nodes[n].sym = (if v2 != 0 { v2 } else { v1 }) as i32
@@ -1405,6 +1588,13 @@ fn Comp.stmt_in(mut self) -> i64 {
             // let x = match value { .Ok(x) => x, else => { ... } }
             let w = self.let_pattern(pos, false)
             let binds = self.only_name(self.nodes[self.nodes[w].b].a)
+            let apart = self.nodes[self.nodes[w].b].c as i64
+            self.nodes[self.nodes[w].b].c = 0
+            var l = apart
+            while l != 0 and m {
+                if self.syms[self.nodes[l].sym][0] != '$' { self.nodes[l].flag = 1 }
+                l = self.nodes[l].next
+            }
             if binds == 0 { self.err(pos, "bad-pattern", "`let` with a pattern takes out exactly one value", "use `match`, or `if let` with this pattern") }
             self.want(P.Else, "and a block for the case that the pattern does not fit")
             let no = self.block()
@@ -1412,10 +1602,12 @@ fn Comp.stmt_in(mut self) -> i64 {
             self.arms(w, self.name_node(pos, sym), no)
             let n = self.node(NK.Let, pos, 0, w)
             self.nodes[n].sym = sym as i32
-            if m { self.nodes[n].flag = 1 }
-            return n
+            if m and apart == 0 { self.nodes[n].flag = 1 }
+            return self.link(n, apart)
         }
-        let name = self.ident("a variable name")
+        var apart = 0
+        var name = 0
+        if self.at(P.LParen) { apart = self.names_apart(m, mut name) } else { name = self.ident("a variable name") }
         var t = 0
         if self.eat(P.Colon) { t = self.parse_type() }
         self.want(P.Assign, "(every variable needs an initial value)")
@@ -1423,9 +1615,9 @@ fn Comp.stmt_in(mut self) -> i64 {
         let e = self.expr()
         let n = self.node(NK.Let, pos, t, e)
         self.nodes[n].sym = name as i32
-        if m { self.nodes[n].flag = 1 }
+        if m and apart == 0 { self.nodes[n].flag = 1 }
         if self.eat(P.Else) { self.nodes[n].c = self.block() as i32 }
-        return n
+        return self.link(n, apart)
     }
     if self.at(P.If) { return self.if_stmt() }
     if self.eat(P.While) {
@@ -1438,10 +1630,13 @@ fn Comp.stmt_in(mut self) -> i64 {
                 self.nodes[always].x = 1
                 return self.node(NK.While, pos, always, self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, w, 0), 0))
             }
-            let name = self.ident("a name")
+            var apart = 0
+            var name = 0
+            if self.at(P.LParen) { apart = self.names_apart(false, mut name) } else { name = self.ident("a name") }
             self.want(P.Assign, "in `while let`")
             let e = self.header()
             let yes = self.node(NK.IfLet, pos, e, self.block())
+            self.put_first(self.nodes[yes].b, apart)
             self.nodes[yes].sym = name as i32
             self.nodes[yes].c = self.node(NK.Block, pos, self.node(NK.Break, pos, 0, 0), 0) as i32
             let always = self.node(NK.Bool, pos, 0, 0)
@@ -1472,6 +1667,7 @@ fn Comp.stmt_in(mut self) -> i64 {
         let among = self.among
         self.among = false
         let e = self.expr()
+        if self.is_tuple_lit(e) { self.err(pos, "syntax", "a tuple is no condition", "`assert a == b`, or `assert a == b, \"why\"`, without parentheses") }
         if not pr and not among and self.at(P.Comma) and self.toks[self.p + 1].kind == TK.Str and not self.arm_next() {
             // `assert c, "why"`: if not c { panic("assertion failed: why") }
             self.p += 1
@@ -1717,7 +1913,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
         let p0 = self.p
         let fpos = self.pos()
-        let fname = self.ident(if is_enum { "a variant name" } else { "a field name" })
+        let fname = if self.toks[self.p].kind == TK.Int and self.files[self.cur_file].is_std { self.part_name() } else { self.ident(if is_enum { "a variant name" } else { "a field name" }) }
         var t = 0
         var last = 0
         var made = 0

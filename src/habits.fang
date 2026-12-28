@@ -5,11 +5,12 @@ use "ast"
 // `x.name(...)` or `x.name`, where `kind` is list, slice, map, text, number or other.
 fn method_habit(kind: str, name: str) -> str {
     let lists = kind == "list" or kind == "slice"
-    if name == "to_string" or name == "toString" or name == "to_str" or name == "string" or name == "str" and kind != "list" { return "any value as text: `\"\{x\}\"`" }
+    if name == "to_string" or name == "toString" or name == "to_str" or name == "string" or name == "str" and kind != "list" and kind != "slice" { return "any value as text: `\"\{x\}\"`" }
     if name == "clone" or name == "to_owned" or name == "dup" or name == "deepcopy" or name == "to_vec" { return "`var b = a` is a copy of its own already" }
     if name == "len" or name == "length" or name == "size" or name == "count" { return if kind == "map" { "`m.len()`" } else if kind == "text" { "`s.len`, in bytes; `s.chars().len` counts characters" } else if lists { "`xs.len`" } else { "" } }
     if name == "is_empty" or name == "isEmpty" or name == "empty" { return if kind == "map" { "`m.len() == 0`" } else if kind == "text" { "`s.len == 0`" } else { "`xs.len == 0`" } }
     if name == "format" and kind == "text" { return "values go right into the text: `\"\{x\} of \{y\}\"`, with `\{x:8\}` for a width and `\{x:.2\}` for decimals" }
+    if name == "str" and kind == "slice" { return "`str()` is of a `List<u8>`: `xs[a..b].to_list().str()`; `xs.str()` for all of it" }
     if lists {
         return match name {
             "contains", "includes", "exists" => "`xs.has(x)`, or `xs.any(|x| ...)` for a condition"

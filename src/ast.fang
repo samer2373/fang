@@ -102,6 +102,7 @@ struct ValueUse { pos: i32, ty: i32, elem: i32 }
 struct Note { at: i32, decl: i32, kind: u8, ty: i32, x: i32 }
 
 struct Comp {
+    apart: i64,                 // `let a = t.0` and so on, for the names of tuples in the pattern being read
     doubled: i64,               // nodes that patterns within patterns have copied
     among: bool,                // the statement being read stands where a comma means something else
     noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,
@@ -247,6 +248,8 @@ fn Comp.asked_by(self) -> str {
 }
 fn Comp.err(mut self, pos0: i64, code: str, msg: str, fix: str) {
     if self.quiet or self.diags.len > 0 and self.diags[self.diags.len - 1].code == "endless-types" { return }
+    // nothing was read behind a text without an end
+    if code == "syntax" and self.diags.len > 0 and self.diags[self.diags.len - 1].code == "unterminated-string" { return }
     // a failure inside a generic library function is reported where user code asked for it
     if self.cur_inst != 0 and self.in_library(pos0) {
         var i = self.cur_inst

@@ -3,6 +3,14 @@
 
 struct List<T> { items: [mut]T, len: i64 }
 
+// `(a, b)` and its type `(A, B)`
+struct Tuple2<A, B> { 0: A, 1: B }
+struct Tuple3<A, B, C> { 0: A, 1: B, 2: C }
+struct Tuple4<A, B, C, D> { 0: A, 1: B, 2: C, 3: D }
+fn Tuple2<A, B>.show(self) -> str { return "({self.0}, {self.1})" }
+fn Tuple3<A, B, C>.show(self) -> str { return "({self.0}, {self.1}, {self.2})" }
+fn Tuple4<A, B, C, D>.show(self) -> str { return "({self.0}, {self.1}, {self.2}, {self.3})" }
+
 fn List<T>.push(mut self, x: T) {
     if self.len == self.items.len { self.items = __grow(self.items, self.len * 2 + 8, x) }
     self.items[self.len] = x

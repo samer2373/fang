@@ -26,6 +26,25 @@ Words of the language, which cannot be names of variables: `fn struct enum const
 print write`. The words `in is match test use when par scratch prove requires ensures` can be both; which one is meant shows in where they stand (`if in == ""`, `job.when`).
 Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields except `let var if else while for return break continue assert mut as and or not true false none try`.
 
+## Mistakes to avoid
+
+| instead of | write |
+|---|---|
+| `"{"`, `"{{name}}"` for the character itself | `"\{"`, or the whole text between two `` ` ``, where nothing has a meaning: `` `{"a": 1}` `` |
+| `to_json(x)`, `rng(1)`, `now()` alone | `use "std/json"`, `use "std/random"`, `use "std/time"` at the top: what a heading below names has to be asked for |
+| `let new = ...`, `let none = ...` | another name, those are words of the language |
+| `result!`, `result ?? x` | `must(result)`, `try result`, or `match`: `!` and `??` are for optionals |
+| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
+| `f(x)` for a `mut` parameter | `f(mut x)`, where `x` is a `var`. A function that changes only its own copy takes `x` without `mut` and begins with `var y = x` |
+| `List<i64>{1, 2}` | `var xs = [1, 2]` |
+| `sort(xs)` with `let xs` | `var xs = ...` and `sort(mut xs)` |
+| `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
+| a slice of a list, used after `push` and `xs[i] = x` | take the slice again after them |
+| `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
+| `0..=n` | `0..n + 1` |
+| `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
+| a lambda that changes a variable around it | a loop, or return the new value |
+
 ## Types
 
 | type | notes |
@@ -37,7 +56,7 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | `?T` | a value or `none` |
 | `&T`, `&mut T` | reference to a heap object made with `new`; never null |
 | `List<T>`, `Map<K, V>`, `Result<T, E>` | standard library |
-| `struct`, `enum` (with payloads), `fn(A) -> B` | |
+| `struct`, `enum` (with payloads), `(A, B)`, `fn(A) -> B` | |
 
 A field may have a default, which is worked out anew for each value. Fields that are left out are `0`, `""`, `false`, `none`, or empty; an enum has no such
 value, so it needs a default or must be given. Fields, methods and enum variants whose names begin with `__` can only be used in the file that declares the type (`print` shows them, for whoever looks for a mistake):
@@ -138,7 +157,17 @@ fn Point.move(mut self, dx: i64) { self.x += dx }        // a method
 fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
 
-`x.f(y)` calls a method, or any function `f(x, y)`. A function gives back one thing: for several, declare a `struct`.
+`x.f(y)` calls a method, or any function `f(x, y)`. For several results there are tuples:
+
+```
+fn ends(xs: []i64) -> (i64, i64) { return (xs[0], xs[xs.len - 1]) }
+let (first, last) = ends(xs)          // also `if let (a, b) = maybe()`, `for (k, n) in pairs`, `.Ok((a, b)) => ...`, `|(a, b)| a + b`
+let t = ends(xs)                      // t.0 and t.1
+(a, b) = (b, a)                       // all the values first, then the names
+```
+
+A tuple has two to four parts, is a value like a `struct`, and is `[1,2]` in JSON. What is used in more than one place, or has parts of one
+type that are easily mixed up, is better a `struct`: its parts have names.
 
 A lambda may use the variables around it. It takes a copy when it is made, so later changes on either side do not show on the other,
 and it cannot change them. It is an expression or a block with a value; `return` leaves the lambda:
@@ -664,7 +693,7 @@ cannot use the network or start programs; then `f` runs in the program itself, o
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
 - growing: `Growing{}` is text that only grows, `g.add(text)`; `g.str()` is what it holds so far, without the copy that `str()` of a `List<u8>` makes
 - csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`, which ends the line, too.
-  `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages; `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
+  `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages (a `Result<List<CsvRow>, str>`); `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
 
 ### std/net
 
@@ -904,20 +933,7 @@ Such programs always go through clang or zig, and do not work for `web` and `was
 notes on putting it on a server. `fang build main.fang -o app` gives one static file that needs nothing installed (unless it calls C);
 `embed("page.html")` puts files inside it. `fang fmt FILE` tidies the layout. `fang lsp` is the language server for editors, see `editors/README.md`.
 
-## Mistakes to avoid
-
-| instead of | write |
-|---|---|
-| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
-| `f(x)` for a `mut` parameter | `f(mut x)`, where `x` is a `var`. A function that changes only its own copy takes `x` without `mut` and begins with `var y = x` |
-| `List<i64>{1, 2}` | `var xs = [1, 2]` |
-| `sort(xs)` with `let xs` | `var xs = ...` and `sort(mut xs)` |
-| `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
-| a slice of a list, used after `push` and `xs[i] = x` | take the slice again after them |
-| `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
-| `0..=n` | `0..n + 1` |
-| `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
-| a lambda that changes a variable around it | a loop, or return the new value |
+## Errors for programs
 
 `fang check FILE --json` prints one JSON object per error: `code`, `at`, `message`, `fix`. `fang test FILE --json` prints one per test: `test` and `status` (`passed`,
 `failed`, `ended` if the test ended the program, `unknown` if the program was killed before); what the tests print themselves goes to standard error.

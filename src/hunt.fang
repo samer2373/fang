@@ -141,6 +141,18 @@ fn Comp.gen_type(mut self, mut g: Gen, t: i64) {
                 g.w("    h.depth += 1\n    var a = {nm}\{\}\n    for i in 0..h.len() \{ a.set(__make_{k}(mut h), __make_{v}(mut h)) \}\n    h.depth -= 1\n    return a\n")
                 lit.add("    if x.len() == 0 \{\n        b.add(\"{nm}\\\{\\\}\")\n        return\n    \}\n    b.add(\"map_of<{nm[4..]}([\")\n    for i in 0..x.len() \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{k}(mut b, x.keys[i])\n    \}\n    b.add(\"], [\")\n")
                 lit.add("    for i in 0..x.len() \{\n        if i > 0 \{ b.add(\", \") \}\n        __lit_{v}(mut b, x.vals[i])\n    \}\n    b.add(\"])\")\n")
+            } else if self.is_tuple(t) {
+                g.w("    h.depth += 1\n")
+                var made = List<u8>{}
+                for i in 0..ty.nfields {
+                    let ft = self.fields[ty.fields + i].ty as i64
+                    g.want(ft)
+                    g.w("    let v{i} = __make_{ft}(mut h)\n")
+                    made.add("{if i > 0 { ", " } else { "" }}v{i}")
+                    lit.add("    b.add(\"{if i > 0 { ", " } else { "(" }}\")\n    __lit_{ft}(mut b, x.{i})\n")
+                }
+                g.w("    h.depth -= 1\n    return ({made.str()})\n")
+                lit.add("    b.push(')')\n")
             } else {
                 g.w("    h.depth += 1\n")
                 for i in 0..ty.nfields {

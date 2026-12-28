@@ -92,6 +92,13 @@ FROM = {
  "const array": (f"var v: [2]List<i64> = [{L}, ZERO]", "v[0]", "v[0]"),
  "struct made": (f"var v: List<i64> = {L}", "S{l: v, n: 0}.l", "v"),
  "list made": (f"var v: List<i64> = {L}", "[v, v][0]", "v"),
+ "tuple part": (f"var v = ({L}, 1)", "v.0", "v.0"),
+ "tuple made": (f"var v: List<i64> = {L}", "(v, 1).0", "v"),
+ "tuple apart": (f"var v = (1, {L})\n    let (_, part) = v", "part", "v.1"),
+ "deep tuple apart": (f"var v = (({L}, 1), 2)\n    let ((part, _), _) = v", "part", "v.0.0"),
+ "tuple of two": (f"var v: List<i64> = {L}\n    let (part, other) = (v, v)", "part", "v"),
+ "tuple in a list": (f"var v: List<(i64, List<i64>)> = [(1, {L})]", "v[0].1", "v[0].1"),
+ "tuple in a pattern": (f"var w0: (List<i64>, i64) = ({L}, 1)\n    let v: ?(List<i64>, i64) = w0", "(if let q = v { q.0 } else { ZERO })", "w0.0"),
 }
 # name: (before, statement with X for the list, the place where it is now)
 TO = {
@@ -131,6 +138,10 @@ TO = {
  "through function": ("", "var t = id(X)", "t"),
  "in a loop": ("var t: List<List<i64>> = []", "for j in 0..2 { t.push(X) }", "t[1]"),
  "in a branch": ("var t: List<i64> = ZERO", "if n > 0 { t = X }", "t"),
+ "tuple": ("", "var t = (X, 1)", "t.0"),
+ "tuple field": ("var t: (i64, List<i64>) = (1, ZERO)", "t.1 = X", "t.1"),
+ "taken apart": ("", "var (t, _) = (X, 1)", "t"),
+ "assigned together": ("var t: List<i64> = ZERO\n    var u = 0", "(u, t) = (1, X)", "t"),
  "let first": ("var t: List<i64> = ZERO", "let q = X\n    t = q", "t"),
 }
 # how the list inside of a place is changed without getting new memory

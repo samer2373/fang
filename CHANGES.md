@@ -10,6 +10,9 @@
 - A text of one character counts as that character where one is wanted: `path.split("/")`, `s[i] == "/"`.
 - Patterns within patterns: `.Err(.Lost(n)) => ...`, `.Ok(0) => ...`, also in `if let`, `let ... else` and `while let`.
 - `while Day{year: y}.number() < n { ... }`: a struct with its fields in the head of `if`, `while`, `for` and `match` needs no parentheses.
+- Tuples: `fn ends(xs: []i64) -> (i64, i64)`, `let (first, last) = ends(xs)`, `t.0`, `(a, b) = (b, a)`, also in `for`, `if let`, patterns and lambdas; two to four parts. Three of twenty programs that models wrote
+  in Fang for the first time took it for granted that they exist.
+- `result!` and `result ?? x` say how to get the value out of a `Result`.
 - `f() ?? { return }` is an error that says what to write instead.
 - New example, `examples/stock`: stock and orders of a small shop. The first three changes come from writing it, the others from watching two models write programs in a language they had only read the guide of.
 
