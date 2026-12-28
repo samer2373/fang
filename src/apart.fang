@@ -1,0 +1,119 @@
+// What a call copies because it also changes it.
+//
+//     vm.show(v, mut vm.out)
+//
+// `show` works on `vm` as it was, whatever it writes to `out`. Only `vm.out` can change meanwhile, so at most that one field has to be a copy,
+// and not even that where `show` never looks at it. What it looks at is known when all functions are checked: until then the call has a mask.
+use "types"
+
+// The call `node` gives the parameter `param` of `inst` a value with copies of the fields in `mask`.
+struct PartCopy { node: i32, inst: i32, param: i32, often: bool }
+
+// `arg`, an argument that may not change: which fields of it do the others change? 0: no way to say that it is only some fields.
+fn Comp.parts_hit(self, args: List<i64>, arg: i64, i: i64, d: FnDecl) -> i64 {
+    let t = self.nodes[arg].ty as i64
+    if d.ext != 0 or self.files[d.file].is_std or d.reqs != 0 or d.enss != 0 or self.types[t].kind != TyK.Struct or self.is_list(t) or self.is_map(t) or self.types[t].nfields > 62 { return 0 }
+    let p = self.steps_of(arg)
+    if self.nodes[p[0]].kind != NK.Local { return 0 }
+    for k in 1..p.len { if self.nodes[p[k]].kind != NK.Field { return 0 } }
+    if not self.owned_from(p, 1) { return 0 }
+    var mask = 0
+    for j in 0..args.len {
+        let a = args[j]
+        let ty = self.types[self.nodes[a].ty]
+        if j == i or not (self.params[d.params + j].mutable or ty.kind == TyK.Slice and ty.mutable) { continue }
+        if ty.kind == TyK.Slice or not is_path(self.nodes[a].kind) { return 0 }
+        let q = self.steps_of(a)
+        if self.nodes[q[0]].kind != NK.Local or not self.owned_from(q, 1) { return 0 }
+        if self.nodes[q[0]].x != self.nodes[p[0]].x or self.places_apart(a, arg) { continue }
+        if q.len <= p.len or not self.same_path(q[p.len - 1], arg) or self.nodes[q[p.len]].kind != NK.Field { return 0 }
+        mask |= 1 << (self.nodes[q[p.len]].x - self.types[t].fields as i64)
+    }
+    return mask
+}
+fn Comp.dup_parts(mut self, n: i64, mask: i64, inst: i64, i: i64) -> i64 {
+    let nx = self.nodes[n].next
+    let t = self.nodes[n].ty as i64
+    self.nodes[n].next = 0
+    let at = self.nodes[n].pos as i64
+    let c = self.mk_call(at, "__dup_part", self.link(n, self.int_node(at, mask, self.t_i64)))
+    let std0 = self.in_std
+    self.in_std = true
+    self.check(c, t)
+    self.in_std = std0
+    self.nodes[c].next = nx
+    self.part_copies.push(PartCopy{node: c as i32, inst: inst as i32, param: i as i32, often: self.loop_depth > 0})
+    return c
+}
+fn Comp.dup_part_text(mut self, t: i64) -> str {
+    var o = List<u8>{}
+    o.add("\{\nvar r = x\n")
+    for i in 0..self.types[t].nfields {
+        let f = self.fields[self.types[t].fields + i]
+        if self.listy(f.ty) { o.add("if which >> {i} & 1 != 0 \{ r.{self.syms[f.sym]} = __dup(x.{self.syms[f.sym]}) \}\n") }
+    }
+    o.add("return r\n\}")
+    return o.str()
+}
+// All functions are checked: what does nobody look at?
+fn Comp.settle_parts(mut self) {
+    for p in self.part_copies {
+        let from = self.nodes[p.node].b as i64
+        let to = self.nodes[from].next as i64
+        if self.nodes[p.node].kind != NK.Call or to == 0 or self.nodes[to].kind != NK.Int { continue }
+        let t = self.nodes[from].ty as i64
+        var mask = self.nodes[to].x
+        for i in 0..self.types[t].nfields {
+            if mask >> i & 1 == 0 { continue }
+            var asked: List<i64> = []
+            if not self.listy(self.fields[self.types[t].fields + i].ty) or not self.part_seen(p.inst, p.param, i, mut asked) { mask ^= 1 << i }
+        }
+        self.nodes[to].x = mask
+        let at = self.nodes[p.node].pos as i64
+        if mask == 0 or self.in_library(at) { continue }
+        let field = self.syms[self.fields[self.types[t].fields as i64 + ctz(mask as u64)].sym]
+        let name = self.syms[self.fns[self.insts[p.inst].decl].sym]
+        let msg = "this call copies `{field}`{if p.often { " in every round of a loop" } else { "" }}: `{name}` changes it, and also looks at it in the `{self.type_name(t)}` it gets"
+        self.copied.push(Diag{code: if p.often { "copy-in-loop" } else { "copy" }, msg: msg, pos: at, warn: true})
+        if self.warns.len < 20 { self.warns.push(Diag{code: "copies", msg: msg, pos: at, fix: "let `{name}` take only the fields it needs, or move `{field}` into a variable of its own for the call", warn: true}) }
+    }
+    self.part_copies = []
+}
+// Can the function look at field `i` of what its parameter `p` gets? `asked`: those that are being looked at already.
+fn Comp.part_seen(self, inst: i64, p: i64, i: i64, mut asked: List<i64>) -> bool {
+    let key = inst << 16 | p
+    if asked.has(key) { return false }
+    asked.push(key)
+    let f = self.insts[inst]
+    let d = self.fns[f.decl]
+    if f.body == 0 or d.ext != 0 or d.reqs != 0 or d.enss != 0 { return true }
+    return self.part_seen_in(f.body, f.first_local + p, i, mut asked)
+}
+fn Comp.part_seen_in(self, first: i64, l: i64, i: i64, mut asked: List<i64>) -> bool {
+    var n = first
+    while n != 0 {
+        if self.part_seen_one(n, l, i, mut asked) { return true }
+        n = self.nodes[n].next
+    }
+    return false
+}
+fn Comp.part_seen_one(self, n: i64, l: i64, i: i64, mut asked: List<i64>) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind as i64 >= NK.TName as i64 { return false }
+    if nd.kind == NK.Local and nd.x == l or nd.kind == NK.Lambda { return true }
+    if nd.kind == NK.Field and self.nodes[nd.a].kind == NK.Local and self.nodes[nd.a].x == l { return nd.x - self.types[self.nodes[nd.a].ty].fields as i64 == i }
+    if nd.kind == NK.Call and nd.flag != 4 {
+        var a = nd.b as i64
+        var k = 0
+        while a != 0 {
+            let x = self.nodes[a]
+            let whole = x.kind == NK.Local and x.x == l and x.flag != 1
+            if if whole { self.part_seen(nd.x, k, i, mut asked) } else { self.part_seen_one(a, l, i, mut asked) } { return true }
+            k += 1
+            a = x.next
+        }
+        return false
+    }
+    for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 and self.part_seen_in(k, l, i, mut asked) { return true } }
+    return false
+}

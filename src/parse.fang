@@ -37,6 +37,7 @@ fn Comp.tok_text(self) -> str {
     }
     return s
 }
+const PRINT_ONE = "`print` takes one value: `print(\"\{a\} \{b\}\")`"
 fn Comp.want(mut self, p: P, what: str) {
     if self.at(p) {
         self.p += 1
@@ -44,7 +45,7 @@ fn Comp.want(mut self, p: P, what: str) {
     }
     let got = self.tok_text()
     let w = self.syms[p as i64]
-    self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", self.habit(p))
+    self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", if what == "after print argument" and self.at(P.Comma) { PRINT_ONE } else { self.habit(p) })
     self.sync()
 }
 const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:<\{w\}\}` as wide as `w` says, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:,\}` 1,234,567"
@@ -77,7 +78,7 @@ fn Comp.habit(self, want: P) -> str {
     if t.kind == TK.Str and self.p > 0 and self.toks[self.p - 1].kind == TK.Str { return "text over several lines stands between two \x60, as it is" }
     if self.p > 0 and self.toks[self.p - 1].kind == TK.Str and t.pos > 0 and self.src[t.pos as i64 - 1] == '"' and t.kind != TK.Str { return "in a text write `\\\"` and `\\\{` for these characters, or put the whole text between two \x60, as it is" }
     if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
-    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "there are no tuples: declare a `struct` with a name for each part" } }
+    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { PRINT_ONE } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "there are no tuples: declare a `struct` with a name for each part" } }
     if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
     if self.at(P.Assign) and want == P.In { return "write `for i in 0..n \{ ... \}`" }
     if self.at(P.Amp) { return "a parameter that may change is `mut x: T`, and is passed as `f(mut x)`; something that many share is `new T\{...\}` of the type `&T`" }
@@ -655,7 +656,10 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
             self.lex(i + 1, e, false)
             let ns = self.nostruct
             self.nostruct = false
+            let texts = self.in_text
+            self.in_text = true
             let x = self.expr()
+            self.in_text = texts
             self.nostruct = ns
             if self.toks[self.p].kind != TK.Eof { self.err(self.pos(), "bad-interpolation", "unexpected text after expression in `\{}`", if self.at(P.Colon) { FORMS } else { "" }) }
             self.toks.truncate(saven)
@@ -849,7 +853,7 @@ fn Comp.primary(mut self) -> i64 {
         return self.name_node(pos, name)
     }
     let got = self.tok_text()
-    self.err(pos, "syntax", "expected an expression, found `{got}`", self.habit(P.Zero))
+    self.err(pos, "syntax", "expected an expression, found `{got}`", if self.in_text and self.toks[self.p].kind != TK.Eof and self.src[self.toks[self.p].pos as i64 - 1] == '{' { "a brace that belongs to the text is written `\\\{`" } else { self.habit(P.Zero) })
     if t.kind != TK.Newline and t.kind != TK.Eof { self.p += 1 }
     return self.node(NK.Int, pos, 0, 0)
 }

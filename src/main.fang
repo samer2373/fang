@@ -9,6 +9,7 @@ use "types"
 use "check"
 use "last"
 use "tidy"
+use "apart"
 use "rows"
 use "views"
 use "keys"
@@ -880,7 +881,8 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         }
         cc.push("-o")
         cc.push(made)
-        if windows { cc.push("-Wl,--stack,16777216") }
+        if windows { cc.push("-Wl,--stack,125829120") }
+        if target.starts_with("macos") { cc.push("-Wl,-stack_size,0x7800000") }
         let mac = apart and not windows
         if mac and not write_file("{src}.calls", "\0".repeat(8)) {
             eprint("error: cannot write `{src}.calls`")

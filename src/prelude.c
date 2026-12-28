@@ -712,6 +712,14 @@ static void rt_profile(void) {
 #endif
 }
 #endif
+// How deep the calls of the first thread may go. The usual 8 MB are little for a parser that calls itself; the system leaves 128 MB free below
+// the stack in any case, and gives memory only where it is used. Without a limit a recursion that never ends would eat all memory first.
+static b8 rt_deep(u64 *most) {
+  u64 want = most[0] > 1u << 30 ? 1u << 30 : most[0] >= 8u << 20 && most[0] < 120u << 20 ? 120u << 20 : most[0];
+  if (want > most[1]) want = most[1];
+  if (want == most[0]) return 0;
+  most[0] = want; return 1;
+}
 static void rt_guard(i64 size) {
 #ifdef FANG_PROFILE
   if (size == 1ll << 30) rt_profile();
@@ -721,11 +729,11 @@ static void rt_guard(i64 size) {
   // without a limit for the stack, a recursion that never ends would eat all memory of the computer first
   u64 most[2];
 #if RT_CPU == 0
-  if (size == 1ll << 30 && !rt_syscall(302, 0, 3, 0, (i64)most, 0, 0) && most[0] > 1u << 30) { most[0] = 1u << 30; rt_syscall(302, 0, 3, (i64)most, 0, 0, 0); }
+  if (size == 1ll << 30 && !rt_syscall(302, 0, 3, 0, (i64)most, 0, 0) && rt_deep(most)) rt_syscall(302, 0, 3, (i64)most, 0, 0, 0);
   i64 act[4] = {(i64)rt_on_fault, 0xCC000004, (i64)rt_on_fault, 0};
   rt_syscall(131, (i64)small, 0, 0, 0, 0, 0); rt_syscall(13, 11, (i64)act, 0, 8, 0, 0); rt_syscall(13, 7, (i64)act, 0, 8, 0, 0);
 #else
-  if (size == 1ll << 30 && !rt_raw(261, 0, 3, 0, (i64)most, 0, 0) && most[0] > 1u << 30) { most[0] = 1u << 30; rt_raw(261, 0, 3, (i64)most, 0, 0, 0); }
+  if (size == 1ll << 30 && !rt_raw(261, 0, 3, 0, (i64)most, 0, 0) && rt_deep(most)) rt_raw(261, 0, 3, (i64)most, 0, 0, 0);
   i64 act[4] = {(i64)rt_on_fault, 0xC8000004, 0, 0};
   rt_raw(132, (i64)small, 0, 0, 0, 0, 0); rt_raw(134, 11, (i64)act, 0, 8, 0, 0); rt_raw(134, 7, (i64)act, 0, 8, 0, 0);
 #endif

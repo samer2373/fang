@@ -981,11 +981,14 @@ fn __init() {
             if let m = env("FANG_MEMORY") { if let most = m.parse_int() { if most > 0 and most < n >> 20 { __set_slot(1, p + (most << 20)) } } }
             __set_slot(20, __seed())
             __guard()
-            // without a limit for the stack, a recursion that never ends would eat all memory of the computer first
+            // without a limit for the stack, a recursion that never ends would eat all memory of the computer first; the usual 8 MB are little
+            // for a parser that calls itself, and the system leaves 128 MB free below the stack in any case
             let most = [0, 0]
-            if __syscall(302, 0, 3, 0, __ptr(most), 0, 0) == 0 and (most[0] < 0 or most[0] > 1 << 30) {
-                most[0] = 1 << 30
-                __syscall(302, 0, 3, __ptr(most), 0, 0, 0)
+            if __syscall(302, 0, 3, 0, __ptr(most), 0, 0) == 0 {
+                let was = most[0]
+                if was < 0 or was > 1 << 30 { most[0] = 1 << 30 } else if was >= 8 << 20 and was < 120 << 20 { most[0] = 120 << 20 }
+                if most[1] >= 0 { most[0] = min(most[0], most[1]) }
+                if most[0] != was { __syscall(302, 0, 3, __ptr(most), 0, 0, 0) }
             }
             // a closed input or output would give its number to the next file, which would then receive what is printed
             let std = [0, 1, 2]
@@ -1175,6 +1178,7 @@ fn __test_ok() {
 
 // A copy that shares no list with the original. The body is generated per type.
 fn __dup<T>(x: T) -> T { return x }
+fn __dup_part<T>(x: T, which: i64) -> T { return x }     // see src/apart.fang
 fn __dup_flat<T>(xs: []T) -> List<T> { return __list_of(copy(xs)) }
 fn __list_rep<T>(x: T, n: i64) -> List<T> {
     let xs: [mut]T = [x; n]

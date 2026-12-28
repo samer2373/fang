@@ -30,8 +30,27 @@ fn walks() {
     for i in 0..20 { sum += done(i).left.len }
     print(sum)
 }
+// A value and a part of it that changes: `show` never looks at `out`. And a list of one's own next to a `&mut` that has lists as well.
+struct Vm { big: List<i64>, out: List<u8> }
+fn Vm.show(self, i: i64, mut out: List<u8>) { out.add("{(self.big[i] + i) % 10}") }
+struct Db { all: List<i64> }
+fn put(db: &mut Db, w: List<i64>, i: i64) {
+    db.all.push(i)
+    db.all[0] += w[i]
+}
+fn parts() {
+    var vm = Vm{big: [7; 100_000]}
+    let db = new Db{all: [0]}
+    let w = [1; 100_000]
+    for i in 0..20_000 {
+        vm.show(i, mut vm.out)
+        put(db, w, i)
+    }
+    print("{vm.out.len} {db.all[0]} {db.all.len}")
+}
 fn main() {
     walks()
+    parts()
     let n = 40_000
     var j: Job = .Run([])
     var u = User{name: "a"}

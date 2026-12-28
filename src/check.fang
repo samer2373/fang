@@ -363,7 +363,7 @@ fn Comp.settle_later(mut self) {
         if l.map != 0 { mine.push(l.map) }
         var hit = false
         var both = List<i32>{}
-        for t in self.reached(l.arg) { if mine.has(t) { both.push(t) } }
+        for t in if l.kept { self.reached_by_slice(l.arg) } else { self.reached(l.arg) } { if mine.has(t) { both.push(t) } }
         if l.part != 0 { hit = parts.has(l.owner as i64 << 16 | l.part) } else { for what in does[l.inst] { if self.touched(what, both) { hit = true } } }
         if not hit { continue }
         fixed[l.node] = true
@@ -447,15 +447,15 @@ fn Comp.lists_in(mut self, t: i64, mut out: List<i32>) {
     }
 }
 // The types of all lists that a function could change through references and writable slices in a value of type `t`.
-fn Comp.lists_far(mut self, t: i64, mut seen: List<i32>, mut out: List<i32>) {
+fn Comp.lists_far(mut self, t: i64, slices: bool, mut seen: List<i32>, mut out: List<i32>) {
     if seen.has(t as i32) { return }
     seen.push(t as i32)
     self.layout(t)
     let ty = self.types[t]
     match ty.kind {
         .Ref => {
-            if ty.mutable { self.lists_in(ty.elem, mut out) }
-            self.lists_far(ty.elem, mut seen, mut out)
+            if ty.mutable and not slices { self.lists_in(ty.elem, mut out) }
+            self.lists_far(ty.elem, slices, mut seen, mut out)
         }
         .Slice => {
             if ty.mutable {
@@ -463,17 +463,17 @@ fn Comp.lists_far(mut self, t: i64, mut seen: List<i32>, mut out: List<i32>) {
                 out.push(self.named_type(self.sym_type[self.s_List], [ty.elem]) as i32)
                 self.lists_in(ty.elem, mut out)
             }
-            self.lists_far(ty.elem, mut seen, mut out)
+            self.lists_far(ty.elem, slices, mut seen, mut out)
         }
-        .Array, .Opt => { self.lists_far(ty.elem, mut seen, mut out) }
+        .Array, .Opt => { self.lists_far(ty.elem, slices, mut seen, mut out) }
         .Struct, .Enum => {
             if self.is_list(t) or self.is_map(t) {
-                for i in 0..ty.nargs { self.lists_far(self.tylist[ty.args + i], mut seen, mut out) }
+                for i in 0..ty.nargs { self.lists_far(self.tylist[ty.args + i], slices, mut seen, mut out) }
                 return
             }
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
-                if ty.kind == TyK.Struct { self.lists_far(f.ty, mut seen, mut out) } else { for j in 0..f.nptys { self.lists_far(self.tylist[f.ptys + j * 2], mut seen, mut out) } }
+                if ty.kind == TyK.Struct { self.lists_far(f.ty, slices, mut seen, mut out) } else { for j in 0..f.nptys { self.lists_far(self.tylist[f.ptys + j * 2], slices, mut seen, mut out) } }
             }
         }
         else => {}
@@ -489,8 +489,18 @@ fn Comp.reached(mut self, t: i64) -> List<i32> {
     if let known = self.reach.get(t) { return known }
     var seen = List<i32>{}
     var out = List<i32>{}
-    self.lists_far(t, mut seen, mut out)
+    self.lists_far(t, false, mut seen, mut out)
     self.reach.set(t, out)
+    return out
+}
+// Only through writable slices that lie in there: what a variable has for itself cannot be changed in another way. A list behind a reference is
+// another list, however it came there.
+fn Comp.reached_by_slice(mut self, t: i64) -> List<i32> {
+    if let known = self.reach_slice.get(t) { return known }
+    var seen = List<i32>{}
+    var out = List<i32>{}
+    self.lists_far(t, true, mut seen, mut out)
+    self.reach_slice.set(t, out)
     return out
 }
 // `l` was bound to the value `init`, held by field a or b of `node`, without copying.
@@ -1383,7 +1393,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 if self.keeps(d, pt) { arg = self.own(arg) } else if self.altered(arg, args, i) {
                     if not stale { self.warn_copy(pos, arg, name) }
                     arg = self.dup(arg)
-                } else if self.clashes(args, arg, i, d, inst) { arg = self.dup(arg) }
+                } else if self.clashes(args, arg, i, d, inst) {
+                    let mask = self.parts_hit(args, arg, i, d)
+                    arg = if mask != 0 { self.dup_parts(arg, mask, inst, i) } else { self.dup(arg) }
+                }
             }
         }
         args[i] = arg
@@ -1599,7 +1612,7 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i6
             // (where a slice comes from that is an argument itself, is known)
             if not far and self.types[t].kind == TyK.Slice and not self.holds_slice(self.types[t].elem, -1) { continue }
             var may = false
-            for l in self.reached(t) { if mine.has(l) { may = true } }
+            for l in if far { self.reached(t) } else { self.reached_by_slice(t) } { if mine.has(l) { may = true } }
             if may and (self.files[d.file].is_std or d.ext != 0) { return true }
             if may { self.put_off(arg, self.nodes[arg].ty, inst, t, not far) }
         }
@@ -5325,6 +5338,8 @@ fn Comp.check_inst(mut self, id: i64) {
         body = d.body
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup" {
         body = self.node(NK.Block, d.pos, self.dup_body(d.pos, base), 0)
+    } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__dup_part" {
+        body = self.gen_body(self.dup_part_text(self.locals[base].ty))
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__carry" {
         body = self.gen_body(self.keep_text(self.locals[base].ty))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {
@@ -5453,6 +5468,7 @@ fn Comp.check_rest(mut self, from: i64) {
             self.later = []
         }
     }
+    self.settle_parts()
 }
 fn Comp.check_all(mut self, all: bool) {
     for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init", "__trap_fault"] { self.root_fn(nm) }
