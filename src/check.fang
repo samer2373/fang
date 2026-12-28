@@ -559,7 +559,7 @@ fn Comp.unseen(self, v: View, i: i64) -> bool {
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
     var hit = self.locals[v.local].stuck
-    if not hit { for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or (v.far or v.lent) and (self.changed[i] == FAR or v.far and self.changed[i] == LENT) and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } } }
+    if not hit { for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root and not self.elsewhere(v, i) or (v.far or v.lent) and (self.changed[i] == FAR or v.far and self.changed[i] == LENT) and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } } }
     if not hit {
         // calls that may have changed it, depending on what these functions do
         if v.far or v.lent {
@@ -580,6 +580,12 @@ fn Comp.settle(mut self, v: View) {
     self.loop_depth = v.depth
     if v.in_a { self.nodes[v.node].a = self.dup(nd.a) as i32 } else { self.nodes[v.node].b = self.dup(nd.b) as i32 }
     self.loop_depth = depth
+}
+// `let v = self.vel`, and change `i` writes to `self.pos`: another field of the same variable, with lists of its own.
+fn Comp.elsewhere(self, v: View, i: i64) -> bool {
+    let w = self.change_at[i].place as i64
+    let x = if v.in_a { self.nodes[v.node].a as i64 } else { self.nodes[v.node].b as i64 }
+    return w != 0 and is_path(self.nodes[w].kind) and is_path(self.nodes[x].kind) and self.places_apart(w, x)
 }
 // `node`, of type `ty`, must be a copy if parameter `p` of this function, of type `t`, is ever part of a list like those in it.
 fn Comp.put_part(mut self, node: i64, ty: i64, map: i64, t: i64, p: i64, depth: i64) {
@@ -1017,11 +1023,21 @@ fn Comp.may_change(self, n: i64) -> bool {
     return self.nodes[at].kind != NK.Local or self.locals[self.nodes[at].x].mutable
 }
 fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
+    let whole = self.writes
+    self.writes = n
+    let ok = self.lvalue_in(n, why)
+    self.writes = whole
+    return ok
+}
+fn Comp.lvalue_in(mut self, n: i64, why: str) -> bool {
     let nd = self.nodes[n]
     match nd.kind {
         .Local => {
             let l = self.locals[nd.x]
-            if not self.in_std { self.change(if l.origin != 0 { l.origin as i64 } else { nd.x }, 0) }
+            if not self.in_std {
+                self.change(if l.origin != 0 { l.origin as i64 } else { nd.x }, 0)
+                if l.origin == 0 { self.change_at[self.change_at.len - 1].place = self.writes as i32 }
+            }
             // it is changed in place after all
             if l.moves != 0 { self.locals[nd.x].stuck = true }
             if self.moving and l.moved {
@@ -1044,7 +1060,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
                 self.err(nd.pos, "map-internals", "the keys of a Map cannot be changed in place", "use `set`, `bump` or `remove`")
                 return false
             }
-            return self.lvalue(nd.a, why)
+            return self.lvalue_in(nd.a, why)
         }
         .Deref => {
             if self.types[self.nodes[nd.a].ty].mutable {
@@ -1072,7 +1088,7 @@ fn Comp.lvalue(mut self, n: i64, why: str) -> bool {
                 self.err(nd.pos, "immutable", "strings are immutable", "build a new one with List<u8>")
                 return false
             }
-            return self.lvalue(nd.a, why)
+            return self.lvalue_in(nd.a, why)
         }
         else => {
             self.err(nd.pos, "not-a-place", "cannot {why} this expression", "assign it to a `var` first")
@@ -1482,7 +1498,7 @@ fn Comp.warn_kept(mut self, l: Later) {
     if self.quiet or self.in_library(pos) or self.warns.len >= 20 or not is_path(self.nodes[l.node].kind) { return }
     for w in self.warns { if w.pos == pos { return } }
     let what = if self.nodes[l.node].kind == NK.Local { "`{self.syms[self.locals[self.nodes[l.node].x].name]}`" } else { "this value" }
-    self.warns.push(Diag{code: "copies", msg: "this call copies all of {what}: it also gets a `{self.type_name(l.arg)}`, which keeps a writable slice that may look into it", pos: pos, fix: "keep a `List<T>` there instead of a `[mut]T`; or put the loop around it in `scratch`, so that the copies do not pile up", warn: true})
+    self.warns.push(Diag{code: "copies", msg: "this call copies all of {what}: it also gets a `{self.type_name(l.arg)}`, which keeps a writable slice that may look into it", pos: pos, fix: "keep a `List<T>` there instead of a `[mut]T`; or, in a loop, put the body of the loop in `scratch`, so that each round gives its copy back", warn: true})
 }
 // `var l = m.get(k) ?? []`, `l.push(x)`, `m.set(k, l)`: with many for one key the time grows with the square.
 fn Comp.warn_map(mut self, pos: i64, name: str) {

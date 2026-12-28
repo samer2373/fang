@@ -69,8 +69,8 @@ struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
 // `loop`: how deep the loop over it is, 0 for a variable; `quits`: how many there were
 struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32, far: bool, lent: bool, map: i32, ty: i32 }
 // a change: where the statement that made it begins, in how many loops, the variable that was handed over by it,
-// and for one behind a reference the type of the list, or of what is in it
-struct Changed { at: i32, depth: i32, by: i32, ty: i32, elem: i32, inst: i32 }
+// the `place` that is written if that is known, and for one behind a reference the type of the list, or of what is in it
+struct Changed { at: i32, depth: i32, by: i32, ty: i32, elem: i32, inst: i32, place: i32 }
 // a copy that is needed only if the function `inst`, given an `arg`, changes a list that a value of type `ty` holds, or a `map` it is a part of; both decided when all is checked
 // `part`: only if the `mut` parameter with this number (from 1) of `owner` is ever part of a list
 // `kept`: because of a slice that lies in what is passed along
@@ -133,7 +133,7 @@ struct Comp {
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
-    kept: List<i64>, guarded: i64, cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, parts: List<Given>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
+    kept: List<i64>, guarded: i64, cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, writes: i64, parts: List<Given>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
     quick: i64, plans: Quick, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, by_memory: bool, noted: str, in_expr: i64,
     has_par: bool, test_mode: bool, tests_like: str, entry: str,
     // code generation

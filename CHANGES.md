@@ -1,5 +1,9 @@
 # Changes that may concern your programs
 
+## Next
+
+- Fewer copies: after `let v = self.vel`, a write to `self.pos` no longer makes `v` a copy: another field of the same variable has lists of its own. In the compiler itself 12 of 81 copies went away.
+
 ## 0.4.1
 
 **Please update: 0.4.0 and older versions have holes that this one closes.** Found by the reviewers and by the tests made after their finding.
