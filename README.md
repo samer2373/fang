@@ -6,7 +6,7 @@ A small, memory-safe, self-hosted programming language for code that is written 
 trusted by people, with what a web app needs built in. Version 0.4.2. Linux, macOS, Windows and WebAssembly.
 
 ```
-./build.sh                                  # about 20 s; needs clang (Windows: ./build.ps1 and zig)
+./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)
 ./fang run examples/wordcount.fang < README.md  # native code in milliseconds, no LLVM, no linker
 ./fang hunt examples/hunt.fang --grade      # let the compiler attack the contracts
 ./fang guide                                # the whole language in one page: give it to your agent
