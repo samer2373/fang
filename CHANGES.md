@@ -1,5 +1,9 @@
 # Changes that may concern your programs
 
+## Next
+
+- The example `stock` makes invoices and credit notes, and several people can use it with their own logins. Data of the older version is read as it is.
+
 ## 0.4.4
 
 - `match (a, b) { (.Red, 0) => ..., (_, n) => ... }`: several values are matched at once, in one another as deep as you like, with `true`, `false` and `none` as patterns. Cases that are left out and arms that never have a turn are errors.

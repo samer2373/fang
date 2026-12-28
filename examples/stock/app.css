@@ -31,6 +31,7 @@ main:focus { outline: none; }
 .nav-item:hover { color: var(--text); }
 .nav-item[aria-current] { background: var(--active); color: var(--text); font-weight: 500; }
 .where { margin-top: auto; padding: 0 8px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.me { display: flex; justify-content: space-between; gap: 8px; margin-top: auto; padding: 0 8px 8px; overflow-wrap: anywhere; } .me:not([hidden]) + .where { margin-top: 0; }
 .phone-bar { display: none; }
 .sheet { min-width: 0; margin: 8px 8px 8px 0; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
 
@@ -129,6 +130,11 @@ dialog .actions { justify-content: flex-end; }
 #note { position: fixed; z-index: 20; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 8px; background: var(--text); color: #fff; }
 #note.bad { background: #7d1a14; }
 .only-print { display: none; }
+.app:has(.sidebar[hidden]) { display: block; } .app:has(.sidebar[hidden]) .sheet { margin: 0; border: 0; border-radius: 0; min-height: 100vh; }
+.login { max-width: 360px; margin: 0 auto; padding-top: 12vh; display: grid; gap: 16px; }
+.invoice { max-width: 760px; display: grid; gap: 24px; } .line { display: block; }
+.ends { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; } .ends .from { text-align: right; }
+.invoice tfoot td { font-weight: 400; } .invoice .strong td { font-weight: 600; font-size: 16px; }
 
 @media (max-width: 1180px) { .two { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) {
@@ -138,6 +144,7 @@ dialog .actions { justify-content: flex-end; }
   .sidebar { display: none; position: fixed; z-index: 9; inset: 48px 0 0; height: auto; background: var(--ground); }
   .sidebar.open { display: flex; } .nav-item { height: 44px; font-size: 16px; }
   .sheet { margin: 0; padding: 16px; border: 0; border-radius: 0; min-height: calc(100vh - 48px); }
+  .app:has(.sidebar[hidden]) .sheet { min-height: calc(100vh - 48px); }
 }
 @media (max-width: 640px) {
   .title-row { flex-wrap: wrap; align-items: flex-start; }
@@ -157,5 +164,5 @@ dialog .actions { justify-content: flex-end; }
 }
 @media print {
   body { background: #fff; } .app { display: block; } .sidebar, .phone-bar, .actions, .back, #note, .no-print { display: none !important; }
-  .sheet { margin: 0; padding: 0; border: 0; } .only-print { display: block; }
+  .sheet { margin: 0; padding: 0; border: 0; } .only-print { display: block; } .invoice { max-width: none; } tr { break-inside: avoid; }
 }

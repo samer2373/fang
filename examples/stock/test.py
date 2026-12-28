@@ -97,6 +97,44 @@ try:
     table = list(csv.reader(io.StringIO(call("/history.csv")[1]))); assert sum(int(t[2]) for t in table[1:]) == sum(s[0] for s in shop.values())
     products = call("/products.csv")[1]; assert ok("/api/import", {"text": products}) == {"added": 0, "changed": len(shop)} and call("/products.csv")[1] == products
     no(409, "line 3", "/api/import", {"text": "name,price\nNew,1\nNew 2,x\n"}); assert len(ok("/api/all")["products"]) == len(shop)
+    # invoices: the next number each time, never twice, and a credit note when the goods come back
+    live = next(i for i, o in orders.items() if o[0] in ("Open", "Sent")); no(409, "address of the shop", f"/api/orders/{live}/invoice", {"address": ""})
+    ok("/api/settings", {"shop": "Käthe’s <Shop>", "currency": "EUR", "address": "Quay 1\nHarbour", "tax": "19", "tax_name": "MwSt."})
+    made = 0
+    for i, o in list(orders.items()):
+        code, text, _ = call(f"/api/orders/{i}/invoice", {"address": "Hill 2"}); assert (code == 200) == (o[0] in ("Open", "Sent")), (i, o, text)
+        if code != 200: continue
+        made += 1; x = json.loads(text); total = sum(shop_price * q for shop_price, q in ((shop[p][2], q) for p, q in o[1])); assert x["id"] == made and x["sum"] == total and x["tax"] == int(total * 1900 / 11900 + .5), x
+        no(409, "already", f"/api/orders/{i}/invoice", {"address": ""})
+        if made % 3 == 0:
+            y = ok(f"/api/orders/{i}/{'cancel' if o[0] == 'Open' else 'return'}", {}); made += 1; assert y["credit"] == made; z = ok(f"/api/invoice?id={made}"); assert z["sum"] == -total and z["credits"] == x["id"]
+        if made % 40 < 2: stop(); check(); start()
+    table = list(csv.reader(io.StringIO(call("/invoices.csv")[1]))); assert [int(l[0]) for l in table[1:]] == list(range(1, made + 1))
+    # people: nobody has to log in until the first one is added, who has to be an owner
+    no(409, "has to be an owner", "/api/people", {"name": "Bo", "password": "12345678", "owner": False}); no(409, "8 to 200", "/api/people", {"name": "Bo", "password": "1234567", "owner": True})
+    cookie = lambda a: a.headers["Set-Cookie"].split(";")[0]
+    c, text, a = call("/api/people", {"name": "Ann", "password": "ann's secret", "owner": True}); assert c == 200 and "HttpOnly" in a.headers["Set-Cookie"], text
+    ann = cookie(a); assert call("/")[0] == 200
+    for path in ("/api/all", "/api/orders", "/api/invoices", "/orders.csv", "/invoices.csv"): no(401, "log in", path)
+    for bad in ("stock=", "stock=x", "stock=" + "0" * 64, ann[:-1], "stock=%00"): no(401, "log in", "/api/all", Cookie=bad)
+    no(401, "log in", "/api/people", {"name": "Eve", "password": "12345678", "owner": True}); no(401, "log in", "/api/settings", {"shop": "Eve", "currency": "EUR"})
+    c, text, a = call("/api/people", {"name": "bo:b", "password": "bo's secret", "owner": False}, Cookie=ann); assert c == 200 and not a.headers["Set-Cookie"], text
+    no(401, "wrong name", "/api/login", {"name": "ann", "password": "bo's secret"}); no(401, "wrong name", "/api/login", {"name": "nobody", "password": "none"}); no(401, "wrong name", "/api/login", {"name": "", "password": ""})
+    c, text, a = call("/api/login", {"name": " Bo:B ", "password": "bo's secret"}); assert c == 200, text
+    bo = cookie(a); d = json.loads(call("/api/all", Cookie=bo)[1]); assert d["me"] == {"name": "bo:b", "owner": False} and d["people"] == []
+    for path, body in (("/api/settings", {"shop": "Bo", "currency": "EUR"}), ("/api/products", good), ("/api/products/1", good), ("/api/products/1/archive", {"archived": True}), ("/api/import", {"text": "name,price\nA,1\n"}), ("/api/people", {"name": "bo:b", "password": "12345678", "owner": True}), ("/api/people-remove", {"name": "Ann"})): no(403, "only an owner", path, body, Cookie=bo)
+    assert json.loads(call("/api/products/1/stock", {"kind": "Count", "amount": "50", "note": ""}, Cookie=bo)[1])["stock"] == 50 and json.loads(call("/api/moves", Cookie=bo)[1])["rows"][0]["by"] == "bo:b"
+    y = json.loads(call("/api/orders", {"customer": "Z", "note": "", "paid": False, "lines": [{"product": 1, "qty": "1", "price": ""}]}, Cookie=bo)[1]); assert y["by"] == "bo:b"
+    assert call("/api/logout", {}, Cookie=bo)[0] == 200; no(401, "log in", "/api/all", Cookie=bo)
+    codes = [call("/api/login", {"name": "Ann", "password": "guess"})[0] for _ in range(25)]; assert 429 in codes, codes
+    import time; time.sleep(11)
+    bo = cookie(call("/api/login", {"name": "bo:b", "password": "bo's secret"})[2]); assert call("/api/all", Cookie=bo)[0] == 200
+    assert call("/api/people", {"name": "bo:b", "password": "another one", "owner": False}, Cookie=ann)[0] == 200; no(401, "log in", "/api/all", Cookie=bo)      # a new password ends what was open
+    no(409, "stay an owner", "/api/people-remove", {"name": "Ann"}, Cookie=ann); no(409, "stay an owner", "/api/people", {"name": "ann", "password": "12345678", "owner": False}, Cookie=ann)
+    stop(); check(); start(); assert call("/api/all", Cookie=ann)[0] == 200                       # logins survive a restart
+    raw = b"".join(open(os.path.join(tmp.name, "data", f), "rb").read() for f in os.listdir(os.path.join(tmp.name, "data"))); assert b"secret" not in raw and ann.split("=")[1].encode() not in raw
+    stop(); x = subprocess.run([exe, "--forget-people"], cwd=tmp.name, capture_output=True, text=True); assert x.returncode == 0, x
+    start(); assert ok("/api/all")["me"]["owner"] and not ok("/api/all")["guarded"]
     stop(); check()
     assert did > steps / 3 and refused > steps / 20
     print(f"all fine: {did} changes, {refused} refused, {len(orders)} orders")

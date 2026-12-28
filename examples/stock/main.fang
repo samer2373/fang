@@ -2,8 +2,10 @@
 //     stock                   http://127.0.0.1:8090, data in data/stock.db
 //     stock --demo            an example shop to look around in; nothing is saved
 //     stock --check           adds everything up again and says whether it is right
+//     stock --forget-people   takes everybody off the list of those who may log in; everything else stays
 use "shop"
 use "demo"
+use "people"
 use "std/args"
 use "std/fs"
 use "std/http"
@@ -21,12 +23,14 @@ struct Options {
     data: str           // the folder of the data
     demo: bool          // an example shop, forgotten at the end
     check: bool         // only add everything up again
+    forget_people: bool // take everybody off the list of those who may log in
 }
 
-struct Everything { settings: Settings, digits: i64, first: bool, demo: bool, now: i64, products: List<Product>, open: List<Order>, unpaid: List<Order>, sales: Sales }
+struct Everything { settings: Settings, digits: i64, first: bool, demo: bool, me: Named, guarded: bool, people: List<Named>, now: i64, products: List<Product>, open: List<Order>, unpaid: List<Order>, sales: Sales }
 struct Away { archived: bool }
 struct Paid { paid: bool }
 struct Table { text: str }
+struct Name { name: str }
 
 // Reads the JSON body, or answers with what is wrong with it.
 fn body_of<T>(req: Request) -> ?T {
@@ -54,8 +58,8 @@ fn table(req: Request, name: str, text: str) {
 }
 fn number(req: Request, name: str) -> i64 { return (req.query.get(name) ?? "").parse_int() ?? 0 }
 
-fn read(req: Request, db: Store, demo: bool) {
-    let zone = local_zone()
+// The page itself, which everybody may see. False: it is something else.
+fn page(req: Request) -> bool {
     match req.path {
         "/" => { req.html(PAGE) }
         "/app.js" => { req.reply(200, "text/javascript; charset=utf-8", SCRIPT) }
@@ -64,20 +68,32 @@ fn read(req: Request, db: Store, demo: bool) {
             req.set_header("Cache-Control", "max-age=86400")
             req.reply(200, "font/woff2", if req.path == "/text.woff2" { TEXT_FONT } else { CODE_FONT })
         }
+        else => { return false }
+    }
+    return true
+}
+fn read(req: Request, db: Store, demo: bool, me: Named) {
+    let zone = local_zone()
+    match req.path {
         "/api/all" => {
             let s = settings(db)
-            req.json(Everything{settings: s, digits: digits_of(s.currency), first: s.shop == "", demo: demo, now: now(), products: products(db), open: listed(db, "open"), unpaid: listed(db, "unpaid"), sales: sales(db, zone, now(), 30)})
+            req.json(Everything{settings: s, digits: digits_of(s.currency), first: s.shop == "", demo: demo, me: me, guarded: guarded(db), people: if me.owner { people(db) } else { [] }, now: now(), products: products(db), open: listed(db, "open"), unpaid: listed(db, "unpaid"), sales: sales(db, zone, now(), 30)})
         }
         "/api/orders" => { req.json(orders(db, req.query.get("show") ?? "all", req.query.get("find") ?? "", number(req, "before"), 50)) }
+        "/api/invoices" => { req.json(invoices(db, number(req, "before"), 50)) }
+        "/api/invoice" => { answer(req, invoice(db, number(req, "id"))) }
         "/api/moves" => { req.json(moves(db, number(req, "product"), number(req, "before"), 50)) }
         "/products.csv" => { table(req, "products", products_csv(db)) }
         "/orders.csv" => { table(req, "orders", orders_csv(db, zone)) }
+        "/invoices.csv" => { table(req, "invoices", invoices_csv(db, zone)) }
         "/history.csv" => { table(req, "history", moves_csv(db, zone)) }
         else => { req.error(404, "not found") }
     }
 }
+// What only an owner may do.
+const OWNERS = ["settings ", "products ", "products archive", "import ", "people ", "people-remove "]
 // POST /api/WHAT, /api/WHAT/ID or /api/WHAT/ID/DO
-fn change(req: Request, db: Store) {
+fn change(req: Request, db: Store, me: Named) {
     let parts = req.path.split('/')
     let what = if parts.len > 2 { parts[2] } else { "" }
     let id = if parts.len > 3 { parts[3].parse_int() ?? -1 } else { 0 }
@@ -86,22 +102,30 @@ fn change(req: Request, db: Store) {
         req.error(404, "not found")
         return
     }
+    if not me.owner and OWNERS.has("{what} {act}") {
+        req.error(403, "only an owner of the shop can do this")
+        return
+    }
+    let does = Act{at: now(), by: me.name}
     match "{what} {act}" {
-        "settings " => { if let f = body_of<Settings>(req) { answer(req, save_settings(db, f)) } }
-        "products " => { if let f = body_of<ProductForm>(req) { answer(req, save_product(db, now(), id, f)) } }
-        "products stock" => { if let f = body_of<StockForm>(req) { answer(req, change_stock(db, now(), id, f)) } }
+        "settings " => { if let f = body_of<SettingsForm>(req) { answer(req, save_settings(db, f)) } }
+        "products " => { if let f = body_of<ProductForm>(req) { answer(req, save_product(db, does, id, f)) } }
+        "products stock" => { if let f = body_of<StockForm>(req) { answer(req, change_stock(db, does, id, f)) } }
         "products archive" => { if let f = body_of<Away>(req) { answer(req, archive(db, id, f.archived)) } }
-        "import " => { if let f = body_of<Table>(req) { answer(req, import_products(db, now(), f.text)) } }
-        "orders " => { if id == 0 { if let f = body_of<OrderForm>(req) { answer(req, new_order(db, now(), f)) } } else { req.error(404, "not found") } }
-        "orders send" => { answer(req, change_order(db, now(), id, State.Sent)) }
-        "orders cancel" => { answer(req, change_order(db, now(), id, State.Cancelled)) }
-        "orders return" => { answer(req, change_order(db, now(), id, State.Returned)) }
-        "orders paid" => { if let f = body_of<Paid>(req) { answer(req, set_paid(db, now(), id, f.paid)) } }
+        "import " => { if let f = body_of<Table>(req) { answer(req, import_products(db, does, f.text)) } }
+        "orders " => { if id == 0 { if let f = body_of<OrderForm>(req) { answer(req, new_order(db, does, f)) } } else { req.error(404, "not found") } }
+        "orders send" => { answer(req, change_order(db, does, id, State.Sent)) }
+        "orders cancel" => { answer(req, change_order(db, does, id, State.Cancelled)) }
+        "orders return" => { answer(req, change_order(db, does, id, State.Returned)) }
+        "orders paid" => { if let f = body_of<Paid>(req) { answer(req, set_paid(db, does, id, f.paid)) } }
+        "orders invoice" => { if let f = body_of<InvoiceForm>(req) { answer(req, make_invoice(db, does, id, f)) } }
+        "people " => { if let f = body_of<PersonForm>(req) { save_person(req, db, does.at, me, f) } }
+        "people-remove " => { if let f = body_of<Name>(req) { remove_person(req, db, f.name) } }
         else => { req.error(404, "not found") }
     }
 }
 
-// There is no login, so only this computer may ask, and only the page of this program. A page of somebody else can point its own name
+// Only this computer may ask, and only the page of this program: a login that went over a network would need encryption. A page of somebody else can point its own name
 // at 127.0.0.1 (then the host is that name) or send a form here (then it is no JSON).
 fn allowed(req: Request, port: i64) -> bool {
     let host = req.headers.get("host") ?? ""
@@ -122,8 +146,18 @@ fn handle(req: Request, db: Store, port: i64, demo: bool) {
     req.set_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'")
     if not allowed(req, port) { return }
     match req.method {
-        "GET", "HEAD" => { read(req, db, demo) }
-        "POST" => { change(req, db) }
+        "GET", "HEAD" => {
+            if page(req) { return }
+            if let me = who(req, db, now()) { read(req, db, demo, me) } else { req.error(401, "log in first") }
+        }
+        "POST" => {
+            match (req.path, who(req, db, now())) {
+                ("/api/login", _) => { if let f = body_of<Login>(req) { log_in(req, db, now(), f) } }
+                ("/api/logout", _) => log_out(req, db)
+                (_, none) => req.error(401, "log in first")
+                (_, me) => change(req, db, me)
+            }
+        }
         else => { req.error(405, "use GET or POST") }
     }
 }
@@ -139,6 +173,11 @@ fn main() {
         print(if found.len == 0 { "everything adds up" } else { "{found.len} mistakes" })
         exit(if found.len == 0 { 0 } else { 1 })
     }
+    if o.forget_people {
+        print(if forget_people(db) { "nobody has to log in now" } else { "nothing was changed: the disk is full" })
+        exit(0)
+    }
+    drop_old_sessions(db, now())
     let srv = must(listen(o.port))
     let port = srv.port()
     print("open http://127.0.0.1:{port}{if o.demo { " (an example shop, nothing is saved)" } else { "" }}")

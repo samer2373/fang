@@ -31,16 +31,21 @@ async function ask(path, body) {
     r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   } catch { throw new Error("The program does not answer. Start it again, then reload this page."); }
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/api/login") { all = null; showLogin(); throw new Away(); }
   if (!r.ok) throw new Error(cap(d.error || `The program answered ${r.status}.`));
   return d;
 }
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1) + (/[.?!]$/.test(t) ? "" : ".");
+class Away extends Error { constructor() { super("Log in first."); } }     // the log-in page is shown already
+const owner = () => all.me.owner;
 async function load() {
   all = await ask("/api/all");
   all.by = new Map(all.products.map(p => [p.id, p]));
   $("shop").textContent = $("phone-shop").textContent = all.settings.shop || "Stock";
   $("n-open").textContent = all.open.length || "";
   $("n-low").textContent = low().length ? `${low().length} low` : "";
+  $("side").hidden = false; $("menu").hidden = false;
+  $("me").hidden = !all.guarded; $("me-name").textContent = all.me.name;
   $("where").textContent = all.demo ? "An example shop. Nothing you do here is saved." : "Saved on this computer only.";
 }
 // A button that changes something: once at a time, then everything is read again.
@@ -48,13 +53,14 @@ function act(path, body, done) {
   return async e => {
     const b = e.currentTarget; b.disabled = true;
     try { const r = await ask(path, body); await load(); say(done(r)); await show(true); }
-    catch (x) { say(x.message, true); b.disabled = false; }
+    catch (x) { if (!(x instanceof Away)) say(x.message, true); b.disabled = false; }
   };
 }
 
 // ---------- how things are written ----------
 const unit = () => 10 ** all.digits;
-const money = n => new Intl.NumberFormat(undefined, {style: "currency", currency: all.settings.currency, minimumFractionDigits: all.digits, maximumFractionDigits: all.digits}).format(n / unit());
+const moneyIn = (n, currency, digits) => new Intl.NumberFormat(undefined, {style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits}).format(n / 10 ** digits);
+const money = n => moneyIn(n, all.settings.currency, all.digits);
 const plainMoney = n => (n / unit()).toFixed(all.digits);
 const date = t => new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short", year: "numeric"}).format(t * 1000);
 const moment = t => new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}).format(t * 1000);
@@ -152,7 +158,7 @@ function products(which) {
     h("tbody", {}, rows.map(p => h("tr", {}, h("td", {class: "lead"}, h("a", {href: `#products/${p.id}`}, p.name), p.sku && h("span", {class: "sub code"}, p.sku)), h("td", {class: "w-shelf"}, shelf(p)),
       h("td", {class: "n", "data-is": "Free"}, free(p).toLocaleString()), h("td", {class: "n", "data-is": "Held"}, p.held.toLocaleString()), h("td", {class: "n", "data-is": "Reorder at"}, p.low.toLocaleString()), h("td", {class: "n", "data-is": "Sold"}, sold(p).toLocaleString()), h("td", {class: "n key"}, money(p.price)))))))
     : empty(q ? `No product matches “${find.trim()}”.` : which === "archive" ? "The archive is empty." : which === "low" ? "No product is at its reorder level." : "No products yet. Add the first one, or read a table from a file.");
-  return [title("Products", here.length ? `${many(here.length, "product")}, ${money(value)} on the shelf at cost` : "What you sell", h("button", {class: "btn", onclick: () => $("file").click()}, "Read from a file"), h("button", {class: "btn primary", onclick: () => productDialog()}, "Add a product")),
+  return [title("Products", here.length ? `${many(here.length, "product")}, ${money(value)} on the shelf at cost` : "What you sell", owner() && h("button", {class: "btn", onclick: () => $("file").click()}, "Read from a file"), owner() && h("button", {class: "btn primary", onclick: () => productDialog()}, "Add a product")),
     h("input", {type: "file", id: "file", accept: ".csv,text/csv", hidden: true, onchange: readFile}),
     h("nav", {class: "tabs", "aria-label": "Which products"}, tab("", "On sale"), tab("low", `To reorder (${low().length})`), tab("archive", "Archive")),
     h("div", {class: "bar"}, search("Find a name or code", () => products(which)), legend()), table];
@@ -177,7 +183,7 @@ async function product(id) {
   const p = all.by.get(id); if (!p) return missing("product");
   const m = await ask(`/api/moves?product=${id}`);
   return [h("a", {class: "back", href: "#products"}, "All products"),
-    title(p.name, [p.sku && h("span", {class: "code"}, p.sku), p.archived && " In the archive"], h("button", {class: "btn", onclick: act(`/api/products/${id}/archive`, {archived: !p.archived}, () => p.archived ? "Back on sale." : "Moved to the archive.")}, p.archived ? "Put back on sale" : "Archive"), h("button", {class: "btn", onclick: () => productDialog(p)}, "Edit"), h("button", {class: "btn primary", onclick: () => stockDialog(p)}, "Change stock")),
+    title(p.name, [p.sku && h("span", {class: "code"}, p.sku), p.archived && " In the archive"], owner() && h("button", {class: "btn", onclick: act(`/api/products/${id}/archive`, {archived: !p.archived}, () => p.archived ? "Back on sale." : "Moved to the archive.")}, p.archived ? "Put back on sale" : "Archive"), owner() && h("button", {class: "btn", onclick: () => productDialog(p)}, "Edit"), h("button", {class: "btn primary", onclick: () => stockDialog(p)}, "Change stock")),
     h("div", {class: "stack"},
       h("dl", {class: "facts"}, fact("Free to sell", free(p).toLocaleString()), fact("Held for orders", p.held.toLocaleString()), fact("Price", money(p.price)), fact("Cost", p.cost ? money(p.cost) : "not given")),
       h("div", {class: "panel"}, h("header", {}, h("h2", {}, `${p.stock.toLocaleString()} on the shelf`), legend()), shelf(p), h("p", {class: "meta"}, `Reorder at ${p.low.toLocaleString()}. ${many(sold(p), "piece")} sold in the last 30 days.`)),
@@ -190,7 +196,7 @@ function moveTable(m, id) {
   if (!m.rows.length) return empty("Nothing has moved yet.");
   const body = h("tbody"), more = h("button", {class: "btn", hidden: !m.more}, "Show older ones");
   let last = 0;
-  const add = rows => { for (const x of rows) { last = x.id; body.append(h("tr", {}, h("td", {}, moment(x.at)), !id && h("td", {class: "lead"}, h("a", {href: `#products/${x.product}`}, x.name)), h("td", {class: id && "lead"}, x.order ? h("a", {href: `#orders/${x.order}`}, x.why) : x.why), h("td", {class: "n key"}, (x.change > 0 ? "+" : "−") + Math.abs(x.change).toLocaleString()), h("td", {class: "n", "data-is": "left"}, x.left.toLocaleString()))); } };
+  const add = rows => { for (const x of rows) { last = x.id; body.append(h("tr", {}, h("td", {}, moment(x.at)), !id && h("td", {class: "lead"}, h("a", {href: `#products/${x.product}`}, x.name)), h("td", {class: id && "lead"}, x.order ? h("a", {href: `#orders/${x.order}`}, x.why) : x.why, x.by && h("span", {class: "sub"}, `by ${x.by}`)), h("td", {class: "n key"}, (x.change > 0 ? "+" : "−") + Math.abs(x.change).toLocaleString()), h("td", {class: "n", "data-is": "left"}, x.left.toLocaleString()))); } };
   add(m.rows);
   more.onclick = async () => { more.disabled = true; try { const n = await ask(`/api/moves?product=${id || 0}&before=${last}`); add(n.rows); more.hidden = !n.more; } catch (x) { say(x.message, true); } more.disabled = false; };
   return [h("div", {class: "table-wrap"}, h("table", {class: "list"}, h("thead", {}, h("tr", {}, h("th", {}, "When"), !id && h("th", {}, "Product"), h("th", {}, "Why"), h("th", {class: "n"}, "Change"), h("th", {class: "n"}, "Left"))), body)), more];
@@ -215,14 +221,47 @@ async function order(id) {
   const b = (text, doing, done, kind) => h("button", {class: `btn ${kind || ""}`, onclick: act(`/api/orders/${id}/${doing}`, {}, () => done)}, text), live = o.state === "Open" || o.state === "Sent";
   return [h("a", {class: "back", href: "#orders"}, "All orders"),
     h("p", {class: "only-print"}, all.settings.shop),
-    title(`Order ${id}, ${o.customer}`, `${date(o.created)}, ${many(pieces(o), "piece")}`,
+    title(`Order ${id}, ${o.customer}`, `${date(o.created)}, ${many(pieces(o), "piece")}${o.by ? `, taken by ${o.by}` : ""}`,
       o.state === "Open" && b("Cancel the order", "cancel", "Cancelled; the goods are free again.", "danger"), o.state === "Sent" && b("It came back", "return", "Returned; the goods are on the shelf again."),
       h("button", {class: "btn", onclick: () => print()}, "Print"),
+      o.invoice ? h("a", {class: "btn", href: `#invoices/${o.invoice}`}, `Invoice ${o.invoice}`) : live && h("button", {class: "btn", onclick: () => invoiceDialog(o)}, "Make an invoice"),
+      o.credit > 0 && h("a", {class: "btn", href: `#invoices/${o.credit}`}, `Credit note ${o.credit}`),
       live && h("button", {class: "btn", onclick: act(`/api/orders/${id}/paid`, {paid: !o.paid}, () => o.paid ? "Marked as not paid." : "Marked as paid.")}, o.paid ? "Not paid after all" : "Mark as paid"), o.state === "Open" && b("Mark as sent", "send", `Order ${id} is sent.`, "primary")),
     h("p", {class: "no-print"}, states(o), " ", h("span", {class: "meta"}, `since ${moment(o.changed)}`)), o.note && h("p", {}, o.note),
     h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Product"), ["Pieces", "Price", "Sum"].map(t => h("th", {class: "n"}, t)))),
       h("tbody", {}, o.lines.map(l => h("tr", {}, h("td", {}, h("a", {href: `#products/${l.product}`}, l.name), l.sku && h("span", {class: "sub code"}, l.sku)), h("td", {class: "n"}, l.qty.toLocaleString()), h("td", {class: "n"}, money(l.price)), h("td", {class: "n"}, money(l.price * l.qty))))),
       h("tfoot", {}, h("tr", {}, h("td", {colspan: 3}, "Total"), h("td", {class: "n"}, money(o.sum))))))];
+}
+// ---------- invoices ----------
+function invoiceDialog(o) {
+  if (!all.settings.address) return say(owner() ? "An invoice needs the address of the shop: write it under Shop and files." : "An invoice needs the address of the shop, which an owner can add.", true);
+  open(form(`Invoice for order ${o.id}`, "Make the invoice", [h("p", {class: "sub"}, `${o.customer}, ${money(o.sum)}. An invoice gets the next number and cannot be changed afterwards; if the order is cancelled or comes back, a credit note is made for it.`),
+    area("address", "Address of the customer", "", "May stay empty if your rules allow it.")],
+    async f => { const i = await ask(`/api/orders/${o.id}/invoice`, f); await load(); dialog.close(); location.hash = `#invoices/${i.id}`; }, true));
+}
+const kindOf = i => i.credits ? "Credit note" : "Invoice";
+const digitsOf = i => new Intl.NumberFormat("en", {style: "currency", currency: i.currency}).resolvedOptions().maximumFractionDigits;
+const linesOf = text => text.split("\n").map(l => h("span", {class: "line"}, l));
+async function invoice(id) {
+  const i = await ask(`/api/invoice?id=${id}`), m = n => moneyIn(n, i.currency, i.currency === all.settings.currency ? all.digits : digitsOf(i));
+  const row = (k, v, strong) => h("tr", {class: strong && "strong"}, h("td", {colspan: 3}, k), h("td", {class: "n"}, v));
+  return [h("a", {class: "back", href: "#invoices"}, "All invoices"),
+    title(`${kindOf(i)} ${i.id}`, `${date(i.at)}${i.by ? `, made by ${i.by}` : ""}`, h("a", {class: "btn", href: `#orders/${i.order}`}, `Order ${i.order}`), h("button", {class: "btn primary", onclick: () => print()}, "Print or save as PDF")),
+    h("article", {class: "invoice"},
+      h("div", {class: "ends"}, h("p", {}, h("strong", {}, i.customer), linesOf(i.customer_address)), h("p", {class: "from"}, h("strong", {}, i.shop), linesOf(i.address), i.tax_id && h("span", {class: "line"}, `${i.tax_name} number ${i.tax_id}`))),
+      i.credits > 0 && h("p", {}, "This takes back ", h("a", {href: `#invoices/${i.credits}`}, `invoice ${i.credits}`), "."),
+      h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Product"), ["Pieces", "Price", "Sum"].map(t => h("th", {class: "n"}, t)))),
+        h("tbody", {}, i.lines.map(l => h("tr", {}, h("td", {}, l.name, l.sku && h("span", {class: "sub code"}, l.sku)), h("td", {class: "n"}, l.qty.toLocaleString()), h("td", {class: "n"}, m(l.price)), h("td", {class: "n"}, m(l.price * l.qty))))),
+        h("tfoot", {}, i.tax_rate > 0 && row(`Before ${i.tax_name}`, m(i.sum - i.tax)), i.tax_rate > 0 && row(`${i.tax_name} ${(i.tax_rate / 100).toLocaleString()} %`, m(i.tax)), row("Total", m(i.sum), true)))),
+      !i.credits && i.pay && h("p", {class: "pay"}, linesOf(i.pay)))];
+}
+async function invoices() {
+  const first = await ask("/api/invoices"), body = h("tbody"), more = h("button", {class: "btn", hidden: !first.more}, "Show older ones"); let last = 0;
+  const add = rows => { for (const i of rows) { last = i.id; body.append(h("tr", {}, h("td", {class: "code"}, i.id), h("td", {class: "lead"}, h("a", {href: `#invoices/${i.id}`}, i.customer), h("span", {class: "sub"}, i.credits ? `Takes back invoice ${i.credits}` : `Order ${i.order}`)), h("td", {}, date(i.at)), h("td", {}, pill(kindOf(i), i.credits && "warn")), h("td", {class: "n key"}, moneyIn(i.sum, i.currency, digitsOf(i))))); } };
+  add(first.rows);
+  more.onclick = async () => { more.disabled = true; try { const n = await ask(`/api/invoices?before=${last}`); add(n.rows); more.hidden = !n.more; } catch (x) { say(x.message, true); } more.disabled = false; };
+  return [title("Invoices", "Numbered without gaps, never changed", h("a", {class: "btn", href: "/invoices.csv"}, "Save as a table")),
+    first.rows.length ? h("div", {class: "table-wrap"}, h("table", {class: "list"}, h("thead", {}, h("tr", {}, h("th", {}, "Number"), h("th", {}, "Customer"), h("th", {}, "Date"), h("th", {}, "Kind"), h("th", {class: "n"}, "Sum"))), body)) : empty("No invoices yet. Open an order to make one."), more];
 }
 const missing = what => [title(`There is no such ${what}`), h("a", {class: "btn", href: `#${what}s`}, `All ${what}s`)];
 
@@ -272,12 +311,13 @@ function newOrder() {
 
 // ---------- forms in a dialog ----------
 const field = (name, label, value, more) => h("label", {class: `field ${more?.wide ? "wide" : ""}`}, h("span", {}, label), h("input", {class: "input", name, value: value ?? "", autocomplete: "off", inputmode: more?.mode}), more?.hint && h("small", {}, more.hint));
+const area = (name, label, value, hint) => h("label", {class: "field wide"}, h("span", {}, label), h("textarea", {class: "input", name, rows: 3, value: value ?? ""}), hint && h("small", {}, hint));
 // Shows a form; `send` gets what was typed. Mistakes are said where they were made and nothing typed is lost.
 function form(name, button, kids, send, cancel) {
   const wrong = h("p", {class: "wrong", role: "alert", hidden: true});
   return h("form", {novalidate: true, onsubmit: async e => {
     e.preventDefault(); const b = e.target.querySelector(".primary"); b.disabled = true; wrong.hidden = true;
-    try { await send(Object.fromEntries(new FormData(e.target))); } catch (x) { wrong.textContent = x.message; wrong.hidden = false; }
+    try { await send(Object.fromEntries(new FormData(e.target))); } catch (x) { if (x instanceof Away) dialog.close(); wrong.textContent = x.message; wrong.hidden = false; }
     b.disabled = false;
   }}, name && h("h2", {}, name), kids, wrong, h("div", {class: "actions"}, cancel && h("button", {type: "button", class: "btn", onclick: () => dialog.close()}, "Not now"), h("button", {class: "btn primary"}, button)));
 }
@@ -299,15 +339,46 @@ function stockDialog(p) {
 const CURRENCIES = "AED AUD BHD BRL CAD CHF CNY CZK DKK EGP EUR GBP HKD HUF IDR ILS INR IQD JOD JPY KRW KWD LBP MAD MXN MYR NOK NZD OMR PHP PKR PLN QAR RON SAR SEK SGD THB TND TRY UAH USD VND ZAR".split(" ");
 function settingsForm(button, then) {
   const names = new Intl.DisplayNames(undefined, {type: "currency"}), now = all.settings.currency;
-  return form("", button, h("div", {class: "fields"}, field("shop", "Name of the shop", all.settings.shop), h("label", {class: "field"}, h("span", {}, "Currency"), h("select", {class: "input", name: "currency"}, [...new Set([...CURRENCIES, now])].map(c => h("option", {value: c, selected: c === now}, `${c}, ${names.of(c)}`))))),
+  return form("", button, h("div", {class: "fields"}, field("shop", "Name of the shop", all.settings.shop), h("label", {class: "field"}, h("span", {}, "Currency"), h("select", {class: "input", name: "currency"}, [...new Set([...CURRENCIES, now])].map(c => h("option", {value: c, selected: c === now}, `${c}, ${names.of(c)}`)))),
+    !all.first && [area("address", "Address of the shop", all.settings.address, "Printed on invoices, up to six lines."), field("tax_name", "Name of the tax", all.settings.tax_name), field("tax", "Tax in percent", all.settings.tax ? String(all.settings.tax / 100) : "", {mode: "decimal", hint: "Your prices include it. Empty: no tax."}),
+      field("tax_id", "Tax number of the shop", all.settings.tax_id, {wide: true}), area("pay", "How to pay", all.settings.pay, "Printed at the end of an invoice: an account, or how many days there are.")]),
     async f => { await ask("/api/settings", f); await load(); say("Saved."); then(); });
 }
 function shopPage() {
   return [title("Shop and files", all.demo ? "An example shop: nothing here is saved" : "Everything is in one file, data/stock.db; a copy of it is a backup"), h("div", {class: "stack"},
-    h("section", {class: "panel"}, settingsForm("Save", () => show(true))),
+    owner() && h("section", {class: "panel stack"}, h("h2", {}, "The shop"), settingsForm("Save", () => show(true))),
+    owner() && peoplePanel(),
     h("section", {class: "panel stack"}, h("h2", {}, "Tables for a spreadsheet"), h("p", {}, "Products can be changed in a spreadsheet and read back under Products. The code, or without one the name, says which product a line is."),
-      h("div", {class: "actions"}, h("a", {class: "btn", href: "/products.csv"}, "Products"), h("a", {class: "btn", href: "/orders.csv"}, "Orders"), h("a", {class: "btn", href: "/history.csv"}, "Shelf history"))))];
+      h("div", {class: "actions"}, h("a", {class: "btn", href: "/products.csv"}, "Products"), h("a", {class: "btn", href: "/orders.csv"}, "Orders"), h("a", {class: "btn", href: "/invoices.csv"}, "Invoices"), h("a", {class: "btn", href: "/history.csv"}, "Shelf history"))))];
 }
+
+// ---------- people ----------
+function peoplePanel() {
+  return h("section", {class: "panel stack"}, h("h2", {}, "People"),
+    h("p", {}, all.guarded ? "Everybody logs in with a name of their own, and it is written down who did what. Only owners change products, prices, the shop and this list." : "Nobody has to log in. If several people work here, add them: then it is written down who did what, and only owners change products and prices. Start with yourself."),
+    all.people.length > 0 && h("div", {}, all.people.map(p => h("div", {class: "row"}, h("span", {}, p.name, " ", pill(p.owner ? "Owner" : "Staff")), h("button", {class: "btn", onclick: () => personDialog(p)}, "New password"), h("button", {class: "btn danger", onclick: () => removeDialog(p)}, "Remove")))),
+    h("div", {class: "actions"}, h("button", {class: "btn", onclick: () => personDialog()}, all.guarded ? "Add somebody" : "Add yourself")));
+}
+const secret = (label, hint, kind) => { const f = field("password", label, "", {wide: true, hint}); const i = f.querySelector("input"); i.type = "password"; i.autocomplete = kind; return f; };
+function personDialog(p) {
+  const first = !all.guarded;
+  open(form(p ? `A new password for ${p.name}` : first ? "Add yourself" : "Add somebody", p ? "Save" : "Add", h("div", {class: "fields"},
+    !p && field("name", "Name", "", {wide: true}), secret("Password", "At least 8 characters.", "new-password"),
+    !p && !first && h("label", {class: "check wide"}, h("input", {type: "checkbox", name: "owner"}), "An owner, who may change everything")),
+    async f => { await ask("/api/people", {name: p ? p.name : f.name, password: f.password, owner: p ? p.owner : first || f.owner === "on"}); await load(); dialog.close(); say(p ? "The new password counts from now on." : first ? "From now on everybody has to log in." : `${f.name} can log in now.`); show(true); }, true));
+}
+function removeDialog(p) {
+  open(form(`Remove ${p.name}?`, "Remove", [h("p", {}, all.people.length === 1 ? "Then nobody is on the list, and everybody at this computer may do everything again." : "They cannot log in any more. What they did stays in the history.")],
+    async () => { await ask("/api/people-remove", {name: p.name}); dialog.close(); await load(); say(`${p.name} is removed.`); show(true); }, true));
+}
+function showLogin() {
+  turn++; if (dialog.open) dialog.close();
+  $("side").hidden = $("menu").hidden = $("note").hidden = true; document.title = "Log in";
+  main.replaceChildren(h("div", {class: "login"}, title("Log in"), form("", "Log in", h("div", {class: "fields"}, put(field("name", "Name", "", {wide: true}), {}, []), secret("Password", "", "current-password")),
+    async f => { await ask("/api/login", f); draft = null; await show(); }), h("p", {class: "meta"}, "Forgot the password? An owner can give you a new one.")));
+  const n = main.querySelector("input"); n.autocomplete = "username"; n.focus();
+}
+$("logout").onclick = async () => { try { await ask("/api/logout", {}); } catch (x) { say(x.message, true); } showLogin(); };
 
 // ---------- which page ----------
 let turn = 0, was = "";
@@ -317,9 +388,9 @@ async function show(stay) {
   let kids;
   try {
     if (!all || !stay) await load();
-    if (all.first) kids = start();
-    else kids = await (page === "products" ? id ? product(id) : products(rest) : page === "orders" ? id ? order(id) : orders(rest) : page === "history" ? history() : page === "new" ? newOrder() : page === "shop" ? shopPage() : today());
-  } catch (x) { kids = [title("This did not work"), h("p", {}, x.message), h("p", {}, h("button", {class: "btn", onclick: () => show()}, "Try again"))]; }
+    if (all.first) kids = owner() ? start() : [title("Not set up yet"), h("p", {}, "An owner has to name the shop first.")];
+    else kids = await (page === "products" ? id ? product(id) : products(rest) : page === "orders" ? id ? order(id) : orders(rest) : page === "invoices" ? id ? invoice(id) : invoices() : page === "history" ? history() : page === "new" ? newOrder() : page === "shop" ? shopPage() : today());
+  } catch (x) { if (x instanceof Away) return; kids = [title("This did not work"), h("p", {}, x.message), h("p", {}, h("button", {class: "btn", onclick: () => show()}, "Try again"))]; }
   if (mine !== turn) return;                     // somebody went on in the meantime
   was = page;
   main.replaceChildren(...kids.flat().filter(Boolean));

@@ -1,0 +1,131 @@
+// Who may use the shop. As long as nobody is in the list, everybody at this computer may do everything; the first one who is added owns the
+// shop. Owners change prices, products, the shop and the list; everybody else takes orders, sends them and counts the shelf.
+use "shop"
+use "std/crypto"
+use "std/http"
+use "std/json"
+use "std/random"
+use "std/store"
+
+const SESSION = 30 * 86400
+
+struct Person { name: str, password: str, owner: bool }
+struct Named { name: str, owner: bool }                 // what the page may know
+struct Session { name: str, until: i64 }
+struct PersonForm { name: str, password: str, owner: bool }
+struct Login { name: str, password: str }
+
+// Names are parts of keys in the store: what is in them never leads to another key.
+fn person_key(name: str) -> str { return "person:{hex(sha256(name.trim().lower()))}" }
+// Kept under the hash of the token: whoever gets a copy of the data cannot use it to log in.
+fn session_key(token: str) -> str { return "session:{hex(sha256(token))}" }
+
+fn guarded(db: Store) -> bool { return db.first("person:") != none }
+fn people(db: Store) -> List<Named> {
+    var out: List<Named> = []
+    for k in db.keys("person:") {
+        let p = db.load<Person>(k)!
+        out.push(Named{name: p.name, owner: p.owner})
+    }
+    sort_by(mut out, |a, b| a.name.lower() < b.name.lower())
+    return out
+}
+// Who asks? `none`: somebody who has to log in first.
+fn who(req: Request, db: Store, at: i64) -> ?Named {
+    if not guarded(db) { return Named{owner: true} }
+    let s = try db.load<Session>(session_key(try req.cookie("stock")))
+    if s.until <= at { return none }
+    let p = try db.load<Person>(person_key(s.name))         // gone if the person was removed
+    return Named{name: p.name, owner: p.owner}
+}
+fn full(req: Request) { req.error(507, "there is no room left on the disk, nothing was saved") }
+fn welcome(req: Request, db: Store, at: i64, p: Named) {
+    let token = random_token(32)
+    if not db.save(session_key(token), Session{name: p.name, until: at + SESSION}) {
+        full(req)
+        return
+    }
+    req.set_cookie("stock", token, SESSION)
+    req.json(p)
+}
+// Working out a password takes long on purpose, so only so many at a time.
+fn too_many(req: Request, db: Store, at: i64) -> bool {
+    if req.again() { return false }         // counted when it came first
+    let key = "limit:{at / 10}"
+    let n = (db.get(key) ?? "0").parse_int() ?? 0
+    if n == 0 { for k in db.keys("limit:") { let _ = db.remove(k) } }
+    if n < 10 and db.put(key, "{n + 1}") { return false }
+    req.error(429, "too many attempts, wait ten seconds")
+    return true
+}
+fn log_in(req: Request, db: Store, at: i64, f: Login) {
+    if too_many(req, db, at) { return }
+    // an unknown name takes as long as a wrong password, so the time does not tell which names there are
+    let p = db.load<Person>(person_key(f.name)) ?? Person{password: "pbkdf2:600000:none:none"}
+    let right = req.work(|| f.password.len <= 200 and check_password(f.password, p.password)) else { return }
+    if right and p.name != "" { welcome(req, db, at, Named{name: p.name, owner: p.owner}) } else { req.error(401, "wrong name or password") }
+}
+fn log_out(req: Request, db: Store) {
+    if let t = req.cookie("stock") { let _ = db.remove(session_key(t)) }
+    req.set_cookie("stock", "", 0)
+    req.json(true)
+}
+fn end_sessions(db: Store, mut b: Batch, name: str) {
+    for k in db.keys("session:") { if db.load<Session>(k)!.name == name { b.remove(k) } }
+}
+fn owners(db: Store) -> i64 { return people(db).count(|p| p.owner) }
+// Adds somebody, or gives a new password to somebody who is there; that ends all their sessions.
+fn save_person(req: Request, db: Store, at: i64, me: Named, f: PersonForm) {
+    let first = not guarded(db)
+    let name = match read_words(f.name, "the name", 1, 40) {
+        .Ok(x) => x
+        .Err(e) => {
+            req.error(409, e.text())
+            return
+        }
+    }
+    if f.password.len < 8 or f.password.len > 200 {
+        req.error(409, "a password has 8 to 200 characters")
+        return
+    }
+    let old = db.load<Person>(person_key(name))
+    if not f.owner and owners(db) == (if (old ?? Person{}).owner { 1 } else { 0 }) {
+        req.error(409, if first { "the first one has to be an owner" } else { "somebody has to stay an owner" })
+        return
+    }
+    if too_many(req, db, at) { return }
+    let hash = req.work(|| hash_password(f.password)) else { return }
+    var b = db.batch()
+    let p = Person{name: if let o = old { o.name } else { name }, password: hash, owner: f.owner}
+    if old != none { end_sessions(db, mut b, p.name) }
+    b.save(person_key(name), p)
+    if not b.commit() {
+        full(req)
+        return
+    }
+    let same = Named{name: p.name, owner: p.owner}
+    if first or p.name == me.name { welcome(req, db, at, same) } else { req.json(same) }
+}
+fn remove_person(req: Request, db: Store, name: str) {
+    let p = db.load<Person>(person_key(name)) else {
+        req.error(404, "there is nobody of this name")
+        return
+    }
+    if p.owner and owners(db) == 1 and people(db).len > 1 {
+        req.error(409, "somebody has to stay an owner")
+        return
+    }
+    var b = db.batch()
+    b.remove(person_key(name))
+    end_sessions(db, mut b, p.name)
+    if b.commit() { req.json(true) } else { full(req) }
+}
+// For whoever has the file but forgot the password: everything stays, only the list is empty.
+fn forget_people(db: Store) -> bool {
+    var b = db.batch()
+    for what in ["person:", "session:", "limit:"] { for k in db.keys(what) { b.remove(k) } }
+    return b.commit()
+}
+fn drop_old_sessions(db: Store, at: i64) {
+    for k in db.keys("session:") { if db.load<Session>(k)!.until <= at { let _ = db.remove(k) } }
+}

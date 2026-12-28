@@ -10,6 +10,7 @@ fang run main.fang                  # http://127.0.0.1:8090, data in data/stock.
 fang build --release main.fang -o stock     # one program; the page and the fonts are inside
 ./stock --port 9000 --data ~/shop
 ./stock --check                     # adds everything up again (while the app is closed)
+./stock --forget-people             # nobody has to log in any more, for when an owner forgot the password
 ```
 
 **What it does**
@@ -20,8 +21,13 @@ fang build --release main.fang -o stock     # one program; the page and the font
 - Products are read from a CSV file and written to one, also orders and the history. A file with one mistake changes nothing, and the message names the line.
 - Money is counted in cents, never in fractions; currencies without cents and with three decimals work, too.
 
-**What it does not do**: taxes, invoices, several shelves, returning a part of an order, and several people with their own logins. It answers only this
-computer; whoever can use this computer can use it.
+- Invoices have numbers without gaps, show the tax that is in the prices, and never change, whatever happens to the shop or the order later. If an invoiced
+  order is cancelled or comes back, a credit note is made for it. Print one, or save it as a PDF from the browser.
+- People: as long as nobody is on the list, nobody has to log in. Afterwards every order and every change of the shelf says who did it, and only owners
+  change products, prices, the shop and the list.
+
+**What it does not do**: several taxes at once, several shelves, returning a part of an order. What an invoice must say differs between countries: ask somebody who
+knows before you rely on it. It answers only this computer. The logins keep people apart who work in the app; whoever can read the files of this computer can read the data.
 
 A copy of `data/stock.db` is a backup.
 
@@ -30,12 +36,13 @@ A copy of `data/stock.db` is a backup.
 | | |
 |---|---|
 | `shop.fang` | the shop: products, orders, the history. It knows nothing about web pages |
-| `main.fang` | the server and who may ask it |
+| `people.fang` | who may use it: passwords, logins, owners |
+| `main.fang` | the server |
 | `demo.fang` | the example shop |
 | `page.html` `app.css` `app.js` | the page, without any library |
 
 An order touches several things: the products, the order, two lists, the history. They are saved as one batch of `std/store`, all or nothing, also when the
-computer goes off in the middle. There is no login, so the server refuses requests that another web page could make: a wrong `Host`, or anything but JSON.
+computer goes off in the middle. The server refuses requests that another web page could make: a wrong `Host`, or anything but JSON.
 
 `python3 test.py fang` compares thousands of random changes with a model of the shop in Python, kills the program again and again, and looks whether everything is still there.
 With 5,000 products and 30,000 orders (on an i7-11800H), a page of orders takes 0.4 ms, a search through all of them 29 ms, the overview 65 ms, and starting 60 ms.

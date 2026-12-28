@@ -7,7 +7,7 @@ use "std/time"
 const DAY = 86400
 
 fn fill(db: Store, at: i64) {
-    must_do(save_settings(db, Settings{shop: "Northgate Cycles", currency: "GBP"}))
+    must_do(save_settings(db, SettingsForm{shop: "Northgate Cycles", currency: "GBP", address: "14 Northgate Row\nExampleton EX1 2AB", tax: "20", tax_id: "GB 000 0000 00", pay: "Within 14 days, with the number of the invoice."}))
     let start = at - 34 * DAY
     let goods = [
         ["Inner tube 28 inch", "TUB-28", "5.90", "1.85", "20", "64"], ["Inner tube 26 inch", "TUB-26", "5.90", "1.85", "12", "30"],
@@ -18,7 +18,7 @@ fn fill(db: Store, at: i64) {
         ["Bottle cage", "CAG-01", "9.50", "3.10", "10", "28"], ["Front light, 400 lumen", "LGT-F4", "42.00", "23.00", "5", "13"],
         ["Chain oil, 100 ml", "OIL-10", "7.80", "2.60", "10", "31"], ["Pedals, flat", "PED-FL", "34.00", "18.90", "4", "9"]
     ]
-    for g in goods { must_do(save_product(db, start, 0, ProductForm{name: g[0], sku: g[1], price: g[2], cost: g[3], low: g[4], stock: g[5]})) }
+    for g in goods { must_do(save_product(db, Act{at: start}, 0, ProductForm{name: g[0], sku: g[1], price: g[2], cost: g[3], low: g[4], stock: g[5]})) }
     let who = ["Marta Oduya", "Tom Hale", "Riverside Couriers", "Ines Calder", "St Mark's School", "Jonas Pratt", "Leila Haddad", "Fenwick Cycling Club", "Ruth Amsel", "Dev Kapoor", "Harbour Hire", "Owen Teague"]
     let club = [2, 4, 7, 10]                    // these buy more at once, and pay later
     var r = rng(41)
@@ -26,7 +26,7 @@ fn fill(db: Store, at: i64) {
     for day in 1..34 {
         let morning = start + day * DAY
         if date_of(morning).weekday() == 6 and day < 33 { continue }      // closed on Sundays
-        if day == 15 { must_do(change_order(db, morning, back, State.Returned)) }
+        if day == 15 { must_do(change_order(db, Act{at: morning}, back, State.Returned)) }
         for i in 0..[1, 2, 2, 3, 1][day % 5] {
             let c = r.range(0, who.len)
             let many = club.has(c)
@@ -40,18 +40,19 @@ fn fill(db: Store, at: i64) {
             }
             if f.lines.len == 0 { continue }
             let when = morning + (i + 1) * 5000
-            let o = must_do(new_order(db, when, f))
-            if day < 32 { must_do(change_order(db, when + 3000, o.id, State.Sent)) }
+            let o = must_do(new_order(db, Act{at: when}, f))
+            if many { must_do(make_invoice(db, Act{at: when + 60}, o.id, InvoiceForm{address: "Exampleton"})) }
+            if day < 32 { must_do(change_order(db, Act{at: when + 3000}, o.id, State.Sent)) }
             if day < 13 { back = o.id }
-            if many and day < 24 { must_do(set_paid(db, when + 6 * DAY, o.id, true)) }
+            if many and day < 24 { must_do(set_paid(db, Act{at: when + 6 * DAY}, o.id, true)) }
         }
         if day % 11 == 0 and day < 30 {
             for p in products(db) {
-                if p.stock < p.low + 3 { must_do(change_stock(db, morning + 20000, p.id, StockForm{kind: Kind.Add, amount: "{p.low * 2}", note: "Delivery from the wholesaler"})) }
+                if p.stock < p.low + 3 { must_do(change_stock(db, Act{at: morning + 20000}, p.id, StockForm{kind: Kind.Add, amount: "{p.low * 2}", note: "Delivery from the wholesaler"})) }
             }
         }
     }
-    must_do(change_stock(db, at - 7200, 11, StockForm{kind: Kind.Remove, amount: "2", note: "Broken in the workshop"}))
+    must_do(change_stock(db, Act{at: at - 7200}, 11, StockForm{kind: Kind.Remove, amount: "2", note: "Broken in the workshop"}))
 }
 fn must_do<T>(r: Result<T, Problem>) -> T { return must(r.or_fail(|p| p.text())) }
 

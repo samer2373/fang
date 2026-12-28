@@ -9,7 +9,7 @@ fn to_json<T>(x: T) -> str {
     return b.str()
 }
 // Reads JSON into any such type: `from_json<User>(text)`. `none` if it does not fit; `read_json` says why.
-// Unknown fields are ignored, missing ones are an error unless their type is `?T`.
+// Unknown fields are ignored. Missing ones have their default from the `struct`, or are `none`; any other missing one is an error.
 fn from_json<T>(text: str) -> ?T {
     return match read_json<T>(text) {
         .Ok(v) => v,
