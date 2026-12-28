@@ -1672,6 +1672,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     for i in 1..self.insts.len {
         let title = self.syms[self.fns[self.insts[i].decl].sym]
         if (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std { self.w("COLD ") }
+        if " __more __regrow ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
         self.proto_c(i)
         self.w(";\n")
         for k in 1..self.unfold(i) + 1 {

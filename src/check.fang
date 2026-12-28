@@ -4694,7 +4694,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let un = self.nodes[nd.b]
             var yes = false
             let us = if un.kind == NK.TName { self.syms[un.sym] } else { "" }
-            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else { yes = t == self.resolve(nd.b, false) }
+            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else if us == "Zeros" { yes = self.zeroable(t) } else { yes = t == self.resolve(nd.b, false) }
             let pick = (if yes { nd.c } else { nd.d }) as i64
             self.nodes[n].kind = NK.Block
             self.nodes[n].a = 0

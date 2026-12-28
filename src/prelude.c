@@ -527,6 +527,7 @@ static b8 rt_arena_init(rt_thread *t, i64 size) {
   t->slot[0] = t->slot[2] = t->slot[6] = p + 64; i64 most = rt_env("FANG_MEMORY=", 0); // megabytes, for each thread
   t->slot[1] = p + (most > 0 && most < size >> 20 ? most << 20 : size - 65536); // see __no_memory
 #if RT_ASKS
+  if (most <= 0 && size >= 1ll << 34) t->slot[44] = t->slot[1]; // see __wide_room
   t->slot[8] = t->slot[1]; if (size > (64ll << 20) && t->slot[1] > ((p + (6ll << 20)) & -(2ll << 20)) && rt_env("FANG_HUGE=", 1)) t->slot[1] = (p + (6ll << 20)) & -(2ll << 20);
 #endif
 #ifdef FANG_PROFILE_MEMORY

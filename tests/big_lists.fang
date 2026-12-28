@@ -1,0 +1,29 @@
+struct P { a: i64, b: i64, s: str }
+struct Hold { ps: List<P>, ns: List<i64> }
+fn fill(mut h: Hold, n: i64) { for i in 0..n { h.ps.push(P{a: i, b: i * 3, s: "x"}); h.ns.push(i * 7) } }
+fn total(h: Hold) -> i64 { var t = 0; for p in h.ps { t = t *% 31 +% p.a +% p.b +% p.s.len }; for x in h.ns { t = t *% 31 +% x }; return t }
+fn sum(b: List<u8>) -> i64 { var t = 0; for c in b { t = t *% 31 +% c as i64 }; return t }
+fn main() {
+    // two that grow side by side, twice in the same memory, and a slice of what one was before
+    for round in 0..3 { scratch {
+        var h = Hold{ps: [], ns: []}
+        fill(mut h, 60000)
+        let early = h.ns[0..5]
+        fill(mut h, 700000)
+        print("{total(h)} {early} {h.ps.len}")
+        var texts: List<u8> = []
+        var more: List<u8> = []
+        for i in 0..900000 { texts.add("abc"); more.add_int(i & 7) }
+        print("{texts.len} {sum(texts)} {sum(more)}")
+    } }
+    // a loop that gives memory back while a big list lives in it
+    var keep = Hold{ps: [], ns: []}
+    var t = 0
+    for i in 0..900000 {
+        keep.ns.push(i)
+        if i % 3 == 0 { keep.ps.push(P{a: i, b: 1, s: "n{i}"}) }
+        let junk = [i, i + 1, i + 2, i + 3, i + 4, i + 5]
+        t = t *% 7 +% junk[i % 6] +% keep.ns[i / 2]
+    }
+    print("{t} {total(keep)}")
+}

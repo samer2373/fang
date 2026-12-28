@@ -12,9 +12,19 @@ fn Tuple3<A, B, C>.show(self) -> str { return "({self.0}, {self.1}, {self.2})" }
 fn Tuple4<A, B, C, D>.show(self) -> str { return "({self.0}, {self.1}, {self.2}, {self.3})" }
 
 fn List<T>.push(mut self, x: T) {
-    if self.len == self.items.len { self.items = __grow(self.items, self.len * 2 + 8, x) }
+    if self.len == self.items.len { self.items = __grow(self.items, __more(self.items), x) }
     self.items[self.len] = x
     self.len += 1
+}
+// How many elements a full list shall have room for: twice as many, and a big one eight times. It costs nothing until it is written to, and the list
+// does not leave a copy of itself behind at every step on its way (slices may still look into it, so nobody can take it back).
+fn __more<T>(xs: [mut]T) -> i64 {
+    when T is Zeros { if xs.len >= 4096 { return __wide_room(xs.len, __ptr(xs[1..1]) - __ptr(xs[0..0])) } }
+    return xs.len * 2 + 8
+}
+// Slot 44: where the address space ends if there is plenty of it, else 0.
+fn __wide_room(n: i64, size: i64) -> i64 {
+    return if n * size >= 1 << 20 and n * size < (__slot(44) - __slot(0)) >> 7 { n * 8 } else { n * 2 + 8 }
 }
 fn List<T>.pop(mut self) -> ?T {
     if self.len == 0 { return none }
@@ -104,7 +114,7 @@ fn __join3(a: str, b: str, c: str) -> str { return __join2(__join2(a, b), c) }
 fn __join4(a: str, b: str, c: str, d: str) -> str { return __join2(__join2(__join2(a, b), c), d) }
 fn List<T>.add(mut self, s: str) {
     let need = self.len + s.len
-    if need > self.items.len { self.items = __grow(self.items, need * 2 + 24, 0) }
+    if need > self.items.len { self.items = __grow(self.items, __wide_room(need, 1) + 16, 0) }
     __copy(__ptr(self.items) + self.len, __ptr(s.bytes), s.len)
     self.len = need
 }
@@ -122,7 +132,7 @@ fn List<T>.add_u64(mut self, v: u64) {
         t = t / 10
     }
     let need = self.len + n
-    if need > self.items.len { self.items = __grow(self.items, need * 2 + 24, 0) }
+    if need > self.items.len { self.items = __grow(self.items, __wide_room(need, 1) + 16, 0) }
     self.len = need
     var i = need
     var x = v
@@ -1030,6 +1040,7 @@ fn __init() {
             __set_slot(1, p + n - 65536)
             // megabytes a program may take before it stops with a message
             if let m = env("FANG_MEMORY") { if let most = m.parse_int() { if most > 0 and most < n >> 20 { __set_slot(1, p + (most << 20)) } } }
+            if n >= 1 << 34 and env("FANG_MEMORY") == none { __set_slot(44, p + n - 65536) }     // see __wide_room
             __set_slot(20, __seed())
             __guard()
             // without a limit for the stack, a recursion that never ends would eat all memory of the computer first; the usual 8 MB are little
@@ -1079,19 +1090,33 @@ fn __regrow(p: i64, old: i64, bytes: i64) -> i64 {
         __set_slot(0, e)
         let from = p + ((old + 15) & -16)
         let dirty = __slot(2)
-        if from < dirty { __zero(from, min(e, dirty) - from) }
+        if from < dirty { __zero_room(from, min(e, dirty) - from) }
         return p
     }
-    let q = __alloc_zero(bytes)
+    let q = __alloc(bytes)
+    let dirty = __slot(2)
+    let from = q + old
+    if from < dirty { __zero_room(from, min(q + bytes, dirty) - from) }
     __copy(q, p, old)
     return q
+}
+// Most of a wide room is not needed soon: the system takes back what was there, and what is touched again is zero.
+fn __zero_room(p: i64, n: i64) {
+    let from = (p + 65535) & -65536
+    let to = (p + n) & -65536
+    if n < 6 << 20 or __slot(44) == 0 or __syscall(28, from, to - from, 4, 0, 0, 0) != 0 {
+        __zero(p, n)
+        return
+    }
+    __zero(p, from - p)
+    __zero(to, p + n - to)
 }
 
 // ---- loops that give memory back, see src/tidy.fang ----
 // Since the loop began (`mark`) more than `limit` bytes were asked for. Phase 1 goes through what is still needed and adds it up (`seen`; `walked`: how
 // much there was to go through); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
 // before that, and then it is moved there. 0: not worth it.
-struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, walked: i64, most: i64, deep: i64, top: i64, to: i64, by: i64 }
+struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, deep: i64, top: i64, to: i64, by: i64 }
 fn __moved(base: i64) -> Moved__ {
     __set_slot(43, 0)
     return Moved__{mark: __slot(0), limit: base, base: base}
@@ -1110,6 +1135,7 @@ fn __give_back(to: i64, base: i64) {
 fn __keep_start(mut m: Moved__) {
     m.phase = 1
     m.seen = 0
+    m.room = 0
     m.walked = 0
     m.deep = 0
     m.top = __slot(0)
@@ -1117,6 +1143,13 @@ fn __keep_start(mut m: Moved__) {
 }
 fn __keep_worth(mut m: Moved__) -> bool {
     let end = m.top + m.seen + 65536
+    // room that nobody has touched yet is no waste
+    let real = max(m.top - m.mark - m.room, 0)
+    if m.phase == 1 and m.room > 0 and (real <= m.limit or m.seen > real / 4) {
+        m.phase = 0
+        m.limit = if real <= m.limit { m.limit + m.room } else { (m.top - m.mark) * 2 }
+        return false
+    }
     if m.phase == 1 and m.seen <= m.top - m.mark and (end <= __slot(1) or __syscall(1004, end, 0, 0, 0, 0, 0) == 0) {
         m.phase = 2
         return true
@@ -1157,6 +1190,7 @@ fn __keep_items<T>(xs: [mut]T, n: i64, size: i64, mut m: Moved__) -> [mut]T {
     let bytes = n * size
     if m.phase == 1 {
         m.seen += (bytes + 15) & -16
+        if xs.len * size - bytes >= 6 << 20 { m.room += xs.len * size - bytes }
         if m.seen > m.most { m.phase = 0 }
         return xs
     }

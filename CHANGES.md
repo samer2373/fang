@@ -4,6 +4,16 @@
 
 - The example `stock` makes invoices and credit notes, and several people can use it with their own logins. Data of the older version is read as it is.
 
+## 0.4.5
+
+- `s = s + x` in a loop no longer goes through all of `s` in every round: 200,000 rounds took 3.7 s and take 0.01 s.
+- Big lists leave no copies of themselves behind as they grow, where there is plenty of address space (Linux on x86-64). Two lists of 40 MB side by side: 209 MB before, 119 MB now.
+- Programs that push to lists in their innermost loop are faster: two interpreters written by models need about 30 % less time.
+- `vm.show(x, mut vm.out)` copies at most the field of `vm` that is changed, not all of `vm`, and nothing if `show` never looks at it. The warning names the field.
+- A list next to a `&mut` that holds such lists is no longer copied when there is no slice that could reach it.
+- The first thread has 120 MB for calls within calls, instead of 8: a parser that calls itself no longer stops after some thousand levels.
+- Better hints for a `{` that belongs to a text and for `print(a, b)`.
+
 ## 0.4.4
 
 - `match (a, b) { (.Red, 0) => ..., (_, n) => ... }`: several values are matched at once, in one another as deep as you like, with `true`, `false` and `none` as patterns. Cases that are left out and arms that never have a turn are errors.

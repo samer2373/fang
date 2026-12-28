@@ -139,6 +139,18 @@ if sys.platform == "linux":
 crashed("threads", "crash:3:55: index 2 out of bounds")
 crashed("deep threads", "fang: stack overflow")
 tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')
+# big lists that grow side by side: the same with and without plenty of address space, and no copies of them are left behind
+want = open(f"{here}/big_lists.out", encoding="utf-8").read()
+open(f"{tmp}/side.fang", "w", encoding="utf-8").write('struct Two { a: List<i64>, b: List<i64> }\nfn main() {\n    var t = Two{a: [], b: []}\n    for i in 0..5000000 { t.a.push(i); t.b.push(i * 2) }\n    print("{t.a[4999999] + t.b[77]}")\n}\n')
+for m in ("--dev", "--release"):
+    n += 1; subprocess.run([fang, "build", m, f"{here}/big_lists.fang", "-o", f"{tmp}/big_lists"], timeout=120)
+    for limit in ("", "400"):
+        r = subprocess.run([f"{tmp}/big_lists"], capture_output=True, text=True, encoding="utf-8", timeout=120, env={**os.environ, "FANG_MEMORY": limit})
+        if r.returncode or r.stdout != want: bad.append(f"big lists {m} {limit}: {r.returncode} {r.stdout}{r.stderr}")
+    if linux and platform.machine() == "x86_64":
+        n += 1; subprocess.run([fang, "build", m, f"{tmp}/side.fang", "-o", f"{tmp}/side"], timeout=120)
+        p = subprocess.Popen([f"{tmp}/side"], stdout=subprocess.PIPE); out = p.stdout.read(); _, st, use = os.wait4(p.pid, 0); p.returncode = st
+        if st or out != b"5000153\n" or use.ru_maxrss > 150 << 10: bad.append(f"side by side {m}: {st} {out} {use.ru_maxrss} KB, 80 MB are needed")
 # one test that fails does not keep the others from running, and one that ends the program has not passed
 import shutil; shutil.copy(f"{here}/failing.txt", f"{tmp}/failing.fang")
 for m in ("--dev", "--release"):
