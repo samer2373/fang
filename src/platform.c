@@ -839,7 +839,12 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   }
   case 11: return rt_give(a, b);
   case 18: return RT_R(pwrite(a, (void *)b, c, d));
-  case 28: case 285: return n == 28 ? 0 : -95;
+  case 28: // 4: what is there is not needed any more, and zero when it is looked at again
+#ifndef __wasi__
+    if (c == 4) return mmap((void *)a, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED ? -12 : 0;
+#endif
+    return 0;
+  case 285: return -95;
   case 35: { i64 *t = (i64 *)a; struct timespec q = {t[0], t[1]}; return RT_R(nanosleep(&q, 0)); }
   case 74: case 75:
 #ifdef __APPLE__
