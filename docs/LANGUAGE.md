@@ -262,9 +262,9 @@ There is no garbage collector, no `free` and no lifetimes. Lists, strings and `n
 per-thread arena, which costs an add and a compare.
 
 Loops give memory back by themselves. When the rounds of a loop have made more than 8 MB, what the variables outside of it still hold is moved
-together, and the rest is free again. This is left out, and memory kept until something further out gives it back, where a loop changes texts,
-lists or maps that came in as a `mut` parameter, or variables that hold slices, references, functions or a handle with text in it, where a slice
-of texts or lists still looks into something the loop changes, and in programs that call C.
+together, and the rest is free again. This is left out, and memory kept until something further out gives it back, where a loop changes
+variables that hold slices, references, functions or a handle with text in it, where a slice of texts or lists still looks into something the
+loop changes, where more than a quarter is still needed, and in programs that call C.
 
 A `scratch` block gives everything allocated inside it back at the end, at once and always:
 

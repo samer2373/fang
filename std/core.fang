@@ -1055,7 +1055,7 @@ fn __keep_start(mut m: Moved__) {
     m.walked = 0
     m.deep = 0
     m.top = __slot(0)
-    m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 2 }
+    m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 4 }     // more is not worth moving
 }
 fn __keep_worth(mut m: Moved__) -> bool {
     let end = m.top + m.seen + 65536

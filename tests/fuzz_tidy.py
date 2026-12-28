@@ -16,6 +16,19 @@ fn changed(p: P, i: i64) -> P { var q = p
     return q }
 fn same(p: P) -> P { return p }
 fn fill(mut xs: List<str>, i: i64) { for k in 0..i % 5 { xs.push("f{k}{i}") } }
+fn grown(mut p: P, mut m: Map<str, List<str>>, mut e: E, i: i64) -> str { var all = ""
+    for k in 0..i % 6 { all = "{all}{k}{p.name.len}"
+        p.tags.push(all)
+        m[mark(k), []].push("g{all}")
+        if k % 3 == 1 { e = .Many(p.tags, k) }
+        if p.tags.len > 8 { p.tags = [all, p.name] } }
+    return all }
+fn tree(mut n: i64, deep: i64, mut said: List<str>) -> E { var kids: List<E> = []
+    while n > 0 and deep < 4 { n -= 1
+        kids.push(if n % 3 == 0 { E.Text("k{n}") } else { tree(mut n, deep + 1, mut said) })
+        said.push("d{deep}n{n}")
+        if said.len > 9 { said.remove(0) } }
+    return .Kids(kids) }
 fn joined(xs: []str) -> str { return "{xs.len}:{xs.join(",")}" }
 fn code(s: str) -> i64 { var h = 7
     for c in s { h = (h * 31 + c as i64) % 1000003 }
@@ -112,6 +125,11 @@ class Gen:
         if c == 23 and loop: g.line(ind, f"if {i} % {r.randrange(3, 9)} == 2 {{ {r.choice(['continue', 'break', 'continue'])} }}"); return
         if c == 24 and (v := g.pick("P", True)) and (b := g.pick("Box", True)):       # hands over and takes back
             x = g.new("h"); g.line(ind, f"var {x} = Box{{last: .None_, ps: [{v}], by: {b}.by, two: {b}.two}}"); g.line(ind, f"{x}.by[mark({i})] = [{g.text()}]"); g.line(ind, f"{x}.ps[0].tags.push({g.text()})"); g.line(ind, f"{b}.by = {x}.by"); g.line(ind, f"{v} = {x}.ps[0]"); return
+        if c == 25 and r.random() < .7:
+            p, m, e, w = (g.pick(t, True) for t in ("P", "map", "E", "strs")); x = g.new("c")
+            if e and w and r.random() < .5: g.line(ind, f"var {x} = {i} % 9"); g.line(ind, f"{e} = tree(mut {x}, 0, mut {w})")
+            elif p and m and e: g.line(ind, f"sum += grown(mut {p}, mut {m}, mut {e}, {i}).len")
+            return
         if c == 25: g.line(ind, f"scratch {{ sum += {g.text()}.len }}"); return
         t = r.choice(list(ELEM)); v = g.pick(t)
         if v: g.line(ind, f'sum = (sum * 31 + code("{{{v}}}")) % 1000003' if t != "buf" else f"sum += {v}.len")
@@ -138,8 +156,10 @@ class Gen:
             if t not in ("buf", "slice", "i"): g.line(1, f'print("{v} {{{v}}}")')
             elif t == "buf": g.line(1, f"print({v}.str())")
         g.line(1, "print(sum)"); g.line(0, "}"); return HEAD + "\n".join(g.out) + "\n"
+# written by hand: whoever called still looks into the list that a loop of the called function changes
+FIXED = [x.split("\n", 1)[1] for x in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tidy_views.txt")).read().split("//// ")[1:]]
 def one(k):
-    src = Gen(random.Random(seed * 1000003 + k)).program(); p = f"{tmp}/{k}.fang"; open(p, "w").write(src); outs = []
+    src = FIXED[-k - 1] if k < 0 else Gen(random.Random(seed * 1000003 + k)).program(); p = f"{tmp}/{k}.fang"; open(p, "w").write(src); outs = []
     for tidy, mode in (("off", "--dev"), ("0", "--dev"), ("1", "--release" if k % 4 == 0 else "--dev"), ("0", "--release") if k % 4 == 1 else ("300", "--dev")):
         env = {**os.environ, "FANG_TIDY": tidy, "FANG_MEMORY": "60"}; x = f"{tmp}/{k}x"
         b = subprocess.run([fang, "build", mode, "--quiet", p, "-o", x], capture_output=True, text=True, errors="replace", env=env, timeout=120)
@@ -156,7 +176,9 @@ def one(k):
     return "ok", "", src
 bad = refused = 0; why = {}
 with ThreadPoolExecutor(int(os.environ.get("FUZZ_JOBS", "6"))) as ex:
-    for k, (s, m, src) in enumerate(ex.map(one, range(count))):
+    ks = [*range(-len(FIXED), count)]
+    for k, (s, m, src) in zip(ks, ex.map(one, ks)):
+        if k < 0 and s == "refused": s = "bad"
         if s == "refused":
             refused += 1; e = next((l for l in m.split("\n") if "error" in l), m[:80]); why[e[:110]] = why.get(e[:110], 0) + 1
         elif s == "bad":
@@ -167,5 +189,6 @@ if count >= 50 and refused * 2 > count:
     bad += 1; print("too many programs are refused: the generator does not fit the language any more")
 if bad or "-v" in sys.argv:
     for e, n in sorted(why.items(), key=lambda x: -x[1])[:12]: print(n, e)
+count += len(FIXED)
 print(f"{count - refused - bad} of {count - refused} programs do the same with and without giving memory back, {refused} refused")
 sys.exit(1 if bad else 0)

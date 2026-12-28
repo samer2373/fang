@@ -11,7 +11,7 @@
 // goes through them, a function per type that is written here. Memory from before the loop stays where it is, whoever looks at it.
 //
 // This works because lists and maps are values: nobody else sees what is in the variable, and wherever that would show there was a copy
-// before. It is left out where it does not hold: for what came in as `mut`, for what holds references or slices, and where a slice of texts
+// before. What came in as `mut` is no different: whoever called waits, and cannot have seen what was made since. It is left out where it does not hold: for what holds references or slices, and where a slice of texts
 // or lists might look into such a variable. Then memory is kept until the function's caller, or a `scratch`, gives it back.
 use "types"
 
@@ -95,7 +95,7 @@ fn Comp.kept_by(mut self, first: i64, l: Loop, mut roots: List<i64>) -> bool {
             let v = self.locals[nd.x]
             if v.mutable or v.by_ref {
                 if self.has_ptr(v.ty, 0) {
-                    if v.by_ref or v.origin != 0 or v.moves != 0 or not self.can_keep(v.ty) or self.crosses(l.region, v.region) { return false }
+                    if v.origin != 0 or v.moves != 0 or not self.can_keep(v.ty) or self.crosses(l.region, v.region) { return false }
                     roots.push(nd.x)
                 }
             } else if self.has_ptr(v.ty, 2) { return false }
