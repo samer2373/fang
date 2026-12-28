@@ -856,7 +856,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if w.kind == TyK.Slice and w.elem == have { fix = "one where several are wanted: `[x]`; a list takes one with `push(x)`" }
         if w.kind == TyK.Fn and h.kind != TyK.Fn { fix = "a function is wanted here, such as `|x| x == 1`; `xs.index_of(x)` finds a value, `xs.has(x)` says whether it is there" }
-        if want == self.t_u8 and have == self.t_str { fix = if what.contains("`split`") { "`split_on(\"ab\")` splits at a longer text" } else { "one character stands in single quotes: `'a'`" } }
+        if want == self.t_u8 and have == self.t_str { fix = if what.contains("`split`") { "it splits at a character or a text: `split(',')`, `split(\", \")`; `chars()` gives all characters" } else { "one character stands in single quotes: `'a'`" } }
         self.err(pos, "type-mismatch", "{what}: expected `{wn}`, found `{hn}`", fix)
         return n
     }
@@ -3286,6 +3286,14 @@ fn Comp.has_items(mut self, t: i64) -> bool {
     let name = self.intern("items")
     return self.find_method(t, name) != 0
 }
+// Is `n`, not looked at yet, a text other than a single character? (`s.split(" | ")`)
+fn Comp.long_text(mut self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Str { return self.strs[nd.x].len > 1 }
+    if nd.kind == NK.Interp { return true }
+    if nd.kind != NK.Name and nd.kind != NK.Field and nd.kind != NK.Index { return false }
+    return self.check(n, 0) == self.t_str
+}
 fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let b = self.nodes[nd.a]
     if b.kind == NK.Name and self.sym_local[b.sym] == 0 and self.sym_type[self.seen(b.sym, b.pos)] != 0 or b.kind == NK.TName {
@@ -3323,7 +3331,11 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     }
     self.layout(t)
     if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
-    let m = self.find_method(t, nd.sym)
+    var m = self.find_method(t, nd.sym)
+    if t == self.t_str and m != 0 and nd.b != 0 and self.syms[nd.sym] == "split" and self.files[self.fns[m].file].is_std and self.long_text(nd.b) {
+        let longer = self.intern("split_on")
+        m = self.find_method(t, longer)
+    }
     if m != 0 { self.not_private(nd.sym, self.fns[m].pos, nd.pos) }
     if m != 0 and self.is_list(t) and self.elem_of(t) != self.t_u8 and self.files[self.fns[m].file].is_std {
         // building text works on bytes; on other elements it would overwrite them with something else
@@ -3355,7 +3367,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let k = self.types[t].kind
         if di == 0 and k == TyK.Slice {
             let mn = self.syms[nd.sym]
-            if mn == "has" or mn == "index_of" or mn == "join" or mn == "to_list" { di = self.sym_fn[self.intern("__slice_{mn}")] }
+            if mn == "has" or mn == "index_of" or mn == "join" or mn == "to_list" or mn == "str" and self.types[t].elem as i64 == self.t_u8 { di = self.sym_fn[self.intern("__slice_{mn}")] }
         }
     }
     if di == 0 or (m == 0 and self.fns[di].nparams == 0) {

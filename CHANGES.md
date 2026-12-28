@@ -4,6 +4,7 @@
 
 - Loops give memory back without a `scratch` block: when the rounds of a loop have made more than 8 MB, what is still needed is moved together and the rest is
   free again. A calculator that a model wrote needed 965 MB for 300,000 lines and now needs 45 MB, in about a third of the time. The guide says where this is left out.
+- `line.split(" | ")` splits at a text, like `split_on`, and `bytes[a..b].str()` makes a text of a part of a list. Both were errors.
 
 ## 0.4.2
 

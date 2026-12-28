@@ -1924,4 +1924,16 @@ fn main() {
 fn f() -> Result<List<i64>, str> { return .Ok([1]) }
 fn main() { for x in f() { print(x) } }
 ### type-mismatch
-fn main() { print("a, b".split(", ").len) }
+fn main() { print("a, b".split("").len) }
+### unknown-method
+fn main() { print([1, 2][0..1].str()) }
+### data-race
+fn main() {
+    var seps = [",", ";"]
+    var n = 0
+    par for i in 0..2 {
+        n += "a,b".split(seps[1 - i]).len
+        seps[i] = "x"
+    }
+    print(n)
+}

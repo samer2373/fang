@@ -406,11 +406,11 @@ Always there:
 - `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
 
 **List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
-`pop last first index_of` give an optional. `has index_of join` also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
+`pop last first index_of` give an optional. `has index_of join`, and `str` for bytes, also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
 **Map** `set get has remove bump clear len`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
-**str** `len split(u8) split_on(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
+**str** `len split(u8) split(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
 repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. What may not be there is an optional:
 `find find_from rfind index index_from after parse_int parse_float` (`line.after("- ") ?? line`). `lines()` and `read_line()` drop the end of a line, `\r\n` too.
 
