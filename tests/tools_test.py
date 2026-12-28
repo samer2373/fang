@@ -143,6 +143,7 @@ scripts = [
     ("calls", [sys.executable, f"{here}/fetch_test.py", fang, "--release"], "checks passed"),
     ("live connections", [sys.executable, f"{here}/http_live_test.py", fang, "--release"], "checks passed"),
     ("live chat", [sys.executable, f"{here}/../examples/chat/test.py", fang], "all fine"),
+    ("stock and orders", [sys.executable, f"{here}/../examples/stock/test.py", fang, "1", "1500"], "all fine"),
     ("example app", [sh, f"{here}/../examples/tasks/test.sh".replace("\\", "/")], "all fine"),
 ]
 n += len(scripts)

@@ -3,6 +3,9 @@
 ## Next
 
 - Fewer copies: after `let v = self.vel`, a write to `self.pos` no longer makes `v` a copy: another field of the same variable has lists of its own. In the compiler itself 12 of 81 copies went away.
+- `req.error(match why { .Missing => 404, .Full => 507 }, "...")` no longer copies `req`: a `match` among the arguments counted as something that may change anything.
+- One arm for several variants that hold something: `.Wrong(why), .Missing(why) => why`. Each pattern gives the same names, of the same types. It was an error.
+- New example, `examples/stock`: stock and orders of a small shop. Both changes above come from writing it.
 
 ## 0.4.1
 

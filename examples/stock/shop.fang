@@ -1,0 +1,601 @@
+// The shop itself: products, orders and the history of the shelf. Nothing here knows about web pages.
+//
+// What always holds, and what `mistakes` checks:
+// - what is on the shelf is the sum of all changes in the history
+// - what is held is what the orders that wait to be sent ask for
+// A change that touches several of them is saved as one batch: all of it or nothing.
+use "std/store"
+use "std/time"
+use "std/csv"
+use "std/random"
+
+const MOST_AMOUNT = 1_000_000_000_000       // of money, in the smallest unit
+const MOST_PIECES = 1_000_000
+const MOST_LINES = 200
+
+struct Settings { shop: str, currency: str = "USD" }
+// Money is counted in the smallest unit of the currency (cents), so sums are exact.
+struct Product { id: i64, name: str, sku: str, price: i64, cost: i64, low: i64, stock: i64, held: i64, archived: bool }
+struct Line { product: i64, name: str, sku: str, price: i64, qty: i64 }
+enum State { Open, Sent, Cancelled, Returned }
+struct Order { id: i64, customer: str, note: str, lines: List<Line>, sum: i64, state: State, paid: bool, created: i64, changed: i64 }
+struct Move { id: i64, at: i64, product: i64, name: str, change: i64, left: i64, why: str, order: i64 }
+
+// What people type comes as text and is read here, in one place.
+struct ProductForm { name: str, sku: str, price: str, cost: str, low: str, stock: str = "" }
+struct LineForm { product: i64, qty: str, price: str }
+struct OrderForm { customer: str, note: str, lines: List<LineForm>, paid: bool }
+enum Kind { Add, Remove, Count }
+struct StockForm { kind: Kind, amount: str, note: str }
+
+enum Problem { Wrong(str), Missing(str), Full }
+fn Problem.text(self) -> str {
+    return match self {
+        .Wrong(why), .Missing(why) => why,
+        .Full => "there is no room left on the disk, nothing was saved"
+    }
+}
+fn wrong<T>(why: str) -> Result<T, Problem> { return .Err(Problem.Wrong(why)) }
+
+// ---------- money and numbers ----------
+fn digits_of(currency: str) -> i64 {
+    return match currency {
+        "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF" => 0,
+        "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" => 3,
+        else => 2
+    }
+}
+fn power(digits: i64) -> i64 {
+    var p = 1
+    for _ in 0..digits { p *= 10 }
+    return p
+}
+// `1234.5`, `1,234.50`, `1.234,50` and `1234` are understood. What could mean two things is refused, never guessed.
+fn read_money(text: str, digits: i64) -> Result<i64, Problem> {
+    let t = text.trim()
+    let no = Problem.Wrong("`{t}` is not an amount, write it like {if digits == 0 { "1250" } else { "12.{"500"[0..digits]}" }}")
+    if t.len == 0 or t.len > 20 { return .Err(no) }
+    var last = -1
+    var marks = 0
+    for i in 0..t.len {
+        if t[i] == '.' or t[i] == ',' {
+            last = i
+            marks += 1
+        } else if not (t[i] >= '0' and t[i] <= '9') { return .Err(no) }
+    }
+    var whole = t
+    var part = ""
+    if last >= 0 {
+        let behind = t.len - last - 1
+        var same = 0
+        for c in t { if c == t[last] { same += 1 } }
+        // three digits behind a comma are thousands, unless the currency has three itself
+        let thousands = behind == 3 and (same > 1 or t[last] == ',' and digits != 3)
+        if marks == 1 and behind == 3 and digits == 3 and t[last] == ',' { return .Err(no) }
+        if not thousands {
+            if same > 1 or behind == 0 or behind > digits { return .Err(no) }
+            whole = t[..last]
+            part = t[last + 1..]
+        }
+    }
+    // groups of thousands: the first has one to three digits, the others three, all with the same mark between them
+    var n = 0
+    var run = 0
+    var mark = 0 as u8
+    for i in 0..whole.len {
+        let c = whole[i]
+        if c == '.' or c == ',' {
+            if run == 0 or run > 3 or mark != 0 and (c != mark or run != 3) { return .Err(no) }
+            mark = c
+            run = 0
+        } else {
+            n = n * 10 + (c - '0') as i64
+            run += 1
+            if n > MOST_AMOUNT { return wrong("`{t}` is too much") }
+        }
+    }
+    if run == 0 or mark != 0 and (run != 3 or part.len > 0 and mark == t[last]) { return .Err(no) }
+    var cents = if part == "" { 0 } else { part.parse_int()! }
+    cents *= power(digits - part.len)
+    let all = n * power(digits) + cents
+    return if all > MOST_AMOUNT { wrong("`{t}` is too much") } else { .Ok(all) }
+}
+fn money_text(amount: i64, digits: i64) -> str {
+    if digits == 0 { return "{amount}" }
+    let p = power(digits)
+    let sign = if amount < 0 { "-" } else { "" }
+    let a = abs(amount)
+    return "{sign}{a / p}.{"{a % p + p}"[1..]}"
+}
+fn read_count(text: str, what: str, least: i64) -> Result<i64, Problem> {
+    let n = text.trim().parse_int() ?? -1
+    if n < least or n > MOST_PIECES { return wrong("{what}: write a whole number from {least} to 1,000,000") }
+    return .Ok(n)
+}
+fn read_words(text: str, what: str, least: i64, most: i64) -> Result<str, Problem> {
+    let t = text.trim()
+    if t.len < least { return wrong("{what} is missing") }
+    if t.len > most { return wrong("{what} is too long") }
+    for c in t { if c < 32 { return wrong("{what} has characters that cannot be shown") } }
+    return .Ok(t)
+}
+
+// ---------- reading ----------
+fn settings(db: Store) -> Settings { return db.load<Settings>("settings") ?? Settings{} }
+fn product(db: Store, id: i64) -> Result<Product, Problem> {
+    let p = db.load<Product>("product:{id:08}") else { return .Err(Problem.Missing("there is no such product")) }
+    return .Ok(p)
+}
+fn order(db: Store, id: i64) -> Result<Order, Problem> {
+    let o = db.load<Order>("order:{id:08}") else { return .Err(Problem.Missing("there is no such order")) }
+    return .Ok(o)
+}
+fn products(db: Store) -> List<Product> {
+    var out = List<Product>{}
+    for k in db.keys("product:") { out.push(db.load<Product>(k)!) }
+    return out
+}
+fn last_number(db: Store, kind: str) -> i64 {
+    let k = db.last("{kind}:") else { return 0 }
+    return k[kind.len + 1..].parse_int() ?? 0
+}
+// The orders behind an index: `open` wait to be sent, `unpaid` wait for money.
+fn listed(db: Store, index: str) -> List<Order> {
+    var out = List<Order>{}
+    for k in db.keys("{index}:") { out.push(db.load<Order>("order:{k[index.len + 1..]}")!) }
+    return out
+}
+fn fits(o: Order, show: str, find: str) -> bool {
+    let right = match show {
+        "open" => o.state == State.Open,
+        "sent" => o.state == State.Sent,
+        "unpaid" => owed(o),
+        "undone" => o.state == State.Cancelled or o.state == State.Returned,
+        else => true
+    }
+    if not right or find == "" { return right }
+    if o.customer.lower().contains(find) or o.note.lower().contains(find) or "#{o.id}" == find or "{o.id}" == find { return true }
+    return o.lines.any(|l| l.name.lower().contains(find) or l.sku.lower().contains(find))
+}
+struct Page<T> { rows: List<T>, more: bool }
+// The newest first, `most` at a time; `before` is the number of the last one that was seen, or 0.
+fn orders(db: Store, show: str, find: str, before: i64, most: i64) -> Page<Order> {
+    var out = Page<Order>{}
+    let words = find.trim().lower()
+    var id = if before > 0 { min(before - 1, last_number(db, "order")) } else { last_number(db, "order") }
+    while id > 0 {
+        if let o = db.load<Order>("order:{id:08}") {
+            if fits(o, show, words) {
+                if out.rows.len == most {
+                    out.more = true
+                    break
+                }
+                out.rows.push(o)
+            }
+        }
+        id -= 1
+    }
+    return out
+}
+fn moves(db: Store, of: i64, before: i64, most: i64) -> Page<Move> {
+    var out = Page<Move>{}
+    var id = if before > 0 { min(before - 1, last_number(db, "move")) } else { last_number(db, "move") }
+    while id > 0 {
+        if let m = db.load<Move>("move:{id:08}") {
+            if of == 0 or m.product == of {
+                if out.rows.len == most {
+                    out.more = true
+                    break
+                }
+                out.rows.push(m)
+            }
+        }
+        id -= 1
+    }
+    return out
+}
+fn counts(o: Order) -> bool { return o.state == State.Open or o.state == State.Sent }
+fn owed(o: Order) -> bool { return counts(o) and not o.paid }
+
+struct Day { day: str, orders: i64, sum: i64 }
+struct Sales { days: List<Day>, pieces: Map<str, i64> }
+// The last `many` days by the date of the order, days without any included, and how many pieces of each product.
+fn sales(db: Store, zone: Zone, at: i64, many: i64) -> Sales {
+    let today = (at + zone.offset(at)) / 86400
+    var out = Sales{}
+    for i in 0..many { out.days.push(Day{day: date_of((today - many + 1 + i) * 86400).format("YYYY-MM-DD")}) }
+    var id = last_number(db, "order")
+    while id > 0 {
+        if let o = db.load<Order>("order:{id:08}") {
+            let i = (o.created + zone.offset(o.created)) / 86400 - today + many - 1
+            if i < 0 { break }
+            if i < many and counts(o) {
+                out.days[i].orders += 1
+                out.days[i].sum += o.sum
+                for l in o.lines { out.pieces.set("{l.product}", (out.pieces.get("{l.product}") ?? 0) + l.qty) }
+            }
+        }
+        id -= 1
+    }
+    return out
+}
+
+// ---------- changing ----------
+fn done(mut b: Batch) -> Result<bool, Problem> { return if b.commit() { .Ok(true) } else { .Err(Problem.Full) } }
+fn put_product(mut b: Batch, p: Product) { b.save("product:{p.id:08}", p) }
+fn put_order(mut b: Batch, o: Order) {
+    b.save("order:{o.id:08}", o)
+    if o.state == State.Open { b.put("open:{o.id:08}", "") } else { b.remove("open:{o.id:08}") }
+    if owed(o) { b.put("unpaid:{o.id:08}", "") } else { b.remove("unpaid:{o.id:08}") }
+}
+// Every change of the shelf goes through here, so the history is complete.
+fn move(db: Store, mut b: Batch, mut p: Product, at: i64, change: i64, why: str, order: i64) {
+    if change == 0 { return }
+    p.stock += change
+    let m = Move{id: db.next_id("move"), at: at, product: p.id, name: p.name, change: change, left: p.stock, why: why, order: order}
+    b.save("move:{m.id:08}", m)
+}
+
+fn save_settings(db: Store, s: Settings) -> Result<Settings, Problem> {
+    let shop = try read_words(s.shop, "the name of the shop", 1, 60)
+    let c = s.currency
+    var right = c.len == 3
+    for x in c { if x < 'A' or x > 'Z' { right = false } }
+    if not right { return wrong("a currency has three capital letters, like EUR") }
+    if digits_of(c) != digits_of(settings(db).currency) and db.first("product:") != none {
+        return wrong("{c} has other decimals than {settings(db).currency}, so the prices would change: this is only possible while there are no products")
+    }
+    let changed = Settings{shop: shop, currency: c}
+    return if db.save("settings", changed) { .Ok(changed) } else { .Err(Problem.Full) }
+}
+// `id` 0 makes a new product.
+fn save_product(db: Store, at: i64, id: i64, f: ProductForm) -> Result<Product, Problem> {
+    let digits = digits_of(settings(db).currency)
+    var p = if id == 0 { Product{} } else { try product(db, id) }
+    p.name = try read_words(f.name, "the name", 1, 120)
+    p.sku = try read_words(f.sku, "the code", 0, 40)
+    p.price = try read_money(f.price, digits)
+    p.cost = if f.cost.trim() == "" { 0 } else { try read_money(f.cost, digits) }
+    p.low = if f.low.trim() == "" { 0 } else { try read_count(f.low, "reorder at", 0) }
+    let stock = if id != 0 or f.stock.trim() == "" { 0 } else { try read_count(f.stock, "on the shelf", 0) }
+    if p.sku != "" {
+        for q in products(db) { if q.id != id and q.sku.lower() == p.sku.lower() { return wrong("the code {p.sku} belongs to {q.name}") } }
+    }
+    var b = db.batch()
+    if id == 0 {
+        p.id = db.next_id("product")
+        move(db, mut b, mut p, at, stock, "Starting stock", 0)
+    }
+    put_product(mut b, p)
+    try done(mut b)
+    return .Ok(p)
+}
+fn archive(db: Store, id: i64, away: bool) -> Result<Product, Problem> {
+    var p = try product(db, id)
+    if away and p.held > 0 { return wrong("{p.held} of these wait to be sent; send or cancel those orders first") }
+    p.archived = away
+    return if db.save("product:{p.id:08}", p) { .Ok(p) } else { .Err(Problem.Full) }
+}
+fn change_stock(db: Store, at: i64, id: i64, f: StockForm) -> Result<Product, Problem> {
+    var p = try product(db, id)
+    let n = try read_count(f.amount, "how many", if f.kind == Kind.Count { 0 } else { 1 })
+    let note = try read_words(f.note, "the note", 0, 200)
+    let change = match f.kind {
+        .Add => n,
+        .Remove => -n,
+        .Count => n - p.stock
+    }
+    let why = if note != "" { note } else {
+        match f.kind {
+            .Add => "Delivery",
+            .Remove => "Taken out",
+            .Count => "Counted"
+        }
+    }
+    if p.stock + change < 0 { return wrong("there are only {p.stock} on the shelf") }
+    if p.stock + change > MOST_PIECES { return wrong("a shelf holds at most 1,000,000") }
+    if change == 0 { return .Ok(p) }
+    var b = db.batch()
+    move(db, mut b, mut p, at, change, why, 0)
+    put_product(mut b, p)
+    try done(mut b)
+    return .Ok(p)
+}
+
+fn new_order(db: Store, at: i64, f: OrderForm) -> Result<Order, Problem> {
+    let digits = digits_of(settings(db).currency)
+    var o = Order{state: State.Open, paid: f.paid, created: at, changed: at}
+    o.customer = try read_words(f.customer, "the customer", 1, 120)
+    o.note = try read_words(f.note, "the note", 0, 500)
+    if f.lines.len == 0 { return wrong("an order needs at least one product") }
+    if f.lines.len > MOST_LINES { return wrong("an order has at most {MOST_LINES} lines") }
+    var taken = Map<i64, Product>{}             // each product once, however many lines it is in
+    for l in f.lines {
+        var p = taken.get(l.product) ?? try product(db, l.product)
+        if p.archived { return wrong("{p.name} is in the archive") }
+        let qty = try read_count(l.qty, p.name, 1)
+        let price = if l.price.trim() == "" { p.price } else { try read_money(l.price, digits) }
+        if qty > p.stock - p.held {
+            let q = try product(db, p.id)       // as it was before the lines above
+            let free = q.stock - q.held
+            return wrong("{p.name}: {if free > 0 { "only {free}" } else { "none" }} left to sell")
+        }
+        p.held += qty
+        o.sum += price * qty
+        if o.sum > MOST_AMOUNT { return wrong("this order is too large") }
+        taken.set(p.id, p)
+        o.lines.push(Line{product: p.id, name: p.name, sku: p.sku, price: price, qty: qty})
+    }
+    o.id = db.next_id("order")
+    var b = db.batch()
+    for _, p in taken { put_product(mut b, p) }
+    put_order(mut b, o)
+    try done(mut b)
+    return .Ok(o)
+}
+// Open -> Sent -> Returned, or Open -> Cancelled.
+fn change_order(db: Store, at: i64, id: i64, to: State) -> Result<Order, Problem> {
+    var o = try order(db, id)
+    let right = match to {
+        .Open => false,
+        .Sent, .Cancelled => o.state == State.Open,
+        .Returned => o.state == State.Sent
+    }
+    if not right { return wrong("this order is {"{o.state}".lower()} already") }
+    var b = db.batch()
+    var taken = Map<i64, Product>{}
+    for l in o.lines {
+        var p = taken.get(l.product) ?? try product(db, l.product)
+        if to == State.Sent and p.stock < l.qty { return wrong("{p.name}: the order needs {l.qty}, {p.stock} on the shelf") }
+        if o.state == State.Open { p.held -= l.qty }
+        if to == State.Sent { move(db, mut b, mut p, at, -l.qty, "Sent to {o.customer}", o.id) }
+        if to == State.Returned { move(db, mut b, mut p, at, l.qty, "Returned by {o.customer}", o.id) }
+        taken.set(p.id, p)
+    }
+    o.state = to
+    o.changed = at
+    for _, p in taken { put_product(mut b, p) }
+    put_order(mut b, o)
+    try done(mut b)
+    return .Ok(o)
+}
+fn set_paid(db: Store, at: i64, id: i64, paid: bool) -> Result<Order, Problem> {
+    var o = try order(db, id)
+    o.paid = paid
+    o.changed = at
+    var b = db.batch()
+    put_order(mut b, o)
+    try done(mut b)
+    return .Ok(o)
+}
+
+// ---------- files for a spreadsheet ----------
+// A spreadsheet runs a text that starts like a formula; the quote in front keeps it a text.
+fn plain(s: str) -> str { return if s.len > 0 and "=+-@\t\r".contains(s[0..1]) { "'{s}" } else { s } }
+fn products_csv(db: Store) -> str {
+    let digits = digits_of(settings(db).currency)
+    var out = List<u8>{}
+    out.add(csv_row(["name", "code", "price", "cost", "on the shelf", "held for orders", "reorder at", "archived"]))
+    for p in products(db) {
+        out.add(csv_row([plain(p.name), plain(p.sku), money_text(p.price, digits), money_text(p.cost, digits), "{p.stock}", "{p.held}", "{p.low}", if p.archived { "yes" } else { "no" }]))
+    }
+    return out.str()
+}
+fn orders_csv(db: Store, zone: Zone) -> str {
+    let digits = digits_of(settings(db).currency)
+    var out = List<u8>{}
+    out.add(csv_row(["order", "date", "customer", "state", "paid", "product", "code", "pieces", "price", "sum"]))
+    for k in db.keys("order:") {
+        let o = db.load<Order>(k)!
+        for l in o.lines {
+            out.add(csv_row(["{o.id}", zone.text(o.created, "YYYY-MM-DD hh:mm"), plain(o.customer), "{o.state}".lower(), if o.paid { "yes" } else { "no" }, plain(l.name), plain(l.sku), "{l.qty}", money_text(l.price, digits), money_text(l.price * l.qty, digits)]))
+        }
+    }
+    return out.str()
+}
+fn moves_csv(db: Store, zone: Zone) -> str {
+    var out = List<u8>{}
+    out.add(csv_row(["date", "product", "change", "left", "why", "order"]))
+    for k in db.keys("move:") {
+        let m = db.load<Move>(k)!
+        out.add(csv_row([zone.text(m.at, "YYYY-MM-DD hh:mm"), plain(m.name), "{m.change}", "{m.left}", plain(m.why), if m.order > 0 { "{m.order}" } else { "" }]))
+    }
+    return out.str()
+}
+struct Imported { added: i64, changed: i64 }
+// Reads products from a table with a header. A known code (or, without one, a known name) changes that product, everything else is
+// new. One mistake anywhere and nothing is changed.
+fn import_products(db: Store, at: i64, text: str) -> Result<Imported, Problem> {
+    let digits = digits_of(settings(db).currency)
+    var clean = text
+    if clean.starts_with("\u{FEFF}") { clean = clean[3..] }
+    let rows = try csv_rows(clean, csv_between(clean)).or_fail(|e| Problem.Wrong(e))
+    if rows.len < 2 { return wrong("the first line names the columns, the products follow below it") }
+    if rows.len > 20_001 { return wrong("at most 20,000 products at once") }
+    var columns = Map<str, i64>{}
+    for i, h in rows[0].fields {
+        let name = match h.trim().lower() {
+            "name", "product", "title" => "name",
+            "code", "sku", "article" => "sku",
+            "price" => "price",
+            "cost" => "cost",
+            "stock", "on the shelf", "quantity", "qty" => "stock",
+            "reorder at", "reorder level", "low" => "low",
+            else => ""
+        }
+        if name != "" and columns.has(name) { return wrong("two columns are called {h}") }
+        if name != "" { columns.set(name, i) }
+    }
+    if not columns.has("name") or not columns.has("price") { return wrong("the columns `name` and `price` are needed") }
+    var known = Map<str, Product>{}
+    for p in products(db) {
+        known.set("name {p.name.lower()}", p)
+        if p.sku != "" { known.set("code {p.sku.lower()}", p) }
+    }
+    var out = Imported{}
+    var b = db.batch()
+    var seen = Map<str, i64>{}
+    for r in rows[1..] {
+        let cell: fn(str) -> str = |what| {
+            let i = columns.get(what) ?? -1
+            if i >= 0 and i < r.fields.len { r.fields[i] } else { "" }
+        }
+        match read_row(cell("name"), cell("sku"), cell("price"), cell("cost"), cell("low"), cell("stock"), digits) {
+            .Err(e) => { return wrong("line {r.line}: {e.text()}") }
+            .Ok(row) => {
+                let key = if row.sku != "" { "code {row.sku.lower()}" } else { "name {row.name.lower()}" }
+                if let first = seen.get(key) { return wrong("line {r.line}: the same product as in line {first}") }
+                seen.set(key, r.line)
+                var p = known.get(key) ?? Product{}
+                let first_time = p.id == 0
+                p.name = row.name
+                if row.sku != "" { p.sku = row.sku }
+                p.price = row.price
+                if cell("cost").trim() != "" { p.cost = row.cost }
+                if cell("low").trim() != "" { p.low = row.low }
+                if first_time {
+                    p.id = db.next_id("product")
+                    out.added += 1
+                } else { out.changed += 1 }
+                if cell("stock").trim() != "" { move(db, mut b, mut p, at, row.stock - p.stock, if first_time { "Starting stock" } else { "Read from a file" }, 0) }
+                put_product(mut b, p)
+            }
+        }
+    }
+    try done(mut b)
+    return .Ok(out)
+}
+fn unquoted(s: str) -> str { return if s.len > 1 and s[0] == '\'' and plain(s[1..]) == s { s[1..] } else { s } }
+fn read_row(name: str, sku: str, price: str, cost: str, low: str, stock: str, digits: i64) -> Result<Product, Problem> {
+    return .Ok(Product{
+        name: try read_words(unquoted(name), "the name", 1, 120),
+        sku: try read_words(unquoted(sku), "the code", 0, 40),
+        price: try read_money(price, digits),
+        cost: if cost.trim() == "" { 0 } else { try read_money(cost, digits) },
+        low: if low.trim() == "" { 0 } else { try read_count(low, "reorder at", 0) },
+        stock: if stock.trim() == "" { 0 } else { try read_count(stock, "on the shelf", 0) }
+    })
+}
+
+// ---------- does it all add up? ----------
+fn mistakes(db: Store) -> List<str> {
+    var out = List<str>{}
+    var shelf = Map<i64, i64>{}
+    var held = Map<i64, i64>{}
+    for k in db.keys("move:") {
+        let m = db.load<Move>(k)!
+        let n = (shelf.get(m.product) ?? 0) + m.change
+        shelf.set(m.product, n)
+        if n != m.left { out.push("move {m.id}: {m.left} left, but the changes add up to {n}") }
+    }
+    for k in db.keys("order:") {
+        let o = db.load<Order>(k)!
+        var sum = 0
+        for l in o.lines {
+            sum += l.price * l.qty
+            if o.state == State.Open { held.set(l.product, (held.get(l.product) ?? 0) + l.qty) }
+        }
+        if sum != o.sum { out.push("order {o.id}: the lines add up to {sum}, not {o.sum}") }
+        if db.has("open:{o.id:08}") != (o.state == State.Open) { out.push("order {o.id}: wrong in the list of open orders") }
+        if db.has("unpaid:{o.id:08}") != owed(o) { out.push("order {o.id}: wrong in the list of unpaid orders") }
+    }
+    for p in products(db) {
+        if p.stock != shelf.get(p.id) ?? 0 { out.push("{p.name}: {p.stock} on the shelf, but the history says {shelf.get(p.id) ?? 0}") }
+        if p.held != held.get(p.id) ?? 0 { out.push("{p.name}: {p.held} held, but the orders ask for {held.get(p.id) ?? 0}") }
+        if p.stock < 0 { out.push("{p.name}: less than nothing on the shelf") }
+    }
+    return out
+}
+
+// ---------- tests ----------
+fn why<T>(r: Result<T, Problem>) -> str {
+    return match r {
+        .Ok(_) => "fine",
+        .Err(e) => e.text()
+    }
+}
+fn cents(t: str) -> i64 { return match read_money(t, 2) { .Ok(n) => n, .Err(_) => -1 } }
+
+test "money" {
+    assert cents("12") == 1200 and cents("12.5") == 1250 and cents(" 12,50 ") == 1250 and cents("0.05") == 5 and cents("0") == 0
+    assert cents("1,234") == 123400 and cents("1,234.50") == 123450 and cents("1.234,50") == 123450 and cents("1,234,567") == 123456700
+    for bad in ["", ".", "12.", "1.234", "-1", "1e5", "12.345", "1,23,456", "1,2345", "1,,234", "12 50", "1.2.3", "1,234,50", "99999999999999999", "1234,567", "$5", ",5"] {
+        assert cents(bad) == -1
+    }
+    assert must_amount("1.250", 3) == 1250 and must_amount("7", 0) == 7 and why(read_money("1,250", 3)).contains("not an amount") and why(read_money("7.5", 0)).contains("1250")
+    assert money_text(1205, 2) == "12.05" and money_text(5, 3) == "0.005" and money_text(-150, 2) == "-1.50" and money_text(7, 0) == "7"
+}
+fn must_amount(t: str, digits: i64) -> i64 { return match read_money(t, digits) { .Ok(n) => n, .Err(_) => -1 } }
+
+fn a_shop() -> Store {
+    let db = memory_store()
+    assert why(save_product(db, 0, 0, ProductForm{name: "Tube", sku: "TB-28", price: "6.90", cost: "2.10", low: "5", stock: "10"})) == "fine"
+    assert why(save_product(db, 0, 0, ProductForm{name: "Chain", sku: "CH-11", price: "24", cost: "", low: "", stock: "2"})) == "fine"
+    return db
+}
+fn one(product: i64, qty: i64) -> LineForm { return LineForm{product: product, qty: "{qty}", price: ""} }
+fn buy(db: Store, lines: List<LineForm>) -> Result<Order, Problem> { return new_order(db, 0, OrderForm{customer: "Ida", note: "", lines: lines, paid: false}) }
+
+test "an order holds what it needs, sending takes it from the shelf" {
+    let db = a_shop()
+    assert why(buy(db, [one(1, 4), one(2, 1), one(1, 3)])) == "fine"
+    let p = must(product(db, 1))
+    assert p.stock == 10 and p.held == 7 and orders(db, "open", "", 0, 9).rows[0].sum == 7 * 690 + 2400
+    assert why(buy(db, [one(1, 2), one(1, 2)])) == "Tube: only 3 left to sell"
+    assert why(change_order(db, 0, 1, State.Sent)) == "fine" and why(change_order(db, 0, 1, State.Cancelled)) == "this order is sent already"
+    assert must(product(db, 1)).stock == 3 and must(product(db, 1)).held == 0
+    assert why(change_order(db, 0, 1, State.Returned)) == "fine" and must(product(db, 1)).stock == 10
+    assert mistakes(db).len == 0
+}
+
+test "a file is read whole or not at all" {
+    let db = a_shop()
+    let bad = "name;code;price;stock\nPump;PU-1;12,50;4\nBell;BE-1;cheap;3\n"
+    assert why(import_products(db, 0, bad)).starts_with("line 3: `cheap` is not an amount") and products(db).len == 2
+    assert why(import_products(db, 0, "name,price\nA,1\na,2\n")) == "line 3: the same product as in line 2"
+    let r = match import_products(db, 0, "\u{FEFF}Name;SKU;Price;Stock\nPump;PU-1;12,50;4\nTube 28;tb-28;7,20;12\n") { .Ok(r) => r, .Err(_) => Imported{} }
+    assert r.added == 1 and r.changed == 1
+    let p = must(product(db, 1))
+    assert p.name == "Tube 28" and p.price == 720 and p.stock == 12 and p.cost == 210 and p.low == 5 and mistakes(db).len == 0
+    // what is written can be read again and changes nothing
+    let before = products_csv(db)
+    assert why(import_products(db, 0, before)) == "fine" and products_csv(db) == before
+}
+test "a text that looks like a formula stays a text" {
+    let db = memory_store()
+    assert why(save_product(db, 0, 0, ProductForm{name: "=1+1", sku: "-5", price: "1", cost: "", low: ""})) == "fine"
+    let text = products_csv(db)
+    assert text.contains("'=1+1,'-5,1.00") and why(import_products(db, 0, text)) == "fine" and must(product(db, 1)).name == "=1+1"
+}
+test "a currency with other decimals would change the prices" {
+    let db = memory_store()
+    assert why(save_settings(db, Settings{shop: "A", currency: "KWD"})) == "fine"
+    assert why(save_product(db, 0, 0, ProductForm{name: "Tube", sku: "", price: "1.250", cost: "", low: ""})) == "fine"
+    assert why(save_settings(db, Settings{shop: "A", currency: "EUR"})).contains("while there are no products")
+    assert why(save_settings(db, Settings{shop: "B", currency: "JOD"})) == "fine" and must(product(db, 1)).price == 1250
+}
+test "whatever happens, it adds up" {
+    let db = a_shop()
+    var r = rng(7)
+    var worked = 0
+    for _ in 0..3000 {
+        let p = r.range(0, 2) + 1
+        let last = last_number(db, "order")
+        let o = r.range(max(0, last - 4), last + 2)
+        let n = "{r.range(0, 9)}"
+        worked += if match r.range(0, 8) {
+            0 => why(change_stock(db, 0, p, StockForm{kind: Kind.Add, amount: n, note: ""})),
+            1 => why(change_stock(db, 0, p, StockForm{kind: Kind.Remove, amount: n, note: "broken"})),
+            2 => why(change_stock(db, 0, p, StockForm{kind: Kind.Count, amount: n, note: ""})),
+            3 => why(change_order(db, 0, o, State.Sent)),
+            4 => why(change_order(db, 0, o, State.Cancelled)),
+            5 => why(change_order(db, 0, o, State.Returned)),
+            6 => why(set_paid(db, 0, o, r.range(0, 2) == 0)),
+            else => why(buy(db, [one(p, r.range(0, 5)), one(3 - p, r.range(0, 5))]))
+        } == "fine" { 1 } else { 0 }
+    }
+    print("{worked} changes, {last_number(db, "order")} orders, {last_number(db, "move")} moves")
+    let found = mistakes(db)
+    if found.len > 0 { print(found) }
+    assert found.len == 0
+}

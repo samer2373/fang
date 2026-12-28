@@ -1531,7 +1531,7 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
     let nd = self.nodes[n]
     match nd.kind {
         .Int, .Float, .Str, .Bool, .None, .Local, .FnRef => { return false }
-        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .Slice, .OrElse, .Wrap, .New => { return self.alters(nd.a, x, depth + 1) or self.alters(nd.b, x, depth + 1) or self.alters(nd.c, x, depth + 1) }
+        .Bin, .Un, .Field, .Len, .Index, .Deref, .Cast, .Retype, .IfExpr, .Unwrap, .Has, .Slice, .OrElse, .Wrap, .New, .Payload => { return self.alters(nd.a, x, depth + 1) or self.alters(nd.b, x, depth + 1) or self.alters(nd.c, x, depth + 1) }
         .StructLit, .ArrayLit, .Ctor, .Call => {
             if nd.kind == NK.Call and nd.flag == 4 { return true }
             var a = (if nd.kind == NK.ArrayLit { nd.a } else { nd.b }) as i64
@@ -1550,6 +1550,15 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
                 s = st.next
             }
             return self.alters(nd.b, x, depth + 1)
+        }
+        .Match => {
+            // `f(x, match y { .A => 1, .B(n) => n })`; an arm that is a block may do anything
+            var arm = nd.b as i64
+            while arm != 0 {
+                if self.alters(self.nodes[arm].b, x, depth + 1) { return true }
+                arm = self.nodes[arm].next
+            }
+            return self.alters(nd.a, x, depth + 1)
         }
         else => { return true }
     }
@@ -3625,6 +3634,63 @@ fn Comp.try_checked(mut self, n: i64, pos: i64) {
     self.nodes[n].b = v as i32
 }
 
+fn Comp.payload(mut self, pos: i64, of: i64, variant: i64, i: i64, t: i64) -> i64 {
+    let n = self.tnode(NK.Payload, pos, self.local_node(pos, of), 0, t)
+    self.nodes[n].x = variant * 65536 + i
+    return n
+}
+// Which value of the pattern `p` has the name `sym`? -1: none.
+fn Comp.bound_as(self, p: i64, sym: i64) -> i64 {
+    var i = 0
+    var b = self.nodes[p].a as i64
+    while b != 0 {
+        if self.nodes[b].sym as i64 == sym { return i }
+        i += 1
+        b = self.nodes[b].next
+    }
+    return -1
+}
+// `.A(n), .B(n) => ...`: the arm knows `n`, so each of its patterns has to give it one, of the same type.
+fn Comp.same_names(mut self, sty: Ty, first: i64, b: Node, t: i64) {
+    if b.sym == self.s_wild { return }
+    var p = first
+    while p != 0 {
+        let pd = self.nodes[p]
+        let i = self.bound_as(p, b.sym)
+        let v = if pd.sym == self.s_wild { -1 } else { self.variant_in(sty, pd.sym) }
+        if i < 0 {
+            self.err(b.pos, "bad-pattern", "`{self.syms[b.sym]}` is not in every pattern of this arm", "give it in each: `.A(n), .B(n) => ...`, write `_` for what the arm does not need, or write separate arms")
+            return
+        }
+        if t != 0 and v >= 0 and i < self.fields[sty.fields + v].nptys and self.tylist[self.fields[sty.fields + v].ptys + i * 2] as i64 != t {
+            self.err(b.pos, "bad-pattern", "`{self.syms[b.sym]}` is `{self.type_name(t)}` here and `{self.type_name(self.tylist[self.fields[sty.fields + v].ptys + i * 2])}` in another pattern of this arm", "write separate arms")
+            return
+        }
+        p = pd.next
+    }
+}
+fn Comp.variant_in(self, sty: Ty, sym: i64) -> i64 {
+    for i in 0..sty.nfields { if self.fields[sty.fields + i].sym as i64 == sym { return i } }
+    return -1
+}
+// The value called `b` in whichever of the patterns fits: match x { .A(n) => n, .B(_, n) => n }
+fn Comp.whichever(mut self, sty: Ty, of: i64, first: i64, b: Node, t: i64) -> i64 {
+    var arms = 0
+    var p = first
+    while p != 0 {
+        let v = self.variant_in(sty, self.nodes[p].sym)
+        let i = self.bound_as(p, b.sym)
+        if v >= 0 and i >= 0 {
+            let pat = self.node(NK.Pat, b.pos, 0, 0)
+            self.nodes[pat].x = v
+            let arm = self.node(NK.Arm, b.pos, pat, self.payload(b.pos, of, v, i, t))
+            self.nodes[arm].flag = 1
+            arms = self.link(arms, arm)
+        }
+        p = self.nodes[p].next
+    }
+    return self.tnode(NK.Match, b.pos, self.local_node(b.pos, of), arms, t)
+}
 fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     var nd = nd0
     let as_stmt = self.stmt_ctx
@@ -3670,6 +3736,8 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
         let ab = self.locals.len
         var binds = 0
         var p = ad.a as i64
+        // `.A(n), .B(n) => ...`
+        let several = is_enum and self.nodes[p].next != 0
         while p != 0 {
             let pd = self.nodes[p]
             if pd.sym == self.s_wild {
@@ -3698,11 +3766,10 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                     var i = 0
                     while b != 0 {
                         let bd = self.nodes[b]
-                        if i < f.nptys and bd.sym != self.s_wild {
+                        if several and i < f.nptys { self.same_names(sty, ad.a, bd, if p == ad.a as i64 { self.tylist[f.ptys + i * 2] as i64 } else { 0 }) }
+                        if i < f.nptys and bd.sym != self.s_wild and p == ad.a as i64 {
                             let pt = self.tylist[f.ptys + i * 2] as i64
-                            let sn = self.local_node(bd.pos, sl)
-                            let pl = self.tnode(NK.Payload, bd.pos, sn, 0, pt)
-                            self.nodes[pl].x = v * 65536 + i
+                            let pl = if several { self.own(self.whichever(sty, sl, ad.a, bd, pt)) } else { self.payload(bd.pos, sl, v, i, pt) }
                             // the name is known in this arm alone
                             let outer = self.scope_to
                             if self.nodes[self.nodes[arm].b].kind == NK.Block and self.nodes[self.nodes[arm].b].x > 0 { self.scope_to = self.nodes[self.nodes[arm].b].x }
@@ -3710,15 +3777,13 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                             self.scope_to = outer
                             let ln = self.tnode(NK.Let, bd.pos, 0, pl, self.t_void)
                             self.nodes[ln].x = l
-                            self.look(l, pl, ln, false)
+                            if several { self.locals[l].owned = self.listy(pt) } else { self.look(l, pl, ln, false) }
                             binds = self.link(binds, ln)
                         }
                         i += 1
                         b = bd.next
                     }
                     if i != 0 and i != f.nptys { self.err(pd.pos, "bad-pattern", "`{self.syms[pd.sym]}` holds {f.nptys} value(s), pattern binds {i}", "") }
-                    if i != 0 and self.nodes[ad.a].next != 0 { self.err(pd.pos, "bad-pattern", "patterns that bind values cannot be combined", "write separate arms, or only the names: `.A, .B => ...`") }
-                    self.nodes[p].a = 0
                 }
             } else {
                 var value = pd.b as i64
@@ -3733,6 +3798,11 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                 }
             }
             p = pd.next
+        }
+        p = ad.a
+        while p != 0 and is_enum {
+            self.nodes[p].a = 0
+            p = self.nodes[p].next
         }
         // body
         var body = ad.b as i64

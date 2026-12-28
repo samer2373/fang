@@ -106,7 +106,8 @@ match shape {                     // must cover every case
 }
 ```
 
-`match` works on enums, integers and strings, and can be used as an expression; its blocks have values, too. For a single case there is a shorter way, in the four
+`match` works on enums, integers and strings, and can be used as an expression; its blocks have values, too. One arm may have several patterns, `.Circle(r), .Ball(r) => r`: each
+gives the same names, of the same types. For a single case there is a shorter way, in the four
 forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
 
 ## Functions

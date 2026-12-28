@@ -1747,3 +1747,12 @@ fn main() {
     let r = new Row{xs: [1; 9]}
     both(mut r.xs, r)
 }
+### bad-pattern
+enum E { A(i64), B(str), C }
+fn main() { match E.C { .A(n), .B(n) => print(n), .C => {} } }
+### bad-pattern
+enum E { A(i64), B(i64), C }
+fn main() { match E.C { .A(n), .B(m) => print(n), .C => {} } }
+### bad-pattern
+enum E { A(i64), B(i64), C }
+fn main() { match E.C { .A(n), .C => print(n), else => {} } }

@@ -1,0 +1,147 @@
+// Stock and orders of a small shop: a program for one computer, used in the browser, that keeps its data in one file.
+//     stock                   http://127.0.0.1:8090, data in data/stock.db
+//     stock --demo            an example shop to look around in; nothing is saved
+//     stock --check           adds everything up again and says whether it is right
+use "shop"
+use "demo"
+use "std/args"
+use "std/fs"
+use "std/http"
+use "std/store"
+use "std/time"
+
+const PAGE = embed("page.html")
+const SCRIPT = embed("app.js")
+const STYLE = embed("app.css")
+const TEXT_FONT = embed("fonts/ibm-plex-sans.woff2")
+const CODE_FONT = embed("fonts/ibm-plex-mono.woff2")
+
+struct Options {
+    port: i64           // where the page is found; 0 takes any free one
+    data: str           // the folder of the data
+    demo: bool          // an example shop, forgotten at the end
+    check: bool         // only add everything up again
+}
+
+struct Everything { settings: Settings, digits: i64, first: bool, demo: bool, now: i64, products: List<Product>, open: List<Order>, unpaid: List<Order>, sales: Sales }
+struct Away { archived: bool }
+struct Paid { paid: bool }
+struct Table { text: str }
+
+// Reads the JSON body, or answers with what is wrong with it.
+fn body_of<T>(req: Request) -> ?T {
+    match read_json<T>(req.body) {
+        .Ok(x) => { return x }
+        .Err(e) => { req.error(400, e) }
+    }
+    return none
+}
+fn answer<T>(req: Request, r: Result<T, Problem>) {
+    match r {
+        .Ok(x) => { req.json(x) }
+        .Err(p) => {
+            req.error(match p {
+                .Wrong(_) => 409,
+                .Missing(_) => 404,
+                .Full => 507
+            }, p.text())
+        }
+    }
+}
+fn table(req: Request, name: str, text: str) {
+    req.set_header("Content-Disposition", "attachment; filename=\"{name}.csv\"")
+    req.reply(200, "text/csv; charset=utf-8", "\u{FEFF}{text}")       // the mark tells spreadsheets that this is UTF-8
+}
+fn number(req: Request, name: str) -> i64 { return (req.query.get(name) ?? "").parse_int() ?? 0 }
+
+fn read(req: Request, db: Store, demo: bool) {
+    let zone = local_zone()
+    match req.path {
+        "/" => { req.html(PAGE) }
+        "/app.js" => { req.reply(200, "text/javascript; charset=utf-8", SCRIPT) }
+        "/app.css" => { req.reply(200, "text/css; charset=utf-8", STYLE) }
+        "/text.woff2", "/code.woff2" => {
+            req.set_header("Cache-Control", "max-age=86400")
+            req.reply(200, "font/woff2", if req.path == "/text.woff2" { TEXT_FONT } else { CODE_FONT })
+        }
+        "/api/all" => {
+            let s = settings(db)
+            req.json(Everything{settings: s, digits: digits_of(s.currency), first: s.shop == "", demo: demo, now: now(), products: products(db), open: listed(db, "open"), unpaid: listed(db, "unpaid"), sales: sales(db, zone, now(), 30)})
+        }
+        "/api/orders" => { req.json(orders(db, req.query.get("show") ?? "all", req.query.get("find") ?? "", number(req, "before"), 50)) }
+        "/api/moves" => { req.json(moves(db, number(req, "product"), number(req, "before"), 50)) }
+        "/products.csv" => { table(req, "products", products_csv(db)) }
+        "/orders.csv" => { table(req, "orders", orders_csv(db, zone)) }
+        "/history.csv" => { table(req, "history", moves_csv(db, zone)) }
+        else => { req.error(404, "not found") }
+    }
+}
+// POST /api/WHAT, /api/WHAT/ID or /api/WHAT/ID/DO
+fn change(req: Request, db: Store) {
+    let parts = req.path.split('/')
+    let what = if parts.len > 2 { parts[2] } else { "" }
+    let id = if parts.len > 3 { parts[3].parse_int() ?? -1 } else { 0 }
+    let act = if parts.len > 4 { parts[4] } else { "" }
+    if parts.len > 5 or id < 0 or parts.len > 3 and id == 0 {
+        req.error(404, "not found")
+        return
+    }
+    match "{what} {act}" {
+        "settings " => { if let f = body_of<Settings>(req) { answer(req, save_settings(db, f)) } }
+        "products " => { if let f = body_of<ProductForm>(req) { answer(req, save_product(db, now(), id, f)) } }
+        "products stock" => { if let f = body_of<StockForm>(req) { answer(req, change_stock(db, now(), id, f)) } }
+        "products archive" => { if let f = body_of<Away>(req) { answer(req, archive(db, id, f.archived)) } }
+        "import " => { if let f = body_of<Table>(req) { answer(req, import_products(db, now(), f.text)) } }
+        "orders " => { if id == 0 { if let f = body_of<OrderForm>(req) { answer(req, new_order(db, now(), f)) } } else { req.error(404, "not found") } }
+        "orders send" => { answer(req, change_order(db, now(), id, State.Sent)) }
+        "orders cancel" => { answer(req, change_order(db, now(), id, State.Cancelled)) }
+        "orders return" => { answer(req, change_order(db, now(), id, State.Returned)) }
+        "orders paid" => { if let f = body_of<Paid>(req) { answer(req, set_paid(db, now(), id, f.paid)) } }
+        else => { req.error(404, "not found") }
+    }
+}
+
+// There is no login, so only this computer may ask, and only the page of this program. A page of somebody else can point its own name
+// at 127.0.0.1 (then the host is that name) or send a form here (then it is no JSON).
+fn allowed(req: Request, port: i64) -> bool {
+    let host = req.headers.get("host") ?? ""
+    if host != "127.0.0.1:{port}" and host != "localhost:{port}" {
+        req.error(403, "open http://127.0.0.1:{port} on this computer")
+        return false
+    }
+    if req.method != "GET" and req.method != "HEAD" and not (req.headers.get("content-type") ?? "").starts_with("application/json") {
+        req.error(415, "send application/json")
+        return false
+    }
+    return true
+}
+fn handle(req: Request, db: Store, port: i64, demo: bool) {
+    req.set_header("X-Content-Type-Options", "nosniff")
+    req.set_header("X-Frame-Options", "DENY")
+    req.set_header("Referrer-Policy", "no-referrer")
+    req.set_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'")
+    if not allowed(req, port) { return }
+    match req.method {
+        "GET", "HEAD" => { read(req, db, demo) }
+        "POST" => { change(req, db) }
+        else => { req.error(405, "use GET or POST") }
+    }
+}
+
+fn main() {
+    let o = read_args(Options{port: 8090, data: "data"}, "Stock and orders of a small shop, in the browser.")
+    if not o.demo { make_dir(o.data) }
+    let db = if o.demo { memory_store() } else { must(open_store("{o.data}/stock.db")) }
+    if o.demo { fill(db, now()) }
+    if o.check {
+        let found = mistakes(db)
+        for m in found { print(m) }
+        print(if found.len == 0 { "everything adds up" } else { "{found.len} mistakes" })
+        exit(if found.len == 0 { 0 } else { 1 })
+    }
+    let srv = must(listen(o.port))
+    let port = srv.port()
+    print("open http://127.0.0.1:{port}{if o.demo { " (an example shop, nothing is saved)" } else { "" }}")
+    flush()
+    while true { scratch { handle(srv.next(), db, port, o.demo) } }
+}

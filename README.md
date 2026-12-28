@@ -41,6 +41,7 @@ How it held up on this machine:
 
 | | |
 |---|---|
+| [stock](examples/stock) | stock and orders of a small shop, in the browser and in one file on your computer: deliveries, sales, returns, what to reorder, tables for a spreadsheet. `stock --demo` shows an example shop |
 | [sheet](examples/sheet) | a desktop spreadsheet with 44 functions, charts and undo. Computes 200,000 formulas in 40 ms |
 | [notes](examples/notes) | a notes app for the desktop in 170 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 250 KB, 3 MB of memory |
 | [voxel](examples/voxel) | a 3D engine that follows light with the processor, and a world to dig and build in |
@@ -49,6 +50,8 @@ How it held up on this machine:
 
 `sheet` and `voxel` open their own windows on Linux, Windows, macOS and in a browser, from the same source and without any library.
 Their pages say how they were measured and where they lose.
+
+![Stock and orders](docs/images/stock.png)
 
 ![The voxel world](docs/images/voxel.jpg)
 
