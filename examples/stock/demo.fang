@@ -10,15 +10,15 @@ fn fill(db: Store, at: i64) {
     must_do(save_settings(db, SettingsForm{shop: "Northgate Cycles", currency: "GBP", address: "14 Northgate Row\nExampleton EX1 2AB", tax: "20", tax_id: "GB 000 0000 00", pay: "Within 14 days, with the number of the invoice."}))
     let start = at - 34 * DAY
     let goods = [
-        ["Inner tube 28 inch", "TUB-28", "5.90", "1.85", "20", "64"], ["Inner tube 26 inch", "TUB-26", "5.90", "1.85", "12", "30"],
-        ["Tyre 700 x 32C", "TYR-32", "27.50", "14.20", "8", "22"], ["Tyre 26 x 2.1", "TYR-21", "24.90", "12.60", "6", "14"],
-        ["Chain, 11-speed", "CHN-11", "31.00", "17.40", "6", "18"], ["Chain, 9-speed", "CHN-09", "19.50", "9.80", "6", "16"],
-        ["Brake pads, disc", "BRK-DS", "12.90", "4.75", "15", "46"], ["Brake pads, rim", "BRK-RM", "8.40", "2.90", "12", "34"],
-        ["Cable set, gear", "CAB-GR", "14.00", "5.60", "8", "20"], ["Saddle, touring", "SAD-TR", "49.00", "26.50", "3", "7"],
-        ["Bottle cage", "CAG-01", "9.50", "3.10", "10", "28"], ["Front light, 400 lumen", "LGT-F4", "42.00", "23.00", "5", "13"],
-        ["Chain oil, 100 ml", "OIL-10", "7.80", "2.60", "10", "31"], ["Pedals, flat", "PED-FL", "34.00", "18.90", "4", "9"]
+        ["Inner tube 28 inch", "TUB-28", "5.90", "1.85", "20", "64", "2000000000374"], ["Inner tube 26 inch", "TUB-26", "5.90", "1.85", "12", "30", "2000000000749"],
+        ["Tyre 700 x 32C", "TYR-32", "27.50", "14.20", "8", "22", "2000000001111"], ["Tyre 26 x 2.1", "TYR-21", "24.90", "12.60", "6", "14", "2000000001487"],
+        ["Chain, 11-speed", "CHN-11", "31.00", "17.40", "6", "18", "2000000001852"], ["Chain, 9-speed", "CHN-09", "19.50", "9.80", "6", "16", "2000000002224"],
+        ["Brake pads, disc", "BRK-DS", "12.90", "4.75", "15", "46", "2000000002590"], ["Brake pads, rim", "BRK-RM", "8.40", "2.90", "12", "34", "2000000002965"],
+        ["Cable set, gear", "CAB-GR", "14.00", "5.60", "8", "20", "2000000003337"], ["Saddle, touring", "SAD-TR", "49.00", "26.50", "3", "7", "2000000003702"],
+        ["Bottle cage", "CAG-01", "9.50", "3.10", "10", "28", "2000000004075"], ["Front light, 400 lumen", "LGT-F4", "42.00", "23.00", "5", "13", "2000000004440"],
+        ["Chain oil, 100 ml", "OIL-10", "7.80", "2.60", "10", "31", "2000000004815"], ["Pedals, flat", "PED-FL", "34.00", "18.90", "4", "9", "2000000005188"]
     ]
-    for g in goods { must_do(save_product(db, Act{at: start}, 0, ProductForm{name: g[0], sku: g[1], price: g[2], cost: g[3], low: g[4], stock: g[5]})) }
+    for g in goods { must_do(save_product(db, Act{at: start}, 0, ProductForm{name: g[0], sku: g[1], price: g[2], cost: g[3], low: g[4], stock: g[5], barcode: g[6]})) }
     let who = ["Marta Oduya", "Tom Hale", "Riverside Couriers", "Ines Calder", "St Mark's School", "Jonas Pratt", "Leila Haddad", "Fenwick Cycling Club", "Ruth Amsel", "Dev Kapoor", "Harbour Hire", "Owen Teague"]
     let club = [2, 4, 7, 10]                    // these buy more at once, and pay later
     var r = rng(41)

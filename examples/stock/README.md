@@ -16,6 +16,8 @@ fang build --release main.fang -o stock     # one program; the page and the font
 **What it does**
 
 - An order holds its goods at once, so nothing is sold twice. They leave the shelf when the order is marked as sent, and come back when it is returned.
+- A barcode scanner works everywhere in the app, without any setting: in a new order it adds the product, while goods are counted it counts, elsewhere it
+  opens the product, and an unknown code starts a new one. (Scanners that act as a keyboard and end with Enter, which is how they come.)
 - Every change of the shelf is in the history: deliveries, sales, returns, losses, counts.
 - *Today* shows what has to be done: orders to send, products to reorder, money to come.
 - Products are read from a CSV file and written to one, also orders and the history. A file with one mistake changes nothing, and the message names the line.
@@ -26,7 +28,7 @@ fang build --release main.fang -o stock     # one program; the page and the font
 - People: as long as nobody is on the list, nobody has to log in. Afterwards every order and every change of the shelf says who did it, and only owners
   change products, prices, the shop and the list.
 
-**What it does not do**: several taxes at once, several shelves, returning a part of an order. What an invoice must say differs between countries: ask somebody who
+**What it does not do**: reading barcodes with a camera, printing labels, several taxes at once, several shelves, returning a part of an order. What an invoice must say differs between countries: ask somebody who
 knows before you rely on it. It answers only this computer. The logins keep people apart who work in the app; whoever can read the files of this computer can read the data.
 
 A copy of `data/stock.db` is a backup.

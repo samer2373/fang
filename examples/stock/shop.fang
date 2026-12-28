@@ -18,7 +18,7 @@ struct Settings { shop: str, currency: str = "USD", address: str = "", tax_id: s
 // Who does something, and when.
 struct Act { at: i64, by: str }
 // Money is counted in the smallest unit of the currency (cents), so sums are exact.
-struct Product { id: i64, name: str, sku: str, price: i64, cost: i64, low: i64, stock: i64, held: i64, archived: bool }
+struct Product { id: i64, name: str, sku: str, price: i64, cost: i64, low: i64, stock: i64, held: i64, archived: bool, barcode: str = "" }
 struct Line { product: i64, name: str, sku: str, price: i64, qty: i64 }
 enum State { Open, Sent, Cancelled, Returned }
 struct Order { id: i64, customer: str, note: str, lines: List<Line>, sum: i64, state: State, paid: bool, created: i64, changed: i64, by: str = "", invoice: i64 = 0, credit: i64 = 0 }     // the numbers of its invoice and credit note
@@ -34,7 +34,7 @@ struct Invoice {
 // What people type comes as text and is read here, in one place.
 struct SettingsForm { shop: str, currency: str, address: str = "", tax_id: str = "", tax_name: str = "", tax: str = "", pay: str = "" }
 struct InvoiceForm { address: str = "" }
-struct ProductForm { name: str, sku: str, price: str, cost: str, low: str, stock: str = "" }
+struct ProductForm { name: str, sku: str, price: str, cost: str, low: str, stock: str = "", barcode: str = "" }
 struct LineForm { product: i64, qty: str, price: str }
 struct OrderForm { customer: str, note: str, lines: List<LineForm>, paid: bool }
 enum Kind { Add, Remove, Count }
@@ -123,6 +123,21 @@ fn read_count(text: str, what: str, least: i64) -> Result<i64, Problem> {
     let n = text.trim().parse_int() ?? -1
     if n < least or n > MOST_PIECES { return wrong("{what}: write a whole number from {least} to 1,000,000") }
     return .Ok(n)
+}
+// What a scanner reads from a package. The long ones that shops use end in a digit that is worked out from the others, so a wrong one is noticed.
+// American ones have 12 digits, and many scanners give them a 0 in front: they are kept as 13.
+fn read_barcode(text: str) -> Result<str, Problem> {
+    let t = text.trim()
+    if t == "" { return .Ok("") }
+    if t.len > 48 or not t.bytes.all(|c| is_alnum(c) or c == '-' or c == '.' or c == '/' or c == ' ') {
+        return wrong("a barcode has letters, digits and - . / only (a spreadsheet may have made a number of it: tell it that the column is text)")
+    }
+    let digits = t.replace(" ", "").replace("-", "")
+    if not digits.bytes.all(|c| is_digit(c)) or digits.len != 8 and (digits.len < 12 or digits.len > 14) { return .Ok(t) }
+    var sum = 0
+    for i in 0..digits.len { sum += (digits[digits.len - 1 - i] - '0') as i64 * if i % 2 == 0 { 1 } else { 3 } }
+    if sum % 10 != 0 and digits.len > 8 { return wrong("the barcode {digits} has a wrong digit in it") }
+    return .Ok(if digits.len == 12 { "0{digits}" } else { digits })
 }
 // Several lines, like an address: spaces at their ends and empty lines are left out.
 fn read_lines(text: str, what: str, most: i64) -> Result<str, Problem> {
@@ -301,6 +316,8 @@ fn save_product(db: Store, act: Act, id: i64, f: ProductForm) -> Result<Product,
     if p.sku != "" {
         for q in products(db) { if q.id != id and q.sku.lower() == p.sku.lower() { return wrong("the code {p.sku} belongs to {q.name}") } }
     }
+    p.barcode = try read_barcode(f.barcode)
+    if p.barcode != "" { for q in products(db) { if q.id != id and q.barcode == p.barcode { return wrong("the barcode {p.barcode} belongs to {q.name}") } } }
     var b = db.batch()
     if id == 0 {
         p.id = db.next_id("product")
@@ -449,9 +466,9 @@ fn plain(s: str) -> str { return if s.len > 0 and "=+-@\t\r".contains(s[0..1]) {
 fn products_csv(db: Store) -> str {
     let digits = digits_of(settings(db).currency)
     var out = List<u8>{}
-    out.add(csv_row(["name", "code", "price", "cost", "on the shelf", "held for orders", "reorder at", "archived"]))
+    out.add(csv_row(["name", "code", "price", "cost", "on the shelf", "held for orders", "reorder at", "archived", "barcode"]))
     for p in products(db) {
-        out.add(csv_row([plain(p.name), plain(p.sku), money_text(p.price, digits), money_text(p.cost, digits), "{p.stock}", "{p.held}", "{p.low}", if p.archived { "yes" } else { "no" }]))
+        out.add(csv_row([plain(p.name), plain(p.sku), money_text(p.price, digits), money_text(p.cost, digits), "{p.stock}", "{p.held}", "{p.low}", if p.archived { "yes" } else { "no" }, p.barcode]))
     }
     return out.str()
 }
@@ -505,6 +522,7 @@ fn import_products(db: Store, act: Act, text: str) -> Result<Imported, Problem> 
             "cost" => "cost",
             "stock", "on the shelf", "quantity", "qty" => "stock",
             "reorder at", "reorder level", "low" => "low",
+            "barcode", "ean", "gtin", "upc" => "barcode",
             else => ""
         }
         if name != "" and columns.has(name) { return wrong("two columns are called {h}") }
@@ -512,7 +530,11 @@ fn import_products(db: Store, act: Act, text: str) -> Result<Imported, Problem> 
     }
     if not columns.has("name") or not columns.has("price") { return wrong("the columns `name` and `price` are needed") }
     var known = Map<str, Product>{}
+    var barcodes = Map<i64, str>{}
+    var names = Map<i64, str>{}
     for p in products(db) {
+        barcodes[p.id] = p.barcode
+        names[p.id] = p.name
         known.set("name {p.name.lower()}", p)
         if p.sku != "" { known.set("code {p.sku.lower()}", p) }
     }
@@ -542,10 +564,18 @@ fn import_products(db: Store, act: Act, text: str) -> Result<Imported, Problem> 
                     out.added += 1
                 } else { out.changed += 1 }
                 if cell("stock").trim() != "" { move(db, mut b, mut p, act, row.stock - p.stock, if first_time { "Starting stock" } else { "Read from a file" }, 0) }
+                if cell("barcode").trim() != "" { p.barcode = match read_barcode(cell("barcode")) { .Ok(c) => c, .Err(e) => { return wrong("line {r.line}: {e.text()}") } } }
+                barcodes[p.id] = p.barcode
+                names[p.id] = p.name
                 put_product(mut b, p)
             }
         }
     }
+    var whose = Map<str, str>{}
+    for id, c in barcodes { if c != "" {
+        if let other = whose.get(c) { return wrong("the barcode {c} belongs to both {other} and {names[id]}") }
+        whose[c] = names[id]
+    } }
     try done(mut b)
     return .Ok(out)
 }
@@ -658,6 +688,26 @@ test "a file is read whole or not at all" {
     assert p.name == "Tube 28" and p.price == 720 and p.stock == 12 and p.cost == 210 and p.low == 5 and mistakes(db).len == 0
     // what is written can be read again and changes nothing
     let before = products_csv(db)
+    assert why(import_products(db, Act{}, before)) == "fine" and products_csv(db) == before
+}
+test "barcodes" {
+    let read: fn(str) -> str = |t| match read_barcode(t) { .Ok(c) => c, .Err(_) => "wrong" }
+    assert read(" 4006381333931 ") == "4006381333931" and read("4006381333932") == "wrong" and read("") == ""
+    assert read("036000291452") == "0036000291452" and read("0036000291452") == "0036000291452"     // the same package, read by two scanners
+    assert read("978-3-16-148410-0") == "9783161484100" and read("SHELF-7.B") == "SHELF-7.B" and read("12345678") == "12345678"
+    assert read("4.00638E+12") == "wrong" and read("a,b") == "wrong"
+    let db = a_shop()
+    let form = ProductForm{name: "Pump", sku: "", price: "9", cost: "", low: "", barcode: "036000291452"}
+    assert why(save_product(db, Act{}, 0, form)) == "fine"
+    var bell = form
+    bell.name = "Bell"
+    bell.barcode = "0036000291452"
+    assert why(save_product(db, Act{}, 0, bell)).contains("belongs to Pump")
+    // a file: two that change places are fine, two with the same are not
+    assert why(import_products(db, Act{}, "name;price;ean\nPump;9;4006381333931\nBell;4;0036000291452\n")) == "fine"
+    assert why(import_products(db, Act{}, "name;price;ean\nPump;9;0036000291452\nBell;4;4006381333931\n")) == "fine"
+    let before = products_csv(db)
+    assert why(import_products(db, Act{}, "name;price;ean\nPump;8;4006381333931\n")).contains("belongs to both") and products_csv(db) == before
     assert why(import_products(db, Act{}, before)) == "fine" and products_csv(db) == before
 }
 test "a text that looks like a formula stays a text" {

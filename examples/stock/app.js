@@ -150,7 +150,7 @@ function start() {
 // ---------- products ----------
 let find = "";
 function products(which) {
-  const q = find.trim().toLowerCase(), rows = all.products.filter(p => (which === "archive" ? p.archived : which === "low" ? isLow(p) : !p.archived) && (!q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name));
+  const q = find.trim().toLowerCase(), rows = all.products.filter(p => (which === "archive" ? p.archived : which === "low" ? isLow(p) : !p.archived) && (!q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode === barcode(q))).sort((a, b) => a.name.localeCompare(b.name));
   const here = all.products.filter(p => !p.archived), value = here.reduce((n, p) => n + p.stock * p.cost, 0);
   const tab = (id, text) => h("a", {href: id ? `#products/${id}` : "#products", "aria-current": which === id && "page"}, text);
   const table = rows.length ? h("div", {class: "table-wrap"}, h("table", {class: "list"},
@@ -161,7 +161,7 @@ function products(which) {
   return [title("Products", here.length ? `${many(here.length, "product")}, ${money(value)} on the shelf at cost` : "What you sell", owner() && h("button", {class: "btn", onclick: () => $("file").click()}, "Read from a file"), owner() && h("button", {class: "btn primary", onclick: () => productDialog()}, "Add a product")),
     h("input", {type: "file", id: "file", accept: ".csv,text/csv", hidden: true, onchange: readFile}),
     h("nav", {class: "tabs", "aria-label": "Which products"}, tab("", "On sale"), tab("low", `To reorder (${low().length})`), tab("archive", "Archive")),
-    h("div", {class: "bar"}, search("Find a name or code", () => products(which)), legend()), table];
+    h("div", {class: "bar"}, search("Find a name, code or barcode", () => products(which)), legend()), table];
 }
 // A search field that keeps the cursor while the list below it changes.
 function search(text, again) {
@@ -183,7 +183,7 @@ async function product(id) {
   const p = all.by.get(id); if (!p) return missing("product");
   const m = await ask(`/api/moves?product=${id}`);
   return [h("a", {class: "back", href: "#products"}, "All products"),
-    title(p.name, [p.sku && h("span", {class: "code"}, p.sku), p.archived && " In the archive"], owner() && h("button", {class: "btn", onclick: act(`/api/products/${id}/archive`, {archived: !p.archived}, () => p.archived ? "Back on sale." : "Moved to the archive.")}, p.archived ? "Put back on sale" : "Archive"), owner() && h("button", {class: "btn", onclick: () => productDialog(p)}, "Edit"), h("button", {class: "btn primary", onclick: () => stockDialog(p)}, "Change stock")),
+    title(p.name, [p.sku && h("span", {class: "code"}, p.sku), p.barcode && [p.sku && ", ", "barcode ", h("span", {class: "code"}, p.barcode)], p.archived && " In the archive"], owner() && h("button", {class: "btn", onclick: act(`/api/products/${id}/archive`, {archived: !p.archived}, () => p.archived ? "Back on sale." : "Moved to the archive.")}, p.archived ? "Put back on sale" : "Archive"), owner() && h("button", {class: "btn", onclick: () => productDialog(p)}, "Edit"), h("button", {class: "btn primary", onclick: () => stockDialog(p)}, "Change stock")),
     h("div", {class: "stack"},
       h("dl", {class: "facts"}, fact("Free to sell", free(p).toLocaleString()), fact("Held for orders", p.held.toLocaleString()), fact("Price", money(p.price)), fact("Cost", p.cost ? money(p.cost) : "not given")),
       h("div", {class: "panel"}, h("header", {}, h("h2", {}, `${p.stock.toLocaleString()} on the shelf`), legend()), shelf(p), h("p", {class: "meta"}, `Reorder at ${p.low.toLocaleString()}. ${many(sold(p), "piece")} sold in the last 30 days.`)),
@@ -282,9 +282,10 @@ function newOrder() {
     const l = draft.lines.find(l => l.product === p.id); if (l) l.qty = String(Number(l.qty) + 1 || 1); else draft.lines.push({product: p.id, qty: "1", price: plainMoney(p.price)});
     field.value = ""; list.hidden = true; lines(); field.focus();
   };
-  const found = () => { const q = field.value.trim().toLowerCase(); return all.products.filter(p => !p.archived && (p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 7); };
+  toOrder = p => { if (free(p) <= 0) return say(`${p.name}: none left.`, true); pick(p); list.hidden = true; say(`${p.name}: ${draft.lines.find(l => l.product === p.id).qty} in this order.`); };
+  const found = () => { const q = field.value.trim().toLowerCase(); return all.products.filter(p => !p.archived && (p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || q && p.barcode === barcode(q))).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 7); };
   const offer = () => { const f = found(); list.hidden = false; list.replaceChildren(...(f.length ? f.map(p => h("button", {type: "button", disabled: free(p) <= 0, onclick: () => pick(p)}, h("span", {}, p.name, " ", h("span", {class: "code"}, p.sku)), h("span", {}, free(p) > 0 ? `${free(p)} free` : "none left"))) : [h("p", {}, "No product matches.")])); };
-  const field = h("input", {class: "input", id: "pick", type: "search", autocomplete: "off", placeholder: "Name or code", oninput: offer, onfocus: offer, onkeydown: e => {
+  const field = h("input", {class: "input", id: "pick", type: "search", autocomplete: "off", placeholder: "Name, code or barcode", oninput: offer, onfocus: offer, onkeydown: e => {
     if (e.key === "Enter") { e.preventDefault(); const p = found().find(p => free(p) > 0); if (p && field.value.trim()) pick(p); }
     if (e.key === "Escape") { e.preventDefault(); list.hidden = true; }      // emptying the field, which browsers do, would open it again
     if (e.key === "ArrowDown") { e.preventDefault(); list.querySelector("button:not(:disabled)")?.focus(); }
@@ -322,15 +323,16 @@ function form(name, button, kids, send, cancel) {
   }}, name && h("h2", {}, name), kids, wrong, h("div", {class: "actions"}, cancel && h("button", {type: "button", class: "btn", onclick: () => dialog.close()}, "Not now"), h("button", {class: "btn primary"}, button)));
 }
 function open(f) { dialog.replaceChildren(f); dialog.showModal(); f.querySelector("input:not([type=radio])")?.focus(); }
-function productDialog(p) {
+function productDialog(p, code) {
   const c = all.settings.currency;
   open(form(p ? "Edit the product" : "Add a product", p ? "Save" : "Add it", h("div", {class: "fields"},
-    field("name", "Name", p?.name, {wide: true}), field("sku", "Code", p?.sku, {hint: "Yours or the maker’s, if there is one."}), field("low", "Reorder at", p?.low ?? "", {mode: "numeric", hint: "At this many it shows up as due."}),
+    field("name", "Name", p?.name, {wide: true}), field("sku", "Code", p?.sku, {hint: "Yours or the maker’s, if there is one."}), field("barcode", "Barcode", p?.barcode || code, {hint: "Scan the package, or type it."}), field("low", "Reorder at", p?.low ?? "", {mode: "numeric", hint: "At this many it shows up as due."}),
     field("price", `Price in ${c}`, p && plainMoney(p.price), {mode: "decimal"}), field("cost", `Cost in ${c}`, p && plainMoney(p.cost), {mode: "decimal", hint: "What you pay for one."}), !p && field("stock", "On the shelf now", "", {mode: "numeric"})),
     async f => { const r = await ask(p ? `/api/products/${p.id}` : "/api/products", f); await load(); dialog.close(); say(p ? "Saved." : `${r.name} is on sale.`); show(true); }, true));
 }
 function stockDialog(p) {
   const kinds = [["Add", "Goods came in"], ["Remove", "Goods are gone: broken, lost, used"], ["Count", "I counted the shelf"]];
+  counting = p;
   open(form(p.name, "Save", [h("p", {class: "sub"}, `${p.stock.toLocaleString()} on the shelf, ${p.held.toLocaleString()} of them held for orders.`),
     h("div", {class: "stack"}, h("div", {role: "radiogroup", "aria-label": "What happened"}, kinds.map(([k, t], i) => h("label", {class: "check"}, h("input", {type: "radio", name: "kind", value: k, checked: i === 0}), t))),
       field("amount", "How many", "", {mode: "numeric", hint: "After a count: how many there are now."}), field("note", "Why", "", {hint: "Shown in the history. May stay empty."}))],
@@ -380,6 +382,44 @@ function showLogin() {
 }
 $("logout").onclick = async () => { try { await ask("/api/logout", {}); } catch (x) { say(x.message, true); } showLogin(); };
 
+// ---------- a barcode scanner ----------
+// It is a keyboard to the computer: it types what it reads, much faster than a person, and then Enter. So it works wherever the cursor is, and what it
+// typed into a field that has nothing to do with it is taken out again.
+let burst = null, toOrder = null, counting = null;
+const barcode = t => { const d = t.replace(/[ -]/g, ""); return /^\d{12}$/.test(d) ? "0" + d : /^(\d{8}|\d{13,14})$/.test(d) ? d : t.trim(); };
+addEventListener("keydown", e => {
+  if (e.key === "Shift") return;
+  if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { burst = null; return; }
+  const b = burst;
+  if (e.key === "Enter" || e.key === "Tab") {
+    burst = null;
+    if (!b || b.text.length < 6 || e.timeStamp - b.last > 100 || (b.last - b.first) / (b.text.length - 1) > 35 || !all || all.first) return;
+    e.preventDefault(); e.stopPropagation();
+    if (b.field?.classList.contains("find")) find = b.value;
+    else if (b.field) { b.field.value = b.value; b.field.dispatchEvent(new Event("input", {bubbles: true})); }
+    const choices = main.querySelector(".choices"); if (choices) choices.hidden = true;       // they would lie on the order
+    scanned(b.text);
+  } else if (e.key.length !== 1) burst = null;
+  else {
+    const at = document.activeElement;
+    if (!b || e.timeStamp - b.last > 100) burst = {text: e.key, first: e.timeStamp, last: e.timeStamp, field: at?.matches("input, textarea") ? at : null, value: at?.value};
+    else { b.text += e.key; b.last = e.timeStamp; }
+  }
+}, true);
+function scanned(code) {
+  const c = barcode(code), p = all.products.find(p => p.barcode === c) || all.products.find(p => p.sku && p.sku.toLowerCase() === c.toLowerCase());
+  if (dialog.open) {
+    const into = dialog.querySelector("[name=barcode]"), amount = dialog.querySelector("[name=amount]");
+    if (into) into.value = c;
+    else if (amount && p === counting) amount.value = String(Number(amount.value) + 1 || 1);       // one by one, as they come out of the box
+    else if (amount) say(p ? `That is ${p.name}, not ${counting.name}.` : `No product has the barcode ${c}.`, true);
+  } else if (!p && toOrder || !p && !owner()) say(`No product has the barcode ${c}.`, true);
+  else if (!p) { productDialog(null, c); say(`No product has the barcode ${c} yet.`); }
+  else if (toOrder && p.archived) say(`${p.name} is in the archive.`, true);
+  else if (toOrder) toOrder(p);
+  else location.hash = `#products/${p.id}`;
+}
+
 // ---------- which page ----------
 let turn = 0, was = "";
 async function show(stay) {
@@ -393,6 +433,7 @@ async function show(stay) {
   } catch (x) { if (x instanceof Away) return; kids = [title("This did not work"), h("p", {}, x.message), h("p", {}, h("button", {class: "btn", onclick: () => show()}, "Try again"))]; }
   if (mine !== turn) return;                     // somebody went on in the meantime
   was = page;
+  if (page !== "new") toOrder = null;
   main.replaceChildren(...kids.flat().filter(Boolean));
   document.title = `${main.querySelector("h1").textContent}, ${all?.settings.shop || "Stock"}`;
   for (const a of document.querySelectorAll(".nav-item")) if (a.hash === `#${page === "new" ? "orders" : page || "today"}`) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");

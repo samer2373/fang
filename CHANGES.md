@@ -2,7 +2,7 @@
 
 ## Next
 
-- The example `stock` makes invoices and credit notes, and several people can use it with their own logins. Data of the older version is read as it is.
+- The example `stock` makes invoices and credit notes, and several people can use it with their own logins. A barcode scanner works everywhere in it. Data of the older version is read as it is.
 
 ## 0.4.5
 
