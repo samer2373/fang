@@ -67,7 +67,7 @@ struct Region { kind: i32, first_local: i32, loop_local: i32, parent: i32, node:
 struct ParUse { region: i32, path: i32, wr: bool, ty: i32, deep: bool }
 // a `let` that looks into another variable's lists; becomes a copy if that variable changes while it is in scope
 // `loop`: how deep the loop over it is, 0 for a variable; `quits`: how many there were
-struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32, far: bool, map: i32, ty: i32 }
+struct View { local: i32, root: i32, from: i32, node: i32, in_a: bool, loop: i32, quits: i32, depth: i32, far: bool, lent: bool, map: i32, ty: i32 }
 // a change: where the statement that made it begins, in how many loops, the variable that was handed over by it,
 // and for one behind a reference the type of the list, or of what is in it
 struct Changed { at: i32, depth: i32, by: i32, ty: i32, elem: i32, inst: i32 }

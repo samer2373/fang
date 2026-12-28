@@ -221,6 +221,8 @@ fn Comp.own(mut self, n: i64) -> i64 {
 }
 // In `changed`: something behind a reference or in a slice changes, nobody knows whose it is.
 const FAR = -7
+// and one of a list in a `mut` parameter: that is the caller's, and may be what a reference leads to; but never another `mut` parameter
+const LENT = -8
 // Does the value `n` lie behind a reference, where others may change it under another name?
 fn Comp.behind(self, n: i64) -> bool {
     var cur = n
@@ -251,7 +253,8 @@ fn Comp.change_far(mut self, n: i64, whole: bool, moves: bool) {
         if out or nd.kind != NK.Index and nd.kind != NK.Field and nd.kind != NK.Unwrap and nd.kind != NK.Retype { break }
         cur = nd.a
     }
-    if not out { return }
+    let lent = not out and self.is_lent(cur)
+    if not out and not lent { return }
     cur = n
     var known = false            // that it is in a slice
     var hit = List<i32>{}
@@ -271,8 +274,13 @@ fn Comp.change_far(mut self, n: i64, whole: bool, moves: bool) {
         if nd.kind == NK.Deref or nd.kind == NK.Slice { break }
         cur = nd.a
     }
-    if known or self.nodes[cur].kind == NK.Deref { for t in hit { self.change_ty(t) } }
+    if lent { for t in hit {
+        self.change(LENT, 0)
+        self.change_at[self.change_at.len - 1].ty = t as i32
+    } } else if known or self.nodes[cur].kind == NK.Deref { for t in hit { self.change_ty(t) } }
 }
+// A `mut` parameter?
+fn Comp.is_lent(self, n: i64) -> bool { return self.nodes[n].kind == NK.Local and self.locals[self.nodes[n].x].by_ref }
 fn Comp.change_ty(mut self, t: i64) {
     self.change(FAR, 0)
     self.far_does.push(self.cur_inst << 32 | t)
@@ -478,7 +486,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
             // a loop over a list sees it as it was when the loop began
             if r > 0 and k == NK.Slice and self.locals[l].name as i64 == self.s_it and self.is_list(self.nodes[self.nodes[init].a].ty) {
                 self.locals[l].watched = true
-                self.views.push(View{local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32, far: far, map: self.map_of(init) as i32, ty: self.nodes[self.nodes[init].a].ty})
+                self.views.push(View{lent: not far and self.locals[r].by_ref, local: l as i32, root: r as i32, from: self.changed.len as i32, node: init as i32, in_a: true, loop: self.loop_depth as i32 + 1, quits: self.quits.len as i32, depth: self.loop_depth as i32, far: far, map: self.map_of(init) as i32, ty: self.nodes[self.nodes[init].a].ty})
             }
             if k == NK.ArrayLit or k == NK.ArrayRep { if self.locals[l].mutable { self.locals[l].fresh = true } else { self.locals[l].owned = true } }
         }
@@ -510,7 +518,7 @@ fn Comp.look(mut self, l: i64, init: i64, node: i64, in_a: bool) {
     let far = self.behind(init) or self.slices_kept(l, r, self.locals[l].ty)
     self.locals[l].far = far
     self.locals[l].map = self.map_of(init) as i32
-    self.views.push(View{far: far, map: self.locals[l].map, ty: self.locals[l].ty, local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
+    self.views.push(View{lent: not far and self.locals[r].by_ref, far: far, map: self.locals[l].map, ty: self.locals[l].ty, local: l as i32, root: r as i32, from: self.changed.len as i32, node: node as i32, in_a: in_a, depth: self.loop_depth as i32})
 }
 // Does `n` take apart a new value without a name, so that nobody else can look at it?
 fn Comp.in_new(self, n: i64) -> bool {
@@ -531,10 +539,10 @@ fn Comp.unseen(self, v: View, i: i64) -> bool {
 // `v` goes out of scope: if the variable it looks into was changed meanwhile, it must have been a copy.
 fn Comp.settle(mut self, v: View) {
     var hit = self.locals[v.local].stuck
-    if not hit { for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or v.far and self.changed[i] == FAR and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } } }
+    if not hit { for i in v.from as i64..self.changed.len { if (self.changed[i] == v.root or (v.far or v.lent) and (self.changed[i] == FAR or v.far and self.changed[i] == LENT) and self.concerns(i, v.ty, v.map)) and not self.unseen(v, i) and not self.too_late(v, i) { hit = true } } }
     if not hit {
         // calls that may have changed it, depending on what these functions do
-        if v.far {
+        if v.far or v.lent {
             for i in v.from as i64..self.changed.len {
                 let c = self.change_at[i]
                 if c.inst != 0 and self.changed[i] == FAR and not self.unseen(v, i) and not self.too_late(v, i) { self.later.push(Later{node: if v.in_a { self.nodes[v.node].a } else { self.nodes[v.node].b }, ty: v.ty, map: v.map, inst: c.inst, arg: c.ty, depth: v.depth, owner: self.cur_inst as i32}) }
@@ -1508,6 +1516,10 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i6
             if may { self.put_off(arg, self.nodes[arg].ty, inst, t, not far) }
         }
     }
+    // `merge(mut a.xs, b.xs)`: `a` and `b` may be the same object
+    if not self.in_std and self.listy(self.nodes[arg].ty) { for j in 0..args.len {
+        if j != i and self.params[d.params + j].mutable and self.one_thing(args[j], arg) { return true }
+    } }
     if o <= 0 {
         // several possible sources, such as `if c { a } else { b }`
         if not self.listy(self.nodes[arg].ty) or self.is_new(arg) { return false }
@@ -1519,6 +1531,42 @@ fn Comp.clashes(mut self, args: List<i64>, arg: i64, i: i64, d: FnDecl, inst: i6
         if j != i and (self.params[d.params + j].mutable or ty.kind == TyK.Slice and ty.mutable) and self.origin(args[j]) == o { return true }
     }
     return false
+}
+// Could the place `w`, which a call changes, hold a list that the value `r` looks at, under another name? `a.xs` and `b.xs` behind two references;
+// a `mut` parameter and what lies behind a reference. The types and the fields must allow it.
+fn Comp.one_thing(mut self, w: i64, r: i64) -> bool {
+    if not is_path(self.nodes[w].kind) { return false }
+    let p = self.steps_of(w)
+    let q = self.steps_of(r)
+    let far = self.behind(w)
+    let near = self.behind(r)
+    if not (far and near or far and self.is_lent(q[0]) or near and self.is_lent(p[0])) { return false }
+    if self.places_apart(w, r) { return false }
+    let x = self.nodes[w]
+    let y = self.nodes[r]
+    // a list or map is one field of one kind of struct: `a.names` is never `b.titles`
+    if x.kind == NK.Field and y.kind == NK.Field and x.ty == y.ty and (self.is_list(x.ty) or self.is_map(x.ty)) and (x.x != y.x or self.nodes[x.a].ty != self.nodes[y.a].ty) and not self.lists_within(x.ty) { return false }
+    // what `w` holds, and the lists that it lies in, up to the reference
+    var ours: List<i32> = []
+    self.lists_in(x.ty, mut ours)
+    var k = p.len - 1
+    while k > 0 {
+        let nd = self.nodes[p[k]]
+        if nd.kind == NK.Deref { break }
+        if nd.kind == NK.Index and self.is_list(self.nodes[nd.a].ty) { ours.push(self.nodes[nd.a].ty) }
+        k -= 1
+    }
+    var mine: List<i32> = []
+    self.lists_in(y.ty, mut mine)
+    if self.map_of(r) != 0 { mine.push(self.map_of(r) as i32) }
+    for t in mine { if ours.has(t) { return true } }
+    return false
+}
+// Can a list of type `t` lie in a list of the same type?
+fn Comp.lists_within(mut self, t: i64) -> bool {
+    var inner: List<i32> = []
+    for i in 0..self.types[t].nargs { self.lists_in(self.tylist[self.types[t].args + i], mut inner) }
+    return inner.has(t as i32)
 }
 fn Comp.signature(self, di: i64) -> str {
     let d = self.fns[di]

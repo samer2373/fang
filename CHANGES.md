@@ -9,6 +9,8 @@
   It is an `aliased-mut` now, whatever holds the slice.
 - A race: a `par for` that wrote to a list and read it through a slice kept in another list or map (`vs[0][k]`). The result changed from run to run. It is a `par-alias` now.
 - A copy that was none: `let ws = [xs.view_mut()]`, `let m = xs`, and a write through `ws[0]` showed in `m`; also when a function wrote through it, or the list was an argument.
+- The same with one object under two names: in `merge(mut a.xs, b.xs)`, with `a` and `b` references to one object, `merge` saw its second parameter change; also `let src = f.xs` next to
+  a `mut` parameter that was that very list. The value is a copy now where the types and fields allow that they are the same (`fang copies` shows it).
 - `contract-effect` also when a contract changes something through a slice or reference that it first puts into a list or struct of its own.
 
 A call that has to work on a copy because of such a slice says so (warning `copies`): with a large value and many calls that costs time and memory.
