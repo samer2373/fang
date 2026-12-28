@@ -1,5 +1,13 @@
 # Changes that may concern your programs
 
+## 0.4.4
+
+- `match (a, b) { (.Red, 0) => ..., (_, n) => ... }`: several values are matched at once, in one another as deep as you like, with `true`, `false` and `none` as patterns. Cases that are left out and arms that never have a turn are errors.
+- A pattern may look into more than one value of a variant: `.Add(.Num(a), .Num(b)) => .Num(a + b)`.
+- The name of a constant in a pattern within a pattern, `.Ok(LIMIT)`, is an error: it took any value.
+- `fang build -g` works for programs with tuples: it ended in an error of the C compiler.
+- `let t: ?(i64, ?str) = (1, none)`: a tuple is told its type where an optional one is wanted, too.
+
 ## 0.4.3
 
 - Loops give memory back without a `scratch` block: when the rounds of a loop have made more than 8 MB, what is still needed is moved together and the rest is

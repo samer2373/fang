@@ -955,6 +955,10 @@ fn Comp.part(mut self) -> i64 {
     self.nest -= 1
     return n
 }
+// Does a name follow that the pattern gives to a value? Not `Color.Red`.
+fn Comp.name_ahead(self) -> bool {
+    return self.toks[self.p].kind == TK.Ident and not (self.at(P.True) or self.at(P.False) or self.at(P.None) or self.at(P.Else)) and self.toks[self.p + 1].sym != P.Dot as i32
+}
 fn Comp.pattern(mut self) -> i64 {
     let ppos = self.pos()
     var pat = 0
@@ -970,8 +974,8 @@ fn Comp.pattern(mut self) -> i64 {
             var parts = 0
             while not self.at(P.RParen) and self.toks[self.p].kind != TK.Newline and self.toks[self.p].kind != TK.Eof {
                 let p0 = self.p
-                let named = self.toks[self.p].kind == TK.Ident and not (self.at(P.True) or self.at(P.False) or self.at(P.None))
-                if self.at(P.LParen) {
+                let named = self.name_ahead()
+                if self.at(P.LParen) and not self.rows {
                     // `.Ok((a, b))`
                     let at = self.pos()
                     var whole = 0
@@ -983,8 +987,24 @@ fn Comp.pattern(mut self) -> i64 {
             self.want(P.RParen, "after pattern bindings")
             self.nodes[pat].a = parts as i32
         }
+    } else if self.rows and self.eat(P.LParen) {
+        // `(.A, 0, x)`: a tuple taken apart
+        pat = self.node(NK.Pat, ppos, 0, 0)
+        self.nodes[pat].flag = 2
+        var parts = 0
+        while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
+            let p0 = self.p
+            self.skip_nl()
+            parts = self.link(parts, if self.name_ahead() { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() })
+            self.skip_nl()
+            if self.p == p0 or not self.eat(P.Comma) { break }
+        }
+        self.want(P.RParen, "after the patterns for a tuple")
+        self.nodes[pat].a = parts as i32
+        let n = self.length(parts)
+        if n < 2 { self.err(ppos, "syntax", "a tuple has two to four parts, this has {n}", "write it without the parentheses") }
     } else {
-        if self.at(P.True) or self.at(P.False) or self.at(P.None) { self.err(ppos, "bad-pattern", "`{self.tok_text()}` cannot be a pattern", if self.at(P.None) { "`if let v = x \{ ... \} else \{ ... \}`" } else { "`if x \{ ... \} else \{ ... \}`" }) }
+        if self.nest == self.nest0 and (self.at(P.True) or self.at(P.False) or self.at(P.None)) { self.err(ppos, "bad-pattern", "`{self.tok_text()}` cannot be a pattern", if self.at(P.None) { "`if let v = x \{ ... \} else \{ ... \}`" } else { "`if x \{ ... \} else \{ ... \}`" }) }
         let lit = self.unary()
         pat = self.node(NK.Pat, ppos, 0, lit)
     }
@@ -993,6 +1013,7 @@ fn Comp.pattern(mut self) -> i64 {
 // `if let .Ok(x) = value`, at the dot: a `match` with one pattern, whose arms are added by the caller
 fn Comp.let_pattern(mut self, pos: i64, head: bool) -> i64 {
     self.apart = 0
+    self.nest0 = self.nest
     let pat = self.pattern()
     let apart = self.apart
     self.want(P.Assign, "after the pattern")
@@ -1021,7 +1042,7 @@ fn Comp.arms(mut self, m: i64, yes: i64, no: i64) {
     let other = self.node(NK.Pat, pos, 0, 0)
     self.nodes[other].sym = self.s_wild as i32
     self.nodes[first].next = self.node(NK.Arm, pos, other, if no != 0 { no } else { self.node(NK.Block, pos, 0, 0) }) as i32
-    self.inner_match(m)
+    self.arms_ready(m)
 }
 // The names that the pattern `p` binds, at any depth.
 fn Comp.names_in(self, p: i64, mut out: List<i64>) {
@@ -1231,7 +1252,7 @@ fn Comp.has_value(self, s: i64) -> bool {
     match nd.kind {
         .ExprStmt => {
             let e = self.nodes[nd.a]
-            if e.kind == NK.Match {
+            if e.kind == NK.Match and e.a != 0 {
                 var arm = e.b as i64
                 while arm != 0 {
                     let b = self.nodes[arm].b as i64
@@ -1275,6 +1296,7 @@ fn Comp.never(self, fn_: i64) -> bool {
 fn Comp.value_of(mut self, s: i64) -> i64 {
     let nd = self.nodes[s]
     if nd.kind == NK.ExprStmt { return nd.a }
+    if nd.kind == NK.Block { return self.way(s) }
     self.nodes[s].kind = NK.IfExpr
     self.nodes[s].b = self.way(nd.b) as i32
     self.nodes[s].c = self.way(nd.c) as i32
@@ -1326,7 +1348,10 @@ fn Comp.match_expr(mut self) -> i64 {
         var pl = 0
         self.apart = 0
         while true {
+            self.rows = true
+            self.nest0 = self.nest
             let pat = self.pattern()
+            self.rows = false
             if pf == 0 { pf = pat } else { self.nodes[pl].next = pat as i32 }
             pl = pat
             if not self.eat(P.Comma) { break }
@@ -1356,7 +1381,7 @@ fn Comp.match_expr(mut self) -> i64 {
     self.nostruct = ns
     self.want(P.RBrace, "to close match")
     let m = self.node(NK.Match, pos, scrut, first)
-    self.inner_match(m)
+    self.arms_ready(m)
     return m
 }
 

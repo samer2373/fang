@@ -3,7 +3,7 @@
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 0.4.3. Linux, macOS, Windows and WebAssembly.
+trusted by people, with what a web app needs built in. Version 0.4.4. Linux, macOS, Windows and WebAssembly.
 
 ```
 ./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)

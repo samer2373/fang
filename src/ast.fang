@@ -103,6 +103,9 @@ struct Note { at: i32, decl: i32, kind: u8, ty: i32, x: i32 }
 
 struct Comp {
     apart: i64,                 // `let a = t.0` and so on, for the names of tuples in the pattern being read
+    rows: bool,                 // reading a pattern of a `match`, where tuples may be taken apart
+    columns: i64,               // of the matches that look into several values, see rows.fang
+    nest0: i64,                 // how deep everything around that pattern is nested
     doubled: i64,               // nodes that patterns within patterns have copied
     among: bool,                // the statement being read stands where a comma means something else
     noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,

@@ -51,7 +51,7 @@ fn Comp.emit_type(mut self, t: i64) {
             self.w("struct T{t} \{ ")
             for i in 0..ty.nfields {
                 let name = self.syms[self.fields[ty.fields + i].sym]
-                if self.debug and not name.starts_with("$") {
+                if self.debug and not name.starts_with("$") and not is_digit(name[0]) {
                     // a second name for the same place, for debuggers
                     self.w("union \{ ")
                     self.cty(self.fields[ty.fields + i].ty)

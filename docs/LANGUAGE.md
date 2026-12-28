@@ -142,7 +142,25 @@ match load(id) {
 if let .Err(.Broken(line)) = load(id) { ... }
 ```
 
-Only one value of a variant is looked into that way: next to `.Two(.A, n)` give the other one a name.
+Several values are matched at once as a tuple, and a pattern may look into all parts of it. What is left out is an error here, too, and so is an arm that never has a turn:
+
+```
+match (n % 3, n % 5) {
+    (0, 0) => "FizzBuzz",
+    (0, _) => "Fizz",
+    (_, 0) => "Buzz",
+    _ => "{n}",
+}
+match (door, event) { (.Open, .Push) => .Closed, (.Closed, .Pull) => .Open, (same, _) => same }
+match (old.get(name), new.get(name)) {      // where one arm says `none`, a name in another one is the value that is there
+    (none, none) => "never was",
+    (x, none), (none, x) => "only one: {x}",
+    (x, y) => "{x} -> {y}",
+}
+match e { .Add(.Num(a), .Num(b)) => .Num(a + b), .Mul(.Num(0), _), .Mul(_, .Num(0)) => .Num(0), else => e }
+```
+
+In a tuple or a variant `true`, `false` and `none` are patterns as well. A name takes any value; that of a constant is refused there.
 
 ## Functions
 

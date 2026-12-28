@@ -9,6 +9,7 @@ use "types"
 use "check"
 use "last"
 use "tidy"
+use "rows"
 use "views"
 use "keys"
 use "prove"
@@ -23,7 +24,7 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.4.3"
+const VERSION = "0.4.4"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")

@@ -3135,8 +3135,9 @@ fn Comp.variants_of(self, t: i64) -> str {
 }
 
 // `Pair{a: 1, b: "x"}`: work out the type arguments from the field values
-fn Comp.infer_struct(mut self, nd: Node, di: i64, exp: i64) -> i64 {
+fn Comp.infer_struct(mut self, nd: Node, di: i64, wanted: i64) -> i64 {
     let td = self.tdecls[di]
+    let exp = if wanted != 0 and self.types[wanted].kind == TyK.Opt { self.types[wanted].elem as i64 } else { wanted }
     if exp != 0 and self.types[exp].kind == TyK.Struct and self.types[exp].decl == di { return exp }
     let d = FnDecl{tparams: td.tparams, ntparams: td.ntparams}
     var bind = [0 as i32; td.ntparams + 1]
@@ -3758,6 +3759,10 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     var nd = nd0
     let as_stmt = self.stmt_ctx
     self.stmt_ctx = false
+    if nd.a == 0 {
+        self.err(nd.pos, "non-exhaustive", "match does not handle {self.syms[nd.sym]} here", "add the missing arm, or `_ => ...`")
+        return self.t_err
+    }
     var st = self.check(nd.a, 0) as i64
     if self.types[st].kind == TyK.Ref and self.types[self.types[st].elem].kind == TyK.Enum {
         // look through references
@@ -3770,9 +3775,10 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     let is_enum = sty.kind == TyK.Enum
     if not is_enum and sty.kind != TyK.Int and sty.kind != TyK.Str {
         let tn = self.type_name(st)
-        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else if self.is_tuple(st) { "`match` one part, and the other one in its arms; or `if a == 1 and b == 2 \{ ... \}`" } else { "" })
+        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else if self.is_tuple(st) { "take it apart: `match (a, b) \{ (.A, _) => ..., _ => ... \}`" } else { "" })
         return self.t_err
     }
+    if is_enum { self.drop_rest(nd.b, sty.nfields) }
     let base = self.locals.len
     let tl = self.tmp_let(nd.a)
     let sl = self.nodes[tl].x
@@ -3831,6 +3837,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                         let bd = self.nodes[b]
                         if several and i < f.nptys { self.same_names(sty, ad.a, bd, if p == ad.a as i64 { self.tylist[f.ptys + i * 2] as i64 } else { 0 }) }
                         if i < f.nptys and bd.sym != self.s_wild and p == ad.a as i64 {
+                            self.no_const(bd.sym, bd.pos)
                             let pt = self.tylist[f.ptys + i * 2] as i64
                             let pl = if several { self.own(self.whichever(sty, sl, ad.a, bd, pt)) } else { self.payload(bd.pos, sl, v, i, pt) }
                             // the name is known in this arm alone
@@ -4656,7 +4663,12 @@ fn Comp.only_par(self) -> bool {
     }
     return self.cur_region != 0
 }
+// A name in a pattern takes whatever is there: that of a constant looks as if it was compared.
+fn Comp.no_const(mut self, sym: i64, pos: i64) {
+    if self.sym_const[self.seen(sym, pos)] != 0 { self.err(pos, "bad-pattern", "`{self.syms[sym]}` is a constant, but a name in here takes any value", "write the value itself, or give what is there a name and compare it in the arm") }
+}
 fn Comp.check_let(mut self, n: i64, nd: Node) {
+    if nd.b != 0 and self.nodes[nd.b].kind == NK.Name and self.syms[self.nodes[nd.b].sym][0] == '$' { self.no_const(nd.sym, nd.pos) }
     var want = 0
     if nd.a != 0 {
         want = self.resolve(nd.a, false)

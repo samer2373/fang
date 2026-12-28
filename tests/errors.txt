@@ -1801,17 +1801,17 @@ fn main() { match f(1) { .Ok(0) => print(1), .Err(e) => print(2) } }
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
 fn f(x: i64) -> Result<i64, W> { return .Err(.X) }
-fn main() { match f(1) { .Err(.Z(true)) => print(1), else => print(2) } }
+fn main() { match f(1) { .Err(.Z(true)) => print(1), .Err(_) => print(2), .Ok(.X) => print(3), else => {} } }
 ### bad-pattern
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
 fn f(x: i64) -> Result<i64, W> { return .Err(.X) }
-fn main() { match P.R(1) { .R(none) => print(1), else => print(2) } }
+fn main() { match P.R(1) { none => print(1), else => print(2) } }
 ### bad-pattern
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
 fn f(x: i64) -> Result<i64, W> { return .Err(.X) }
-fn main() { match P.R(1) { .Q(.X, .X) => print(1), else => print(2) } }
+fn main() { match P.R(1) { .Q(.X, .X, .X) => print(1), else => print(2) } }
 ### bad-pattern
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
@@ -1821,7 +1821,7 @@ fn main() { match f(1) { .Err(.Y(n)), .Err(.X) => print(n), else => print(2) } }
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
 fn f(x: i64) -> Result<i64, W> { return .Err(.X) }
-fn main() { match P.R(1) { .Q(a, .X), .Q(b, .Z(_)) => print(a), else => print(2) } }
+fn main() { match P.R(1) { .Q(a, .X), .Q(b, .Z(true)) => print(a), else => print(2) } }
 ### unknown-variant
 enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
@@ -1918,7 +1918,7 @@ fn main() {
 fn f() -> (i64, i64) { return (1, 2) }
 fn main() {
     let r: Result<(i64, i64), (i64, i64)> = .Ok((1, 2))
-    match r { .Ok((a, b)), .Err((a, b)) => print(a) }
+    match r { .Ok((a, b)), .Err((a, c)) => print(a) }
 }
 ### not-iterable
 fn f() -> Result<List<i64>, str> { return .Ok([1]) }
@@ -1937,3 +1937,66 @@ fn main() {
     }
     print(n)
 }
+### non-exhaustive
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: bool) -> i64 { return match (a, b) { (.Red, true) => 1, (.Blue, _) => 2 } }
+fn main() {}
+### non-exhaustive
+enum C { Red, Blue }
+const K = 1
+fn f(a: ?i64, b: ?i64) -> i64 { return match (a, b) { (none, _) => 1, (x, none) => x } }
+fn main() {}
+### non-exhaustive
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: C) -> i64 { return match (a, b) { (.Red, .Red) => 1, (.Blue, _) => 2 } }
+fn main() {}
+### non-exhaustive
+enum C { Red, Blue }
+const K = 1
+fn f(a: i64, b: C) -> i64 { return match (a, b) { (1, _) => 1, (_, .Red) => 2 } }
+fn main() {}
+### duplicate
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: C) -> i64 { return match (a, b) { (.Red, _) => 1, (.Red, .Blue) => 2, _ => 3 } }
+fn main() {}
+### duplicate
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: C) -> i64 { return match (a, b) { (x, x) => 1 } }
+fn main() {}
+### bad-pattern
+enum C { Red, Blue }
+const K = 1
+fn f(a: i64, b: i64) -> i64 { return match (a, b) { (K, 1) => 1, _ => 2 } }
+fn main() {}
+### bad-pattern
+enum C { Red, Blue }
+const K = 1
+fn f(a: Result<i64, str>) -> i64 { return match a { .Ok(K) => 1, _ => 2 } }
+fn main() {}
+### not-a-tuple
+enum C { Red, Blue }
+const K = 1
+fn f(a: i64, b: i64) -> i64 { return match (a, b) { (1, 2, 3) => 1, _ => 2 } }
+fn main() {}
+### unknown-variant
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: i64) -> i64 { return match (a, b) { (.Pink, 2) => 1, _ => 2 } }
+fn main() {}
+### bad-match
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: i64) -> i64 { return match (a, b) { _ => 2 } }
+fn main() {}
+### syntax
+enum C { Red, Blue }
+const K = 1
+fn f(a: C, b: i64) -> i64 { return match a { (.Red) => 2, _ => 1 } }
+fn main() {}
+### bad-pattern
+fn f(a: i64, b: i64) -> i64 { return match (a, b) { (1, x), (x, 1), (y, x) => x, _ => 2 } }
+fn main() {}

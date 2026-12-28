@@ -1,0 +1,334 @@
+// A `match` that looks into several values at once.
+//
+//     match (a, b) {
+//         (.Red, .Blue) => 1,
+//         (.Red, _), (_, .Red) => 2,
+//         _ => 3,
+//     }
+//
+// is made, before anything is checked, into one `match` in another, each on one value: the arms are rows, the values columns. The first row
+// says what to look at next; the rows that may still fit go into each case. So nothing is looked at twice on the way to an arm, and a case that
+// no row takes is a `match` that does not handle everything, which the checker finds as it always does.
+
+struct Row { cells: List<i64>, lets: List<(i64, i64)>, id: i64 }        // cells: a pattern or a name, 0 for anything. lets: a name, and the column it stands for
+
+fn Comp.takes_all(self, c: i64) -> bool { return c == 0 or self.nodes[c].kind == NK.Pat and self.nodes[c].b == 0 and self.nodes[c].sym as i64 == self.s_wild }
+fn Comp.is_apart(self, c: i64) -> bool { return self.nodes[c].flag == 2 }
+fn Comp.truth(self, c: i64) -> bool { return self.nodes[c].b != 0 and self.nodes[self.nodes[c].b].kind == NK.Bool }
+// A name that nobody can write, and that no other column has.
+fn Comp.own_name(mut self, start: str) -> i64 {
+    self.columns += 1
+    return self.intern("{start}{self.columns}")
+}
+// Is this column what was in an optional?
+fn Comp.is_there(self, col: i64) -> bool { return self.syms[col].starts_with("$v") }
+fn Comp.nothing(self, c: i64) -> bool { return self.nodes[c].b != 0 and self.nodes[self.nodes[c].b].kind == NK.None }
+// Where an arm says `none`, a name or a pattern in another one stands for the value that is there: finds these places, and marks what is there (x = 1).
+fn Comp.none_at(mut self, p: i64, path: str, mut found: Map<str, bool>, marks: bool) {
+    if marks and found.has(path) { self.nodes[p].x = 1 }
+    if self.nodes[p].kind == NK.Name { return }
+    if self.nothing(p) { found[path] = true }
+    var b = self.nodes[p].a as i64
+    var i = 0
+    while b != 0 {
+        self.none_at(b, "{path}/{self.nodes[p].sym}.{i}", mut found, marks)
+        i += 1
+        b = self.nodes[b].next
+    }
+}
+// The same text for the same case.
+fn Comp.case_of(self, c: i64) -> str {
+    let nd = self.nodes[c]
+    if nd.kind == NK.Pat and nd.b == 0 { return ".{nd.sym}" }
+    let v = if nd.kind == NK.Pat { nd.b as i64 } else { c }
+    let e = self.nodes[v]
+    if e.kind == NK.Str { return "\"{self.strs[e.x]}" }
+    return if e.a != 0 { "{e.kind as i64} {e.op as i64}({self.case_of(e.a)})" } else { "{e.kind as i64} {e.op as i64} {e.sym} {e.x}" }
+}
+// Does this pattern need rows? If it takes a tuple apart, looks at a bool or into two values of a variant, or into another one than the patterns before.
+fn Comp.needs_rows(self, p: i64, mut at: Map<i64, i64>) -> bool {
+    if self.is_apart(p) or self.truth(p) or self.nothing(p) { return true }
+    var b = self.nodes[p].a as i64
+    var i = 0
+    while b != 0 {
+        if self.nodes[b].kind == NK.Pat {
+            let sym = self.nodes[p].sym as i64
+            if (at.get(sym) ?? i) != i { return true }
+            at[sym] = i
+            if self.needs_rows(b, mut at) { return true }
+        }
+        i += 1
+        b = self.nodes[b].next
+    }
+    return false
+}
+// Several patterns of one arm, from `first` on, give the same names.
+fn Comp.same_in_all(mut self, first: i64) {
+    var all: List<List<i64>> = []       // what each pattern names
+    var names: List<i64> = []
+    var p = first
+    while p != 0 {
+        let from = names.len
+        self.names_in(p, mut names)
+        var syms: List<i64> = []
+        for b in names[from..] { syms.push(self.nodes[b].sym) }
+        all.push(syms)
+        p = self.nodes[p].next
+    }
+    for b in names {
+        let sym = self.nodes[b].sym as i64
+        if sym != self.s_wild and not all.all(|theirs| theirs.has(sym)) {
+            self.err(self.nodes[b].pos, "bad-pattern", "`{self.syms[sym]}` is not in every pattern of this arm", "write separate arms")
+            return
+        }
+    }
+}
+// Makes the arms of the `match` ready for the checker.
+fn Comp.arms_ready(mut self, m: i64) {
+    var rows: List<Row> = []
+    var deep = false
+    var at = Map<i64, i64>{}
+    var arm = self.nodes[m].b as i64
+    var bodies: List<i64> = []
+    while arm != 0 {
+        var p = self.nodes[arm].a as i64
+        while p != 0 {
+            deep = self.needs_rows(p, mut at) or deep
+            rows.push(Row{cells: [if self.takes_all(p) { 0 } else { p }], lets: [], id: rows.len})
+            bodies.push(self.nodes[arm].b as i64)
+            p = self.nodes[p].next
+        }
+        arm = self.nodes[arm].next
+    }
+    if not deep {
+        self.inner_match(m)
+        return
+    }
+    arm = self.nodes[m].b
+    while arm != 0 {
+        self.same_in_all(self.nodes[arm].a)
+        arm = self.nodes[arm].next
+    }
+    var nones = Map<str, bool>{}
+    for marks in [false, true] { for r in rows { if r.cells[0] != 0 { self.none_at(r.cells[0], "", mut nones, marks) } } }
+    let pos = self.nodes[m].pos as i64
+    var used = [false; rows.len]
+    var cols = [self.own_name("$r")]
+    var first = self.let_node(pos, cols[0], self.nodes[m].a)
+    let whole = self.nodes[self.nodes[m].a]
+    var parts: List<i64> = []
+    if whole.kind == NK.StructLit and whole.b != 0 and self.syms[self.nodes[whole.b].sym] == "0" {
+        // `match (a, b)`: there is no need to make the tuple
+        var f = whole.b as i64
+        while f != 0 {
+            parts.push(self.nodes[f].a as i64)
+            f = self.nodes[f].next
+        }
+        for r in rows { if r.cells[0] != 0 and (not self.is_apart(r.cells[0]) or self.length(self.nodes[r.cells[0]].a) != parts.len) { parts = [] } }
+    }
+    if parts.len > 0 {
+        cols = []
+        first = 0
+        for i, e in parts {
+            cols.push(self.own_name("$r"))
+            first = self.link(first, self.let_node(self.nodes[e].pos, cols[i], e))
+        }
+        for i in 0..rows.len { rows[i].cells = self.cells_of(rows[i].cells[0], parts.len) }
+    }
+    let tree = self.by_rows(pos, cols, rows, bodies, mut used)
+    var i = 0
+    arm = self.nodes[m].b
+    while arm != 0 {
+        var p = self.nodes[arm].a as i64
+        while p != 0 {
+            if not used[i] and not self.takes_all(p) { self.err(self.nodes[p].pos, "duplicate", "the patterns above take all that fits this one", "remove it, or put it before them") }
+            i += 1
+            p = self.nodes[p].next
+        }
+        arm = self.nodes[arm].next
+    }
+    // `match 0 { else => { let $r = value  ... } }`: may stand wherever the `match` stood
+    let any = self.node(NK.Pat, pos, 0, 0)
+    self.nodes[any].sym = self.s_wild as i32
+    self.nodes[m].a = self.node(NK.Int, pos, 0, 0) as i32
+    self.nodes[m].b = self.node(NK.Arm, pos, any, self.node(NK.Block, pos, self.link(first, tree), 0)) as i32
+}
+// The parts of a tuple's pattern, or the values of a variant's.
+fn Comp.cells_of(self, c: i64, n: i64) -> List<i64> {
+    var out: List<i64> = []
+    var b = if c == 0 { 0 } else { self.nodes[c].a as i64 }
+    for i in 0..n {
+        out.push(if self.takes_all(b) or self.nodes[b].sym as i64 == self.s_wild { 0 } else { b })
+        if b != 0 { b = self.nodes[b].next }
+    }
+    return out
+}
+// The row with the cells `more` for the one in column `c`
+fn Comp.put_cells(self, r: Row, c: i64, more: List<i64>) -> Row {
+    var out = r
+    out.cells = r.cells[0..c].to_list()
+    out.cells.append(more)
+    out.cells.append(r.cells[c + 1..])
+    return out
+}
+// A statement that does what the first fitting row does.
+fn Comp.by_rows(mut self, pos: i64, cols: List<i64>, given: List<Row>, bodies: List<i64>, mut used: List<bool>) -> i64 {
+    self.doubled += 8 * given.len
+    if self.doubled > 1 << 21 { return self.node(NK.Block, pos, 0, 0) }
+    // names take whatever is there
+    var rows = given
+    for i in 0..rows.len {
+        for c in 0..cols.len {
+            let b = rows[i].cells[c]
+            if b != 0 and self.nodes[b].kind == NK.Name and (self.nodes[b].x == 0 or self.is_there(cols[c])) {
+                rows[i].lets.push((b, cols[c]))
+                rows[i].cells[c] = 0
+            }
+        }
+    }
+    var c = 0
+    while c < cols.len and rows[0].cells[c] == 0 { c += 1 }
+    if c == cols.len {
+        let r = rows[0]
+        var lets = 0
+        for i, l in r.lets {
+            for j in 0..i { if self.nodes[r.lets[j].0].sym == self.nodes[l.0].sym { self.err(self.nodes[l.0].pos, "duplicate", "`{self.syms[self.nodes[l.0].sym]}` is in this pattern twice", "give one of them another name, and compare them in the arm") } }
+            lets = self.link(lets, self.let_node(self.nodes[l.0].pos, self.nodes[l.0].sym, self.name_node(self.nodes[l.0].pos, l.1)))
+        }
+        // the first use has the body itself
+        let body = if used[r.id] or r.id > 0 and bodies[r.id - 1] == bodies[r.id] { self.again(bodies[r.id]) } else { bodies[r.id] }
+        used[r.id] = true
+        let bpos = self.nodes[body].pos as i64
+        if self.nodes[body].kind == NK.Block and lets == 0 { return body }
+        return self.node(NK.Block, bpos, self.link(lets, if self.nodes[body].kind == NK.Block { body } else { self.node(NK.ExprStmt, bpos, body, 0) }), 0)
+    }
+    let look = rows[0].cells[c]
+    let at = self.nodes[look].pos as i64
+    if self.nodes[look].x == 1 and not self.is_there(cols[c]) {
+        // `if let $r = column { those with a value } else { those with none }`
+        let name = self.own_name("$v")
+        var there: List<Row> = []
+        var not_there: List<Row> = []
+        for r in rows {
+            let x = r.cells[c]
+            if x == 0 or self.nothing(x) { not_there.push(self.put_cells(r, c, [0])) }
+            if x != 0 and self.nothing(x) { continue }
+            there.push(r)
+        }
+        var more = cols
+        more[c] = name
+        let some = if there.len == 0 { self.left_out(at, "a value that is there") } else { self.in_block(self.by_rows(pos, more, there, bodies, mut used)) }
+        let none_ = if not_there.len == 0 { self.left_out(at, "`none`") } else { self.in_block(self.by_rows(pos, cols, not_there, bodies, mut used)) }
+        let if_ = self.node(NK.IfLet, at, self.name_node(at, cols[c]), some)
+        self.nodes[if_].sym = name as i32
+        self.nodes[if_].c = none_ as i32
+        return if_
+    }
+    if self.is_apart(look) {
+        let n = self.length(self.nodes[look].a)
+        var lets = 0
+        var names: List<i64> = []
+        for i in 0..n {
+            names.push(self.own_name("$r"))
+            let f = self.part_of(at, cols[c], i)
+            self.nodes[f].x = -n
+            lets = self.link(lets, self.let_node(at, names[i], f))
+        }
+        var next: List<Row> = []
+        for r in rows {
+            let x = r.cells[c]
+            if x != 0 and (not self.is_apart(x) or self.length(self.nodes[x].a) != n) {
+                self.err(self.nodes[x].pos, "bad-pattern", "another arm takes a tuple of {n} apart here", "")
+                continue
+            }
+            next.push(self.put_cells(r, c, self.cells_of(x, n)))
+        }
+        var more = cols[0..c].to_list()
+        more.append(names)
+        more.append(cols[c + 1..])
+        return self.node(NK.Block, at, self.link(lets, self.by_rows(pos, more, next, bodies, mut used)), 0)
+    }
+    if self.truth(look) {
+        var ways = [0, 0]
+        for t in 0..2 {
+            var next: List<Row> = []
+            for r in rows {
+                let x = r.cells[c]
+                if x != 0 and not self.truth(x) {
+                    self.err(self.nodes[x].pos, "bad-pattern", "another arm has `true` or `false` here", "")
+                    continue
+                }
+                if x == 0 or self.nodes[self.nodes[x].b].x == t { next.push(self.put_cells(r, c, [0])) }
+            }
+            ways[t] = if next.len == 0 { self.left_out(at, if t == 1 { "`true`" } else { "`false`" }) } else { self.in_block(self.by_rows(pos, cols, next, bodies, mut used)) }
+        }
+        let if_ = self.node(NK.If, at, self.name_node(at, cols[c]), ways[1])
+        self.nodes[if_].c = ways[0] as i32
+        return if_
+    }
+    // an enum, a number or a text
+    var cases: List<str> = []
+    for r in rows { if r.cells[c] != 0 {
+        let k = if self.is_apart(r.cells[c]) or self.truth(r.cells[c]) { "" } else { self.case_of(r.cells[c]) }
+        if k == "" { self.err(self.nodes[r.cells[c]].pos, "bad-pattern", "this does not go with the pattern of another arm here", "") } else if not cases.has(k) { cases.push(k) }
+    } }
+    var arms = 0
+    for k in cases {
+        var n = 0
+        var one = 0
+        for r in rows {
+            let x = r.cells[c]
+            if x == 0 or self.case_of(x) != k { continue }
+            if one == 0 { one = x }
+            let have = self.length(self.nodes[x].a)
+            if have != 0 and n != 0 and have != n { self.err(self.nodes[x].pos, "bad-pattern", "`{self.syms[self.nodes[x].sym]}` has {n} value(s) in another arm, and {have} here", "") }
+            n = max(n, have)
+        }
+        var next: List<Row> = []
+        for r in rows {
+            let x = r.cells[c]
+            if x == 0 or self.case_of(x) == k { next.push(self.put_cells(r, c, self.cells_of(x, n))) }
+        }
+        let p = self.node(NK.Pat, self.nodes[one].pos, 0, self.nodes[one].b)
+        self.nodes[p].sym = self.nodes[one].sym
+        var names: List<i64> = []
+        for i in 0..n {
+            var any = false
+            for r in next { any = any or r.cells[c + i] != 0 }
+            names.push(if any { self.own_name("$r") } else { self.s_wild })
+            self.nodes[p].a = self.link(self.nodes[p].a, self.name_node(self.nodes[one].pos, names[i])) as i32
+        }
+        var more = cols[0..c].to_list()
+        more.append(names)
+        more.append(cols[c + 1..])
+        arms = self.link(arms, self.node(NK.Arm, self.nodes[one].pos, p, self.in_block(self.by_rows(pos, more, next, bodies, mut used))))
+    }
+    var rest: List<Row> = []
+    for r in rows { if r.cells[c] == 0 { rest.push(r) } }
+    if rest.len > 0 {
+        let any = self.node(NK.Pat, pos, 0, 0)
+        self.nodes[any].sym = self.s_wild as i32
+        self.nodes[any].flag = 4            // not needed if every variant has an arm: `drop_rest`
+        arms = self.link(arms, self.node(NK.Arm, pos, any, self.in_block(self.by_rows(pos, cols, rest, bodies, mut used))))
+    }
+    return self.node(NK.ExprStmt, at, self.node(NK.Match, at, self.name_node(at, cols[c]), arms), 0)
+}
+// Stands where no row fits: an error once it is checked, which it is not if nothing can get there.
+fn Comp.left_out(mut self, pos: i64, what: str) -> i64 {
+    let n = self.node(NK.Match, pos, 0, 0)
+    self.nodes[n].sym = self.intern(what) as i32
+    return self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, n, 0), 0)
+}
+fn Comp.in_block(mut self, s: i64) -> i64 { return if self.nodes[s].kind == NK.Block { s } else { self.node(NK.Block, self.nodes[s].pos, s, 0) } }
+
+// The arm for the rest, made above, cannot be reached if each variant has its own; and what it leaves out does not matter.
+fn Comp.drop_rest(mut self, first: i64, variants: i64) {
+    var arm = first
+    var n = 0
+    while arm != 0 and self.nodes[arm].next != 0 {
+        n += 1
+        let last = self.nodes[arm].next as i64
+        if self.nodes[last].next == 0 and n == variants and self.nodes[self.nodes[last].a].flag == 4 { self.nodes[arm].next = 0 }
+        arm = self.nodes[arm].next
+    }
+}

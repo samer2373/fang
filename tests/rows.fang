@@ -1,0 +1,86 @@
+enum C { Red, Blue, Green }
+enum X { Num(i64), Add(&X, &X), Mul(&X, &X), Var(str) }
+struct S { state: C, seen: List<str> }
+
+fn S.step(mut self, ev: ?C) -> str {
+    match (self.state, ev) {
+        (.Red, .Blue) => {
+            self.state = .Blue
+            self.seen.push("rb")
+        }
+        (.Blue, .Red) => {
+            self.state = .Red
+            self.seen = ["br"]
+        }
+        (s, none) => { return "end in {s}" }
+        (_, e) => { self.seen.push("{e}") }
+    }
+    return "{self.state} {self.seen}"
+}
+fn simple(e: X) -> X {
+    match e {
+        .Add(.Num(a), .Num(b)) => .Num(a + b)
+        .Add(.Num(0), x), .Add(x, .Num(0)) => simple(x)
+        .Mul(.Num(0), _), .Mul(_, .Num(0)) => .Num(0)
+        .Mul(a, b) => .Mul(new simple(a), new simple(b))
+        else => e
+    }
+}
+fn both(a: ?str, b: ?str) -> str {
+    match (a, b) {
+        (none, none) => "neither"
+        (x, none), (none, x) => "one {x}"
+        ("1", y) => "first one, {y}"
+        (x, y) => "both {x} {y}"
+    }
+}
+fn early(a: i64, b: i64) -> i64 {
+    let v = match (a, b) { (0, _) => return -1, (_, 0) => { return -2 }, (x, y) => x + y }
+    return v * 2
+}
+// (.Red, _) is the last that is needed: whatever is neither Red nor Blue nor Green does not exist
+fn all_there(a: C, b: C) -> i64 {
+    return match (a, b) { (_, .Blue) => 0, (.Blue, .Green), (.Green, .Red), (.Red, .Red) => 1, (.Red, _) => 2, (.Blue, .Red) => 3, (_, .Green) => 4 }
+}
+
+test "a state machine changes what it looks at" {
+    var s = S{state: .Red, seen: []}
+    assert s.step(.Blue) == "Blue [rb]"
+    assert s.step(.Green) == "Blue [rb, Green]"
+    assert s.step(.Red) == "Red [br]"
+    assert s.step(none) == "end in Red"
+}
+test "two values of a variant" {
+    assert "{simple(.Add(new X.Num(1), new X.Num(2)))}" == "Num(3)"
+    assert "{simple(.Add(new X.Var("v"), new X.Num(0)))}" == "Var(v)"
+    assert "{simple(.Mul(new X.Var("v"), new X.Add(new X.Num(4), new X.Num(5))))}" == "Mul(Var(v), Num(9))"
+    if let .Add(.Num(p), .Num(q)) = X.Add(new X.Num(7), new X.Num(8)) { assert p + q == 15 } else { assert false }
+}
+test "optionals" {
+    assert both(none, none) == "neither"
+    assert both("1", none) == "one 1" and both(none, "2") == "one 2"
+    assert both("1", "2") == "first one, 2" and both("2", "1") == "both 2 1"
+    let t: ?(i64, ?str) = (1, none)
+    assert t!.0 == 1
+}
+test "arms that leave" {
+    assert early(0, 1) == -1 and early(1, 0) == -2 and early(1, 2) == 6
+    var i = 0
+    var odd = ""
+    while true {
+        i += 1
+        match (i, i % 2 == 0) { (9, _) => break, (_, true) => continue, _ => {} }
+        odd = "{odd}{i}"
+    }
+    assert odd == "1357"
+}
+test "nothing is left out" {
+    assert all_there(.Green, .Red) == 1 and all_there(.Red, .Green) == 2 and all_there(.Green, .Green) == 4 and all_there(.Blue, .Red) == 3
+    var a = 1
+    var b = 2
+    match (a, b) { (1, y) => {
+        a = y
+        b = 9
+    }, _ => {} }
+    match (b, a) { (a, b) => { assert a == 9 and b == 2 } }
+}
