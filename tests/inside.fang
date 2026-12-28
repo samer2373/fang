@@ -1,0 +1,95 @@
+// Patterns within patterns.
+enum Why { Full, Lost(i64), Said(str), Both(i64, str) }
+enum Tree { Leaf(i64), Node(&Tree, &Tree), Wrap(Why) }
+enum Pair { Two(Why, i64), One(Why), Nil }
+fn tell(r: Result<i64, Why>) -> str {
+    return match r {
+        .Ok(0) => "zero",
+        .Ok(1), .Ok(2) => "few",
+        .Ok(n) => "{n}",
+        .Err(.Full) => "full",
+        .Err(.Lost(7)) => "seven",
+        .Err(.Lost(n)) => "lost {n}",
+        .Err(.Said("no")) => "no!",
+        .Err(e) => { "other {e}" }
+    }
+}
+fn rest(r: Result<i64, Why>) -> str {
+    match r {
+        .Err(.Full), .Ok(3) => return "one of two",
+        .Err(.Said(s)), .Err(.Both(_, s)) => return s,
+        else => return "rest"
+    }
+}
+fn pair(p: Pair) -> i64 {
+    return match p {
+        .Two(.Full, n) => n,
+        .Two(.Lost(a), b), .Two(.Both(a, _), b) => a * 100 + b,
+        .Two(why, k) => {
+            if why == Why.Said("x") { return -k }
+            -1
+        }
+        .One(.Lost(n)) => n,
+        .One(_), .Nil => 0
+    }
+}
+fn deep(r: Result<Result<Why, i64>, Pair>) -> str {
+    match r {
+        .Ok(.Ok(.Lost(n))) => { return "a{n}" }
+        .Ok(.Err(n)) => { return "b{n}" }
+        .Err(.Two(.Said(s), k)) => { return "said {s} {k}" }
+        else => { return "c" }
+    }
+}
+fn all(w: Result<Why, str>) -> i64 {
+    var hits = 0
+    match w {
+        .Ok(.Full) => hits += 1,
+        .Ok(.Lost(n)) => hits += n,
+        .Ok(.Said(_)) => { hits += 10 }
+        .Ok(.Both(n, _)) => hits += n * 2,
+        .Err(e) => hits += e.len
+    }
+    return hits
+}
+test "values and variants inside" {
+    let rs: List<Result<i64, Why>> = [.Ok(0), .Ok(2), .Ok(9), .Err(.Full), .Err(.Lost(7)), .Err(.Lost(8)), .Err(.Said("no")), .Err(.Said("yes")), .Err(.Both(1, "b"))]
+    assert rs.map(|r| tell(r)).join(", ") == "zero, few, 9, full, seven, lost 8, no!, other Said(yes), other Both(1, b)"
+    assert rs.map(|r| rest(r)).join(", ") == "rest, rest, rest, one of two, rest, rest, no, yes, b" and rest(.Ok(3)) == "one of two"
+}
+test "next to other values, and deeper" {
+    assert pair(.Two(.Full, 4)) == 4 and pair(.Two(.Lost(2), 5)) == 205 and pair(.Two(.Both(3, ""), 5)) == 305 and pair(.Two(.Said("x"), 5)) == -5 and pair(.Two(.Said("y"), 5)) == -1
+    assert pair(.One(.Lost(6))) == 6 and pair(.One(.Full)) == 0 and pair(.Nil) == 0
+    assert deep(.Ok(.Ok(.Lost(1)))) == "a1" and deep(.Ok(.Err(2))) == "b2" and deep(.Ok(.Ok(.Full))) == "c" and deep(.Err(.Nil)) == "c" and deep(.Err(.Two(.Said("s"), 1))) == "said s 1"
+    assert all(.Ok(.Full)) == 1 and all(.Ok(.Lost(4))) == 4 and all(.Ok(.Said(""))) == 10 and all(.Ok(.Both(4, ""))) == 8 and all(.Err("abc")) == 3
+}
+test "if, let and while" {
+    let r: Result<i64, Why> = .Err(.Both(4, "four"))
+    if let .Err(.Both(n, s)) = r { assert n == 4 and s == "four" } else { assert false, "it fits" }
+    if let .Err(.Lost(n)) = r { assert false, "it does not fit {n}" }
+    let .Err(.Both(k, _)) = r else { return }
+    assert k == 4
+    var left: List<Result<i64, Why>> = [.Ok(1), .Err(.Lost(2)), .Err(.Lost(3))]
+    var sum = 0
+    while let .Err(.Lost(n)) = left[left.len - 1] {
+        sum += n
+        let _ = left.pop()
+    }
+    assert sum == 5 and left.len == 1
+}
+test "the value inside stays as it was" {
+    var rs: List<Result<List<i64>, Why>> = [.Ok([1, 2])]
+    match rs[0] {
+        .Err(.Full) => {}
+        .Ok(xs) => {
+            rs[0] = .Err(.Full)
+            assert xs == [1, 2]
+        }
+        else => assert false, "not here"
+    }
+    match "b" {
+        "a" => assert false, "a text"
+        "b" => assert true, "c" => assert false, "d", "e" => assert false,
+        else => assert false, "nor here",
+    }
+}

@@ -110,6 +110,21 @@ match shape {                     // must cover every case
 gives the same names, of the same types. For a single case there is a shorter way, in the four
 forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
 
+Patterns go inside patterns; the first arm that fits is taken, so the arm for the rest comes last:
+
+```
+match load(id) {
+    .Ok(0) => "nothing",
+    .Ok(n) => "{n}",
+    .Err(.Missing) => "no such thing",
+    .Err(.Broken(line)), .Err(.Cut(line)) => "line {line}",
+    .Err(e) => "{e}"                              // every other one
+}
+if let .Err(.Broken(line)) = load(id) { ... }
+```
+
+Only one value of a variant is looked into that way: next to `.Two(.A, n)` give the other one a name.
+
 ## Functions
 
 ```
@@ -131,10 +146,11 @@ and it cannot change them. It is an expression or a block with a value; `return`
 ```
 let limit = 10
 let near = xs.filter(|x| x < limit)               // passed on directly, its types are known
-let far: fn(i64) -> bool = |x| {                  // on its own it needs a type
+let far = |x: i64| {                              // on its own it names them
     if x < 0 { return true }
     return x > limit
 }
+let same: fn(i64) -> bool = |x| x == limit        // or the variable does
 struct Button { label: str, click: fn(i64) -> i64 }     // functions can be fields, elements and results
 ```
 
@@ -294,6 +310,7 @@ fn search(xs: []i64, want: i64) -> i64
 { ... }                                    // without a result, `ensures` can speak of `mut` parameters
 
 assert x > 0       // proven at compile time if possible, else checked
+assert n < max, "{n} of {max} places"     // with a text for whoever sees it fail; the text is only built then
 prove i < xs.len   // compile error unless proven
 ```
 
@@ -359,7 +376,8 @@ Always there:
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
 **str** `len split(u8) split_on(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace
-repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. `lines()` and `read_line()` drop the end of a line, `\r\n` too.
+repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes; `chars()` gives Unicode code points. What may not be there is an optional:
+`find find_from rfind index index_from after parse_int parse_float` (`line.after("- ") ?? line`). `lines()` and `read_line()` drop the end of a line, `\r\n` too.
 
 ### std/json
 
@@ -372,7 +390,7 @@ let any = from_json<Json>(text)!              // when the shape is not known: Nu
 let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_bool len
 ```
 
-A missing optional field is `none`, a missing field with a default in its `struct` has the default, any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
+These need `use "std/json"`. A missing optional field is `none`, a missing field with a default in its `struct` has the default, any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
 
 ### std/regex
 
@@ -799,7 +817,7 @@ test "addition" { assert 1 + 1 == 2 }
 ```
 
 `fang test FILE` runs them all, also after one has failed, and lists those that failed at the end; `--only NAME` runs those with NAME in
-their name. When `assert a == b` (or `!= < <= > >=`) fails in a test, it says what both sides were. A test that ends the program with
+their name. When `assert a == b` (or `!= < <= > >=`) fails in a test, it says what both sides were, or the text behind the comma if there is one. A test that ends the program with
 `exit` has not passed.
 
 `fang build FILE` takes its time (seconds) for a fast program; `fang build --dev`, `fang run` and `fang test` take milliseconds, for trying things.

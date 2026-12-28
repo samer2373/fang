@@ -840,6 +840,12 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
     }
     if w.kind == TyK.Opt and h.kind == TyK.Opt and self.types[h.elem].kind == TyK.Ref and self.types[w.elem].kind == TyK.Ref and self.types[h.elem].elem == self.types[w.elem].elem and self.types[h.elem].mutable { kind = NK.Retype }
     if kind == NK.Nil {
+        // "/" where one character is wanted
+        if want == self.t_u8 and self.nodes[n].kind == NK.Str and self.strs[self.nodes[n].x].len == 1 {
+            let c = self.int_node(pos, self.strs[self.nodes[n].x][0], want)
+            self.nodes[c].next = self.nodes[n].next
+            return c
+        }
         let hn = self.type_name(have)
         let wn = self.type_name(want)
         var fix = ""
@@ -1368,7 +1374,9 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             if marked and not fills and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needless-mut", "`{name}` does not modify this argument", "remove `mut`") }
             // a slice is a window anyway, but the elements of a list are the caller's own value
             if fills and not marked and not (recv and i == 0) and not self.in_std and self.is_list(self.nodes[arg].ty) and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` writes to the elements of this list", if self.may_change(arg) { "write `mut` before it at the call" } else { "declare it with `var` and write `mut` before it at the call" }) }
-            arg = self.coerce(arg, pt, "argument {i + 1} of `{name}`")
+            let st = self.nodes[self.cur_stmt]
+            let put = name == "set" and (st.kind == NK.ExprStmt and st.x != 0 or st.kind == NK.Assign and self.nodes[st.a].kind == NK.Index)      // `m[k] = v`
+            arg = self.coerce(arg, pt, if put { if i == 1 { "the key" } else { "the value" } } else { "argument {i + 1} of `{name}`" })
             let stale = not self.in_std and self.nodes[arg].kind == NK.Local and self.warn_before(args, arg, i, name)
             if not self.in_std and self.listy(pt) {
                 if name == "set" and self.nodes[arg].kind == NK.Local and self.locals[self.nodes[arg].x].got and self.files[d.file].is_std { self.warn_map(self.nodes[arg].pos, self.syms[self.locals[self.nodes[arg].x].name]) }
@@ -2020,19 +2028,46 @@ fn Comp.contract_node(mut self, cond: i64, flag: i64, pos: i64, d: FnDecl) -> i6
 fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
     let ft = self.nodes[tn]
     if ft.kind != NK.TFn or ft.b == 0 or self.resolve_with(ft.b, d, bind, true) != 0 { return }
-    let base = self.locals.len
-    var p = self.nodes[n].a as i64
+    var types = List<i32>{}
     var t = ft.a as i64
+    var p = self.nodes[n].a as i64
     while p != 0 and t != 0 {
         let pt = self.resolve_with(t, d, bind, true)
         if pt == 0 { return }
-        self.new_local(self.nodes[p].sym, pt, false, 0)
+        types.push(pt as i32)
         p = self.nodes[p].next
         t = self.nodes[t].next
+    }
+    let r = self.body_type(n, types)
+    if self.nodes[n].flag == 0 or r > 0 { self.unify(ft.b, r, d, bind) }
+}
+// The type of a lambda whose parameters all have theirs written down; 0 if one has none.
+fn Comp.lambda_type(mut self, n: i64) -> i64 {
+    var types = List<i32>{}
+    var p = self.nodes[n].a as i64
+    while p != 0 {
+        if self.nodes[p].b == 0 { return 0 }
+        let t = self.resolve(self.nodes[p].b, false)
+        if t == 0 or t == self.t_err { return self.t_err }
+        types.push(t as i32)
+        p = self.nodes[p].next
+    }
+    let r = self.body_type(n, types)
+    return self.fn_type(types, if r == 0 { self.t_void } else { r })
+}
+// What the body of a lambda gives back when its parameters have these types, found out with a copy of it.
+fn Comp.body_type(mut self, n: i64, types: []i32) -> i64 {
+    let base = self.locals.len
+    var p = self.nodes[n].a as i64
+    for t in types {
+        self.new_local(self.nodes[p].sym, t, false, 0)
+        p = self.nodes[p].next
     }
     let q = self.quiet
     let nc = self.calls.len
     self.quiet = true
+    var r = 0
+    let body = self.clone(self.nodes[n].b)
     if self.nodes[n].flag == 1 {
         // a block: the type of its first `return` that has one
         let was = self.guess
@@ -2041,31 +2076,29 @@ fn Comp.lambda_ret(mut self, n: i64, tn: i64, d: FnDecl, bind: [mut]i32) {
         self.guess = -1
         self.cur_region = 0
         self.loop_depth = 0
-        let body = self.clone(self.nodes[n].b)
         self.give_last(body)
         self.check_block(body)
-        let found = self.guess
+        r = max(self.guess, 0)
         self.guess = was
         self.cur_region = region
         self.loop_depth = depth
-        self.quiet = q
-        self.calls.truncate(nc)
-        self.pop_scope(base)
-        if found > 0 { self.unify(ft.b, found, d, bind) }
-        return
-    }
-    let c = self.clone(self.nodes[n].b)
-    let rt = self.check(c, 0)
+    } else { r = self.check(body, 0) }
     self.quiet = q
     self.calls.truncate(nc)
     self.pop_scope(base)
-    self.unify(ft.b, rt, d, bind)
+    return r
 }
 fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
     let nd = self.nodes[n]
-    let exp = if self.types[want].kind == TyK.Opt { self.types[want].elem as i64 } else { want }
+    var exp = if self.types[want].kind == TyK.Opt { self.types[want].elem as i64 } else { want }
     if exp == 0 or self.types[exp].kind != TyK.Fn {
-        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the type: `let f: fn(i64) -> bool = |x| ...`")
+        // `|x: i64| x + 1` says it all by itself
+        let own = self.lambda_type(n)
+        if own == self.t_err { return own }
+        if own != 0 { exp = own }
+    }
+    if exp == 0 or self.types[exp].kind != TyK.Fn {
+        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the types: `let f = |x: i64| ...`")
         return self.t_err
     }
     let ty = self.types[exp]
@@ -2075,6 +2108,11 @@ fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
     var p = nd.a as i64
     var np = 0
     while p != 0 {
+        if self.nodes[p].b != 0 and np < ty.nargs {
+            let t = self.resolve(self.nodes[p].b, false)
+            let w = self.tylist[ty.args + np] as i64
+            if t != w and t != 0 and t != self.t_err and w != self.t_err { self.err(self.nodes[p].pos, "type-mismatch", "`{self.syms[self.nodes[p].sym]}` is `{self.type_name(w)}` here, not `{self.type_name(t)}`", "leave the type out") }
+        }
         for i in d.params as i64..self.params.len { self.not_twice(self.nodes[p].pos, self.nodes[p].sym, self.params[i].sym, "a parameter") }
         self.params.push(Param{sym: self.nodes[p].sym, pos: self.nodes[p].pos})
         np += 1
@@ -2803,7 +2841,11 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         return at
     }
     var t = at
-    if (op == Op.Eq or op == Op.Ne) and at != bt {
+    if bt == self.t_u8 and at == self.t_str and self.nodes[nd.a].kind == NK.Str and self.strs[self.nodes[nd.a].x].len == 1 {
+        // `"/" == c`
+        self.nodes[n].a = self.coerce(nd.a, bt, "left operand") as i32
+        t = bt
+    } else if (op == Op.Eq or op == Op.Ne) and at != bt {
         // `optional == value`, and slices that may or may not be writable
         let bty = self.types[bt]
         if bty.kind == TyK.Opt and aty.kind != TyK.Opt { self.nodes[n].a = self.coerce(nd.a, bt, "left operand") as i32 }
@@ -3707,7 +3749,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     let is_enum = sty.kind == TyK.Enum
     if not is_enum and sty.kind != TyK.Int and sty.kind != TyK.Str {
         let tn = self.type_name(st)
-        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else { "" })
+        self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else { "" })
         return self.t_err
     }
     let base = self.locals.len
@@ -3743,7 +3785,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
             if pd.sym == self.s_wild {
                 has_else = true
                 self.nodes[p].x = -1
-                if ad.next != 0 { self.err(pd.pos, "else-last", "`else` must be the last arm", "") }
+                if ad.next != 0 { self.err(pd.pos, "else-last", if pd.flag == 1 { "this takes all that the arms after it look into" } else { "`else` must be the last arm" }, if pd.flag == 1 { "put it after them" } else { "" }) }
             } else if is_enum {
                 if pd.sym == 0 {
                     self.err(pd.pos, "bad-pattern", "expected a variant name", self.variants_of(st))
@@ -4281,8 +4323,10 @@ fn Comp.diverges(self, n: i64) -> bool {
         .ExprStmt => {
             if self.is_panic(nd.a) { return true }
             let e = self.nodes[nd.a]
-            if e.kind != NK.Seq or self.nodes[e.b].kind != NK.Match { return false }
-            var arm = self.nodes[e.b].b as i64
+            // a `match` that is a mistake is still one here
+            let m = if e.kind == NK.Match { nd.a } else { e.b }
+            if e.kind != NK.Match and (e.kind != NK.Seq or self.nodes[m].kind != NK.Match) { return false }
+            var arm = self.nodes[m].b as i64
             while arm != 0 {
                 if not self.diverges(self.nodes[arm].b) { return false }
                 arm = self.nodes[arm].next

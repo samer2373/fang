@@ -77,7 +77,7 @@ fn Comp.habit(self, want: P) -> str {
     if t.kind == TK.Str and self.p > 0 and self.toks[self.p - 1].kind == TK.Str { return "text over several lines stands between two \x60, as it is" }
     if self.p > 0 and self.toks[self.p - 1].kind == TK.Str and t.pos > 0 and self.src[t.pos as i64 - 1] == '"' and t.kind != TK.Str { return "in a text write `\\\"` and `\\\{` for these characters, or put the whole text between two \x60, as it is" }
     if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
-    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert` takes only the condition, and shows its text when it fails" } else { "there are no tuples: declare a `struct` with a name for each part" } }
+    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { "`print` takes one value: `print(\"\{a\} \{b\}\")`" } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "there are no tuples: declare a `struct` with a name for each part" } }
     if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
     if self.at(P.LParen) and (was == P.Let as i64 or was == P.Var as i64) { return "there are no tuples: return a `struct`, and read its fields" }
     if self.at(P.LParen) and was == P.For as i64 and self.p + 2 < self.toks.len and self.toks[self.p + 2].sym == P.Comma as i32 { return "`for i, x in xs \{ ... \}`, without parentheses" }
@@ -89,7 +89,7 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.New) and was == P.Dot as i64 { return "an empty one is `List<i64>\{\}`, a struct is `Name\{field: value\}`" }
     if word == "or" and was == P.Dot as i64 { return "`x ?? default`" }
     if self.at(P.LBrace) and was == P.Try as i64 { return "there are no exceptions: a function that can fail returns a `Result<T, E>`, and `try f()` passes its error on" }
-    if self.at(P.Comma) and want == P.Zero { return "put each statement on its own line; `assert` takes only the condition, and shows its text when it fails" }
+    if self.at(P.Comma) and want == P.Zero { return "put each statement on its own line" }
     if self.tok_text() == "else" { return "`else` belongs on the line of the brace before it: `\} else \{`" }
     if self.at(P.Assign) {
         if was == P.DotDot as i64 { return "a range stops before its end: write `a..b + 1` to include `b`" }
@@ -109,6 +109,7 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.Fn) { return "functions are declared at the top level of the file, not inside other functions" }
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
     if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }
+    if (self.at(P.LBrace) or self.at(P.Return) or self.at(P.Break) or self.at(P.Continue)) and was == P.QuestQuest as i64 { return "to leave when there is no value: `let x = f() else \{ return ... \}`" }
     if self.at(P.LBrace) and want == P.Zero { return "a map starts empty: `var m = Map<str, i64>\{\}`, then `m.set(key, value)`" }
     if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "fields have names, `P\{x: 1, y: 2\}`; a list with elements is `var xs: List<i64> = [1, 2]`" } }
     if self.p == 0 or self.toks[self.p - 1].kind == TK.Newline {
@@ -682,6 +683,7 @@ fn Comp.primary(mut self) -> i64 {
         if self.eat(P.Pipe) {
             while not self.at(P.Pipe) and self.toks[self.p].kind == TK.Ident {
                 let n = self.name_node(self.pos(), self.ident("a parameter"))
+                if self.eat(P.Colon) { self.nodes[n].b = self.type_in() as i32 }
                 if first == 0 { first = n } else { self.nodes[last].next = n as i32 }
                 last = n
                 if not self.eat(P.Comma) { break }
@@ -691,7 +693,7 @@ fn Comp.primary(mut self) -> i64 {
         let block = self.at(P.LBrace)
         // a single statement such as `|x| print(x)` is a block too
         let one = self.at(P.Print) or self.at(P.Write) or self.at(P.Assert)
-        let body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt(), 0) } else { self.expr() }
+        let body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt_among(), 0) } else { self.expr() }
         let n = self.node(NK.Lambda, pos, first, body)
         if block or one { self.nodes[n].flag = 1 }
         return n
@@ -726,7 +728,7 @@ fn Comp.primary(mut self) -> i64 {
     if t.kind == TK.Ident and t.sym >= P.EndKw as i64 {
         self.p += 1
         let name = t.sym as i64
-        if is_type_name(self.syms[name]) and not self.nostruct or (is_type_name(self.syms[name]) and self.at(P.Lt) and self.generic_ahead(false)) {
+        if is_type_name(self.syms[name]) and (not self.nostruct or self.fields_ahead(self.p)) or (is_type_name(self.syms[name]) and self.at(P.Lt) and self.generic_ahead(false)) {
             if self.at(P.LBrace) or (self.at(P.Lt) and self.generic_ahead(false)) {
                 let tn = self.node(NK.TName, pos, 0, 0)
                 self.nodes[tn].sym = name as i32
@@ -742,6 +744,14 @@ fn Comp.primary(mut self) -> i64 {
     self.err(pos, "syntax", "expected an expression, found `{got}`", self.habit(P.Zero))
     if t.kind != TK.Newline and t.kind != TK.Eof { self.p += 1 }
     return self.node(NK.Int, pos, 0, 0)
+}
+
+// In `if p == P{x: 1} { ... }` the first brace holds fields: no block begins with a name and a colon.
+fn Comp.fields_ahead(self, at: i64) -> bool {
+    var i = at + 1
+    if self.toks[at].kind != TK.Punct or self.toks[at].sym != P.LBrace as i32 { return false }
+    while i < self.toks.len and self.toks[i].kind == TK.Newline { i += 1 }
+    return i + 1 < self.toks.len and self.toks[i].kind == TK.Ident and self.toks[i + 1].kind == TK.Punct and self.toks[i + 1].sym == P.Colon as i32
 }
 
 // After a name, is `<...>` followed by `{` or `.` (or `(` for a call)? Then it holds type arguments, not a comparison.
@@ -810,6 +820,17 @@ fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
     return self.node(NK.StructLit, pos, tn, first)
 }
 
+// A pattern inside another one: `.Err(.Full)`, `.Ok(0)`
+fn Comp.part(mut self) -> i64 {
+    if self.nest > 250 {
+        self.too_deep(self.pos())
+        return 0
+    }
+    self.nest += 1
+    let n = self.pattern()
+    self.nest -= 1
+    return n
+}
 fn Comp.pattern(mut self) -> i64 {
     let ppos = self.pos()
     var pat = 0
@@ -822,18 +843,18 @@ fn Comp.pattern(mut self) -> i64 {
         pat = self.node(NK.Pat, ppos, 0, 0)
         self.nodes[pat].sym = name as i32
         if self.eat(P.LParen) {
-            var bf = 0
-            var bl = 0
-            while not self.at(P.RParen) and self.toks[self.p].kind == TK.Ident {
-                let b = self.name_node(self.pos(), self.ident("a name to bind"))
-                if bf == 0 { bf = b } else { self.nodes[bl].next = b as i32 }
-                bl = b
-                if not self.eat(P.Comma) { break }
+            var parts = 0
+            while not self.at(P.RParen) and self.toks[self.p].kind != TK.Newline and self.toks[self.p].kind != TK.Eof {
+                let p0 = self.p
+                let named = self.toks[self.p].kind == TK.Ident and not (self.at(P.True) or self.at(P.False) or self.at(P.None))
+                parts = self.link(parts, if named { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() })
+                if self.p == p0 or not self.eat(P.Comma) { break }
             }
             self.want(P.RParen, "after pattern bindings")
-            self.nodes[pat].a = bf as i32
+            self.nodes[pat].a = parts as i32
         }
     } else {
+        if self.at(P.True) or self.at(P.False) or self.at(P.None) { self.err(ppos, "bad-pattern", "`{self.tok_text()}` cannot be a pattern", if self.at(P.None) { "`if let v = x \{ ... \} else \{ ... \}`" } else { "`if x \{ ... \} else \{ ... \}`" }) }
         let lit = self.unary()
         pat = self.node(NK.Pat, ppos, 0, lit)
     }
@@ -854,6 +875,207 @@ fn Comp.arms(mut self, m: i64, yes: i64, no: i64) {
     let other = self.node(NK.Pat, pos, 0, 0)
     self.nodes[other].sym = self.s_wild as i32
     self.nodes[first].next = self.node(NK.Arm, pos, other, if no != 0 { no } else { self.node(NK.Block, pos, 0, 0) }) as i32
+    self.inner_match(m)
+}
+// The names that the pattern `p` binds, at any depth.
+fn Comp.names_in(self, p: i64, mut out: List<i64>) {
+    var b = self.nodes[p].a as i64
+    while b != 0 {
+        if self.nodes[b].kind == NK.Name { out.push(b) } else { self.names_in(b, mut out) }
+        b = self.nodes[b].next
+    }
+}
+// The one it binds: 0 if there is none, or more than one. `_` does not count if there is another.
+fn Comp.only_name(self, p: i64) -> i64 {
+    var all: List<i64> = []
+    self.names_in(p, mut all)
+    var one = 0
+    for b in all {
+        if self.nodes[b].sym as i64 == self.s_wild { continue }
+        if one != 0 { return 0 }
+        one = b
+    }
+    return if one == 0 and all.len == 1 { all[0] } else { one }
+}
+// ---- patterns in patterns ----
+// Which value of the pattern `p` is looked into? -1: none.
+fn Comp.inside(self, p: i64) -> i64 {
+    var i = 0
+    var b = self.nodes[p].a as i64
+    while b != 0 {
+        if self.nodes[b].kind == NK.Pat { return i }
+        i += 1
+        b = self.nodes[b].next
+    }
+    return -1
+}
+fn Comp.nth(self, first: i64, n: i64) -> i64 {
+    var x = first
+    for i in 0..n { if x != 0 { x = self.nodes[x].next } }
+    return x
+}
+// How many follow each other, from `first` on.
+fn Comp.length(self, first: i64) -> i64 {
+    var n = 0
+    var x = first
+    while x != 0 {
+        n += 1
+        x = self.nodes[x].next
+    }
+    return n
+}
+// A second copy of what an arm does.
+fn Comp.again(mut self, body: i64) -> i64 {
+    if self.doubled > 1 << 21 { return self.node(NK.Block, self.nodes[body].pos, 0, 0) }
+    let before = self.nodes.len
+    let c = self.clone1(body)
+    self.doubled += self.nodes.len - before
+    if self.doubled > 1 << 21 { self.err(self.nodes[body].pos, "too-deep", "these patterns within patterns make too much code", "give the value a name and `match` it in the arm, or put this into a function") }
+    return c
+}
+fn Comp.let_node(mut self, pos: i64, sym: i64, value: i64) -> i64 {
+    let n = self.node(NK.Let, pos, 0, value)
+    self.nodes[n].sym = sym as i32
+    return n
+}
+// `.Err(.Full) => a, .Err(.Lost(n)) => b, .Err(e) => c` is `.Err(x) => match x { .Full => a, .Lost(n) => b, else => { let e = x  c } }`,
+// and what the inner `match` leaves out goes to the `else` of the outer one.
+fn Comp.inner_match(mut self, m: i64) {
+    while true {
+        // the first variant with a pattern in it
+        var deep = 0
+        var arm = self.nodes[m].b as i64
+        while arm != 0 and deep == 0 {
+            var p = self.nodes[arm].a as i64
+            while p != 0 and deep == 0 {
+                if self.inside(p) >= 0 { deep = p }
+                p = self.nodes[p].next
+            }
+            arm = self.nodes[arm].next
+        }
+        if deep == 0 { return }
+        let pos = self.nodes[deep].pos as i64
+        let sym = self.nodes[deep].sym as i64
+        let at = self.inside(deep)
+        let n = self.length(self.nodes[deep].a)
+        // a value that has the same name in every pattern keeps it, the others get one that nobody can write
+        var names = List<i64>{}
+        arm = self.nodes[m].b
+        for i in 0..n { names.push(self.nodes[self.nth(self.nodes[deep].a, i)].sym as i64) }
+        names[at] = 0
+        while arm != 0 {
+            var p = self.nodes[arm].a as i64
+            while p != 0 {
+                if self.nodes[p].sym as i64 == sym {
+                    let k = self.length(self.nodes[p].a)
+                    if k != 0 and k != n {
+                        self.err(self.nodes[p].pos, "bad-pattern", "`{self.syms[sym]}` has {n} value(s) in another arm, and {k} here", "")
+                        self.nodes[p].a = 0
+                    }
+                    for i in 0..n {
+                        let b = self.nth(self.nodes[p].a, i)
+                        if b != 0 and self.nodes[b].kind == NK.Pat and i != at {
+                            self.err(self.nodes[b].pos, "bad-pattern", "these patterns look into more than one value of `{self.syms[sym]}`", "look into one of them here, give the other a name, and `match` it in the arm")
+                            self.nodes[b].kind = NK.Name
+                            self.nodes[b].sym = self.s_wild as i32
+                        }
+                        if b == 0 or self.nodes[b].sym as i64 != names[i] { names[i] = 0 }
+                    }
+                }
+                p = self.nodes[p].next
+            }
+            arm = self.nodes[arm].next
+        }
+        var binds = 0
+        for i in 0..n {
+            if names[i] == 0 { names[i] = self.intern("$p{self.nodes.len}") }
+            binds = self.link(binds, self.name_node(pos, names[i]))
+        }
+        // the arms of this variant move into the inner `match`
+        var outer = 0
+        var inner = 0
+        var place = 0
+        var rest = 0
+        var last = 0
+        arm = self.nodes[m].b
+        while arm != 0 {
+            let next = self.nodes[arm].next as i64
+            self.nodes[arm].next = 0
+            let body = self.nodes[arm].b as i64
+            var ours = 0
+            var others = 0
+            var lets = 0
+            var all = false
+            var p = self.nodes[arm].a as i64
+            let one = p != 0 and self.nodes[p].next == 0
+            while p != 0 {
+                let after = self.nodes[p].next as i64
+                self.nodes[p].next = 0
+                if self.nodes[p].sym as i64 != sym or self.nodes[p].b != 0 {
+                    if self.nodes[p].sym as i64 == self.s_wild { rest = arm }
+                    others = self.link(others, p)
+                    p = after
+                    continue
+                }
+                var had = 0
+                for i in 0..n {
+                    let b = self.nth(self.nodes[p].a, i)
+                    if b == 0 { continue }
+                    if self.nodes[b].kind == NK.Pat { continue }
+                    if self.nodes[b].sym as i64 == self.s_wild or self.nodes[b].sym as i64 == names[i] { continue }
+                    if ours == 0 and not all and others == 0 and (one or i != at) { lets = self.link(lets, self.let_node(self.nodes[b].pos, self.nodes[b].sym, self.name_node(self.nodes[b].pos, names[i]))) } else if i == at or not self.says(lets, self.nodes[b].sym, names[i]) { self.err(self.nodes[b].pos, "bad-pattern", "`{self.syms[self.nodes[b].sym]}` is not in every pattern of this arm, or not in the same place", "write separate arms") }
+                }
+                let x = self.nth(self.nodes[p].a, at)
+                if x == 0 or self.nodes[x].kind == NK.Name { all = true } else {
+                    self.nodes[x].next = 0
+                    ours = self.link(ours, x)
+                }
+                p = after
+            }
+            if all or ours != 0 {
+                if all {
+                    ours = self.node(NK.Pat, self.nodes[arm].pos, 0, 0)
+                    self.nodes[ours].sym = self.s_wild as i32
+                    self.nodes[ours].flag = 1
+                    last = arm
+                }
+                var does = if others != 0 { self.again(body) } else { body }
+                if lets != 0 {
+                    if self.nodes[does].kind == NK.Block { self.nodes[does].a = self.link(lets, self.nodes[does].a) as i32 } else { does = self.node(NK.Block, self.nodes[does].pos, self.link(lets, self.node(NK.ExprStmt, self.nodes[does].pos, does, 0)), 0) }
+                }
+                inner = self.link(inner, self.node(NK.Arm, self.nodes[arm].pos, ours, does))
+                if place == 0 {
+                    let pat = self.node(NK.Pat, pos, binds, 0)
+                    self.nodes[pat].sym = sym as i32
+                    place = self.node(NK.Arm, pos, pat, 0)
+                    outer = self.link(outer, place)
+                }
+            }
+            if others != 0 or not all and ours == 0 {
+                self.nodes[arm].a = others as i32
+                outer = self.link(outer, arm)
+            }
+            arm = next
+        }
+        if last == 0 and rest != 0 {
+            let pat = self.node(NK.Pat, self.nodes[rest].pos, 0, 0)
+            self.nodes[pat].sym = self.s_wild as i32
+            inner = self.link(inner, self.node(NK.Arm, self.nodes[rest].pos, pat, self.again(self.nodes[rest].b)))
+        }
+        let look = self.node(NK.Match, pos, self.name_node(pos, names[at]), inner)
+        self.inner_match(look)
+        self.nodes[place].b = self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, look, 0), 0) as i32
+        self.nodes[m].b = outer as i32
+    }
+}
+// Is there a `let sym = value` among these?
+fn Comp.says(self, lets: i64, sym: i64, value: i64) -> bool {
+    var l = lets
+    while l != 0 {
+        if self.nodes[l].sym as i64 == sym and self.nodes[self.nodes[l].b].sym as i64 == value { return true }
+        l = self.nodes[l].next
+    }
+    return false
 }
 // ---- blocks as values: the last expression in one is its value ----
 // Does this statement, not checked yet, have a value? Not if it is a call that never returns.
@@ -984,7 +1206,9 @@ fn Comp.match_expr(mut self) -> i64 {
     }
     self.nostruct = ns
     self.want(P.RBrace, "to close match")
-    return self.node(NK.Match, pos, scrut, first)
+    let m = self.node(NK.Match, pos, scrut, first)
+    self.inner_match(m)
+    return m
 }
 
 // ---- statements ----
@@ -1151,6 +1375,17 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     return n
 }
 
+// At the comma of `"a" => assert x, "b" => ...` or `"a" => assert x, "b", "c" => ...`: does the text behind it begin another arm?
+fn Comp.arm_next(self) -> bool {
+    if self.p + 3 >= self.toks.len { return false }
+    let t = self.toks[self.p + 2]
+    return t.kind == TK.Punct and (t.sym == P.FatArrow as i32 or t.sym == P.Comma as i32 and self.toks[self.p + 3].kind == TK.Str)
+}
+// A statement in a place where a comma behind it begins something else: `f(|x| assert x, "b")`
+fn Comp.stmt_among(mut self) -> i64 {
+    self.among = self.at(P.Assert)
+    return self.stmt()
+}
 fn Comp.stmt(mut self) -> i64 {
     if self.nest > 250 {
         self.too_deep(self.pos())
@@ -1169,8 +1404,8 @@ fn Comp.stmt_in(mut self) -> i64 {
         if self.at(P.Dot) {
             // let x = match value { .Ok(x) => x, else => { ... } }
             let w = self.let_pattern(pos, false)
-            let binds = self.nodes[self.nodes[self.nodes[w].b].a].a as i64
-            if binds == 0 or self.nodes[binds].next != 0 { self.err(pos, "bad-pattern", "`let` with a pattern takes out exactly one value", "use `match`, or `if let` with this pattern") }
+            let binds = self.only_name(self.nodes[self.nodes[w].b].a)
+            if binds == 0 { self.err(pos, "bad-pattern", "`let` with a pattern takes out exactly one value", "use `match`, or `if let` with this pattern") }
             self.want(P.Else, "and a block for the case that the pattern does not fit")
             let no = self.block()
             let sym = if binds != 0 { self.nodes[binds].sym as i64 } else { 0 }
@@ -1234,7 +1469,19 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.at(P.Assert) or self.at(P.Prove) {
         let pr = self.at(P.Prove)
         self.p += 1
+        let among = self.among
+        self.among = false
         let e = self.expr()
+        if not pr and not among and self.at(P.Comma) and self.toks[self.p + 1].kind == TK.Str and not self.arm_next() {
+            // `assert c, "why"`: if not c { panic("assertion failed: why") }
+            self.p += 1
+            let first = self.node(NK.FieldInit, pos, self.str_node(pos, "assertion failed: "), 0)
+            self.nodes[first].next = self.node(NK.FieldInit, pos, self.expr(), 0) as i32
+            let stop = self.node(NK.Call, pos, self.name_node(pos, self.intern("panic")), self.node(NK.Interp, pos, first, 0))
+            let no = self.node(NK.Un, pos, e, 0)
+            self.nodes[no].op = Op.Not
+            return self.node(NK.If, pos, no, self.node(NK.Block, pos, self.node(NK.ExprStmt, pos, stop, 0), 0))
+        }
         let n = self.node(NK.Assert, pos, e, 0)
         if pr {
             self.nodes[n].flag = 1

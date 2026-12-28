@@ -102,6 +102,8 @@ struct ValueUse { pos: i32, ty: i32, elem: i32 }
 struct Note { at: i32, decl: i32, kind: u8, ty: i32, x: i32 }
 
 struct Comp {
+    doubled: i64,               // nodes that patterns within patterns have copied
+    among: bool,                // the statement being read stands where a comma means something else
     noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,
     externs: List<Extern>,
     // packages (0 is the program itself), names that more than one of them defines ("NAME PACKAGE"), and what these are called instead

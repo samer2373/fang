@@ -1,11 +1,17 @@
 # Changes that may concern your programs
 
-## Next
+## 0.4.2
 
 - Fewer copies: after `let v = self.vel`, a write to `self.pos` no longer makes `v` a copy: another field of the same variable has lists of its own. In the compiler itself 12 of 81 copies went away.
 - `req.error(match why { .Missing => 404, .Full => 507 }, "...")` no longer copies `req`: a `match` among the arguments counted as something that may change anything.
 - One arm for several variants that hold something: `.Wrong(why), .Missing(why) => why`. Each pattern gives the same names, of the same types. It was an error.
-- New example, `examples/stock`: stock and orders of a small shop. Both changes above come from writing it.
+- `assert n < max, "{n} of {max} places"`: a text for whoever sees it fail.
+- `let twice = |x: i64| x * 2`: a lambda that names the types of its parameters needs no type around it.
+- A text of one character counts as that character where one is wanted: `path.split("/")`, `s[i] == "/"`.
+- Patterns within patterns: `.Err(.Lost(n)) => ...`, `.Ok(0) => ...`, also in `if let`, `let ... else` and `while let`.
+- `while Day{year: y}.number() < n { ... }`: a struct with its fields in the head of `if`, `while`, `for` and `match` needs no parentheses.
+- `f() ?? { return }` is an error that says what to write instead.
+- New example, `examples/stock`: stock and orders of a small shop. The first three changes come from writing it, the others from watching two models write programs in a language they had only read the guide of.
 
 ## 0.4.1
 
