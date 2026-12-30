@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 const [,, chrome, page, input, shot, after] = process.argv, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fang-web-'));
 const p = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${dir}`, '--remote-debugging-port=0', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-const base = await new Promise((ok, no) => { let t = ''; p.stderr.on('data', d => { t += d; const m = t.match(/ws:\/\/([^/]+)\//); if (m) ok(m[1]); }); setTimeout(() => no(new Error('Chrome did not start')), 15000).unref(); });
+const base = await new Promise((ok, no) => { let t = ''; p.stderr.on('data', d => { t += d; const m = t.match(/ws:\/\/([^/]+)\//); if (m) ok(m[1]); }); setTimeout(() => { p.kill('SIGKILL'); no(new Error('Chrome did not start in 60 seconds: ' + t.slice(-500))); }, 60000).unref(); });
 const tab = (await (await fetch(`http://${base}/json`)).json()).find(t => t.type == 'page'), ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
 let id = 0; const call = (method, params = {}) => new Promise(r => { const k = ++id; ws.addEventListener('message', function f(m) { const d = JSON.parse(m.data); if (d.id == k) { ws.removeEventListener('message', f); r(d.result); } }); ws.send(JSON.stringify({ id: k, method, params })); });
 const js = async e => (await call('Runtime.evaluate', { expression: e, returnByValue: true })).result.value;
