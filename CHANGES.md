@@ -1,7 +1,8 @@
 # Changes that may concern your programs
 
-## Next
+## 0.4.6
 
+- `same(a, b)`: do two references lead to the same object? Until now one had to number the objects. The error for `a == b` names it.
 - The example `stock` makes invoices and credit notes, and several people can use it with their own logins. A barcode scanner works everywhere in it. Data of the older version is read as it is.
 
 ## 0.4.5

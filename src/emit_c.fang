@@ -698,7 +698,7 @@ fn Comp.ex_in(mut self, n: i64) {
             self.ex(nd.a)
             self.w("; ")
             self.cty(e)
-            self.w(" *p{k}=rt_new(sizeof(v{k})); *p{k}=v{k}; p{k}; \})")
+            self.w(" *p{k}=rt_new(sizeof(v{k})+!sizeof(v{k})); *p{k}=v{k}; p{k}; \})")
         }
         .Wrap => {
             if self.is_scalar(nd.ty) {
@@ -883,7 +883,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Ptr => {
             self.w("((i64)(")
             self.ex(nd.a)
-            self.w(").p)")
+            self.w(if self.types[self.nodes[nd.a].ty].kind == TyK.Ref { "))" } else { ").p)" })
             return
         }
         .Str => {

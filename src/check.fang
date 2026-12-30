@@ -1342,8 +1342,14 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             for q in 0..args.len {
                 let tn = self.nodes[self.params[d.params + q].tnode]
                 let t = self.nodes[args[q]].ty as i64
-                if tn.kind != NK.TName or tn.a == 0 or t == 0 or t == self.t_err { continue }
+                if t == 0 or t == self.t_err { continue }
                 let ty = self.types[t]
+                if tn.kind == NK.TRef and ty.kind != TyK.Ref {
+                    let wants = if ty.kind == TyK.Opt { "the value may be missing: `x!` or `if let v = x`" } else { "only what `new` made has a place of its own that a reference can lead to; this is a value" }
+                    self.err(self.nodes[args[q]].pos, "type-mismatch", "argument of `{name}`: expected a reference, found `{self.type_name(t)}`", wants)
+                    return self.t_err
+                }
+                if tn.kind != NK.TName or tn.a == 0 { continue }
                 if (ty.kind == TyK.Struct or ty.kind == TyK.Enum) and self.tdecls[ty.decl].sym == tn.sym { continue }
                 self.err(self.nodes[args[q]].pos, "type-mismatch", "argument of `{name}`: expected a `{self.syms[tn.sym]}`, found `{self.type_name(t)}`", if ty.kind == TyK.Opt { "the value may be missing: `x ?? other`, `x!` or `if let v = x`" } else { "" })
                 return self.t_err
@@ -2914,7 +2920,7 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         if not (self.is_num(t) or k == TyK.Bool or k == TyK.Str or (k == TyK.Enum and self.is_scalar(t))) {
             let tn = self.type_name(t)
-            self.err(nd.pos, "not-comparable", "`{tn}` values cannot be compared with `==`", "compare the parts you need: functions and references have no `==`")
+            self.err(nd.pos, "not-comparable", "`{tn}` values cannot be compared with `==`", if k == TyK.Ref { "`same(a, b)`: is it the same object? Or compare the parts you need, `a.x == b.x`" } else { "compare the parts you need: functions and references have no `==`" })
         }
         return self.t_bool
     }

@@ -274,7 +274,8 @@ print(eval(new Expr.Add(one, one)))
 ```
 
 `x.name`, methods and `match` work through a reference as they do on the value. Passing a `&T` as a `T` copies nothing; keeping it as one (`let v: Expr = one`
-that is changed later, a field, a list) copies what lies there. `==` does not compare references.
+that is changed later, a field, a list) copies what lies there. `==` does not compare references: `same(a, b)` says whether two lead to the
+same object, so objects need no numbers of their own for that.
 
 ## Memory
 

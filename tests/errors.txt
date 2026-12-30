@@ -133,6 +133,18 @@ fn main() {
 fn f() -> ?i64 { return none }
 fn main() { let x: i64 = f() }
 ### not-comparable
+struct A { n: i64 }
+fn main() {
+    let a = new A{n: 1}
+    print(a == a)
+}
+### type-mismatch
+struct A { n: i64 }
+fn main() {
+    let a = A{n: 1}
+    print(same(a, a))
+}
+### not-comparable
 struct A { f: fn(i64) -> i64 }
 fn main() {
     let a = A{f: |x| x}

@@ -860,7 +860,7 @@ fn Comp.gen(mut self, n: i64) {
             let sz = self.types[e].size as i64
             let t = self.slot(max(sz, 8))
             self.put(nd.a, t)
-            self.alloc(sz)
+            self.alloc(max(sz, 1))      // (one that holds nothing is still another one, see `same`)
             self.copy_mem(mem(RAX, 0), mem(RBP, t), sz)
             self.frame = save
         }
@@ -1596,8 +1596,10 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
     let save = self.frame
     match k {
         .Ptr => {
-            let m = self.mode(nd.a)
-            self.load(RAX, m)
+            if self.types[self.nodes[nd.a].ty].kind == TyK.Ref { self.gen(nd.a) } else {
+                let m = self.mode(nd.a)
+                self.load(RAX, m)
+            }
         }
         .Str => { self.into(nd.a, off) }
         .Shift => {

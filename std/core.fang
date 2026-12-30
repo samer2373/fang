@@ -35,6 +35,8 @@ fn List<T>.last(self) -> ?T {
     if self.len == 0 { return none }
     return self.items[self.len - 1]
 }
+// Do both lead to the same object, made by the same `new`?
+fn same<T>(a: &T, b: &T) -> bool { return __ptr(a) == __ptr(b) }
 // ---- characters ----
 // (of ASCII: everything else is several bytes in UTF-8, none of which is one of these)
 fn is_digit(c: u8) -> bool { return c >= '0' and c <= '9' }
