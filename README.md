@@ -18,7 +18,7 @@ trusted by people, with what a web app needs built in. Version 1.0.0. Linux, mac
 ## Building apps
 
 `fang new myapp` copies `examples/tasks`: accounts, sessions, a JSON API, a page and storage in one 200-line file, with
-tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 200 KB.
+tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 290 KB.
 
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
@@ -43,7 +43,7 @@ How it held up on this machine:
 |---|---|
 | [stock](examples/stock) | stock and orders of a small shop, in the browser and in one file on your computer: deliveries, sales, returns, what to reorder, tables for a spreadsheet. `stock --demo` shows an example shop |
 | [sheet](examples/sheet) | a desktop spreadsheet with 44 functions, charts and undo. Computes 200,000 formulas in 40 ms |
-| [notes](examples/notes) | a notes app for the desktop in 170 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 250 KB, 3 MB of memory |
+| [notes](examples/notes) | a notes app for the desktop in 170 lines with `std/ui`: list, search, editor, dark mode, its own test. One file of about 330 KB, 3 MB of memory |
 | [voxel](examples/voxel) | a 3D engine that follows light with the processor, and a world to dig and build in |
 | [sql](examples/sql) | an SQL database: B+ trees, joins, subqueries, transactions. 15,000 random queries give the answers of SQLite |
 | [search](examples/search) | a code search tool with its own regular expressions. Faster than GNU grep (which uses one thread) in all five cases measured, slower than ripgrep in four of them |
@@ -63,17 +63,17 @@ An agent writes code faster than anyone can review it. So Fang moves the review 
    thousands of inputs in a locked child process, and returns the *smallest* failing input as a test.
 2. **`fang hunt --grade`** judges the contracts. It plants small bugs in your code and lists the ones your
    contracts did not notice. 25 altered programs are compiled and attacked in about 0.3 s, which is
-   practical because a compile takes 2 to 3 ms.
+   practical because a compile takes a few milliseconds.
 3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
    compile time, and lock the process in the kernel as well.
 4. **What failed cannot be overlooked.** A `Result` nobody looks at, an enum field nobody set, a contract that changes something and a call
    that can never fulfil its contract are errors, and a list is a value everywhere: no other variable changes with it.
 5. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
 6. **`fang profile`** runs the optimized program and says which lines and functions took the time, or with `--memory` the memory (Linux). Its first use on the compiler
-   itself found a function that took half the time of `fang check`; now that takes 110 ms for the compiler instead of 182.
+   itself found a function that took half the time of `fang check`; without it the check took 110 ms instead of 182.
 
 Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
-them in one compiler that takes 3 ms, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
+them in one compiler that answers in milliseconds, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
 
 No garbage collector in the background, no lifetimes, no `unsafe`: memory lives in arenas, loops give back what their rounds no longer need when a round begins, `scratch { }` gives back everything
 made inside it, and the compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
@@ -131,35 +131,55 @@ struct or optional result was written through a wrong pointer). It is fixed, tes
 
 ## Speed
 
-i7-11800H, all compilers at their optimizing settings, best of 9 interleaved rounds, seconds, measured on 27 December 2026. Fang asks
+i7-11800H, all compilers at their optimizing settings, best of 9 interleaved rounds, seconds, version 1.0.0, measured on 1 January 2027. Fang asks
 Linux for huge pages, which the others do not; "4k" is Fang without that.
 
 | | Fang | Fang 4k | Rust 1.99.1 | Odin 2026-12 | Blood 0.0.23 | C (clang 21) |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | **0.425** | 0.426 | 0.509 | 0.546 | 0.865 | 0.546 |
-| nbody | 0.549 | 0.549 | 0.704 | 0.605 | 0.645 | **0.545** |
-| spectral | 0.164 | 0.163 | 0.172 | 0.164 | 0.382 | **0.161** |
-| mandel | 0.747 | **0.739** | 0.938 | 0.952 | 0.942 | 0.945 |
-| matmul | **0.151** | 0.161 | 0.180 | 0.179 | 0.186 | 0.179 |
-| sieve | **0.062** | 0.084 | 0.101 | 0.143 | 0.142 | 0.083 |
-| trees | **0.212** | 0.214 | 0.389 | 0.398 | 0.441 | 0.391 |
-| hashmap | **0.053** | 0.067 | 0.076 | 0.068 | 0.068 | 0.064 |
-| sort | **0.149** | 0.178 | 0.178 | 0.252 | 0.198 | 0.199 |
-| dot | **0.294** | 0.321 | 0.350 | 0.335 | 0.325 | 0.310 |
-| spectral_par | 0.024 | **0.023** | 0.027 | 0.031 | 0.060 | 0.026 |
-| mandel_par | **0.057** | **0.057** | 0.071 | 0.071 | 0.071 | 0.071 |
-| matmul_par | **0.024** | 0.027 | 0.035 | 0.033 | 0.038 | 0.035 |
-| dot_par | 0.199 | 0.186 | 0.179 | **0.176** | 0.187 | 0.178 |
+| fib | **0.377** | **0.377** | 0.508 | 0.546 | 0.864 | 0.546 |
+| nbody | 0.609 | 0.608 | 0.704 | 0.604 | 0.644 | **0.545** |
+| spectral | **0.158** | **0.158** | 0.161 | 0.161 | 0.367 | **0.158** |
+| mandel | **0.906** | **0.906** | 0.933 | 0.933 | 0.934 | 0.936 |
+| matmul | 0.165 | **0.156** | 0.173 | 0.174 | 0.177 | 0.170 |
+| sieve | 0.087 | **0.080** | 0.098 | 0.137 | 0.140 | **0.080** |
+| trees | 0.212 | **0.209** | 0.365 | 0.385 | 0.410 | 0.371 |
+| hashmap | 0.066 | 0.067 | 0.077 | 0.067 | 0.066 | **0.064** |
+| sort | 0.185 | **0.177** | **0.177** | 0.247 | 0.195 | 0.198 |
+| dot | 0.343 | 0.325 | 0.347 | 0.347 | 0.334 | **0.313** |
+| spectral_par | **0.023** | **0.023** | **0.023** | 0.029 | 0.057 | 0.024 |
+| mandel_par | **0.068** | **0.068** | 0.070 | 0.071 | 0.071 | 0.070 |
+| matmul_par | 0.027 | 0.024 | 0.030 | 0.028 | 0.031 | **0.023** |
+| dot_par | 0.195 | 0.180 | **0.178** | **0.178** | 0.183 | 0.179 |
 
-Compared by geometric mean with huge pages off, Rust takes 19% longer than Fang, C 13%, Odin 23%, Blood 43%. With huge pages: 26%, 21%, 31%, 52%.
-**Fang loses** `dot_par` to all of them (by 6 to 13%), and `nbody` and `spectral` to C by 1 to 2%, which can turn around in the next run. Without huge
-pages it also trails C in `hashmap` and `dot` (4 to 5%) and only ties with it in `sieve`. Its lead in
-`mandel` comes from fusing `a*b+c` by default. Fang, Rust, Odin, Blood and C all use LLVM for this, so large
-differences should not be expected. See `bench/NOTES.md`.
+Compared by geometric mean without huge pages, C takes 7% longer than Fang, Rust 13%, Odin 19% and Blood 37%. **Much of that comes from two programs**, `fib` (calls)
+and `trees` (many small objects). Over the other twelve Fang and C are equal, Rust takes 8% longer, Odin 13%, Blood 27%.
+**Fang loses** `nbody` to C by 10% (C is allowed to put `a*b+c` into one step there, which Fang does with `--fast-fp`) and by a hair to Odin; `hashmap`, `dot` and `matmul_par` to C by 4 to 5%,
+`hashmap` to Blood by 2%, and `dot_par` to all but Blood by about 1%. It ties with C in `spectral` and `sieve` and with Rust in `sort`. All five use LLVM for this, so large
+differences should not be expected.
 
-Debug build of these 14 small programs (median program, best of 5 builds each): **Fang 3.6 ms**, C 48 ms, Rust 55 ms, Odin 293 ms,
-Blood 567 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
-compiles its own 17,700 lines in about 68 ms (debug build); the optimized build of the same program goes through clang and takes about 20 s.
+Huge pages made Fang slower this time (the lead over C is 4% with them). On 27 December they made it 7% faster. The machine had been running for 18 days and had few large pieces of free memory left,
+so Linux had to look for them. The lead of that day, 13% over C, was also larger because release builds still fused `a*b+c`; since 1.0 their results are the same as in debug builds,
+to the last digit. See `bench/NOTES.md`.
+
+Peak memory and processor time of eight ordinary programs, each written in the usual way of its language (`bench/memory`, best of 5):
+
+| | memory, Fang | Rust | time, Fang | Rust |
+|---|---:|---:|---:|---:|
+| logs: summary of a log of 30 MB | 95 MB | 53 MB | 0.19 s | 0.16 s |
+| csv: table to structs to JSON and back | 90 MB | 156 MB | 0.09 s | 0.20 s |
+| text: building and changing a large text | 112 MB | 70 MB | 0.10 s | 0.07 s |
+| index: which word is in which line | 59 MB | 30 MB | 0.07 s | 0.08 s |
+| sortrec: sorting 500,000 records | 76 MB | 57 MB | 0.21 s | 0.28 s |
+| graph: shortest ways, a million edges | 39 MB | 36 MB | 0.06 s | 0.08 s |
+| longlive: 200,000 customers whose lists change | 73 MB | 47 MB | 0.08 s | 0.15 s |
+| lru: cache with 3 million requests | 37 MB | 12 MB | 0.16 s | 0.15 s |
+
+**Fang needs more memory than Rust in seven of the eight**, up to three times as much: it gives memory back in portions, Rust at once. In processor time Fang is ahead in five and behind in three.
+Rust's own map is slower than others that can be had for it, and Fang has CSV and JSON in its library, which the Rust program does by hand: another choice there would change these numbers.
+
+Debug build of the 14 small programs above (median program, best of 5 builds each): **Fang 4.6 ms**, C 44 ms, Rust 52 ms, Odin 274 ms,
+Blood 552 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
+compiles itself, 30,300 lines with the library, in about 0.32 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 26 s.
 
 ## Platforms
 

@@ -10,7 +10,7 @@
 | 4 | Linux, macOS (Intel, Apple), Windows and WebAssembly pass the same tests | CI | done, seven jobs |
 | 5 | Attackers find nothing in a last round: compiler, http, json, regex, zip, image, tls, store | separate agents with the task to break it, on the version that is to be 1.0 | **in part**: three rounds found and closed many holes. The last one ended early, because the safety filter of the model that did it stopped the task; what it had found by then is fixed. Two reviews for correctness came after it, which do not look for attacks, and 14 million damaged files and texts were given to every reader of the library (`tests/storm.py`) without stopping one or changing a value. Nobody outside of the project has attacked it |
 | 6 | The guide is right: each program in it compiles | `tests/guide.py` | done: 42 programs |
-| 7 | Programs run for hours without growing or stopping | a server under load, and a program that allocates all the time | open |
+| 7 | Programs run for hours without growing or stopping | a server under load, and a program that allocates all the time | done: `tests/long_test.py` ran for 4 hours with a build of a few hours earlier and for 2 hours with one that differs from 1.0.0 only in the version and one hint of the compiler: 7.2 million rounds of requests, none wrong, and the memory at the end was that of the beginning |
 | 8 | What is not promised is said: no outside security audit, no large user base yet, what is slower than elsewhere | README, guide | done |
 
 ## First things for 1.1
@@ -19,7 +19,8 @@
   Keeping it in a register halves the time of an edit distance (0.19 s to 0.10 s when it is written that way by hand).
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
 - An attack by people who do that for a living.
-- Optimized builds of large programs in several pieces at once: the compiler itself takes 20 s in one piece.
+- Optimized builds of large programs in several pieces at once: the compiler itself takes 26 s in one piece.
+- The checks of slices and shared memory, and the proofs, take about two thirds of the time that the compiler needs for large programs.
 
 ## Decided in the review of names and rules (for 3)
 
