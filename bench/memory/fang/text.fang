@@ -1,0 +1,13 @@
+fn main() {
+    var html = "<table>\n"
+    var b: List<u8> = []
+    for i in 0..400000 {
+        html += "<tr><td>{i}</td><td>{i * 7 % 1000}</td><td>row {i}</td></tr>\n"
+        b.add("line ")
+        b.add_int(i)
+        b.push('\n')
+    }
+    html += "</table>"
+    let up = html.replace("<td>", "<th>").upper()
+    print("{html.len} {b.len} {up.len} {up.find("ROW 399999")!}")
+}

@@ -1,0 +1,50 @@
+struct Node { key: i64, value: str, prev: i64, next: i64 }
+struct Lru { at: Map<i64, i64>, nodes: List<Node>, cap: i64 }
+fn lru(cap: i64) -> Lru { return Lru{cap: cap, nodes: [Node{prev: 0, next: 0}]} }
+fn Lru.unlink(mut self, i: i64) {
+    let p = self.nodes[i].prev
+    let n = self.nodes[i].next
+    self.nodes[p].next = n
+    self.nodes[n].prev = p
+}
+fn Lru.front(mut self, i: i64) {
+    let n = self.nodes[0].next
+    self.nodes[i].prev = 0
+    self.nodes[i].next = n
+    self.nodes[n].prev = i
+    self.nodes[0].next = i
+}
+fn Lru.get(mut self, key: i64) -> ?str {
+    let i = self.at.get(key) else { return none }
+    self.unlink(i)
+    self.front(i)
+    return self.nodes[i].value
+}
+fn Lru.put(mut self, key: i64, value: str) {
+    var i = self.nodes.len
+    if i > self.cap {
+        i = self.nodes[0].prev
+        self.unlink(i)
+        self.at.remove(self.nodes[i].key)
+        self.nodes[i].key = key
+        self.nodes[i].value = value
+    } else { self.nodes.push(Node{key: key, value: value}) }
+    self.at[key] = i
+    self.front(i)
+}
+fn main() {
+    var c = lru(50000)
+    var s = 12345
+    var hits = 0
+    var sum = 0
+    for i in 0..3000000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let a = s / 7 % 100000
+        let key = a * a / 60000
+        if let v = c.get(key) {
+            hits += 1
+            sum += v.len
+        } else { c.put(key, "value of {key} made at {i}") }
+    }
+    print("{hits} {sum} {c.nodes.len}")
+}

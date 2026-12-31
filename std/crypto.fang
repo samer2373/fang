@@ -216,11 +216,11 @@ fn encrypt(key: str, data: str) -> str {
     out.add(seal(__sub_key(key, nonce), "\0\0\0\0{nonce[16..24]}", "", data))
     return out.str()
 }
-// `none` if the key is another one, or if anything was changed.
+// `none` if the key is another one, or if anything was changed. (Without its first byte, the mark of how it was done, a message is one of an older version, and still read.)
 fn decrypt(key: str, sealed: str) -> ?str {
     if key.len != 32 { panic("decrypt: the key must have 32 bytes, this one has {key.len}") }
     if sealed.len > 40 and sealed[0] == 1 { if let data = __unlock(key, sealed[1..]) { return data } }
-    return __unlock(key, sealed)          // before version 0.5 there was no first byte
+    return __unlock(key, sealed)          // before version 1.0 there was no first byte
 }
 fn __unlock(key: str, sealed: str) -> ?str {
     if sealed.len < 40 { return none }

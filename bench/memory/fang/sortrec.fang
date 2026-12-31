@@ -1,0 +1,18 @@
+struct Person { name: str, city: str, age: i32, pay: f64 }
+fn main() {
+    let cities = ["Oslo", "Rome", "Paris", "Lima", "Cairo", "Quito", "Delhi"]
+    var people: List<Person> = []
+    var s = 99
+    for i in 0..500000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        people.push(Person{name: "p{s / 64 % 100000}", city: cities[s / 128 % 7], age: (s / 1024 % 80) as i32, pay: (s / 4096 % 10000) as f64 / 4.0})
+    }
+    people.sort_by(|a, b| {
+        if a.city != b.city { return a.city < b.city }
+        if a.age != b.age { return a.age > b.age }
+        return a.name < b.name
+    })
+    print("{people[0].name} {people[250000].name} {people[499999].name}")
+    people.sort_by_key(|p| (p.pay, p.name))
+    print("{people[0].name} {people[250000].name} {people[499999].name}")
+}

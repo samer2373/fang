@@ -1,0 +1,24 @@
+struct Hit { count: i64, bytes: i64 }
+fn main() {
+    var by_ip: Map<str, i64> = {}
+    var by_path: Map<str, Hit> = {}
+    var by_code: Map<i64, i64> = {}
+    for line in must(read_file("log.txt").ok_or("no file")).lines() {
+        let q = line.split('"')
+        let req = q[1].split(' ')
+        let tail = q[2].trim().split(' ')
+        let bytes = tail[1].parse_int() ?? 0
+        by_ip[line.split(' ')[0], 0] += 1
+        by_code[tail[0].parse_int() ?? 0, 0] += 1
+        by_path[req[1], Hit{}].count += 1
+        by_path[req[1]].bytes += bytes
+    }
+    var top = by_ip.pairs()
+    top.sort_by(|a, b| a.1 > b.1 or a.1 == b.1 and a.0 < b.0)
+    for (ip, n) in top[..10] { print("{ip} {n}") }
+    var paths = by_path.pairs()
+    paths.sort_by(|a, b| a.1.bytes > b.1.bytes or a.1.bytes == b.1.bytes and a.0 < b.0)
+    for (p, h) in paths[..10] { print("{p} {h.count} {h.bytes}") }
+    for c in by_code.keys.sorted() { print("{c} {by_code[c]}") }
+    print("{by_ip.len()} {by_path.len()}")
+}

@@ -1,0 +1,13 @@
+use "std/csv"
+use "std/json"
+struct Item { id: i64, name: str, city: str, price: f64, qty: i64 }
+fn main() {
+    let rows = parse_csv(must(read_file("items.csv").ok_or("no file")))
+    var items: List<Item> = []
+    for r in rows[1..] { items.push(Item{id: r[0].parse_int()!, name: r[1], city: r[2], price: r[3].parse_float()!, qty: r[4].parse_int()!}) }
+    let text = to_json(items)
+    let back = must(read_json<List<Item>>(text))
+    var total = 0.0
+    for x in back { total += x.price * x.qty as f64 }
+    print("{text.len} {back.len} {total:.2}")
+}

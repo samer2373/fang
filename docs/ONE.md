@@ -5,10 +5,10 @@
 | | what | how it is checked | state |
 |---|---|---|---|
 | 1 | No known bug that gives a wrong result, breaks memory, or crashes the compiler | all suites and fuzzers, both backends | done: two reviewers who had not written the language tested what the guide says with well over a hundred programs; what they found is fixed and has tests, or is decided and written into the guide, and everything passes. That none is known does not mean that there is none |
-| 2 | Whatever an older release accepted still compiles and passes its tests | `tests/compat.py NEW OLD TAG`, in CI for each change after 1.0 | done for the changes that are meant: of 120 programs of 0.4.7, 18 are refused by 0.5.0, each for a rule that CHANGES.md lists. From 1.0 on that number has to be 0 |
+| 2 | Whatever an older release accepted still compiles and passes its tests | `tests/compat.py NEW OLD TAG`, in CI for each change after 1.0 | done for the changes that are meant: of 120 programs of 0.4.7, 18 are refused by 1.0.0, each for a rule that CHANGES.md lists. From 1.0 on that number has to be 0 |
 | 3 | Nothing in the language or the standard library that we would want to rename or remove later | a review of every public name by people or models who did not write it; each finding is decided and written down | done, see below |
 | 4 | Linux, macOS (Intel, Apple), Windows and WebAssembly pass the same tests | CI | done, seven jobs |
-| 5 | Attackers find nothing in a last round: compiler, http, json, regex, zip, image, tls, store | separate agents with the task to break it, on the version that is to be 1.0 | **in part**: three rounds found and closed many holes. The last one, on 0.5.0, ended early, because the safety filter of the model that did it stopped the task; what it had found by then is fixed. Instead there were two reviews for correctness, which do not look for attacks. Nobody outside of the project has attacked it |
+| 5 | Attackers find nothing in a last round: compiler, http, json, regex, zip, image, tls, store | separate agents with the task to break it, on the version that is to be 1.0 | **in part**: three rounds found and closed many holes. The last one ended early, because the safety filter of the model that did it stopped the task; what it had found by then is fixed. Two reviews for correctness came after it, which do not look for attacks, and 14 million damaged files and texts were given to every reader of the library (`tests/storm.py`) without stopping one or changing a value. Nobody outside of the project has attacked it |
 | 6 | The guide is right: each program in it compiles | `tests/guide.py` | done: 42 programs |
 | 7 | Programs run for hours without growing or stopping | a server under load, and a program that allocates all the time | open |
 | 8 | What is not promised is said: no outside security audit, no large user base yet, what is slower than elsewhere | README, guide | done |
@@ -19,11 +19,12 @@
   Keeping it in a register halves the time of an edit distance (0.19 s to 0.10 s when it is written that way by hand).
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
 - An attack by people who do that for a living.
+- Optimized builds of large programs in several pieces at once: the compiler itself takes 20 s in one piece.
 
 ## Decided in the review of names and rules (for 3)
 
 Two reviewers who had not written the language read all public names and the guide, with the question what would be regretted after 1.0. What they found and we changed is in
-[CHANGES.md](../CHANGES.md) under 0.5.0. What stays as it is, and why:
+[CHANGES.md](../CHANGES.md) under 1.0.0. What stays as it is, and why:
 
 - `Result<T, str>` in the library, not an error type with kinds: a text says what happened to the one who reads it, and functions that give a kind can be added beside it.
 - `keys("")` of a store lists the counters of `next_id`: hiding them would change the files that people have. The guide says so.

@@ -3,7 +3,7 @@
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 0.5.0. Linux, macOS, Windows and WebAssembly.
+trusted by people, with what a web app needs built in. Version 1.0.0. Linux, macOS, Windows and WebAssembly.
 
 ```
 ./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)
@@ -208,7 +208,7 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/whole.fang`: every function of the library is checked, also those that no example calls. `tests/crowd_test.py`: hundreds of megabytes of requests that never end; the server keeps its memory and answers others.
 - `tests/long_test.py`: a web server under constant load and a program that allocates all the time, for minutes in CI, for hours before a release.
 - `tests/compat.py`: the programs of an older version must compile and pass with the new one.
-- `tests/fuzz_syntax.py`: damaged programs; the compiler must answer, not crash.
+- `tests/fuzz_syntax.py`: damaged programs; the compiler must answer, not crash. `tests/storm.py`: damaged pictures, archives, JSON, expressions, keys, messages, fonts and stores; before 1.0 it tried 14 million.
 
 Two other AI models, GPT-6 Astra and Claude Fable 5.2, were asked to break Fang after version 0.1. Together with what turned up here
 while fixing, they found memory errors, data races, false proofs, wrong results and crashes. Every one of them was reproduced and fixed, and

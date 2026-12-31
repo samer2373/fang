@@ -1,8 +1,8 @@
 # Changes that may concern your programs
 
-## 0.5.0
+## 1.0.0
 
-The last version with changes that can refuse old programs, before 1.0. Each error says what to write. What is promised from 1.0 on is in the last chapter of `fang guide`.
+From here on, what compiles goes on compiling and doing the same; what that covers is in the last chapter of `fang guide`. This is the last version with changes that can refuse programs written for an older one (0.4). Each error says what to write.
 
 What may concern your programs:
 

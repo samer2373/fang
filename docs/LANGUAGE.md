@@ -995,8 +995,8 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 
 ## What you can rely on
 
-**From 1.0 on**, a program that `fang check` accepts with one 1.x is accepted with every later one and does the same. Until then a change of the second number of
-`fang version` (0.5, 0.6) may refuse what compiled before; the error says what to write instead, and [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) lists it.
+**From 1.0 on**, a program that `fang check` accepts with one 1.x is accepted with every later one and does the same.
+What changed is listed in [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md).
 
 What that covers:
 

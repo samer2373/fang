@@ -55,6 +55,11 @@ fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
     let was = if self.p > 0 { self.toks[self.p - 1].sym as i64 } else { 0 }
     if self.tok_text() == "else" and want == P.Zero { return "a new value cannot come with `else \{ ... \}`, only `let` can: `let y = x else \{ return \}`, then `z = y`. An `else` of an `if` belongs on the line of the brace before it" }
+    if want == P.Assign and self.at(P.LParen) and was > 0 {
+        let v = self.syms[was]
+        if v == "Some" { return "what may be missing needs no `Some`: `if let x = value \{`" }
+        if v[0] >= 'A' and v[0] <= 'Z' { return "a variant begins with a dot: `.{v}(...)`" }
+    }
     // the first word of this line
     var head = self.p
     while head > 0 and self.toks[head - 1].kind != TK.Newline and self.toks[head - 1].sym != P.LBrace as i32 and self.toks[head - 1].sym != P.RBrace as i32 { head -= 1 }

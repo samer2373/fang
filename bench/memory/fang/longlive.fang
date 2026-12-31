@@ -1,0 +1,16 @@
+struct Order { item: i64, qty: i64 }
+struct Customer { id: i64, name: str, orders: List<Order>, vip: bool }
+fn main() {
+    var all: Map<i64, Customer> = {}
+    for i in 0..200000 { all[i * 13] = Customer{id: i, name: "customer {i}", orders: [], vip: i % 10 == 0} }
+    var s = 77
+    for round in 0..1500000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let k = s / 32 % 200000 * 13
+        if all[k].orders.len >= 6 { all[k].orders = [] }
+        all[k].orders.push(Order{item: round, qty: s / 64 % 9})
+    }
+    var sum = 0
+    for k, c in all { for o in c.orders { sum += o.qty * c.name.len + o.item % 7 } }
+    print("{all.len()} {sum}")
+}

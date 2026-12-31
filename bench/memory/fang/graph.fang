@@ -1,0 +1,35 @@
+use "std/collections"
+struct Edge { to: i64, cost: i64 }
+struct Step { at: i64, dist: i64 }
+fn main() {
+    let n = 200000
+    var out: List<List<Edge>> = [[]; n]
+    var s = 5
+    for i in 0..n * 5 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let a = s / 16 % n
+        s = (s * 1103515245 + 12345) % 2147483648
+        out[a].push(Edge{to: s / 16 % n, cost: s / 1024 % 100 + 1})
+    }
+    var dist = [i64.max; n]
+    var todo = heap<Step>(|a, b| a.dist < b.dist)
+    dist[0] = 0
+    todo.push(Step{at: 0, dist: 0})
+    while let st = todo.pop() {
+        if st.dist > dist[st.at] { continue }
+        for e in out[st.at] {
+            let d = st.dist + e.cost
+            if d < dist[e.to] {
+                dist[e.to] = d
+                todo.push(Step{at: e.to, dist: d})
+            }
+        }
+    }
+    var far = 0
+    var seen = 0
+    for d in dist { if d < i64.max {
+        seen += 1
+        far = max(far, d)
+    } }
+    print("{seen} {far}")
+}

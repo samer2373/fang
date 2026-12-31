@@ -1,0 +1,10 @@
+fn main() {
+    var index: Map<str, List<i64>> = {}
+    for n, line in must(read_file("words.txt").ok_or("no file")).lines() {
+        for w in line.split(' ') { index[w, []].push(n) }
+    }
+    var words = index.keys.sorted()
+    var sum = 0
+    for w in words { for n in index[w] { sum = (sum * 31 + n) % 1000003 } }
+    print("{words.len} {words[0]} {sum}")
+}

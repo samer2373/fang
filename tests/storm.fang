@@ -1,0 +1,146 @@
+// Damaged input for everything in the library that reads what strangers send: nothing may stop the program, and what is read back must be what was written.
+use "std/csv"
+use "std/crypto"
+use "std/draw"
+use "std/image"
+use "std/json"
+use "std/random"
+use "std/regex"
+use "std/time"
+use "std/tls"
+use "std/zip"
+struct Deep { name: str, n: i64, small: i8, x: f64, tags: List<str>, more: List<Deep>, by: Map<str, i64>, on: ?bool, any: Json }
+struct Plan { seconds: i64, seed: i64 }
+// a few bytes changed, taken out, doubled or put in
+fn damage(mut r: Rng, s: str) -> str {
+    var b = s.bytes.to_list()
+    for _ in 0..r.range(1, 6) {
+        let n = b.len
+        let at = if n == 0 { 0 } else { r.range(0, n) }
+        match r.range(0, 8) {
+            0 => { if n > 0 { b[at] = r.range(0, 256) as u8 } },
+            1 => { if n > 0 { b[at] = b[at] ^ (1 << r.range(0, 8)) as u8 } },
+            2 => { if n > 0 { b.remove(at) } },
+            3 => b.insert(at, r.range(0, 256) as u8),
+            4 => b.truncate(at),
+            5 => {
+                let part = b[at..min(n, at + r.range(1, 40))].to_list()
+                let to = r.range(0, n + 1)
+                let rest = b[to..].to_list()
+                b.truncate(to)
+                b.append(part)
+                b.append(rest)
+            },
+            6 => { for k in at..min(n, at + r.range(1, 9)) { b[k] = if r.range(0, 2) == 0 { 255 } else { 0 } } },
+            _ => { if n > 0 { b[at] = "0123456789{\"[]\{\}(),:*+?\\|^$-.eE \n\r"[r.range(0, 30)] } }
+        }
+    }
+    return b.str()
+}
+fn Rng.pick<T>(mut self, xs: []T) -> T { return xs[self.range(0, xs.len)] }
+fn fine<T>(r: Result<T, str>) -> bool { return match r { .Ok(_) => true, .Err(_) => false } }
+fn words(mut r: Rng, n: i64) -> str {
+    var b: List<u8> = []
+    let wide = [2, 8, 256][r.range(0, 3)]
+    for _ in 0..n { b.push((r.range(0, wide) + if wide < 256 { 97 } else { 0 }) as u8) }
+    return b.str()
+}
+fn main() {
+    let plan = Plan{seconds: (args().get(1) ?? "5").parse_int() ?? 5, seed: (args().get(2) ?? "1").parse_int() ?? 1}
+    var r = rng(plan.seed)
+    var c = canvas(37, 21)
+    for i in 0..c.pixels.len { c.pixels[i] = (i * 7919 & 0xFFFFFF) as u32 }
+    let pictures = [c.png(), c.jpeg(90), c.jpeg(20)]
+    let long = "the quick brown fox " + "abcabcabc".repeat(200)
+    let packed = [deflate(long), gzip(long), zlib(long), must(zip([ZipFile{name: "a/b.txt", data: long, modified: 0}, ZipFile{name: "c", data: "x", modified: 0}]))]
+    let json = `{"name":"a\u00e9\ud83d\ude00\n","n":-12,"small":7,"x":1.5e-3,"tags":["a","b"],"more":[{"name":"","n":0,"small":0,"x":0,"tags":[],"more":[],"by":{},"on":null,"any":[1,{"k":[true,null,"z"]}]}],"by":{"k":3},"on":true,"any":{"a":[1,2,{"b":-0.0}]}}`
+    let forms = [`^(\w+)@(\w+)\.com$`, `(?i)a(b|c)*?d{2,5}[^x-z\d]+`, `(?<y>\d{4})-(?<m>\d\d)`, `\bfoo|ba[rz]$`, `((a*)*b)+?`]
+    let table = "a,\"b \"\"q\"\"\",c\r\n1,2,\"x\ny\"\n,,\n"
+    let key = key_text(new_key(256))
+    let stop = now_ms() + plan.seconds * 1000
+    var count = [0; 12]
+    var good = [0; 12]
+    while now_ms() < stop {
+        for _ in 0..20 {
+            let kind = r.range(0, 12)
+            count[kind] += 1
+            let before = clock_ns()
+            let ok = match kind {
+                0 => {
+                    let p = damage(mut r, r.pick(pictures))
+                    let _ = image_size(p)
+                    let got = read_image(p, 100000)
+                    if let .Ok(q) = got { assert q.pixels.len == q.width * q.height }
+                    fine(got)
+                },
+                1 => {
+                    let p = damage(mut r, r.pick(packed))
+                    let a = fine(inflate(p, 100000))
+                    let b = fine(gunzip(p, 100000))
+                    a or b or fine(unzlib(p, 100000))
+                },
+                2 => fine(unzip(damage(mut r, packed[3]), 100000)),
+                3 => {
+                    let s = words(mut r, r.range(0, 3000))
+                    assert must(inflate(deflate(s), 100000)) == s and must(gunzip(gzip(s), 100000)) == s and must(unzlib(zlib(s), 100000)) == s
+                    assert from_base64(base64(s))! == s and from_hex(hex(s.bytes))!.str() == s
+                    true
+                },
+                4 => {
+                    let t = damage(mut r, json)
+                    let _ = pretty_json(t)
+                    let _ = read_json<Json>(t)
+                    let got = read_json<Deep>(t)
+                    if let .Ok(d) = got { let again = to_json(d); assert to_json(must(read_json<Deep>(again))) == again }
+                    fine(got)
+                },
+                5 => {
+                    let got = read_json<Json>(damage(mut r, json))
+                    if let .Ok(d) = got { let again = to_json(d); assert to_json(must(read_json<Json>(again))) == again }
+                    fine(got)
+                },
+                6 => {
+                    let t = words(mut r, r.range(0, 60)) + "foo ab@cd.com 2026-12-31 baz aaaab"
+                    let got = regex(damage(mut r, r.pick(forms)))
+                    if let .Ok(x) = got {
+                        for m in x.find_all(t) { assert t[m.from..m.to] == m.text }
+                        let _ = x.replace(t, "<$1>")
+                        let _ = x.split(t)
+                    }
+                    fine(got)
+                },
+                7 => {
+                    let got = read_csv(damage(mut r, table))
+                    if let .Ok(rows) = got { for row in rows { if row.len > 1 { assert must(read_csv(csv_row(row))) == [row] } } }
+                    fine(got)
+                },
+                8 => {
+                    let d = parse_date(damage(mut r, "2026-12-31T10:20:30Z"))
+                    if let x = d { let _ = x.format("YYYY-MM-DD hh:mm:ss") }
+                    d != none
+                },
+                9 => fine(read_key(damage(mut r, key))),
+                10 => {
+                    let s = words(mut r, r.range(0, 200))
+                    let k = random_bytes(32).str()
+                    let e = encrypt(k, s)
+                    assert decrypt(k, e)! == s
+                    let bad = damage(mut r, e)
+                    assert bad == e or bad == e[1..] or decrypt(k, bad) == none
+                    true
+                },
+                _ => {
+                    let t = damage(mut r, r.pick(["-9223372036854775808", "1.7976931348623157e308", "0x1F", "4.9e-324", "00012"]))
+                    let _ = t.parse_int()
+                    let f = t.parse_float()
+                    if let x = f { if x == x { assert "{x}".parse_float()! == x } }
+                    f != none
+                }
+            }
+            if ok { good[kind] += 1 }
+            let took = (clock_ns() - before) / 1000000
+            if took > 5000 { print("slow: kind {kind}, {took} ms") }
+        }
+    }
+    print("storm: {count.sum()} damaged inputs, {good.sum()} accepted {good}, none stopped it")
+}

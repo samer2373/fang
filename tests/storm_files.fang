@@ -1,0 +1,60 @@
+// Damaged fonts and damaged files of stores: nothing may stop the program.
+use "std/draw"
+use "std/fs"
+use "std/random"
+use "std/store"
+fn damage(mut r: Rng, mut b: List<u8>, most: i64) {
+    for _ in 0..r.range(1, 8) {
+        let at = r.range(0, min(b.len, most))
+        match r.range(0, 5) {
+            0 => b[at] = r.range(0, 256) as u8,
+            1 => b[at] = b[at] ^ (1 << r.range(0, 8)) as u8,
+            2 => { for k in at..min(b.len, at + r.range(1, 5)) { b[k] = 255 } },
+            3 => { for k in at..min(b.len, at + r.range(1, 5)) { b[k] = 0 } },
+            _ => { if r.range(0, 6) == 0 { b.truncate(at) } else { b[at] = 127 } }
+        }
+        if b.len == 0 { return }
+    }
+}
+fn main() {
+    let rounds = (args().get(1) ?? "500").parse_int()!
+    var r = rng((args().get(2) ?? "1").parse_int()!)
+    let dir = args()[3]
+    let fonts = args()[4..]
+    var fine = 0
+    let c = canvas(120, 60)
+    for i in 0..rounds {
+        var b = read_file(fonts[i % fonts.len])!.bytes.to_list()
+        damage(mut r, mut b, if i % 3 == 0 { 600 } else if i % 3 == 1 { 6000 } else { b.len })
+        if let .Ok(f) = open_font(b.str()) {
+            fine += 1
+            for size in [3.0, 13.0, 41.5] {
+                let _ = c.text(f, size, r.range(-20, 60), 30, "Aé%ß gq@€\u{1F600}\u{4e2d}xW{r.range(0, 999)}", 0xFF00FF)
+                let _ = f.width(size, "hello, wörld") + f.above(size) + f.below(size)
+            }
+        }
+    }
+    print("fonts: {rounds} damaged, {fine} opened")
+    let path = "{dir}/s"
+    {
+        let db = must(open_store(path))
+        for i in 0..40 { assert db.save("k{i % 25}", "value {i} " + "x".repeat(i * 3)) }
+        assert db.remove("k3")
+        assert db.next_id("n") == 1 and db.sync()
+        db.close()
+    }
+    let whole = read_file(path)!.bytes.to_list()
+    var opened = 0
+    for i in 0..rounds * 4 {
+        var b = whole
+        damage(mut r, mut b, b.len)
+        assert write_file(path, b.str())
+        if let .Ok(db) = open_store(path) {
+            opened += 1
+            for k in db.keys("k") { let v = db.load<str>(k)!; assert v.starts_with("value ") }
+            assert db.save("new", "z") and db.load<str>("new")! == "z"
+            db.close()
+        }
+    }
+    print("stores: {rounds * 4} damaged, {opened} opened, no value was wrong")
+}
