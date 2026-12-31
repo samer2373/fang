@@ -147,11 +147,22 @@ fn Comp.opposite_c(mut self, pos: i64, t: i64, x: str) {
     self.trap_c(pos, "integer overflow")
     self.w("; o_; \})")
 }
+// (The texts go as bare C strings, whose length is only counted when it comes to that: one address instead of four numbers at every check.)
 fn Comp.trap_now_c(mut self, pos: i64, msg: str) {
-    self.w("rt_trap(")
-    self.loc(pos)
-    self.w(",")
-    self.str_lit_c(msg)
+    if msg.contains("\0") {
+        self.w("rt_trap(")
+        self.loc(pos)
+        self.w(",")
+        self.str_lit_c(msg)
+        self.w(")")
+        return
+    }
+    self.w(if msg == "integer overflow" { "rt_over(" } else { "rt_fail(" })
+    self.c_string(self.locate(pos))
+    if msg != "integer overflow" {
+        self.w(",")
+        self.c_string(msg)
+    }
     self.w(")")
 }
 
@@ -316,7 +327,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
             self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
             self.first_c()
             self.w("rt_oob(")
-            self.loc(nd.pos)
+            self.c_string(self.locate(nd.pos))
             self.w(",i{k},{self.types[bt].n}); i{k}; \})")
         }
         self.w("]")
@@ -341,7 +352,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
                 self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
                 self.first_c()
                 self.w("rt_oob(")
-                self.loc(nd.pos)
+                self.c_string(self.locate(nd.pos))
                 self.w(",i{k},{self.types[bt].n}); ")
             }
             self.w("&(")
@@ -363,7 +374,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
         self.w("if(UNLIKELY((u64)i{k}>=(u64)b{k}{self.len_field(bt)}))")
         self.first_c()
         self.w("rt_oob(")
-        self.loc(nd.pos)
+        self.c_string(self.locate(nd.pos))
         self.w(",i{k},b{k}{self.len_field(bt)}); ")
     }
     self.w("&b{k}{self.ptr_field(bt)}[i{k}]; \}))")
@@ -399,7 +410,7 @@ fn Comp.slice_c(mut self, nd: Node) {
         self.w("if(UNLIKELY((u64)x{k}>(u64)y{k}||(u64)y{k}>(u64)b{k}{self.len_field(bt)}))")
         self.first_c()
         self.w("rt_slice(")
-        self.loc(nd.pos)
+        self.c_string(self.locate(nd.pos))
         self.w(",x{k},y{k},b{k}{self.len_field(bt)}); ")
     }
     self.w("(")
@@ -1748,9 +1759,11 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         self.w(" *p; i64 n; \} S{t};\n")
     }
     for t in 1..self.types.len { self.emit_type(t) }
+    let usual = self.usual_fns()
     for i in 1..self.insts.len {
         let title = self.syms[self.fns[self.insts[i].decl].sym]
-        if (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std { self.w("COLD ") }
+        let last_words = (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std
+        if last_words { self.w("COLD ") } else if not usual[i] { self.w("__attribute__((cold)) ") }
         if " __more __regrow ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
         self.proto_c(i)
         self.w(";\n")
@@ -1804,6 +1817,39 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.w(self.pre.str())
     self.w(body)
     return self.out.str()
+}
+// Which functions run in a program where nothing goes wrong? The others, which find out and print where a trap was, are nearly half of a
+// small program; the C compiler makes them small instead of fast, which takes it much less time.
+fn Comp.usual_fns(self) -> List<bool> {
+    var usual = List<bool>{}
+    for i in 0..self.insts.len { usual.push(self.debug) }
+    var todo: List<i64> = [self.main_inst]
+    for i, f in self.rt { if i != 4 and i != 5 and i != 10 { todo.push(f as i64) } }        // these three: see glue_c
+    for f in self.fnvals { todo.push(f as i64) }
+    for t in self.tests { todo.push(t as i64) }
+    while todo.len > 0 {
+        let i = todo.pop() ?? 0
+        if i <= 0 or i >= usual.len or usual[i] { continue }
+        usual[i] = true
+        let f = self.insts[i]
+        let title = self.syms[self.fns[f.decl].sym]
+        if (title == "panic" or title == "__trap") and self.files[self.fns[f.decl].file].is_std { continue }
+        for k in 0..f.ncalls { todo.push(self.calls[f.first_call + k] as i64) }
+        self.calls_under(f.body, mut todo)
+    }
+    return usual
+}
+fn Comp.calls_under(self, n: i64, mut out: List<i64>) {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.Call and nd.flag != 4 or nd.kind == NK.FnRef { out.push(nd.x) }
+        self.calls_under(nd.a, mut out)
+        self.calls_under(nd.b, mut out)
+        self.calls_under(nd.c, mut out)
+        if nd.kind == NK.ParFor { self.calls_under(nd.d, mut out) }
+        s = nd.next
+    }
 }
 // Functions used as values: K takes a last argument, the value itself, and C is the value of one that took nothing along.
 fn Comp.values_c(mut self) {

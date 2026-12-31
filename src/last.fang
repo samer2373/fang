@@ -331,17 +331,33 @@ fn Comp.source_of(self, init: i64) -> i64 {
     return 0
 }
 fn Comp.line_begins(self, stmt: i64, at: i64) -> i64 {
+    var line = self.stmt_begins(stmt, at)
+    while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+    return line
+}
+fn Comp.stmt_begins(self, stmt: i64, at: i64) -> i64 {
     let st = self.nodes[stmt]
     var line = min(st.pos as i64, at)
     // (an assignment's own place is that of its `=`)
     if st.kind == NK.Assign or st.kind == NK.ExprStmt { line = min(line, self.begins(st.a)) }
-    while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
     return line
 }
 // Something in the variable `root` changes, or goes away by handing over the variable `by`.
 fn Comp.change(mut self, root: i64, by: i64) {
     self.changed.push(root as i32)
-    self.change_at.push(Changed{at: (if self.cur_stmt == 0 { 0 } else { self.line_begins(self.cur_stmt, self.nodes[self.cur_stmt].pos) }) as i32, depth: self.loop_depth as i32, by: by as i32})
+    var line = 0
+    if self.cur_stmt != 0 {
+        // most often it is the same line as the last time
+        let from = self.stmt_begins(self.cur_stmt, self.nodes[self.cur_stmt].pos)
+        if from != self.line_asked {
+            line = from
+            while line > 0 and self.src[line - 1] != '\n' { line -= 1 }
+            self.line_asked = from
+            self.line_begun = line
+        }
+        line = self.line_begun
+    }
+    self.change_at.push(Changed{at: line as i32, depth: self.loop_depth as i32, by: by as i32})
 }
 // Nobody uses the look `v` any more when change `i` begins.
 fn Comp.too_late(mut self, v: View, i: i64) -> bool {

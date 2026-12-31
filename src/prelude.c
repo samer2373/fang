@@ -750,14 +750,17 @@ static void rt_guard(i64 size) {
   struct sigaction act = {0}; act.sa_sigaction = rt_on_fault; act.sa_flags = SA_ONSTACK | SA_SIGINFO | SA_NODEFER | SA_RESETHAND; sigaction(SIGSEGV, &act, 0); sigaction(SIGBUS, &act, 0);
 }
 #endif
-COLD static void rt_oob(str at, i64 i, i64 n) { rt_set(39, 1); rt_here(); F@0(at, i, n); __builtin_unreachable(); }
+static str rt_text(const char *s) { i64 n = 0; while (s[n]) n++; return (str){(u8 *)s, n}; }
+COLD static void rt_oob(const char *at, i64 i, i64 n) { rt_set(39, 1); rt_here(); F@0(rt_text(at), i, n); __builtin_unreachable(); }
 COLD static void rt_trap(str at, str m) { rt_set(39, 1); rt_here(); F@1(at, m); __builtin_unreachable(); }
+COLD static void rt_fail(const char *at, const char *m) { rt_set(39, 1); rt_here(); F@1(rt_text(at), rt_text(m)); __builtin_unreachable(); }
+COLD static void rt_over(const char *at) { rt_set(39, 1); rt_here(); F@1(rt_text(at), (str){(u8 *)"integer overflow", 16}); __builtin_unreachable(); }
 #if RT_GROWS || RT_ASKS
 __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004, e, 0, 0, 0, 0, 0)) return; rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #else
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #endif
-COLD static void rt_slice(str at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(at, b, n); rt_trap(at, (str){(u8 *)"slice start is past its end", 27}); }
+COLD static void rt_slice(const char *at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(rt_text(at), b, n); rt_fail(at, "slice start is past its end"); }
 // for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
 INL u64 rt_plus(u64 a, u64 b) { return a + b < a ? ~0ull : a + b; }
 INL b8 rt_room(i64 x, u64 n, u64 m, u64 most) { u64 p, a = x < 0 ? 0 - (u64)x : (u64)x; return !__builtin_mul_overflow(n, m, &p) && a <= most && p <= most - a; }

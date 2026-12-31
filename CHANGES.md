@@ -44,6 +44,7 @@ Faster and smaller:
 - Programs that make many texts, lists and maps take less memory: a log analysis 100 MB instead of 258, a large text 114 instead of 184, sorting records 76 instead of 137. Loops give memory back when up to half of
   it is still needed (it was a quarter), sorting gives back its own at once, and `replace`, `split`, `upper`, `map`, `append` ask for what they need.
 - A loop that changed a list with much unused room stopped giving memory back after a while.
+- Optimized builds of small programs take about a third less time, and the programs are up to a fifth smaller: what only runs after a crash is no longer made fast.
 - Maps grow without working out the hashes of their keys again.
 - `for i in 0..min(a.len, b.len) / 8 { ... a[8 * i + k] ... }` needs no checks at run time: such loops are up to twice as fast.
 
