@@ -26,6 +26,30 @@ fn __more<T>(xs: [mut]T) -> i64 {
 fn __wide_room(n: i64, size: i64) -> i64 {
     return if n * size >= 1 << 20 and n * size < (__slot(44) - __slot(0)) >> 7 { n * 8 } else { n * 2 + 8 }
 }
+// What a list that is not going to grow has room for beyond its end goes back, if nothing was asked for since. Nobody has written there.
+fn __no_room<T>(mut xs: List<T>) {
+    let e = __ptr(xs.items[xs.items.len..])
+    if xs.len == xs.items.len or (e + 15) & -16 != __slot(0) { return }
+    let end = (__ptr(xs.items[xs.len..]) + 15) & -16
+    __set_slot(0, end)
+    if __slot(43) > end { __set_slot(43, 0) }
+    if __slot(47) > end { __set_slot(47, 0) }
+    xs.items = xs.items[0..xs.len]
+}
+// Room for as many elements as `xs` has, with anything in it. `__undo` gives it back at once if nothing was asked for since; what a function
+// that was called in between has made may be needed by others.
+fn __room_like<T>(xs: [mut]T) -> [mut]T {
+    return __mem(__alloc(__ptr(xs[xs.len..]) - __ptr(xs[0..0])), xs.len)
+}
+fn __undo<T>(xs: [mut]T) {
+    let e = __slot(0)
+    let p = __ptr(xs[0..0])
+    if (__ptr(xs[xs.len..]) + 15) & -16 != e { return }
+    if e > __slot(2) { __set_slot(2, e) }
+    __set_slot(0, p)
+    if __slot(43) > p { __set_slot(43, 0) }
+    if __slot(47) > p { __set_slot(47, 0) }
+}
 fn List<T>.pop(mut self) -> ?T {
     if self.len == 0 { return none }
     self.len -= 1
@@ -50,6 +74,8 @@ fn List<T>.view_mut(mut self) -> [mut]T { return self.items[0..self.len] }
 fn List<T>.clear(mut self) { self.len = 0 }
 fn List<T>.append(mut self, xs: []T) {
     let ys = xs
+    let need = self.len + ys.len
+    if need > self.items.len { self.items = __grow(self.items, if self.items.len == 0 { need } else { max(need, __more(self.items)) }, ys[0]) }
     for i in 0..ys.len { when T is Lists { self.push(__dup(ys[i])) } else { self.push(ys[i]) } }
 }
 fn List<T>.truncate(mut self, n: i64) { if n >= 0 and n < self.len { self.len = n } }
@@ -302,11 +328,25 @@ fn str.__split_on(self, sep: str) -> List<str> {
         }
     }
     out.push(self[from..self.len])
+    __no_room(mut out)
     return out
 }
 fn str.replace(self, old: str, new_: str) -> str {
     // most texts have nothing to replace
-    return if old.len > 0 and self.find(old) == none { self } else { self.__split_on(old).join(new_) }
+    var i = self.find(old) ?? -1
+    if i < 0 or old.len == 0 { return self }
+    var b = List<u8>{}
+    b.items = __grow(b.items, self.len + max(new_.len - old.len, 0) + 16, 0)
+    var from = 0
+    while i >= 0 {
+        b.add(self[from..i])
+        b.add(new_)
+        from = i + old.len
+        i = self.find_from(old, from) ?? -1
+    }
+    b.add(self[from..])
+    __no_room(mut b)
+    return b.str()
 }
 fn str.rfind(self, p: str) -> ?i64 {
     var i = self.len - p.len
@@ -327,14 +367,20 @@ fn str.repeat(self, n: i64) -> str {
 }
 // ASCII letters only
 fn str.upper(self) -> str {
-    var b = List<u8>{}
-    for c in self { b.push(if c >= 'a' and c <= 'z' { c - 32 } else { c }) }
-    return b.str()
+    let out = [0 as u8; self.len]
+    for i in 0..self.len {
+        let c = self[i]
+        out[i] = if c >= 'a' and c <= 'z' { c - 32 } else { c }
+    }
+    return __str(out)
 }
 fn str.lower(self) -> str {
-    var b = List<u8>{}
-    for c in self { b.push(if c >= 'A' and c <= 'Z' { c + 32 } else { c }) }
-    return b.str()
+    let out = [0 as u8; self.len]
+    for i in 0..self.len {
+        let c = self[i]
+        out[i] = if c >= 'A' and c <= 'Z' { c + 32 } else { c }
+    }
+    return __str(out)
 }
 // The Unicode characters of UTF-8 text; a broken byte counts as U+FFFD.
 fn str.chars(self) -> List<i64> {
@@ -433,6 +479,7 @@ fn str.split(self, sep: u8) -> List<str> {
         out.push(self[a..i])
         a = i + 1
     }
+    __no_room(mut out)
     return out
 }
 fn str.lines(self) -> List<str> {
@@ -536,12 +583,13 @@ fn __seed() -> i64 {
 }
 
 // ---- insertion-ordered hash map ----
+// A slot holds the upper half of a key's hash, whose lowest bits say where the search for it begins, and its place in `keys` plus one; 0 is empty.
 struct Map<K, V> { __slots: [mut]u64 = [], keys: List<K>, vals: List<V> }
 
 fn Map<K, V>.__find_slot(self, k: K, h: u64) -> i64 {
     let mask = self.__slots.len - 1
-    var i = (h & mask as u64) as i64
     let tag = h >> 32
+    var i = (tag & mask as u64) as i64
     while true {
         let s = self.__slots[i]
         if s == 0 { return -1 - i }
@@ -555,13 +603,15 @@ fn Map<K, V>.__find_slot(self, k: K, h: u64) -> i64 {
 }
 fn Map<K, V>.__grow(mut self) {
     let n = if self.__slots.len == 0 { 16 } else { self.__slots.len * 2 }
+    let old = self.__slots
     self.__slots = [0 as u64; n]
     let mask = n - 1
-    for e in 0..self.keys.len {
-        let h = hash(self.keys[e])
-        var i = (h & mask as u64) as i64
+    // (what a slot holds says where it belongs: no key is looked at again)
+    for s in old {
+        if s == 0 { continue }
+        var i = ((s >> 32) & mask as u64) as i64
         while self.__slots[i] != 0 { i = (i + 1) & mask }
-        self.__slots[i] = ((h >> 32) << 32) | (e + 1) as u64
+        self.__slots[i] = s
     }
 }
 fn Map<K, V>.index_of(self, k: K) -> i64 {
@@ -620,7 +670,7 @@ fn Map<K, V>.remove(mut self, k: K) -> ?V {
         j = (j + 1) & mask
         let s = self.__slots[j]
         if s == 0 { break }
-        let home = (hash(self.keys[(s & 0xFFFFFFFF) as i64 - 1]) & mask as u64) as i64
+        let home = ((s >> 32) & mask as u64) as i64
         if ((j - home) & mask) >= ((j - i) & mask) {
             self.__slots[i] = s
             i = j
@@ -640,7 +690,7 @@ fn Map<K, V>.remove(mut self, k: K) -> ?V {
 }
 fn Map<K, V>.__slot_of(self, k: K, e: i64) -> i64 {
     let mask = self.__slots.len - 1
-    var i = (hash(k) & mask as u64) as i64
+    var i = ((hash(k) >> 32) & mask as u64) as i64
     while (self.__slots[i] & 0xFFFFFFFF) as i64 != e + 1 { i = (i + 1) & mask }
     return i
 }
@@ -653,6 +703,7 @@ fn Map<K, V>.len(self) -> i64 { return self.keys.len }
 // What is in it as a list, to sort it for example: `m.pairs()`, then `sort_by(|a, b| a.1 > b.1)`.
 fn Map<K, V>.pairs(self) -> List<(K, V)> {
     var out = List<(K, V)>{}
+    if self.keys.len > 0 { out.items = __grow(out.items, self.keys.len, (self.keys[0], self.vals[0])) }
     for k, v in self { out.push((k, v)) }
     return out
 }
@@ -1264,7 +1315,7 @@ fn __zero_room(p: i64, n: i64) {
 // Since the loop began (`mark`) more than `limit` bytes were asked for. Phase 1 goes through what is still needed and adds it up (`seen`; `walked`: how
 // much there was to go through, at most `far`); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
 // before that, and then it is moved there. 0: not worth it.
-struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, far: i64, deep: i64, top: i64, to: i64, by: i64, old: i64, end: i64, work: ?&mut Keeping__ }
+struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, far: i64, each: i64, long: i64, wide: i64, deep: i64, top: i64, to: i64, by: i64, old: i64, end: i64, work: ?&mut Keeping__ }
 fn __moved(base: i64) -> Moved__ {
     return Moved__{mark: __slot(0), limit: base, base: base}
 }
@@ -1286,25 +1337,34 @@ fn __keep_start(mut m: Moved__) {
     m.room = 0
     m.walked = 0
     m.deep = 0
+    m.long = 0
     m.top = __slot(0)
-    m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 4 }     // more is not worth moving
-    m.far = m.most * 8
+    m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 2 }     // more is not worth moving
+    m.far = m.most
+    m.each = 256
 }
 fn __keep_worth(mut m: Moved__) -> bool {
     let end = m.top + m.seen + 65536
     // room that nobody has touched yet is no waste
     let real = max(m.top - m.mark - m.room, 0)
-    if m.phase == 1 and m.room > 0 and (real <= m.limit or m.seen > real / 4) {
+    if m.phase == 1 and m.room > 0 and (real <= m.limit - m.wide or m.seen > real / 2) {
         m.phase = 0
-        m.limit = if real <= m.limit { m.limit + m.room } else { (m.top - m.mark) * 2 }
+        // (`wide`: so much of the limit is such room, and says nothing about what was made)
+        m.limit = (if real <= m.limit - m.wide { m.limit - m.wide } else { real * 2 }) + m.room
+        m.wide = m.room
         return false
     }
+    // many small lists take longer to go through than to make
+    if m.each > 0 and m.seen + m.walked > m.most { m.phase = 0 }
     if m.phase == 1 and m.seen <= m.top - m.mark and (end <= __slot(1) or __syscall(1004, end, 0, 0, 0, 0, 0) == 0) {
         m.phase = 2
         return true
     }
     m.phase = 0
-    m.limit = (m.top - m.mark) * 2
+    m.wide = 0
+    // it is asked again soon if asking costs little
+    let used = m.top - m.mark
+    m.limit = if m.each > 0 and m.walked < used / 8 { used + used / 2 } else { used * 2 }
     return false
 }
 fn __keep_put(mut m: Moved__) {
@@ -1314,10 +1374,11 @@ fn __keep_put(mut m: Moved__) {
 }
 fn __keep_end(mut m: Moved__) {
     let n = m.to - m.top
+    m.wide = 0
     __copy(m.mark, m.top, n)
     __give_back(m.mark + n, m.base)
-    // (a list that grows on takes three times its size at first)
-    m.limit = if m.base == 0 { n } else { n * 4 + max(m.base, m.walked * 2) }
+    // (a list that grows on takes three times its size at first; a long text loses its room here, and takes four times its size until it has some again)
+    m.limit = if m.base == 0 { n } else { n * 3 + m.long * 4 + max(m.base, m.walked * 2) }
 }
 // Was the list at `p` gone through before, as part of something else? And is it not too deep in others?
 fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {
@@ -1326,7 +1387,7 @@ fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {
     m.deep += 1
     if m.phase == 1 {
         // only now can it be given up: later, half of it would have moved
-        m.walked += n * 16
+        m.walked += n * 16 + m.each       // (a list costs a visit to its place, however short it is)
         if m.deep > 300 or m.walked > m.far { m.phase = 0 }
     }
     return m.phase == 0
@@ -1337,17 +1398,20 @@ fn __keep_items<T>(xs: [mut]T, n: i64, size: i64, mut m: Moved__) -> [mut]T {
     if m.phase == 3 { return if p >= m.top and p < m.to { __shift(xs, m.by) } else { xs } }
     // (the last list from before the loop may have grown in its place, into what came after)
     if p >= m.top or p + xs.len * size <= m.mark or m.phase == 0 { return xs }
-    let bytes = n * size
+    // (a big list keeps room to grow: else the next `push` would leave a copy of it behind)
+    let hold = if n * size >= 4096 { min(xs.len, n * 2) } else { n }
+    let bytes = hold * size
     if m.phase == 1 {
         m.seen += (bytes + 15) & -16
         if xs.len * size - bytes >= 6 << 20 { m.room += xs.len * size - bytes }
-        if m.seen > m.most { m.phase = 0 }
+        m.walked += m.each
+        if m.seen > m.most or m.walked > m.far { m.phase = 0 }
         return xs
     }
     if n == 0 { return xs[0..0] }
     let q = __alloc(bytes)
     __copy(q, p, bytes)
-    return __shift(xs[0..n], p - q)
+    return __shift(xs[0..hold], p - q)
 }
 fn __keep_text(s: str, mut m: Moved__) -> str {
     if m.phase == 4 { return s }
@@ -1356,6 +1420,7 @@ fn __keep_text(s: str, mut m: Moved__) -> str {
     if p >= m.top or p + s.len <= m.mark or m.phase == 0 { return s }
     if m.phase == 1 {
         m.seen += (s.len + 15) & -16
+        if s.len >= 1 << 16 { m.long += s.len }
         if m.seen > m.most { m.phase = 0 }
         return s
     }
@@ -1394,6 +1459,7 @@ fn __refs_start(mut m: Moved__) {
         m.phase = 0
         return
     }
+    m.each = 0
     // going from object to object is slow: it must cost much less than making what might be given back
     if m.base > 0 { m.far = (m.top - m.mark) / if m.old == 0 { 8 } else { 2 } }
     let w = new Keeping__{m: m, list: [], kinds: [], index: [], places: []}
@@ -1685,10 +1751,12 @@ fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
         }
     }
     for k in 0..j { xs[k] = rest[k] }
+    __undo(rest)
 }
 fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
     let n = xs.len
-    var from = [xs[0]; n]
+    let room = __room_like(xs)
+    var from = room
     var to = xs
     // four at a time, by five questions whose answers are only added up
     let fours = n / 4 * 4
@@ -1736,6 +1804,7 @@ fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
     }
     if n > 2048 { home = __passes(if home { to } else { from }, if home { from } else { to }, 2048, n, less) != home }
     if not home { for k in 0..n { xs[k] = from[k] } }
+    __undo(room)
 }
 // Merges ordered pieces of `width` until they are `most` long. Is the result in `to`?
 fn __passes<T>(a: [mut]T, b: [mut]T, first: i64, most: i64, less: fn(T, T) -> bool) -> bool {
@@ -1952,7 +2021,11 @@ fn sum<T>(xs: []T) -> T {
 }
 fn map<T, U>(xs: []T, f: fn(T) -> U) -> List<U> {
     var out = List<U>{}
-    for x in xs { out.push(f(x)) }
+    for i, x in xs {
+        let y = f(x)
+        if i == 0 { out.items = __grow(out.items, xs.len, y) }
+        out.push(y)
+    }
     return out
 }
 fn filter<T>(xs: []T, f: fn(T) -> bool) -> List<T> {
@@ -2001,10 +2074,28 @@ fn sorted<T>(xs: []T) -> List<T> {
 }
 // `people.sort_by_key(|p| (p.city, p.name))`: the key of each is worked out once.
 fn sort_by_key<T, K>(xs: [mut]T, key: fn(T) -> K) {
-    var all = List<(K, T)>{}
-    for x in xs { all.push((key(x), x)) }
+    var all = List<(K, i64)>{}
+    for i in 0..xs.len {
+        let k = key(xs[i])
+        if i == 0 { all.items = __grow(all.items, xs.len, (k, 0)) }
+        all.push((k, i))
+    }
     all.sort_by(|a, b| a.0 < b.0)
-    for i, p in all { xs[i] = p.1 }
+    // `all[i].1` is where the one for place `i` stands: each goes straight there, one round after the other
+    for i in 0..xs.len {
+        if all[i].1 == i { continue }
+        let first = xs[i]
+        var at = i
+        while true {
+            let from = all[at].1
+            all[at].1 = at
+            if from == i { break }
+            xs[at] = xs[from]
+            at = from
+        }
+        xs[at] = first
+    }
+    __undo(all.items)
 }
 // Does this hold for one of them? For all of them?
 fn any<T>(xs: []T, f: fn(T) -> bool) -> bool {

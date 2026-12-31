@@ -1,0 +1,111 @@
+// Lists, texts and maps that know how much room they need, and sorting that gives its own back (std/core.fang).
+struct Row { name: str, tags: List<i64>, n: i64 }
+
+test "splitting leaves the list ready to grow" {
+    var a = "a,b,c".split(',')
+    let b = "x-y".replace("-", "+")
+    a.push("d")
+    a.push("e")
+    assert a == ["a", "b", "c", "d", "e"]
+    assert b == "x+y"
+    var c = "1--2--3".split("--")
+    let other = "k{a.len}"
+    c.push("4")
+    assert c.join("/") == "1/2/3/4" and other == "k5"
+    assert "".split(',') == [""] or "".split(',').len == 0
+}
+test "replace" {
+    assert "aaa".replace("a", "bb") == "bbbbbb"
+    assert "aaaa".replace("aa", "b") == "bb"
+    assert "abc".replace("abc", "") == ""
+    assert "abc".replace("", "x") == "abc"
+    assert "x--x--".replace("--", "-") == "x-x-"
+    assert "none".replace("q", "x") == "none"
+    let long = "ab".repeat(3000)
+    assert long.replace("b", "").len == 3000 and long.replace("b", "bcd").len == 12000
+    var s = long.replace("a", "")
+    s += "end"
+    assert s.len == 3003 and s.ends_with("bend") and long.len == 6000
+}
+test "upper and lower" {
+    assert "".upper() == "" and "aZ\u{e4}1".upper() == "AZ\u{e4}1" and "aZ\u{c4}[".lower() == "az\u{c4}["
+}
+test "sort_by_key moves each one to its place" {
+    for n in [0, 1, 2, 3, 7, 40, 5000] {
+        var rows: List<Row> = []
+        for i in 0..n { rows.push(Row{name: "r{i}", tags: [i, i + 1], n: i * 7919 % 13}) }
+        let was = rows
+        rows.sort_by_key(|r| r.n)
+        assert was.len == n
+        for i in 1..n {
+            assert rows[i - 1].n < rows[i].n or rows[i - 1].n == rows[i].n and rows[i - 1].tags[0] < rows[i].tags[0]      // equal ones stay in order
+        }
+        var sum = 0
+        for r in rows {
+            assert r.name == "r{r.tags[0]}" and r.tags.len == 2
+            sum += r.tags[0]
+        }
+        assert sum == n * (n - 1) / 2
+        rows.sort_by_key(|r| (r.name, r.n))
+        for i in 1..n { assert rows[i - 1].name < rows[i].name }
+        for i, r in was { assert r.tags[0] == i }
+    }
+}
+test "sorting leaves alone what the comparison made, and what comes after" {
+    var xs: List<i64> = []
+    for i in 0..3000 { xs.push(i * 7919 % 3001) }
+    let before = "text {xs.len}"
+    var ys = xs
+    ys.sort_by(|a, b| "{a:05}" < "{b:05}")
+    let after = before + "!"
+    var zs = [0; 4000]
+    for z in zs { assert z == 0 }
+    zs[0] = 1
+    xs.sort_by(|a, b| a < b)
+    let more = [0; 4000]
+    for m in more { assert m == 0 }
+    assert xs == ys and before == "text 3000" and after == "text 3000!"
+    xs.push(5)
+    for i in 0..5 { xs[i] = 9000 + i }
+    xs.sort_by(|a, b| a < b)
+    assert is_up(xs)
+}
+fn is_up(xs: []i64) -> bool {
+    for i in 1..xs.len { if xs[i - 1] > xs[i] { return false } }
+    return true
+}
+test "maps keep the order, also when they grow and shrink" {
+    var m: Map<str, i64> = {}
+    var keys: List<str> = []
+    var s = 1
+    for i in 0..20000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let k = "k{s / 8 % 3000}"
+        if s % 3 == 0 {
+            let at = keys.index_of(k)
+            assert (m.remove(k) != none) == (at != none)
+            if let p = at {
+                keys[p] = keys[keys.len - 1]
+                keys.pop()
+            }
+        } else {
+            if not m.has(k) { keys.push(k) }
+            m[k] = i
+        }
+    }
+    assert m.keys.len == keys.len
+    for i, k in keys { assert m.keys[i] == k and m.index_of(k) == i }
+    let ps = m.pairs()
+    assert ps.len == keys.len and Map<str, i64>{}.pairs().len == 0
+    for i, p in ps { assert p.0 == keys[i] and p.1 == m[keys[i]] }
+}
+test "append, map and to_list" {
+    var a: List<i64> = []
+    a.append([])
+    a.append([1, 2, 3])
+    a.append(a)
+    a.push(4)
+    assert a == [1, 2, 3, 1, 2, 3, 4]
+    let b = a[1..4].to_list().map(|x| [x; 2])
+    assert b == [[2, 2], [3, 3], [1, 1]]
+}

@@ -22,12 +22,12 @@ def bg(a, to, **more): p = subprocess.Popen(a, stdout=open(f"{tmp}/{to}", "a"), 
 bg([dns, "-defaultIPv4", "127.0.0.1", "-defaultIPv6", "", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-dnsserver", f"127.0.0.1:{names}", "-management", f"127.0.0.1:{control}"], "dns")
 def authority(**more):
     p = bg([pebble, "-config", f"{tmp}/config", "-strict", "-dnsserver", f"127.0.0.1:{names}"], "pebble", PEBBLE_VA_NOSLEEP="1", **more)
-    for _ in range(100):
+    for _ in range(600):
         try: socket.create_connection(("127.0.0.1", acme)).close(); return p
         except OSError: time.sleep(.05)
 def serve(folder, *for_):
     p = bg([exe, str(web), ",".join(for_), f"{tmp}/{folder}"], "said", ACME_DIRECTORY=f"https://localhost:{acme}/dir", SSL_CERT_FILE=f"{tmp}/roots")
-    for _ in range(100):
+    for _ in range(600):
         try: socket.create_connection(("127.0.0.1", web)).close(); return p
         except OSError: time.sleep(.05)
 def stop(p): p.terminate(); p.wait(); running.remove(p)

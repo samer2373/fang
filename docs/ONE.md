@@ -4,14 +4,21 @@
 
 | | what | how it is checked | state |
 |---|---|---|---|
-| 1 | No known bug that gives a wrong result, breaks memory, or crashes the compiler | all suites and fuzzers, both backends | open |
-| 2 | Whatever an older release accepted still compiles and passes its tests | `tests/compat.py NEW OLD TAG`, in CI for each change after 1.0 | open |
-| 3 | Nothing in the language or the standard library that we would want to rename or remove later | a review of every public name by people or models who did not write it; each finding is decided and written down | open |
-| 4 | Linux, macOS (Intel, Apple), Windows and WebAssembly pass the same tests | CI | open |
-| 5 | Attackers find nothing in a last round: compiler, http, json, regex, zip, image, tls, store | separate agents with the task to break it, on the version that is to be 1.0 | open |
-| 6 | The guide is right: each program in it compiles | `tests/guide.py` | open |
+| 1 | No known bug that gives a wrong result, breaks memory, or crashes the compiler | all suites and fuzzers, both backends | done: two reviewers who had not written the language tested what the guide says with well over a hundred programs; what they found is fixed and has tests, or is decided and written into the guide, and everything passes. That none is known does not mean that there is none |
+| 2 | Whatever an older release accepted still compiles and passes its tests | `tests/compat.py NEW OLD TAG`, in CI for each change after 1.0 | done for the changes that are meant: of 120 programs of 0.4.7, 18 are refused by 0.5.0, each for a rule that CHANGES.md lists. From 1.0 on that number has to be 0 |
+| 3 | Nothing in the language or the standard library that we would want to rename or remove later | a review of every public name by people or models who did not write it; each finding is decided and written down | done, see below |
+| 4 | Linux, macOS (Intel, Apple), Windows and WebAssembly pass the same tests | CI | done, seven jobs |
+| 5 | Attackers find nothing in a last round: compiler, http, json, regex, zip, image, tls, store | separate agents with the task to break it, on the version that is to be 1.0 | **in part**: three rounds found and closed many holes. The last one, on 0.5.0, ended early, because the safety filter of the model that did it stopped the task; what it had found by then is fixed. Instead there were two reviews for correctness, which do not look for attacks. Nobody outside of the project has attacked it |
+| 6 | The guide is right: each program in it compiles | `tests/guide.py` | done: 42 programs |
 | 7 | Programs run for hours without growing or stopping | a server under load, and a program that allocates all the time | open |
-| 8 | What is not promised is said: no outside security audit, no large user base yet, what is slower than elsewhere | README, guide | open |
+| 8 | What is not promised is said: no outside security audit, no large user base yet, what is slower than elsewhere | README, guide | done |
+
+## First things for 1.1
+
+- `d[j] = min(d[j - 1], ...)`: loops that read what the round before has written, as in tables of dynamic programming. LLVM reads it back from memory, in C and Rust with an array on the heap, too.
+  Keeping it in a register halves the time of an edit distance (0.19 s to 0.10 s when it is written that way by hand).
+- With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
+- An attack by people who do that for a living.
 
 ## Decided in the review of names and rules (for 3)
 

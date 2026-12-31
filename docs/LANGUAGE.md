@@ -303,7 +303,7 @@ per-thread arena, which costs an add and a compare.
 Loops give memory back by themselves, at the start of a round and nowhere else. When the rounds have made more than 1 MB, what is still needed is moved
 together, and the rest is free again; that takes as long as there is much to move, some milliseconds for 10 MB. Objects made with `new` are moved like everything else, and
 all references to them follow. Memory is kept until something further out gives it back: where a loop changes variables that hold slices, functions or a handle with text
-in it, where a slice of texts or lists still looks into something the loop changes, where more than a quarter is still needed, and in programs that call C.
+in it, where a slice of texts or lists still looks into something the loop changes, where more than half is still needed or it lies in very many small lists, and in programs that call C.
 A function that calls itself gives back what it made at its end, if it can leave nothing of that behind: it returns a number, a `bool` or the like, and
 nothing with room for texts, lists or references comes in as `mut` or `&mut`. Any other such function gives nothing back on the way, unless a loop does. An object from before the loop counts as needed as long as the loop runs, with all it
 leads to: whoever takes the first one out of a chain of objects should also set its `next = none` (or use a `Deque`).

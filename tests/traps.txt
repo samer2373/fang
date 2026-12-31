@@ -269,3 +269,10 @@ fn main() { print(-i64.min) }
 fn main() { for i in 9223372036854775806..=9223372036854775807 { print(i) } }
 ### a width of 2000000 is more than 1,000,000
 fn main() { print("{3:{2000000}}") }
+### index 2 out of bounds (len 2)
+fn block(a: []i64, b: []i64) {
+    for i in 0..min(a.len, b.len) / 2 {
+        print(a[i * 2 + 2])
+    }
+}
+fn main() { block([1, 2], [3, 4, 5]) }

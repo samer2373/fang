@@ -306,7 +306,9 @@ fn Comp.scaled_quotient(mut self, mut p: Prover, a: Lin, c: i64, t: i64) {
             if q.kind == NK.Bin and q.op == Op.Div and self.nodes[q.b].kind == NK.Int and self.nodes[q.b].x == c {
                 let qa = self.nodes[q.a]
                 let plain = qa.kind == NK.Bin and (qa.op == Op.Add or qa.op == Op.Sub) and self.nodes[qa.b].kind == NK.Int
-                let n = if plain { self.lin(mut p, q.a) } else { self.lin_simple(mut p, q.a) }
+                // lin_call has already related min(x.len, y.len) to both lengths.
+                // Reuse only surviving facts about the original call, never evaluate it again.
+                let n = if qa.kind == NK.Call { Lin{t: p.terms.get(0 - q.a - 1) ?? -1, c: 0} } else if plain { self.lin(mut p, q.a) } else { self.lin_simple(mut p, q.a) }
                 let slack = f.c + a.c
                 if n.t >= 0 and slack <= 0 and slack > -1048576 and p.le(0, n.t, n.c) {
                     p.add(t, n.t, n.c + slack * c)

@@ -39,6 +39,14 @@ New:
 
 - `fn str.trim(self) -> str`: a program or a package may have a method of its own with the name of one in the library. It counts in its own files only.
 
+Faster and smaller:
+
+- Programs that make many texts, lists and maps take less memory: a log analysis 100 MB instead of 258, a large text 114 instead of 184, sorting records 76 instead of 137. Loops give memory back when up to half of
+  it is still needed (it was a quarter), sorting gives back its own at once, and `replace`, `split`, `upper`, `map`, `append` ask for what they need.
+- A loop that changed a list with much unused room stopped giving memory back after a while.
+- Maps grow without working out the hashes of their keys again.
+- `for i in 0..min(a.len, b.len) / 8 { ... a[8 * i + k] ... }` needs no checks at run time: such loops are up to twice as fast.
+
 Fixed:
 
 - `--allow` and `fang audit` did not see four ways out of a program: `lookup_all` (asks name servers), `run_patiently` (starts programs), `private_dir` (makes a folder) and `is_link` (looks at files).

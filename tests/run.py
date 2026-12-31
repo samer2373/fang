@@ -275,6 +275,11 @@ for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/ref_tight.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "93"})
     if r.stdout != "4499998500000\n": bad.append(f"little room for references {m}: {r}")
+# room that a list does not use yet: with FANG_MEMORY lists get less of it, so look at what the program really took
+if sys.platform == "linux":
+    n += 1; subprocess.run([fang, "build", "--release", "--quiet", f"{here}/tidy_room.fang", "-o", f"{tmp}/w"])
+    p = subprocess.Popen([f"{tmp}/w"], stdout=subprocess.PIPE); said = p.stdout.read(); _, code, used = os.wait4(p.pid, 0); p.returncode = code
+    if code or said != b"3805075 111393271 50001\n" or used.ru_maxrss > 60 << 10: bad.append(f"a list with room in a loop: {code} {said} {used.ru_maxrss} KB")
 # loops as people write them: each makes far more than 40 MB, and what it needs is little
 def gives_back(a):
     i, m, (name, src) = a; p = f"{tmp}/gb{i}{m}"; open(p + ".fang", "w", encoding="utf-8").write(src); out = []
