@@ -6,6 +6,10 @@
   made three million linked objects took 750 MB and takes 20. Nothing has to be written for that. What is not given back is in the chapter on memory of `fang guide`.
 - Loops begin to do so after 1 MB instead of 8. Small programs need about 3 MB instead of 10, at the same speed.
 - A loop that calls functions which call each other in a circle could keep all memory until its end.
+- A function that calls itself gives back what it made at its end, if it returns a number or the like and is handed nothing in which it could leave something. A search
+  that tries all ways (queens on a board of 12) took 155 MB, and more the longer it ran; it takes less than 1.
+- `"abc".reverse()`, and `sort`, `sum`, `map` and others of a list on a text, said that a type cannot be inferred. Now the error says that a text has no such method, and what to write instead.
+  `sum` of texts and changing an object in a lambda got a fitting hint, too.
 
 ## 0.4.6
 

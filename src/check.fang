@@ -1084,7 +1084,10 @@ fn Comp.lvalue_in(mut self, n: i64, why: str) -> bool {
                 if o > 0 and not self.in_std { self.change(o, 0) }
                 return true
             }
-            self.err(nd.pos, "immutable", "cannot {why} through a read-only reference `&T`", "use `&mut T`")
+            var from = nd.a as i64
+            while self.nodes[from].kind == NK.Field { from = self.nodes[from].a }
+            let taken = self.nodes[from].kind == NK.Local and self.locals[self.nodes[from].x].taken
+            self.err(nd.pos, "immutable", "cannot {why} what a read-only reference `&T` leads to", if taken { "a lambda may only look at what it takes along: let it have `{self.syms[self.locals[self.nodes[from].x].name]}` as a parameter (`&mut T`), or use a loop" } else { "use `&mut T`" })
             return false
         }
         .Index => {
@@ -3414,6 +3417,16 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         // the program's own `sum` does not take `xs.sum()` away, unless it is for such a value
         if self.own.has(nd.sym) and di != 0 and self.sym_fn[nd.sym] != 0 and not self.fits_first(di, t) { di = self.sym_fn[nd.sym] }
         let k = self.types[t].kind
+        // what the library has for lists says nothing about another value
+        if di != 0 and self.fns[di].nparams > 0 and self.files[self.fns[di].file].is_std and self.nodes[self.params[self.fns[di].params].tnode].kind == NK.TSlice and k != TyK.Slice and k != TyK.Array and k != TyK.Opt and k != TyK.Err and not self.is_list(t) { di = 0 }
+        if di != 0 and self.syms[nd.sym] == "sum" and self.files[self.fns[di].file].is_std and (k == TyK.Slice or k == TyK.Array or self.is_list(t)) {
+            let e = if self.is_list(t) { self.elem_of(t) } else { self.types[t].elem as i64 }
+            let ek = self.types[e].kind
+            if e != 0 and ek != TyK.Int and ek != TyK.Float and ek != TyK.Err {
+                self.err(nd.pos, "type-mismatch", "`sum` adds up numbers, and this is a `{self.type_name(t)}`", if ek == TyK.Str { "texts: `xs.join(\"\")`" } else { "say which number: `xs.map(|x| x.amount).sum()`, or `xs.fold(0, |a, x| a + ...)`" })
+                return self.t_err
+            }
+        }
         if di == 0 and k == TyK.Slice {
             let mn = self.syms[nd.sym]
             if mn == "has" or mn == "index_of" or mn == "join" or mn == "to_list" or mn == "str" and self.types[t].elem as i64 == self.t_u8 { di = self.sym_fn[self.intern("__slice_{mn}")] }

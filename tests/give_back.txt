@@ -147,3 +147,35 @@ fn main() {
     for i in 0..300000 { t += odd(5) }
     print(t)
 }
+//// a function that calls itself and tries all ways
+fn free(rows: List<i64>, c: i64) -> bool {
+    for i, r in rows { if r == c or abs(r - c) == rows.len - i { return false } }
+    return true
+}
+fn place(n: i64, rows: List<i64>) -> i64 {
+    if rows.len == n { return 1 }
+    return attempt(n, rows, 0)
+}
+fn attempt(n: i64, rows: List<i64>, c: i64) -> i64 {
+    if c == n { return 0 }
+    var sum = attempt(n, rows, c + 1)
+    if free(rows, c) {
+        var next = rows
+        next.push(c)
+        sum += place(n, next)
+    }
+    return sum
+}
+fn main() { print(place(12, [])) }
+//// the same with a text for each way, and through another function
+fn part(xs: []i64, left: i64, chosen: str) -> i64 { return sums(xs[1..], left - xs[0], chosen + " {xs[0]}") }
+fn sums(xs: []i64, left: i64, chosen: str) -> i64 {
+    if left == 0 { return chosen.len }
+    if xs.len == 0 or left < 0 { return 0 }
+    return part(xs, left, chosen) + sums(xs[1..], left, chosen)
+}
+fn main() {
+    var xs: List<i64> = []
+    for i in 0..26 { xs.push(i * 3 % 17 + 1) }
+    print(sums(xs[..], 80, ""))
+}

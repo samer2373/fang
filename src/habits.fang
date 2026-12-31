@@ -80,6 +80,7 @@ fn method_habit(kind: str, name: str) -> str {
             "pad_left", "pad_right", "padStart", "padEnd", "ljust", "rjust", "zfill", "pad", "center" => "`\"\{s:8\}\"` fills up to 8 characters on the left, `\"\{s:<8\}\"` on the right, `\"\{s:<\{w\}\}\"` up to `w`, `\"\{n:08\}\"` with zeros"
             "join" => "it is the list that joins: `parts.join(\", \")`"
             "reverse", "reversed", "rev" => "`var cs = s.chars()`, then `cs.reverse()`"
+            "map", "filter", "any", "all", "fold", "sort", "sum", "largest", "smallest", "count_if", "find_if" => "`s.chars()` is a list of the characters (numbers); `for b in s \{ ... \}` goes through the bytes"
             "isdigit", "is_numeric", "is_digit", "isalpha", "is_alpha", "isalnum", "is_alnum", "isspace", "is_space" => "`s.parse_int() != none`; for one character `is_digit(s[i])`, `is_alpha`, `is_alnum`, `is_space`, `is_upper`, `is_lower`"
             else => ""
         }

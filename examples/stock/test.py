@@ -126,7 +126,13 @@ try:
     assert json.loads(call("/api/products/1/stock", {"kind": "Count", "amount": "50", "note": ""}, Cookie=bo)[1])["stock"] == 50 and json.loads(call("/api/moves", Cookie=bo)[1])["rows"][0]["by"] == "bo:b"
     y = json.loads(call("/api/orders", {"customer": "Z", "note": "", "paid": False, "lines": [{"product": 1, "qty": "1", "price": ""}]}, Cookie=bo)[1]); assert y["by"] == "bo:b"
     assert call("/api/logout", {}, Cookie=bo)[0] == 200; no(401, "log in", "/api/all", Cookie=bo)
-    codes = [call("/api/login", {"name": "Ann", "password": "guess"})[0] for _ in range(25)]; assert 429 in codes, codes
+    # (side by side: one after the other they can take longer than the ten seconds on a busy computer)
+    from concurrent.futures import ThreadPoolExecutor
+    def guess(_):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60); c.request("POST", "/api/login", json.dumps({"name": "Ann", "password": "guess"}), {"Content-Type": "application/json"})
+        code = c.getresponse().status; c.close(); return code
+    with ThreadPoolExecutor(8) as ex: codes = list(ex.map(guess, range(40)))
+    assert 429 in codes, codes
     import time; time.sleep(11)
     bo = cookie(call("/api/login", {"name": "bo:b", "password": "bo's secret"})[2]); assert call("/api/all", Cookie=bo)[0] == 200
     assert call("/api/people", {"name": "bo:b", "password": "another one", "owner": False}, Cookie=ann)[0] == 200; no(401, "log in", "/api/all", Cookie=bo)      # a new password ends what was open

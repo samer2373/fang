@@ -2012,3 +2012,19 @@ fn main() {}
 ### bad-pattern
 fn f(a: i64, b: i64) -> i64 { return match (a, b) { (1, x), (x, 1), (y, x) => x, _ => 2 } }
 fn main() {}
+### unknown-method
+fn main() { print("abc".reverse()) }
+### unknown-method
+fn main() { print("abc".map(|c| c)) }
+### type-mismatch
+fn main() {
+    let xs = ["a", "b"]
+    print(xs.sum())
+}
+### immutable
+struct A { n: i64 }
+fn main() {
+    let o = new A{n: 1}
+    let g = |x: i64| { o.n += x }
+    g(1)
+}

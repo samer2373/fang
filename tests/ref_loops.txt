@@ -159,3 +159,78 @@ fn main() {
         print("{k} {s}")
     }
 }
+//// functions that call themselves: most hand something on in some way, which must stay; the last ones leave nothing behind
+struct Node { name: str, kids: List<&mut Node>, tags: List<str> }
+struct Pair { n: i64, of: str }
+enum Tok { Num(i64), Word(str) }
+fn fill(mut out: List<str>, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    out.push("t{n}")
+    return fill(mut out, n - 1) + "x{n}".len
+}
+fn hang(o: &mut Node, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    let k = new Node{name: "n{n}", kids: [], tags: ["a{n}"]}
+    o.kids.push(k)
+    o.tags.push("on{n}")
+    return hang(k, n - 1) + hang(o, n / 2) + k.name.len
+}
+fn put(xs: [mut]str, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    xs[n % xs.len] = "p{n}"
+    return put(xs, n - 1) + "y{n}".len
+}
+fn last(mut s: str, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    s = "s{n}-{s.len}"
+    return last(mut s, n - 1) + s.len
+}
+fn text(n: i64) -> str { return if n == 0 { "" } else { "{n}" + text(n - 1) } }
+fn pair(n: i64) -> Pair { return if n == 0 { Pair{n: 0, of: "z"} } else { let p = pair(n - 1); Pair{n: p.n + "{n}".len, of: p.of + "{n % 7}"} } }
+fn may(n: i64) -> ?str { return if n == 0 { none } else { "{may(n - 1) ?? "e"}{n % 3}" } }
+fn tok(n: i64) -> Tok { return if n % 2 == 0 { Tok.Num("{n}".len) } else { match tok(n / 2) { .Num(k) => Tok.Word("w{k}"), .Word(w) => Tok.Word(w + "{n}") } } }
+fn res(n: i64) -> Result<i64, str> {
+    if n == 0 { return .Err("end{n}") }
+    let e = res(n - 1)
+    return match e { .Ok(v) => .Ok(v), .Err(t) => .Err(if t.len > 40 { t } else { t + "{n}" }) }
+}
+fn both(mut a: List<i64>, xs: List<str>, n: i64) -> bool {
+    if n == 0 { return xs.len > 3 }
+    var ys = xs
+    ys.push("b{n}")
+    a.push(ys.last()!.len)
+    return both(mut a, ys, n - 1) and "q{n}".len > 1
+}
+// these leave nothing behind
+fn even(n: i64, way: str) -> bool { return if n == 0 { way.len > 0 } else { not odd(n - 1, way + "e") } }
+fn odd(n: i64, way: str) -> bool { return if n == 0 { way.len < 0 } else { not even(n - 1, "{way.len}" + "o") } }
+fn count(xs: []str, way: List<str>, mut calls: i64) -> i64 {
+    calls += 1
+    if xs.len == 0 { return way.join("").len }
+    var more = way
+    more.push(xs[0] + "{calls % 10}")
+    let a = count(xs[1..], more, mut calls)
+    return a + count(xs[1..], way, mut calls)
+}
+fn deep(n: i64, f: fn(str) -> str) -> i64 {
+    if n == 0 { return f("").len }
+    let s = f("{n}")
+    for i in 0..3 { if i == n % 3 { return s.len + deep(n - 1, |x| f(x) + s) } }
+    return 0
+}
+fn main() {
+    var out: List<str> = []
+    print("{fill(mut out, 40)} {out[3]} {out[39]}")
+    let o = new Node{name: "o", kids: [], tags: []}
+    print("{hang(o, 12)} {o.kids.len} {o.tags[3]} {o.kids[2].name} {o.kids[0].kids[0].tags[0]} {o.tags.last()!}")
+    var xs = ["", "", ""]
+    print("{put(xs[..], 31)} {xs}")
+    var s = "begin"
+    print("{last(mut s, 9)} {s}")
+    print("{text(25)} {pair(30)} {may(9)!} {tok(63)} {res(30)}")
+    var a: List<i64> = []
+    print("{both(mut a, [], 33)} {a}")
+    var calls = 0
+    print("{even(50, "")} {odd(51, "a")} {count(["a", "bb", "c", "d", "e", "f"][..], [], mut calls)} {calls}")
+    print(deep(9, |x| x + "."))
+}

@@ -998,6 +998,9 @@ fn Comp.decl_c(mut self, l: i64) {
 }
 // A `Scratch` with the flag 1 gives no memory back, it keeps slot 45 as it was, see src/tidy.fang. Among the open blocks it has a number from here on.
 const WATCH = 1 << 40
+// And one with the flag 2 is around the whole body of a function that calls itself: it is run through very often, so it does nothing where nothing was asked for,
+// and leaves alone what other threads have.
+const LIGHT = 1 << 41
 // What src/tidy.fang does now and then with the variables in `nd.c`. It gets their addresses, and a variable whose address somebody has cannot stay in a
 // register, in all the rounds where nothing is to be done either. So it works on copies with the same names.
 fn Comp.rare_c(mut self, nd: Node) {
@@ -1033,9 +1036,10 @@ fn Comp.leave_marks(mut self) { self.leave_from(0) }
 fn Comp.leave_from(mut self, from: i64) {
     var scratches = 0
     var watches = 0
+    var light = 0
     for i in from..self.marks.len {
         let k = self.marks[i]
-        if k >= WATCH {
+        if k >= LIGHT { light = k } else if k >= WATCH {
             if watches == 0 { self.w("rt_set(45,m{k - WATCH}); ") }
             watches += 1
         } else {
@@ -1043,6 +1047,7 @@ fn Comp.leave_from(mut self, from: i64) {
             scratches += 1
         }
     }
+    if light != 0 { self.w("if(rt_get(0)!=m{light - LIGHT}) rt_mark_put(m{light - LIGHT}); ") }
 }
 // A print's own temporaries can be released if nothing else could have kept them.
 fn Comp.self_contained(self, n: i64, bl: i64) -> bool {
@@ -1237,6 +1242,14 @@ fn Comp.st(mut self, n: i64) {
                 self.st(nd.a)
                 self.marks.truncate(self.marks.len - 1)
                 self.w("rt_set(45,m{k}); \}\n")
+                return
+            }
+            if nd.flag == 2 {
+                self.w("\{ i64 m{k}=rt_get(0); ")
+                self.marks.push(LIGHT + k)
+                self.st(nd.a)
+                self.marks.truncate(self.marks.len - 1)
+                self.w("if(rt_get(0)!=m{k}) rt_mark_put(m{k}); \}\n")
                 return
             }
             self.w("\{ rt_scratch m{k}; rt_scratch_begin(&m{k}); ")

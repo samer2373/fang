@@ -275,6 +275,9 @@ def gives_back(a):
 with cf.ThreadPoolExecutor(4) as ex: n += len(list(ex.map(gives_back, [(i, m, c) for i, c in enumerate([x.split("\n", 1) for x in open(f"{here}/give_back.txt", encoding="utf-8").read().split("//// ")[1:]]) for m in ("--dev", "--release")])))
 # a parser that calls itself for each parenthesis: more than the 8 MB that a stack has by default
 open(f"{tmp}/deepc.fang", "w", encoding="utf-8").write('fn depth(s: str, mut at: i64) -> i64 {\n    if at >= s.len { return 0 }\n    at += 1\n    let d = depth(s, mut at)\n    return d + 1\n}\nfn main() {\n    var at = 0\n    print(depth("(".repeat(300_000), mut at))\n}\n')
+# in a release build a function whose last act is to call itself keeps no place for it, though it makes a text each time
+open(f"{tmp}/tail.fang", "w", encoding="utf-8").write('fn go(n: i64, s: str) -> i64 {\n    if n == 0 { return s.len }\n    return go(n - 1, "{n % 1000}")\n}\nfn see(n: i64, s: str) {\n    if n % 1000000 == 0 { print("at {n} {s}") }\n    if n > 0 { see(n - 1, "{n % 1000}") }\n}\nfn a(n: i64, s: str) -> bool { return if n == 0 { s.len == 1 } else { b(n - 1, "{n % 10}") } }\nfn b(n: i64, s: str) -> bool { return if n == 0 { s.len == 2 } else { a(n - 1, "{n % 10}") } }\nfn main() {\n    print(go(3000000, ""))\n    see(1000000, "")\n    print(a(1000000, ""))\n}\n')
+tool("last calls", ["run", "--release", f"{tmp}/tail.fang"], 0, "1\nat 1000000 \nat 0 1\ntrue\n")
 for m in ("--dev", "--release"): tool(f"deep calls {m}", ["run", m, f"{tmp}/deepc.fang"], 0, "300000\n")
 import glob
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)

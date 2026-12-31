@@ -138,7 +138,7 @@ struct Comp {
     // interned ids used by name
     t_err: i64, t_void: i64, t_bool: i64, t_i64: i64, t_u8: i64, t_f64: i64, t_f32: i64, t_str: i64, t_u64: i64, t_int: i64, t_flt: i64, t_none: i64, t_i32: i64,
     // see tidy.fang
-    no_tidy: bool, tidy_after: i64, t_moved: i64, loops_seen: Map<i64, Loop>, makes: List<bool>, keepable: Map<i64, bool>, keeps_fn: bool, tidied: i64,
+    no_tidy: bool, tidy_after: i64, t_moved: i64, loops_seen: Map<i64, Loop>, makes: List<bool>, keepable: Map<i64, bool>, keeps_fn: bool, whole_calls: bool, tidied: i64,
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
     kept: List<i64>, guarded: i64, cur_stmt: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, reach_slice: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, writes: i64, parts: List<Given>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,

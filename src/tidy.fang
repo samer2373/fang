@@ -41,6 +41,13 @@ fn Comp.tidy_loops(mut self) {
         if f.done and f.body != 0 and not self.files[self.fns[f.decl].file].is_std {
             self.cur_inst = i
             self.tidy_in(f.body, i)
+            if self.makes[i] and self.frees_all(i) {
+                let b = self.insts[i].body as i64
+                let pos = self.nodes[b].pos as i64
+                let all = self.tnode(NK.Scratch, pos, b, 0, self.t_void)
+                self.nodes[all].flag = 2
+                self.insts[i].body = self.tnode(NK.Block, pos, all, 0, self.t_void) as i32
+            }
         }
     }
     self.cur_inst = 0
@@ -55,6 +62,64 @@ fn Comp.tidy_in(mut self, first: i64, inst: i64) {
         if nd.kind == NK.While or nd.kind == NK.ForRange { if let l = self.loops_seen.get(n) { self.tidy(l, inst) } }
         n = nd.next
     }
+}
+
+// A function that calls itself, perhaps through others, and can leave nothing behind that it made: neither what it returns nor what it may change has
+// room for it. All of it is given back at its end then, as by a `scratch`: else the memory would grow with the number of calls.
+// Where it only goes on with another call (`return f(..)`) there is nothing to give back in between.
+fn Comp.frees_all(mut self, inst: i64) -> bool {
+    let f = self.insts[inst]
+    if self.has_ptr(f.ret, 0) { return false }
+    for i in f.first_local as i64..self.locals.len {
+        let v = self.locals[i]
+        if not v.is_param { break }
+        if self.has_ptr(v.ty, if v.mutable or v.by_ref { 0 } else { 2 }) { return false }
+    }
+    var seen = [false; self.makes.len]
+    var todo: List<i64> = []
+    self.whole_calls = false
+    self.calls_in(f.body, true, mut todo)
+    self.whole_calls = true
+    while todo.len > 0 {
+        let i = todo.pop()!
+        if i == inst { return true }
+        if i >= seen.len or seen[i] { continue }
+        seen[i] = true
+        self.calls_in(self.insts[i].body, false, mut todo)
+    }
+    return false
+}
+// `last`: the function is at its end after `first`, and calls that nothing comes after do not count
+fn Comp.calls_in(self, first: i64, last: bool, mut calls: List<i64>) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        let end = last and nd.next == 0
+        match nd.kind {
+            .TName, .TSlice, .TArray, .TRef, .TOpt, .TFn => { return }
+            .Block => { self.calls_in(nd.a, end, mut calls) }
+            .If => {
+                self.calls_in(nd.a, false, mut calls)
+                self.calls_in(nd.b, end, mut calls)
+                self.calls_in(nd.c, end, mut calls)
+            }
+            .ExprStmt => { self.calls_for(nd.a, end, mut calls) }
+            .Return => { self.calls_for(nd.a, not self.whole_calls, mut calls) }
+            else => {
+                if nd.kind == NK.Call and nd.flag != 4 { calls.push(nd.x) }
+                for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { self.calls_in(k, false, mut calls) } }
+            }
+        }
+        n = nd.next
+    }
+}
+fn Comp.calls_for(self, value: i64, last: bool, mut calls: List<i64>) {
+    let nd = self.nodes[value]
+    if last and nd.kind == NK.Call { self.calls_in(nd.b, false, mut calls) } else if last and nd.kind == NK.IfExpr {
+        self.calls_in(nd.a, false, mut calls)
+        self.calls_for(nd.b, true, mut calls)
+        self.calls_for(nd.c, true, mut calls)
+    } else { self.calls_in(value, false, mut calls) }
 }
 
 // Which functions ask for memory, themselves or by what they call? First those that do, then all who call one of them, and so on: functions
@@ -91,10 +156,23 @@ fn Comp.makes_itself(self, first: i64, mut calls: List<i64>) -> bool {
         let nd = self.nodes[n]
         match nd.kind {
             .TName, .TSlice, .TArray, .TRef, .TOpt, .TFn => { return false }
+            .Print => {
+                // gives back what it needed itself
+                let e = self.nodes[nd.a]
+                if e.kind == NK.Seq and self.self_contained(nd.a, self.nodes[e.a].x) {
+                    n = nd.next
+                    continue
+                }
+            }
             .New, .ArrayRep, .ArrayLit, .Interp, .Lambda => { return true }
             .Intrin => { if nd.x == IN.Grow as i64 { return true } }
             .Call => {
                 if nd.flag == 4 { return true }
+                // nobody needs the memory for a last message
+                if self.syms[self.fns[self.insts[nd.x].decl].sym] == "panic" and self.files[self.fns[self.insts[nd.x].decl].file].is_std {
+                    n = nd.next
+                    continue
+                }
                 calls.push(nd.x)
             }
             else => {}
