@@ -459,7 +459,7 @@ fn Comp.keep_text(mut self, t: i64) -> str {
                     o.add("m.deep -= 1\n")
                 }
             } else if self.is_map(t) {
-                o.add("x.slots = __keep_items(x.slots, x.slots.len, 8, mut m)\n__carry(mut x.keys, mut m)\n__carry(mut x.vals, mut m)\n")
+                o.add("x.__slots = __keep_items(x.__slots, x.__slots.len, 8, mut m)\n__carry(mut x.keys, mut m)\n__carry(mut x.vals, mut m)\n")
             } else {
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]

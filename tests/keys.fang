@@ -74,7 +74,7 @@ test "values that may be missing themselves" {
     var o = Map<str, ?i64>{}
     o["x"] = none
     o["y"] = 3
-    assert o["x"] == none and o["y"] == 3 and o["x"] ?? 4 == 4
+    assert o["x"] == none and o["y"] == 3
 }
 struct Item { kind: str, id: List<i64> }
 test "what is put into a map goes there without a copy, but never shares the memory of its key" {

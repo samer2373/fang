@@ -47,7 +47,7 @@ test "lists" {
     assert xs.has(3) and not xs.has(1) and xs.index_of(8)! == 3 and xs.first()! == 9
 }
 test "text" {
-    assert "a--b--".split_on("--").join("|") == "a|b|" and "aXbX".replace("X", "") == "ab"
+    assert "a--b--".split("--").join("|") == "a|b|" and "aXbX".replace("X", "") == "ab"
     assert "Grüße 😀".chars().len == 7 and "\xff\xc0\x80".chars().len == 3
     var b = List<u8>{}
     for c in "Grüße 😀".chars() { b.add_char(c) }
@@ -63,7 +63,7 @@ test "files" {
     assert write_file("{d}/a/b/z", "") and walk(d)!.join(",") == "{d}/a/b/z,{d}/a/x" and walk("{d}/")!.len == 2 and remove_file("{d}/a/b/z") and walk("{d}/no") == none
     let info = file_info("{d}/a/x")!
     assert info.modified_ms / 1000 == info.modified
-    assert rename("{d}/a/x", "{d}/y") and not exists("{d}/a/x")
+    assert move_file("{d}/a/x", "{d}/y") and not exists("{d}/a/x")
     assert remove_file("{d}/y") and not remove_file("{d}/y") and not remove_dir(d)
     assert remove_dir("{d}/a/b") and remove_dir("{d}/a") and remove_dir(d)
     if let x = list_dir(d) { assert false }

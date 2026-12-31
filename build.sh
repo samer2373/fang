@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 CC=${FANG_CC:-clang}
-FLAGS="-x c -O1 -std=gnu11 -w -fwrapv -fno-math-errno -fno-stack-protector -fno-strict-aliasing -fno-sanitize=undefined -DFANG_STRICT -ffp-contract=off"
+FLAGS="-x c -O1 -std=gnu11 -w -fwrapv -fno-math-errno -fno-stack-protector -fno-strict-aliasing -fno-sanitize=undefined -ffp-contract=off"
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) FLAGS="$FLAGS -nostdlib -static -march=x86-64-v2"; NATIVE=1 ;;
     Linux-aarch64) FLAGS="$FLAGS -nostdlib -static -mno-outline-atomics" ;;

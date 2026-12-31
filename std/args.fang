@@ -11,7 +11,7 @@
 //
 // understands `prog --limit 5 --dry-run --tag=a --tag b file.txt`. The values given to `read_args` hold where nothing else is said, and
 // `--help` prints them with the comments. A field with a name of one letter is used with one dash: `-n 5`.
-struct Arg_ { name: str, kind: str, start: str, about: str }
+struct Arg__ { name: str, kind: str, start: str, about: str }
 
 // Ends the program after `--help` (0) and with a message for whoever typed something wrong (2).
 fn read_args<T>(start: T, about: str) -> T {
@@ -46,13 +46,13 @@ fn read_command(all: List<List<str>>, about: str) -> str {
     let given = args()
     let name = if given.len > 0 { __name_of(given[0]) } else { "program" }
     let said = if given.len > 1 { given[1] } else { "" }
-    var names = List<Arg_>{}
+    var names = List<Arg__>{}
     for c in all {
         if c[0] == said {
             __set_slot(42, 1)
             return said
         }
-        names.push(Arg_{name: c[0]})
+        names.push(Arg__{name: c[0]})
     }
     if said != "" and said != "--help" and said != "-h" and said != "help" {
         eprint("{name}: there is no command `{said}`{__closest("--{said}", names).replace("`--", "`")}\n`{name} --help` lists the commands")
@@ -80,7 +80,7 @@ fn __stem(path: str) -> str {
 fn __dashed(name: str) -> str { return if name.len == 1 { "-{name}" } else { "--{name.replace("_", "-")}" } }
 // The same for words from anywhere, without ending the program. `given` begins after the name of the program.
 fn parse_args<T>(start: T, given: []str) -> Result<T, str> {
-    let all: List<Arg_> = __arg_list(start)
+    let all: List<Arg__> = __arg_list(start)
     var x = start
     var i = 0
     var only_rest = false
@@ -126,7 +126,7 @@ fn parse_args<T>(start: T, given: []str) -> Result<T, str> {
     return .Ok(x)
 }
 // The option that was meant, if one differs in a letter or two or begins like it.
-fn __closest(said: str, all: List<Arg_>) -> str {
+fn __closest(said: str, all: List<Arg__>) -> str {
     var best = 3
     var name = ""
     for a in all {
@@ -156,7 +156,7 @@ fn __apart(a: str, b: str) -> i64 {
     return row[b.len]
 }
 fn args_help<T>(start: T, name: str, about: str) -> str {
-    let all: List<Arg_> = __arg_list(start)
+    let all: List<Arg__> = __arg_list(start)
     var b = List<u8>{}
     var rest = ""
     var wide = 6
@@ -176,9 +176,9 @@ fn args_help<T>(start: T, name: str, about: str) -> str {
     return b.str()
 }
 // The compiler writes these for each type.
-fn __arg_list<T>(x: T) -> List<Arg_> { return [] }
+fn __arg_list<T>(x: T) -> List<Arg__> { return [] }
 fn __arg_put<T>(mut x: T, name: str, text: str, mut why: str) -> bool { return false }
 fn __arg_value<T>(text: str, mut why: str) -> T { return __arg_zero() }
-struct ArgZero_<T> { v: T }
-fn __arg_zero<T>() -> T { return ArgZero_<T>{}.v }
+struct ArgZero__<T> { v: T }
+fn __arg_zero<T>() -> T { return ArgZero__<T>{}.v }
 fn __wide(s: str, n: i64) -> str { return "{s}{" ".repeat(max(n - s.len, 0))}" }

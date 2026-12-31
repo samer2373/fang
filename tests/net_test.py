@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Connections to a server that behaves well and badly. usage: net_test.py FANG --dev|--release [ALLOW]"""
 import os, socket, subprocess, sys, threading, time
+os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang = os.path.abspath(sys.argv[1]); mode = sys.argv[2]; allow = ["--allow", sys.argv[3]] if len(sys.argv) > 3 else []
 here = os.path.dirname(os.path.abspath(__file__)); l = socket.create_server(("127.0.0.1", 0)); hold = []
 def serve():

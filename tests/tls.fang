@@ -1,3 +1,4 @@
+//! looks inside the standard library
 // Encryption against published examples, and certificates good, bad and damaged.
 use "std/tls"
 use "std/crypto"
@@ -18,12 +19,12 @@ test "ChaCha20-Poly1305 (RFC 8439)" {
     assert unseal(key, b("070000004041424344454647"), b("50515253c0c1c2c3c4c5c6c7"), s) == text and unseal(key, b("070000004041424344454647"), "", s) == none
 }
 test "AES-128-GCM (test cases 2 and 4 of McGrew and Viega)" {
-    assert hex(aes_seal("\0".repeat(16), "\0".repeat(12), "", "\0".repeat(16))) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
+    assert hex(__aes_seal("\0".repeat(16), "\0".repeat(12), "", "\0".repeat(16))) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
     let p = b("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
     let a = b("feedfacedeadbeeffeedfacedeadbeefabaddad2")
-    let s = aes_seal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, p)
+    let s = __aes_seal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, p)
     assert hex(s[0..16]) == "42831ec2217774244b7221b784d0d49c" and hex(s[s.len - 16..s.len]) == "5bc94fbc3221a5db94fae95ae7121a47"
-    assert aes_unseal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, s) == p
+    assert __aes_unseal(b("feffe9928665731c6d6a8f9467308308"), b("cafebabefacedbaddecaf888"), a, s) == p
 }
 test "X25519 (RFC 7748)" {
     assert hex(x25519(b("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), b("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"))) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
@@ -45,8 +46,8 @@ test "signatures with new keys" {
         for n in [0, 1, 1000] {
             let data = random_bytes(n).str()
             let s = sign(again, data)
-            assert check_signature(k.open, signs_as(k), data, s) and sign(k, data) != s
-            assert not check_signature(k.open, signs_as(k), "{data}.", s) and not check_signature(new_key(bits).open, signs_as(k), data, s)
+            assert check_signature(k.open, __signs_as(k), data, s) and sign(k, data) != s
+            assert not check_signature(k.open, __signs_as(k), "{data}.", s) and not check_signature(new_key(bits).open, __signs_as(k), data, s)
         }
     }
     assert match read_key("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
@@ -54,14 +55,14 @@ test "signatures with new keys" {
         .Ok(k) => false
     }
     // a key cut or changed anywhere is refused or is another key, never a crash
-    let d = pem_blocks(key_text(new_key(256)), "PRIVATE KEY")[0]
+    let d = __pem_blocks(key_text(new_key(256)), "PRIVATE KEY")[0]
     for i in 0..d.len {
         var b = List<u8>{}
         b.add(d)
         b[i] = b[i] ^ 0x81
         for x in [d[0..i], b.str()] {
             match read_key(pem_text(x, "PRIVATE KEY")) {
-                .Ok(k) => { assert check_signature(k.open, signs_as(k), "x", sign(k, "x")) }
+                .Ok(k) => { assert check_signature(k.open, __signs_as(k), "x", sign(k, "x")) }
                 .Err(e) => {}
             }
         }
@@ -72,7 +73,7 @@ test "a sealed box" {
     for n in [0, 1, 15, 16, 17, 63, 64, 65, 1000] {
         let text = random_bytes(n).str()
         let s = encrypt(key, text)
-        assert s.len == n + 40 and decrypt(key, s) == text and s != encrypt(key, text) and decrypt(random_bytes(32).str(), s) == none
+        assert s.len == n + 41 and decrypt(key, s) == text and decrypt(key, s[1..]) == text and s != encrypt(key, text) and decrypt(random_bytes(32).str(), s) == none
         for i in 0..s.len {
             if i % 7 != n % 7 { continue }
             var d = List<u8>{}
@@ -86,11 +87,11 @@ test "a sealed box" {
 
 const TIME = 1800000000
 fn part(name: str) -> List<str> {
-    for p in embed("certs.txt").split_on("### ") { if p.starts_with("{name}\n") { return pem_blocks(p, "CERTIFICATE") } }
+    for p in embed("certs.txt").split("### ") { if p.starts_with("{name}\n") { return __pem_blocks(p, "CERTIFICATE") } }
     panic(name)
     return []
 }
-fn why(name: str) -> str { return check_certificates(part(name), "localhost", part("roots"), TIME) }
+fn why(name: str) -> str { return __check_certificates(part(name), "localhost", part("roots"), TIME) }
 test "certificates" {
     for n in ["ok-p256-p384-inter", "ok-p384-p256", "ok-p384-rsa-inter", "ok-rsa-p256-inter", "ok-rsa-p384", "ok-rsa4-rsa3", "ok-rsa4-rsa4-inter", "ok-server", "ok-path"] { assert why(n) == "" }
     let unknown = "the certificate was not issued by an authority this computer trusts"
@@ -99,11 +100,11 @@ test "certificates" {
     assert why("bad-client").ends_with("not for servers") and why("bad-critical").ends_with("not for servers") and why("bad-name").ends_with("but for other.org") and why("bad-none") != ""
     let ok = part("ok-p384-p256")
     let roots = part("roots")
-    assert check_certificates(ok, "127.0.0.1", roots, TIME) == "" and check_certificates(ok, "127.0.0.2", roots, TIME) != ""
-    assert check_certificates(ok, "a.test.org", roots, TIME) == "" and check_certificates(ok, "test.org", roots, TIME) != "" and check_certificates(ok, "a.b.test.org", roots, TIME) != "" and check_certificates(ok, ".test.org", roots, TIME) != ""
-    assert check_certificates(ok, "localhost", [], TIME) != "" and check_certificates(ok, "localhost", [ok[0]], TIME) == ""
+    assert __check_certificates(ok, "127.0.0.1", roots, TIME) == "" and __check_certificates(ok, "127.0.0.2", roots, TIME) != ""
+    assert __check_certificates(ok, "a.test.org", roots, TIME) == "" and __check_certificates(ok, "test.org", roots, TIME) != "" and __check_certificates(ok, "a.b.test.org", roots, TIME) != "" and __check_certificates(ok, ".test.org", roots, TIME) != ""
+    assert __check_certificates(ok, "localhost", [], TIME) != "" and __check_certificates(ok, "localhost", [ok[0]], TIME) == ""
 }
-fn say(name: str) -> str { return check_certificates(part(name), "localhost", part("limits"), TIME) }
+fn say(name: str) -> str { return __check_certificates(part(name), "localhost", part("limits"), TIME) }
 test "authorities with limits" {
     for n in ["yes-limit", "yes-limit-below", "yes-limit-address", "yes-rules", "yes-usage"] { assert say(n) == "" }
     for n in ["no-limit", "no-limit-second", "no-never", "no-never-star", "no-limit-address"] { assert say(n).contains("not issued by an authority") }
@@ -124,7 +125,7 @@ test "damaged certificates are refused" {
                     2 => { d.remove(r.range(0, d.len)) }
                     else => { d.truncate(r.range(0, d.len)) }
                 }
-                if d.str() != good { assert check_certificates([d.str()], "localhost", roots, TIME) != "" }
+                if d.str() != good { assert __check_certificates([d.str()], "localhost", roots, TIME) != "" }
             }
         }
     }

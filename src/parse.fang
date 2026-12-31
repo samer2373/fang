@@ -157,6 +157,15 @@ fn Comp.ident(mut self, what: str) -> i64 {
     return self.s_wild
 }
 
+// The name of something new. Those that end in `__` are of parts inside the standard library.
+fn Comp.new_name(mut self, what: str) -> i64 {
+    let pos = self.pos()
+    let s = self.ident(what)
+    let name = self.syms[s]
+    if name.len > 2 and name.ends_with("__") and not self.files[self.cur_file].is_std { self.err(pos, "reserved-name", "names that end in `__` belong to the inside of the standard library", "for something private to its file, put `__` at the beginning") }
+    return s
+}
+
 // ---- types ----
 fn Comp.parse_type(mut self) -> i64 {
     if self.nest > 250 {
@@ -967,7 +976,7 @@ fn Comp.map_lit(mut self) -> i64 {
         self.skip_nl()
     }
     self.want(P.RBrace, "to close the map")
-    return self.node(NK.Call, pos, self.name_node(pos, self.std_sym("map_with")), self.node(NK.ArrayLit, pos, pairs, 0))
+    return self.node(NK.Call, pos, self.name_node(pos, self.std_sym("__map_with")), self.node(NK.ArrayLit, pos, pairs, 0))
 }
 fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
     var first = 0
@@ -1663,6 +1672,7 @@ fn Comp.one_more(mut self, e: i64) -> i64 {
     self.nodes[one].x = 1
     let sum = self.node(NK.Bin, nd.pos, e, one)
     self.nodes[sum].op = Op.Add
+    self.nodes[sum].flag = 9
     return sum
 }
 // At the comma of `"a" => assert x, "b" => ...` or `"a" => assert x, "b", "c" => ...`: does the text behind it begin another arm?
@@ -1841,13 +1851,13 @@ fn Comp.fn_decl(mut self, ext: i64) {
     var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, ext: ext as i32}
     d.tparams = self.tpsyms.len as i32
     let npos = self.pos()
-    var name = self.ident("a function name")
+    var name = self.new_name("a function name")
     d.pos = npos as i32
     var ntp = self.tparams_decl()
     let own = ntp                       // type parameters of the receiver
     if self.eat(P.Dot) {
         d.recv = self.seen_by(name, self.files[self.cur_file]) as i32
-        name = self.ident("a method name")
+        name = self.new_name("a method name")
         ntp += self.tparams_decl()
     }
     if d.recv == 0 {
@@ -1950,8 +1960,17 @@ fn Comp.fn_decl(mut self, ext: i64) {
     self.fns.push(d)
     if d.recv != 0 {
         let key = d.recv as i64 * 67108864 + d.sym
-        if self.methods.has(key) { self.err(npos, "duplicate", "method is already defined", "rename or remove one of them") }
-        self.methods.set(key, id)
+        let f = self.files[self.cur_file]
+        let before = self.methods.get(key) ?? 0
+        if before != 0 and self.files[self.fns[before].file].is_std and not f.is_std and not self.over.has(key * 4096 + f.unit) {
+            self.over.set(key * 4096 + f.unit, id)
+            var units = self.also.get(key) ?? []
+            units.push(f.unit)
+            self.also.set(key, units)
+        } else {
+            if before != 0 { self.err(npos, "duplicate", "method is already defined", "rename or remove one of them") }
+            self.methods.set(key, id)
+        }
     } else {
         if self.sym_fn[name] != 0 and not self.shared_name(name, self.fns[self.sym_fn[name]].pos) { self.err(npos, "duplicate", "function `{self.syms[name]}` is already defined", "rename or remove one of them") }
         self.sym_fn[name] = id as i32
@@ -2009,7 +2028,7 @@ fn Comp.default_fn(mut self, t: i64, of: TypeDecl) -> i64 {
 fn Comp.type_decl(mut self, is_enum: bool) {
     self.p += 1
     let pos = self.pos()
-    let word = self.ident("a type name")
+    let word = self.new_name("a type name")
     let name = self.seen_by(word, self.files[self.cur_file])
     if not is_type_name(self.syms[name]) and name != self.s_wild { self.err(pos, "type-case", "type names start with an uppercase letter", "") }
     var d = TypeDecl{sym: name as i32, pos: pos as i32, is_enum: is_enum, tparams: self.tpsyms.len as i32}
@@ -2020,7 +2039,7 @@ fn Comp.type_decl(mut self, is_enum: bool) {
     while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
         let p0 = self.p
         let fpos = self.pos()
-        let fname = if self.toks[self.p].kind == TK.Int and self.files[self.cur_file].is_std { self.part_name() } else { self.ident(if is_enum { "a variant name" } else { "a field name" }) }
+        let fname = if self.toks[self.p].kind == TK.Int and self.files[self.cur_file].is_std { self.part_name() } else { self.new_name(if is_enum { "a variant name" } else { "a field name" }) }
         var t = 0
         var last = 0
         var made = 0
@@ -2093,7 +2112,7 @@ fn Comp.parse_file(mut self) {
         let pos = self.pos()
         self.decl_from = pos
         if self.at(P.Fn) { self.fn_decl(0) } else if self.at(P.Struct) { self.type_decl(false) } else if self.at(P.Enum) { self.type_decl(true) } else if self.eat(P.Const) {
-            let word = self.ident("a constant name")
+            let word = self.new_name("a constant name")
             let name = self.seen_by(word, self.files[self.cur_file])
             var t = 0
             if self.eat(P.Colon) { t = self.parse_type() }

@@ -117,7 +117,7 @@ TO = {
  "list literal": ("", "var t: List<List<i64>> = [ONLY7, X]", "t[1]"),
  "map set": ("var t = Map<i64, List<i64>>{}", "t.set(1, X)", "t[1]"),
  "map index": ("var t = Map<i64, List<i64>>{}", "t[1] = X", "t[1]"),
- "map entry": ("var t = Map<i64, List<i64>>{}", "t.entry(1, X)", "t[1]"),
+ "map entry": ("var t = Map<i64, List<i64>>{}", "t.set(1, X)", "t[1]"),
  "queue push": ("var t = Deque<List<i64>>{}", "t.push(X)", "t.first()!"),
  "queue push front": ("var t = Deque<List<i64>>{}", "t.push_front(X)", "t.first()!"),
  "queue set": ("var t = Deque<List<i64>>{}\n    t.push(ZERO)", "t.set(0, X)", "t.first()!"),

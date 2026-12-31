@@ -707,6 +707,7 @@ fn c_safe(n: str, i: i64) -> str {
 fn c_type_name(n: str) -> str {
     var s = n
     while s.starts_with("_") { s = s[1..] }
+    while s.ends_with("__") { s = s[..s.len - 1] }
     if s == "" { return "Unnamed" }
     if c_digit(s[0]) { s = "C{s}" }
     return "{s[0..1].upper()}{s[1..]}"

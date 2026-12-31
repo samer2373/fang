@@ -61,3 +61,16 @@ jobs:
       - run: ./build.sh
       - run: python3 tests/platform_test.py ./fang wasm /tmp/fang-work node --no-warnings tests/wasi.mjs
       - run: python3 tests/web_par_test.py ./fang $(which google-chrome)
+  # what 1.0 accepts, every later 1.x accepts, and it does the same
+  promise:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: ./build.sh
+      - run: |
+          if ! git rev-parse -q --verify refs/tags/v1.0.0; then echo "there is no 1.0 yet"; exit 0; fi
+          git worktree add /tmp/first v1.0.0 && (cd /tmp/first && ./build.sh)
+          python3 tests/compat.py ./fang /tmp/first/fang v1.0.0
+      - run: python3 tests/long_test.py ./fang 3

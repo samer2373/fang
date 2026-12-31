@@ -1,4 +1,5 @@
 use "std/ui"
+use "std/compiler"
 use "std/random"
 use "std/fs"
 

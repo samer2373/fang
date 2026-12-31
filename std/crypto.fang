@@ -206,11 +206,12 @@ fn sha384(data: str) -> List<u8> { return __sha5(__START384, data, 48) }
 
 // ---- encryption: XChaCha20-Poly1305 ----
 // Makes `data` unreadable for everyone without the key, 32 secret bytes: `random_bytes(32).str()`, or from a password with
-// `pbkdf2(password, salt, 600000).str()`. The same data gives something else each time. The result is 40 bytes longer.
+// `pbkdf2(password, salt, 600000).str()`. The same data gives something else each time. The result is 41 bytes longer.
 fn encrypt(key: str, data: str) -> str {
     if key.len != 32 { panic("encrypt: the key must have 32 bytes, this one has {key.len}: use random_bytes(32) or pbkdf2") }
     let nonce = random_bytes(24).str()
     var out = List<u8>{}
+    out.push(1)                 // which way this was done, so that there can be others one day
     out.add(nonce)
     out.add(seal(__sub_key(key, nonce), "\0\0\0\0{nonce[16..24]}", "", data))
     return out.str()
@@ -218,6 +219,10 @@ fn encrypt(key: str, data: str) -> str {
 // `none` if the key is another one, or if anything was changed.
 fn decrypt(key: str, sealed: str) -> ?str {
     if key.len != 32 { panic("decrypt: the key must have 32 bytes, this one has {key.len}") }
+    if sealed.len > 40 and sealed[0] == 1 { if let data = __unlock(key, sealed[1..]) { return data } }
+    return __unlock(key, sealed)          // before version 0.5 there was no first byte
+}
+fn __unlock(key: str, sealed: str) -> ?str {
     if sealed.len < 40 { return none }
     return unseal(__sub_key(key, sealed[0..24]), "\0\0\0\0{sealed[16..24]}", "", sealed[24..sealed.len])
 }

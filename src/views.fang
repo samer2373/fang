@@ -48,7 +48,7 @@ const BACK = -1
 const BEHIND = -2           // held by something behind a reference, there at `at`
 const DOES = -3             // not a slice: the function itself has let this list grow
 const STILL = -4            // not a slice either: the parameter `root` may still have at `path` the list it came with
-const GROWS = " push append str add add_int add_u64 add_char add_base add_special add_fixed add_float add_f32 add_shortest pad_right pad_zero "
+const GROWS = " push append str add add_int __add_u64 add_char __add_base __add_special __add_fixed __add_float __add_f32 __add_shortest __pad_right __pad_zero "
 const TAKES_FN = " map any all count find fold "
 const WRITES = " pop pop_front truncate clear remove "
 

@@ -1,5 +1,55 @@
 # Changes that may concern your programs
 
+## 0.5.0
+
+The last version with changes that can refuse old programs, before 1.0. Each error says what to write. What is promised from 1.0 on is in the last chapter of `fang guide`.
+
+What may concern your programs:
+
+- A name of a module of the library needs the `use` of that module in the program: that another module, or a package, uses it too is not enough. `std/https` and `std/acme` bring `std/http` along,
+  `std/tls` brings `std/net`, `std/draw`, `std/image` and `std/ui` bring what they draw on.
+- Shifting by less than 0, or by the number of bits or more, stops the program (exit code 101). Until now only the low bits of the count were used. Write `x << (n & 63)` for that.
+- In a pattern, a name in small letters always takes any value. A constant that is compared needs a capital letter at the beginning; one with a small letter in the same file is an error.
+- A slice, or something with a slice in it, can no longer be the key of a map or set: what it points at may change, and then it was not found again. Use a `str` or a `List`.
+- `m[k] ?? x` is an error where the map holds optionals: it could mean two things.
+- `match` on an `Event` of `std/window` needs an `else`: there will be more kinds.
+- Renamed: `escape` of `std/http` is `escape_html`, `open()` of a connection and of `std/live` is `is_open()`, `rename` of `std/fs` was the same as `move_file` and is gone.
+- `Store.save` gives `false` for a `str` that is not UTF-8. Until now the bytes that JSON cannot hold were replaced, and it said that all was well.
+- `encrypt` puts one byte in front that says how it was done. `decrypt` reads what older versions made; older versions cannot read the new.
+- What was never meant for programs is no longer visible, like `Map.entry`, `List.grow`, `hash_int` (`hash(x)` is there), `write_exe`, and the inner parts of `std/tls`, `std/zip` and `std/regex`.
+- No type or function may have a name that ends in `__`.
+- Release builds no longer put `a*b+c` into one step, so their floating-point results are the same as those of `--dev`, to the last digit. `--fast-fp` brings that back; it made
+  programs like the Mandelbrot benchmark a fifth faster. `--strict-fp` is still taken and is what happens anyway.
+- A constant cannot call functions (but `min max abs sqrt floor` and `embed`): they ran again at each place that used it.
+- `m.vals` of a map: its elements can be changed, but not how many there are or their order. That gave the keys the wrong values.
+- `Store.save` also gives `false` for a number that is `nan` or infinite and for more than 200 levels, for the same reason: it saved them, and `load` stopped the program.
+- A struct that holds one with private fields cannot be made without giving it, and a number cannot be turned into an enum with private variants, outside of the file that declares them.
+- `print` no longer shows what a type of the library keeps for itself.
+- `fang run --locked` and the others look at all files of a package, not only at `.fang`: what it gives to the C compiler or takes in with `embed` could be changed without a word.
+- `-x` where `x` is known to be the smallest number of a type below 64 bits stops the program, as it does when `x` is not known. It gave a number that the type cannot hold.
+
+New:
+
+- `fn str.trim(self) -> str`: a program or a package may have a method of its own with the name of one in the library. It counts in its own files only.
+
+Fixed:
+
+- `--allow` and `fang audit` did not see four ways out of a program: `lookup_all` (asks name servers), `run_patiently` (starts programs), `private_dir` (makes a folder) and `is_link` (looks at files).
+  On Linux the lock in the kernel refused them all the same; on other systems nothing did. A test now follows every public function of the library to the system calls it can reach.
+- Whole numbers that are written down and too large when put together, like `4294967296 * 4294967296`, wrapped around without a word. They stop the program like any other sum.
+- Private functions, constants and variants (`__name`) of another file or of the library could be reached in roundabout ways: as a value, as a method, from a lambda, through JSON.
+- `for b in a..=b` with a small type can go up to its largest number: `0 as u8..=255 as u8` stopped with an overflow.
+- A constant can stand in a pattern beside `none`: `match x { LIMIT => ..., none => ..., _ => ... }`.
+- `Canvas.polygon` could not be called at all. A test now checks every function of the library, also those that no example uses.
+- `req.work`, `at_once` and `start` carry `nan`, infinite numbers and deep values; they stopped the program.
+- A server could run out of memory when hundreds of connections sent large bodies and never finished. All that is on its way in may now take 256 MB; what is too much gets a 503.
+- `pretty_json` of a text like `[[[[...` could fill the memory with spaces.
+- A folder `std` in your own program was taken for the library, depending on the folder `fang` was started in.
+- `use "std/live"` is enough for the `Call` that `join_with` takes.
+- `find_from` and `index_from` with a place near the largest number stopped the program; `{c:c}` of what is no character gives the replacement character; a width over 1,000,000
+  in `{x:{w}}` stops the program with a message instead of filling the memory.
+- Larger programs with `par for` that also use functions as values could fail to build with `--release`: two names in the generated C could be the same. Also in all earlier versions.
+
 ## 0.4.8
 
 - Long texts that grow piece by piece are quick in all ways to write it: `s = s + x`, `s = "{s}{x}"`, also in a field of an object, and when other texts are made in between. Until now

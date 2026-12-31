@@ -2104,3 +2104,113 @@ fn main() {
 }
 ### unknown-name
 fn main() { let b = { name: 1 } }
+
+### map-optional
+fn main() {
+    let m: Map<str, ?i64> = {"a": none}
+    print(m["a"] ?? 1)
+}
+### slice-key
+fn main() {
+    let xs = [1, 2]
+    var m = Map<[]i64, i64>{}
+    m.set(xs[..], 1)
+}
+### slice-key
+struct K { of: []i64 }
+fn main() {
+    var s = Set<K>{}
+    s.add(K{of: [1]})
+}
+### missing-use
+use "std/draw"
+fn main() { print(crc32("a")) }
+### missing-use
+use "std/fetch"
+fn main() { print(sha256("a").len) }
+### private
+use "std/args"
+fn main() {
+    let a = List<Arg__>{}
+    print(a.len)
+}
+### private
+use "std/net"
+fn main() { print(__dns_addresses("", 1).len) }
+### reserved-name
+fn my__(x: i64) -> i64 { return x }
+fn main() { print(my__(1)) }
+### reserved-name
+struct Point__ { x: i64 }
+fn main() {}
+### bad-pattern
+const low = 3
+fn main() { print(match 4 { low => 1, else => 2 }) }
+### non-exhaustive
+use "std/window"
+fn f(e: Event) { match e { .KeyDown(a, b) => {}, .KeyUp(a) => {}, .Text(s) => {}, .MouseMove(x, y) => {}, .MouseTurn(x, y) => {}, .MouseDown(x, y, b) => {}, .MouseUp(x, y, b) => {}, .Wheel(x) => {}, .Resize(w, h) => {}, .Focus(b) => {} } }
+fn main() {}
+### duplicate
+fn str.trim(self) -> str { return "a" }
+fn str.trim(self) -> str { return "b" }
+fn main() {}
+### duplicate
+fn Map<K, V>.has(self, k: K) -> bool { return true }
+fn Map<K, V>.has(self, k: K) -> bool { return true }
+fn main() {}
+### private
+fn main() {
+    let m = {"a": 1}
+    print(m.__find_slot("a", 1))
+}
+### private
+fn main() { let f = __alloc }
+### private
+fn main() { print((8).__alloc()) }
+### private
+fn main() { print([1 as u64].map(|x| __hash_int(x))) }
+### private
+fn main() {
+    var m = {"a": 1}
+    m.__entry("a")
+}
+### private
+fn main() { let m = __map_with([("a", 1)]) }
+### private
+use "std/regex"
+fn main() { print(__RE_ROOM) }
+### map-internals
+fn main() {
+    var m = {"a": 1, "b": 2}
+    m.vals.remove(0)
+}
+### map-internals
+fn main() {
+    var m = {"a": 1, "b": 2}
+    m.vals = []
+}
+### map-internals
+fn main() {
+    var m = {"b": 1, "a": 2}
+    m.vals.sort()
+}
+### const-call
+fn sq(x: i64) -> i64 { return x * x }
+const NINE = sq(3)
+fn main() { print(NINE) }
+### const-call
+const WORDS = "a b".split(" ")
+fn main() { print(WORDS) }
+### const-call
+use "std/time"
+const START = {"a": [now()]}
+fn main() { print(START) }
+### array-len
+fn f(xs: [9223372036854775807 + 2]i64) {}
+fn main() {}
+### json-type
+use "std/json"
+enum Kind { A, __B }
+fn main() {
+    let k: ?Kind = from_json("\"__B\"")
+}

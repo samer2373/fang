@@ -80,7 +80,7 @@ fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
     if sql.index(0) != none { return .Err("the command contains a zero byte") }
     if values.len > 65535 { return .Err("more than 65535 values") }
     for v in values { if let s = v { if s.len > 1 << 30 { return .Err("a value of more than 1 GB") } } }
-    self.link.start_clock()
+    self.link.__start_clock()
     var bind = PgPacket__{}
     bind.text("")
     bind.text("")
@@ -232,7 +232,7 @@ fn PgMessage__.__complaint(self) -> str {
 }
 fn Postgres.__log_in(self, user: str, secret: str, base: str) -> Result<bool, str> {
     if user.index(0) != none or base.index(0) != none { return .Err("a name contains a zero byte") }
-    self.link.start_clock()
+    self.link.__start_clock()
     self.__tell(0, "\0\x03\0\0user\0{user}\0database\0{base}\0client_encoding\0UTF8\0\0")
     let nonce = random_token(18)
     let hello = "n=,r={nonce}"

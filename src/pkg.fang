@@ -133,16 +133,29 @@ fn check_locked(root: str, used: []str) {
         let head = pkg_head(dir)
         if head != p.commit { give_up("{dir} is at {if head == "" { "an unknown version" } else { head[..12] }}, and {root}{PKGS} says {p.commit[..12]}; `fang add` gets that one") }
         // compared by content: what git was told to overlook in its list of files does not hide a change
-        let names = git(["-C", dir, "ls-tree", "-r", "-z", "--name-only", head])
-        let known = names.out.split('\0')
-        for file in known {
-            if file == "" or not file.ends_with(".fang") { continue }
-            let was = git(["-C", dir, "rev-parse", "{head}:{file}"])
-            let is = git(["-C", dir, "hash-object", "--no-filters", "--", file])
-            if was.code != 0 or was.out != is.out { give_up("{dir}/{file} is not what the package's version {head[..12]} has in it") }
+        let tree = git(["-C", dir, "ls-tree", "-r", "-z", head])
+        var names: List<str> = []
+        var wanted: List<str> = []
+        for line in tree.out.split('\0') {
+            // `100644 blob 1f7a... TAB name`; a link stands for a file somewhere else, and `extern` and `embed` would follow it
+            let tab = line.index('\t') else { continue }
+            let what = line[..tab].split(' ')
+            if what[0] == "120000" or what[1] != "blob" { give_up("{dir}/{line[tab + 1..]} is a link or another repository, which `--locked` cannot vouch for") }
+            wanted.push(what[2])
+            names.push(line[tab + 1..])
+        }
+        if tree.code != 0 { give_up("git cannot say what belongs to {dir}") }
+        for i in 0..names.len {
+            if i % 200 != 0 { continue }
+            var ask = ["-C", dir, "hash-object", "--no-filters", "--"]
+            for name in names[i..min(i + 200, names.len)] { ask.push(name) }
+            let is = git(ask).out.split('\n')
+            for k in i..min(i + 200, names.len) {
+                if k - i >= is.len or is[k - i] != wanted[k] { give_up("{dir}/{names[k]} is not what the package's version {head[..12]} has in it") }
+            }
         }
         let more = git(["-C", dir, "ls-files", "-z", "--others"])
-        for file in more.out.split('\0') { if file.ends_with(".fang") { give_up("{dir}/{file} does not belong to the package") } }
+        for file in more.out.split('\0') { if file.ends_with(".fang") or file.ends_with(".c") or file.ends_with(".h") { give_up("{dir}/{file} does not belong to the package") } }
     }
 }
 fn run_quiet_git() -> bool { return git(["--version"]).code == 0 }

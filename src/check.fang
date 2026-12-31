@@ -1082,6 +1082,10 @@ fn Comp.lvalue_in(mut self, n: i64, why: str) -> bool {
                 self.err(nd.pos, "map-internals", "the keys of a Map cannot be changed in place", "use `set`, `bump` or `remove`")
                 return false
             }
+            if self.is_map(self.nodes[nd.a].ty) and not self.in_std and n == self.writes {
+                self.err(nd.pos, "map-internals", "only the elements of a Map's `vals` can be changed in place", "`m[key] = value`, or `for i in 0..m.len \{ m.vals[i] = ... \}`; `set` and `remove` change how many there are")
+                return false
+            }
             return self.lvalue_in(nd.a, why)
         }
         .Deref => {
@@ -1370,6 +1374,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             self.err(pos, "cannot-infer", "cannot infer type parameter `{tp}` of `{name}`", "annotate the result: `let x: T = ...`")
             return self.t_err
         }
+    }
+    if not self.in_std and not self.trusted and d.ntparams > 0 and (name == "set" or name == "add" or name == "map_of" or name == "set_of" or name == "__map_with" or name == "__entry") and self.files[d.file].is_std and self.holds_slice(bind[0], -1) and (d.recv == 0 or d.recv == self.s_Map or self.syms[d.recv] == "Set") {
+        self.err(pos, "slice-key", "a `{self.type_name(bind[0])}` cannot be a key: what it points at may change later, and then it is never found again", "take a list: `Map<List<i64>, ...>` with `xs.to_list()` as the key")
+        return self.t_err
     }
     self.call_pos = pos
     let inst = self.instantiate(di, bind)
@@ -2395,13 +2403,14 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 self.nodes[n].a = self.check_to(nd.a, self.t_bool, "operand of `not`") as i32
                 return self.t_bool
             }
+            let written = self.nodes[nd.a].kind == NK.Int
             let t = self.check(nd.a, exp)
             if not self.is_num(t) {
                 if t != self.t_err { self.err(nd.pos, "type-mismatch", "`-` needs a number", "") }
                 return self.t_err
             }
             if self.types[t].kind == TyK.Int and not self.types[t].signed { self.err(nd.pos, "neg-unsigned", "cannot negate an unsigned number", "use `0 -% x` for wrapping negation") }
-            if self.nodes[nd.a].kind == NK.Int {
+            if self.nodes[nd.a].kind == NK.Int and (written or self.nodes[nd.a].x != i64.min and self.fits(0 -% self.nodes[nd.a].x, t)) {
                 self.nodes[n].kind = NK.Int
                 self.nodes[n].x = 0 -% self.nodes[nd.a].x
             } else if self.types[t].kind == TyK.Int {
@@ -2568,6 +2577,16 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 }
                 self.err(nd.pos, "bad-cast", "cannot convert `{hn}` to `{tn}`", if tk == TyK.Bool { "compare instead: `x != 0`" } else if tk == TyK.Struct and self.elem_of(self.nodes[nd.a].ty) != 0 { "each one by itself: `xs.map(|x| x as f64)`" } else { "" })
             }
+            if tk == TyK.Enum and not self.in_library(nd.pos) {
+                let vs = self.types[t]
+                for i in 0..vs.nfields {
+                    let v = self.fields[vs.fields + i]
+                    if self.syms[v.sym].starts_with("__") and not self.same_file(v.pos, nd.pos) {
+                        self.err(nd.pos, "private", "`{self.type_name(t)}` has the variant `{self.syms[v.sym]}`, which can only be used in the file that declares it, and a number could stand for that", "`match` on the number")
+                        break
+                    }
+                }
+            }
             return t
         }
         .New => {
@@ -2594,6 +2613,9 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 if self.is_map(map) and self.types[self.elem_of(self.fields[self.find_field(map, vals)].ty)].kind != TyK.Opt {
                     self.nodes[nd.a].kind = NK.Method
                     self.nodes[nd.a].sym = self.intern("get") as i32
+                } else if self.is_map(map) and not self.in_std and not self.trusted {
+                    self.err(nd.pos, "map-optional", "`??` could mean a missing key or a stored `none` here", "`if m.has(k) \{ m[k] \} else \{ none \}` says which")
+                    return self.t_err
                 }
             }
             let t = self.check(nd.a, self.opt_hint(nd.a, exp))
@@ -2726,6 +2748,30 @@ fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     self.nodes[n] = Node{kind: NK.Seq, pos: nd.pos, a: first as i32, b: pick as i32, next: self.nodes[n].next, ty: t as i32}
     return t
 }
+// The value of a constant is written down, not computed by functions: it stands at every place that uses it, so they would run each time.
+fn Comp.no_calls(mut self, first: i64) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Lambda { return }
+        let to = self.nodes[nd.a]
+        let type_name = to.kind == NK.TName or to.kind == NK.Name and self.sym_type[self.seen(to.sym, to.pos)] != 0
+        var runs = nd.kind == NK.Try or nd.kind == NK.Method and not type_name
+        if nd.kind == NK.Call and to.kind == NK.Name and not type_name {
+            let name = self.syms[to.sym]
+            runs = not name.starts_with("__") and not " embed min max abs {INNAMES} ".contains(" {name} ")
+        }
+        if runs {
+            self.err(nd.pos, "const-call", "a constant cannot call a function", "its value would be computed again at each use; write a function that returns it, or compute it once in `main` and hand it on")
+            return
+        }
+        self.no_calls(nd.a)
+        self.no_calls(nd.b)
+        self.no_calls(nd.c)
+        self.no_calls(nd.d)
+        n = nd.next
+    }
+}
 fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let l = if self.syms[nd.sym] == "_" { 0 } else { self.sym_local[nd.sym] as i64 }
     if l != 0 {
@@ -2737,6 +2783,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let c = self.sym_const[self.seen(nd.sym, nd.pos)] as i64
     if c != 0 {
         let cd = self.consts[c]
+        self.reach_name(nd.sym, cd.pos, nd.pos)
         if self.noting { self.note(nd.pos, cd.pos, 'c', 0, c) }
         if cd.state == 1 {
             self.err(nd.pos, "const-cycle", "constant refers to itself", "")
@@ -2751,6 +2798,10 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.nodes[n].ty
         }
         self.consts[c].state = 1
+        if not cd.looked {
+            self.consts[c].looked = true
+            self.no_calls(cd.node)
+        }
         var t = exp
         if cd.tnode != 0 { t = self.resolve(cd.tnode, false) }
         let k = self.clone1(cd.node)
@@ -2771,6 +2822,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let f = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
     if f != 0 {
         let d = self.fns[f]
+        self.reach_name(nd.sym, d.pos, nd.pos)
         if self.noting { self.note(nd.pos, d.pos, 'f', 0, f) }
         if d.ntparams > 0 {
             self.err(nd.pos, "generic-value", "a generic function cannot be used as a value", "wrap it in a lambda")
@@ -2807,9 +2859,22 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
 
 fn Comp.eval_int(self, op: Op, a: i64, b: i64) -> ?i64 {
     match op {
-        .Add, .WAdd => { return a +% b }
-        .Sub, .WSub => { return a -% b }
-        .Mul, .WMul => { return a *% b }
+        .WAdd => { return a +% b }
+        .WSub => { return a -% b }
+        .WMul => { return a *% b }
+        // too large: left to stand as it is, so it stops the program like any other sum
+        .Add => {
+            let r = a +% b
+            if (a ^ r) & (b ^ r) >= 0 { return r }
+        }
+        .Sub => {
+            let r = a -% b
+            if (a ^ b) & (a ^ r) >= 0 { return r }
+        }
+        .Mul => {
+            let r = a *% b
+            if a == 0 or b == 0 or a == -1 and b != i64.min or a != -1 and r / a == b and (b != -1 or a != i64.min) { return r }
+        }
         .Div => { if b != 0 and b != -1 { return a / b } }
         .Rem => { if b != 0 and b != -1 { return a % b } }
         .And => { return a & b }
@@ -2824,6 +2889,29 @@ fn Comp.eval_int(self, op: Op, a: i64, b: i64) -> ?i64 {
 
 fn is_cmp(o: Op) -> bool { return o == Op.Eq or o == Op.Ne or o == Op.Lt or o == Op.Le or o == Op.Gt or o == Op.Ge }
 
+// How far something of type `t` is shifted, looked at already: nothing has a meaning but 0 to its number of bits - 1. 0 after a mistake.
+fn Comp.shift_count(mut self, b: i64, t: i64, pos: i64) -> i64 {
+    let bits = self.types[t].bits as i64
+    if self.nodes[b].ty == self.t_err or self.types[t].kind != TyK.Int or self.types[self.nodes[b].ty].kind != TyK.Int { return 0 }
+    let n = if self.nodes[b].ty == self.t_i64 { b } else { self.tnode(NK.Cast, pos, b, 0, self.t_i64) }
+    var nd = self.nodes[n]
+    if nd.kind == NK.Int {
+        if nd.x >= 0 and nd.x < bits { return n }
+        self.err(pos, "shift-range", "`{self.type_name(t)}` has only {bits} bits, so it cannot be shifted by {nd.x}", "convert first: `(x as i64) << n`")
+        return 0
+    }
+    if self.in_std or self.trusted { return n }
+    while nd.kind == NK.Cast { nd = self.nodes[nd.a] }
+    if nd.kind == NK.Bin and nd.op == Op.And { for m in [nd.a as i64, nd.b as i64] { if self.nodes[m].kind == NK.Int and self.nodes[m].x >= 0 and self.nodes[m].x < bits { return n } } }
+    self.nodes[n].next = self.tnode(NK.Int, pos, 0, 0, self.t_i64) as i32
+    self.nodes[self.nodes[n].next].x = bits
+    let c = self.mk_call(pos, "__shift_by", n)
+    let std0 = self.in_std
+    self.in_std = true
+    self.check(c, self.t_i64)
+    self.in_std = std0
+    return c
+}
 fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let op = nd.op
     if op == Op.LAnd or op == Op.LOr {
@@ -2885,13 +2973,9 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let aty = self.types[at]
     if shift {
         if aty.kind != TyK.Int or self.types[bt].kind != TyK.Int { self.err(nd.pos, "type-mismatch", "shifts need integers", "") }
-        if bt != self.t_i64 { self.nodes[n].b = self.tnode(NK.Cast, nd.pos, nd.b, 0, self.t_i64) as i32 }
+        self.nodes[n].b = self.shift_count(nd.b, at, nd.pos) as i32
         let b = self.nodes[self.nodes[n].b]
-        if b.kind == NK.Int and aty.kind == TyK.Int and (b.x < 0 or b.x >= aty.bits) {
-            let tn = self.type_name(at)
-            self.err(nd.pos, "shift-range", "`{tn}` has only {aty.bits} bits, so it cannot be shifted by {b.x}", "convert first: `(x as i64) << n`")
-            return at
-        }
+        if self.nodes[n].b == 0 { return self.t_err }
         if self.nodes[nd.a].kind == NK.Int and b.kind == NK.Int { return self.fold(n, op, self.nodes[nd.a].x, b.x, at) }
         return at
     }
@@ -3071,6 +3155,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             let d = self.sym_type[self.seen(b.sym, b.pos)] as i64
             self.note(b.pos, self.tdecls[d].pos, 't', 0, d)
         }
+        if b.kind == NK.Name { self.reach_name(b.sym, self.tdecls[self.sym_type[self.seen(b.sym, b.pos)]].pos, b.pos) }
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -3133,7 +3218,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.err(nd.pos, "list-internals", "`{self.syms[nd.sym]}` is internal to the standard library", "index the list itself: `xs[i]`")
             return self.t_err
         }
-        if self.syms[nd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[f].pos, nd.pos) {
+        if self.is_private(nd.sym, self.fields[f].pos, nd.pos) {
             self.err(nd.pos, "private", if self.in_library(self.fields[f].pos) { "`{self.syms[nd.sym]}` is internal to the standard library" } else { "`{self.syms[nd.sym]}` can only be used in the file that declares it" }, "use the functions that come with this type")
             return self.t_err
         }
@@ -3145,7 +3230,7 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let tn = self.type_name(t)
     let fname = self.syms[nd.sym]
     var fix = ""
-    if self.find_method(t, nd.sym) != 0 { fix = "`{fname}` is a method: write `.{fname}()`" } else if k == TyK.Opt { fix = "unwrap it first: `x!`, `x ?? default` or `if let v = x`" } else if k == TyK.Struct {
+    if self.find_method(t, nd.sym, nd.pos) != 0 { fix = "`{fname}` is a method: write `.{fname}()`" } else if k == TyK.Opt { fix = "unwrap it first: `x!`, `x ?? default` or `if let v = x`" } else if k == TyK.Struct {
         let ty = self.types[t]
         var bd = 3
         for i in 0..ty.nfields {
@@ -3181,9 +3266,6 @@ fn Comp.find_variant(self, t: i64, sym: i64) -> i64 {
     return -1
 }
 // What starts with `__` can only be used in the file that declares it.
-fn Comp.not_private(mut self, sym: i64, declared: i64, used: i64) {
-    if self.syms[sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(declared, used) { self.err(used, "private", "`{self.syms[sym]}` can only be used in the file that declares it", "") }
-}
 fn Comp.check_dot(mut self, n: i64, nd: Node, t: i64) -> i64 {
     let vn = self.syms[nd.sym]
     if t == 0 or self.types[t].kind != TyK.Enum {
@@ -3287,7 +3369,7 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             let tn = self.type_name(t)
             self.err(fd.pos, "unknown-field", "`{tn}` has no field `{self.syms[fd.sym]}`", "")
         } else {
-            if self.syms[fd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[i].pos, fd.pos) { self.err(fd.pos, "private", "`{self.syms[fd.sym]}` can only be used in the file that declares it", "") }
+            self.not_private(fd.sym, self.fields[i].pos, fd.pos)
             if seen[i - ty.fields] { self.err(fd.pos, "duplicate", "field is set twice", "") }
             seen[i - ty.fields] = true
             self.nodes[f].a = self.own(self.check_to(fd.a, self.fields[i].ty, if is_digit(self.syms[fd.sym][0]) { "part {self.syms[fd.sym]}, counted from 0" } else { "field `{self.syms[fd.sym]}`" })) as i32
@@ -3354,6 +3436,8 @@ fn Comp.unset(mut self, t: i64, depth: i64, pos: i64) -> i64 {
             var most = 0
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
+                // one with a private field is made by the file that declares it
+                if f.init == 0 and self.syms[f.sym].starts_with("__") and not self.in_library(pos) and not self.same_file(f.pos, pos) { return 2 }
                 most = max(most, if f.init != 0 { if self.all_zero(f) { 0 } else { 1 } } else { self.unset(f.ty, depth + 1, pos) })
             }
             return most
@@ -3369,10 +3453,10 @@ fn Comp.recv_sym(self, t: i64) -> i64 {
     for i in 0..12 { if self.bind_ty[i] == t { return self.bind_sym[i] } }
     return 0
 }
-fn Comp.find_method(self, t: i64, sym: i64) -> i64 {
+fn Comp.find_method(self, t: i64, sym: i64, pos: i64) -> i64 {
     let r = self.recv_sym(t)
     if r == 0 { return 0 }
-    return self.methods.get(r * 67108864 + sym) ?? 0
+    return self.method_at(r * 67108864 + sym, pos)
 }
 // How the hints in src/habits.fang call what `t` is.
 fn Comp.kind_word(self, t: i64) -> str {
@@ -3388,7 +3472,7 @@ fn Comp.not_below_zero(mut self, n: i64) {
 }
 fn Comp.has_items(mut self, t: i64) -> bool {
     let name = self.intern("items")
-    return self.find_method(t, name) != 0
+    return self.find_method(t, name, 0) != 0
 }
 // Is `n`, not looked at yet, a text other than a single character? (`s.split(" | ")`)
 fn Comp.long_text(mut self, n: i64) -> bool {
@@ -3405,6 +3489,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             let d = self.sym_type[self.seen(b.sym, b.pos)] as i64
             self.note(b.pos, self.tdecls[d].pos, 't', 0, d)
         }
+        if b.kind == NK.Name { self.reach_name(b.sym, self.tdecls[self.sym_type[self.seen(b.sym, b.pos)]].pos, b.pos) }
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
@@ -3426,19 +3511,29 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     }
     if self.types[t].kind == TyK.Ref {
         let inner = self.types[t].elem as i64
-        if self.find_method(inner, nd.sym) != 0 or self.find_field(inner, nd.sym) >= 0 {
+        if self.find_method(inner, nd.sym, nd.pos) != 0 or self.find_field(inner, nd.sym) >= 0 {
             // `fn S.f(s: &mut S)` gets the reference itself
-            let m = self.find_method(inner, nd.sym)
+            let m = self.find_method(inner, nd.sym, nd.pos)
             if m == 0 or self.nodes[self.params[self.fns[m].params].tnode].kind != NK.TRef { recv = self.deref(recv) }
             t = inner
         }
     }
     self.layout(t)
     if self.noting and nd.sym as i64 == self.here { self.note(nd.pos, 0, 'r', t, 0) }
-    var m = self.find_method(t, nd.sym)
+    var m = self.find_method(t, nd.sym, nd.pos)
     if t == self.t_str and m != 0 and nd.b != 0 and self.syms[nd.sym] == "split" and self.files[self.fns[m].file].is_std and self.long_text(nd.b) {
-        let longer = self.intern("split_on")
-        m = self.find_method(t, longer)
+        let longer = self.intern("__split_on")
+        m = self.find_method(t, longer, nd.pos)
+    }
+    if m != 0 and not self.in_std and not self.trusted {
+        // a method that came to the library after 1.0 gives way to a function that a program may have had before
+        if self.files[self.fns[m].file].is_std and self.is_later(self.fns[m]) {
+            let own = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
+            if own != 0 and not self.files[self.fns[own].file].is_std and self.count_args(nd.b) == self.fns[own].nparams - 1 and self.fits_first(own, t) { m = 0 }
+        }
+        if m != 0 and self.insts[self.cur_inst].decl == m and self.methods.get(self.recv_sym(t) * 67108864 + nd.sym) != m {
+            self.warns.push(Diag{warn: true, pos: nd.pos, code: "calls-itself", msg: "`.{self.syms[nd.sym]}` is this very method here, not the one of the library", fix: "give yours another name if you mean the library's"})
+        }
     }
     if m != 0 { self.not_private(nd.sym, self.fns[m].pos, nd.pos) }
     if m != 0 and self.is_list(t) and self.elem_of(t) != self.t_u8 and self.files[self.fns[m].file].is_std {
@@ -3508,6 +3603,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         if nd.flag == 9 { self.err(nd.pos, "map-place", "`[key, start]` is for maps, and this is a `{tn}`", "") } else { self.err(nd.pos, "unknown-method", "`{tn}` has no method `{mn}`", fix) }
         return self.t_err
     }
+    if m == 0 { self.reach_name(nd.sym, self.fns[di].pos, nd.pos) }
     // the receiver was checked as a path prefix; apply the read rules when it is passed by value
     if self.cur_region != 0 and not self.params[self.fns[di].params].mutable and is_path(self.nodes[recv].kind) {
         let ptn = self.nodes[self.params[self.fns[di].params].tnode]
@@ -3579,7 +3675,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         for i in 0..IN.Count as i64 { if self.intrin[i] == c.sym { return self.check_intrin(n, nd, i as IN, exp) } }
         let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
         if f != 0 {
-            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" and self.syms[c.sym] != "__extend" and not self.same_file(self.fns[f].pos, nd.pos) { self.err(nd.pos, "private", "`{self.syms[c.sym]}` can only be used in the file that declares it", "") }
+            self.reach_name(c.sym, self.fns[f].pos, c.pos)
             return self.call_decl(n, f, nd.b, exp, false)
         }
         if self.syms[c.sym] == "embed" and nd.b != 0 and self.nodes[nd.b].kind == NK.Str {
@@ -3630,6 +3726,18 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     }
     return self.call_value(n, nd.a, nd.b)
 }
+fn Comp.count_args(self, first: i64) -> i64 {
+    var n = 0
+    var a = first
+    while a != 0 {
+        n += 1
+        a = self.nodes[a].next
+    }
+    return n
+}
+// Methods that the library got after 1.0, as `str.trim`, each between two spaces. It grows with every version that adds one.
+const LATER = " "
+fn Comp.is_later(self, d: FnDecl) -> bool { return LATER.len > 1 and LATER.contains(" {self.syms[d.recv]}.{self.syms[d.sym]} ") }
 // Could a value of type `t` be the first argument of this function?
 fn Comp.fits_first(self, di: i64, t: i64) -> bool {
     let d = self.fns[di]
@@ -3888,7 +3996,8 @@ fn Comp.name_arms(mut self, first: i64, l: i64, sty: Ty, of: i64) {
         let p = self.nodes[arm].a as i64
         let sym = self.nodes[p].sym as i64
         let known = self.sym_local[sym] as i64
-        if self.nodes[p].flag == 16 and self.nodes[p].next == 0 and (known == 0 or self.nodes[of].kind == NK.Local and self.nodes[of].x == known) and is_lower(self.syms[sym][0]) and self.sym_const[self.seen(sym, self.nodes[p].pos)] == 0 {
+        if self.nodes[p].flag == 16 and self.nodes[p].next == 0 and (known == 0 or self.nodes[of].kind == NK.Local and self.nodes[of].x == known) and is_lower(self.syms[sym][0]) {
+            self.no_const(sym, self.nodes[p].pos)
             self.nodes[p].sym = self.s_wild as i32
             self.nodes[p].flag = 0
             self.nodes[arm].b = self.with_names(self.let_node(self.nodes[p].pos, sym, self.local_node(self.nodes[p].pos, l)), self.nodes[arm].b) as i32
@@ -4081,7 +4190,9 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
         arm = ad.next
     }
     if not has_else {
-        if is_enum {
+        if is_enum and self.syms[self.tdecls[sty.decl].sym] == "Event" and self.in_library(self.tdecls[sty.decl].pos) and not self.in_std and not self.trusted {
+            self.err(nd.pos, "non-exhaustive", "a later version may bring more kinds of `Event`", "add `else => \{\}`")
+        } else if is_enum {
             var miss = List<u8>{}
             for i in 0..sty.nfields {
                 if not covered[i] {
@@ -4203,7 +4314,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             self.check_stmt(s)
             stmts = self.link(stmts, s)
             if commas {
-                let gs = self.mk_method(pd.pos, self.local_node(pd.pos, bl), "group", self.local_node(pd.pos, mark))
+                let gs = self.mk_method(pd.pos, self.local_node(pd.pos, bl), "__group", self.local_node(pd.pos, mark))
                 self.check_stmt(gs)
                 stmts = self.link(stmts, gs)
             }
@@ -4211,7 +4322,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
                 let r2 = self.local_node(pd.pos, bl)
                 let m1 = self.local_node(pd.pos, mark)
                 self.nodes[m1].next = if pd.b != 0 { self.nodes[p].b } else { self.int_node(pd.pos, width, self.t_i64) as i32 }
-                let ps = self.mk_method(pd.pos, r2, if spec & 1 << 20 != 0 { "pad_right" } else if zero { "pad_zero" } else { "pad_left" }, m1)
+                let ps = self.mk_method(pd.pos, r2, if spec & 1 << 20 != 0 { "__pad_right" } else if zero { "__pad_zero" } else { "__pad_left" }, m1)
                 self.check_stmt(ps)
                 stmts = self.link(stmts, ps)
             }
@@ -4239,7 +4350,7 @@ fn Comp.base_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, base: i64) -> i
     self.nodes[c].next = bits as i32
     self.nodes[bits].next = b as i32
     self.nodes[b].next = self.int_node(pos, if base == 2 { 'A' as i64 } else { 'a' as i64 }, self.t_u8) as i32
-    return self.mk_method(pos, recv, "add_base", c)
+    return self.mk_method(pos, recv, "__add_base", c)
 }
 // A statement appending the text of `e` (type t) to the List<u8> `recv`.
 fn Comp.show_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, spec: i64) -> i64 {
@@ -4248,15 +4359,15 @@ fn Comp.show_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, spec: i64) -> i
         .Str => { return self.mk_method(pos, recv, "add", e) }
         .Int => {
             let c = self.tnode(NK.Cast, pos, e, 0, if ty.signed { self.t_i64 } else { self.t_u64 })
-            return self.mk_method(pos, recv, if ty.signed { "add_int" } else { "add_u64" }, c)
+            return self.mk_method(pos, recv, if ty.signed { "add_int" } else { "__add_u64" }, c)
         }
         .Float => {
             let c = if ty.bits == 64 { e } else { self.tnode(NK.Cast, pos, e, 0, self.t_f64) }
             if spec > 0 {
                 self.nodes[c].next = self.int_node(pos, spec - 1, self.t_i64) as i32
-                return self.mk_method(pos, recv, "add_fixed", c)
+                return self.mk_method(pos, recv, "__add_fixed", c)
             }
-            return self.mk_method(pos, recv, if ty.bits == 64 { "add_float" } else { "add_f32" }, c)
+            return self.mk_method(pos, recv, if ty.bits == 64 { "__add_float" } else { "__add_f32" }, c)
         }
         .Bool => {
             let c = self.tnode(NK.IfExpr, pos, e, self.str_const(pos, "true"), self.t_str)
@@ -4268,7 +4379,7 @@ fn Comp.show_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, spec: i64) -> i
             return self.mk_method(pos, recv, "add", self.str_const(pos, ""))
         }
         else => {
-            let sh = self.find_method(t, self.s_show)
+            let sh = self.find_method(t, self.s_show, 0)
             if sh != 0 {
                 let m = self.node(NK.Method, pos, e, 0)
                 self.nodes[m].sym = self.s_show as i32
@@ -4295,9 +4406,13 @@ fn Comp.show_body(mut self, pos: i64, bl: i64, xl: i64) -> i64 {
             }
             if self.is_map(t) { return self.gen_body("\{\nb.push('\{')\nfor i in 0..x.keys.len \{\nif i > 0 \{ b.add(\", \") \}\nb.add(\"\{x.keys[i]\}: \{x.vals[i]\}\")\n\}\nb.push('\}')\n\}") }
             out = self.show_text(pos, bl, "{self.syms[self.tdecls[ty.decl].sym]}\{")
+            var shown = 0
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
-                let lead = if i > 0 { ", " } else { "" }
+                // what a type of the library keeps for itself may change with every version
+                if self.syms[f.sym].starts_with("__") and self.in_library(f.pos) { continue }
+                let lead = if shown > 0 { ", " } else { "" }
+                shown += 1
                 out = self.link(out, self.show_text(pos, bl, "{lead}{self.syms[f.sym]}: "))
                 let fe = self.tnode(NK.Field, pos, self.local_node(pos, xl), 0, f.ty)
                 self.nodes[fe].x = ty.fields + i
@@ -4457,7 +4572,7 @@ fn Comp.hash_text(self, t: i64) -> str {
         o.add("\{\nmatch k \{\n")
         for i in 0..ty.nfields {
             let f = self.fields[ty.fields + i]
-            var h = "hash_int({i})"
+            var h = "__hash_int({i})"
             for j in 0..f.nptys { h = "__mix({h}, hash(p{j}))" }
             o.add(".{self.syms[f.sym]}{names_of("p", f.nptys)} => \{ return {h} \}\n")
         }
@@ -4465,7 +4580,7 @@ fn Comp.hash_text(self, t: i64) -> str {
         return o.str()
     }
     if self.is_map(t) { return "\{\nvar h: u64 = 0\nfor i in 0..k.keys.len \{ h = h +% __mix(hash(k.keys[i]), hash(k.vals[i])) \}\nreturn h\n\}" }
-    return "\{\nvar h = hash_int(k.len as u64)\nfor i in 0..k.len \{ h = __mix(h, hash(k[i])) \}\nreturn h\n\}"
+    return "\{\nvar h = __hash_int(k.len as u64)\nfor i in 0..k.len \{ h = __mix(h, hash(k[i])) \}\nreturn h\n\}"
 }
 // Bodies of `__eq` and `hash` for a struct type, generated per type.
 fn Comp.fields_body(mut self, pos: i64, base: i64, eq: bool) -> i64 {
@@ -4868,7 +4983,9 @@ fn Comp.only_par(self) -> bool {
 }
 // A name in a pattern takes whatever is there: that of a constant looks as if it was compared.
 fn Comp.no_const(mut self, sym: i64, pos: i64) {
-    if self.sym_const[self.seen(sym, pos)] != 0 { self.err(pos, "bad-pattern", "`{self.syms[sym]}` is a constant, but a name in here takes any value", "write the value itself, or give what is there a name and compare it in the arm") }
+    let c = self.sym_const[self.seen(sym, pos)] as i64
+    // one of another file may come later, and changes nothing here
+    if c != 0 and self.same_file(self.consts[c].pos, pos) { self.err(pos, "bad-pattern", "`{self.syms[sym]}` is a constant, but a name in here takes any value", "a constant in a pattern begins with a capital letter: rename it, or compare in the arm: `x => if x == {self.syms[sym]} \{ ... \} else \{ ... \}`") }
 }
 fn Comp.check_let(mut self, n: i64, nd0: Node) {
     var nd = nd0
@@ -5140,7 +5257,14 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         }
         if self.types[t].kind == TyK.Float and (op == Op.And or op == Op.Or or op == Op.Xor or op == Op.Rem or op == Op.Shl or op == Op.Shr or op == Op.WAdd or op == Op.WSub or op == Op.WMul) { self.err(nd.pos, "type-mismatch", "this operator needs integers", "") }
     }
-    let to = self.check_to(nd.b, t, "assignment")
+    var given = nd.b as i64
+    if (op == Op.Shl or op == Op.Shr) and self.types[t].kind == TyK.Int {
+        self.check(given, 0)
+        given = self.shift_count(given, t, nd.pos)
+        if given == 0 { return }
+        if t != self.t_i64 { given = self.tnode(NK.Cast, nd.pos, given, 0, t) }
+    }
+    let to = self.check_to(given, t, "assignment")
     let v = if on and self.moves_on(self.nodes[nd.a].x, to, n) { to } else { self.own(to) }
     self.nodes[n].b = v as i32
     if op == Op.None and self.loop_depth > 0 and self.nodes[nd.a].kind == NK.Local { self.warn_regrown(nd.pos, self.nodes[nd.a].x, v) }
@@ -5183,6 +5307,31 @@ fn Comp.copies(self, body: i64, param: i64) -> bool {
 }
 
 fn Comp.check_for(mut self, n: i64, nd: Node) {
+    let last = self.nodes[nd.b]
+    if last.kind == NK.Bin and last.flag == 9 {
+        // `a..=b` with a type below 64 bits, which may have no number after `b`: counted as i64
+        let la = self.is_lit(nd.a)
+        let lb = self.is_lit(last.a)
+        let t = if not la { self.check(nd.a, 0) } else if not lb { self.check(last.a, 0) } else { 0 }
+        if t != 0 and self.types[t].kind == TyK.Int and self.types[t].bits < 64 and (la or lb or self.check(last.a, 0) == t) {
+            let a = self.check_to(nd.a, t, "range start")
+            let b = self.check_to(last.a, t, "range end")
+            self.nodes[n].a = self.tnode(NK.Cast, nd.pos, a, 0, self.t_i64) as i32
+            self.nodes[last.b].ty = self.t_i64 as i32
+            self.nodes[n].b = self.tnode(NK.Bin, last.pos, self.tnode(NK.Cast, last.pos, b, 0, self.t_i64), last.b, self.t_i64) as i32
+            self.nodes[self.nodes[n].b].op = Op.Add
+            let base = self.locals.len
+            let count = self.new_local(self.s_ix, self.t_i64, false, nd.pos)
+            self.locals[count].loopvar = true
+            self.nodes[n].x = count
+            self.put_first(nd.c, self.let_node(nd.pos, nd.sym, self.tnode(NK.Cast, nd.pos, self.local_node(nd.pos, count), 0, t)))
+            self.loop_depth += 1
+            self.check_block(nd.c)
+            self.loop_depth -= 1
+            self.pop_scope(base)
+            return
+        }
+    }
     let la = self.is_lit(nd.a)
     let lb = self.is_lit(nd.b)
     var t = self.t_i64
@@ -5529,7 +5678,7 @@ fn Comp.check_inst(mut self, id: i64) {
             // one statement per field instead of one long expression
             var o = List<u8>{}
             let nm = self.syms[self.params[d.params].sym]
-            o.add(if eq { "\{\n" } else { "\{\nvar h = hash_int(1)\n" })
+            o.add(if eq { "\{\n" } else { "\{\nvar h = __hash_int(1)\n" })
             for i in 0..self.types[bt].nfields {
                 let f = self.syms[self.fields[self.types[bt].fields + i].sym]
                 o.add(if eq { "if a.{f} != b.{f} \{ return false \}\n" } else { "h = __mix(h, hash({nm}.{f}))\n" })
@@ -5698,7 +5847,9 @@ fn Comp.check_all(mut self, all: bool) {
         self.err(at, "no-main", "no `main` function", "add `fn main() \{ \}`")
     }
     if all {
-        for i in 1..self.fns.len { if self.fns[i].ntparams == 0 and not self.files[self.fns[i].file].is_std { self.instantiate(i, [0 as i32]) } }
+        // tests/whole.fang looks at the whole library
+        let inner = self.files[..].any(|f| f.inside)
+        for i in 1..self.fns.len { if self.fns[i].ntparams == 0 and (inner or not self.files[self.fns[i].file].is_std) { self.instantiate(i, [0 as i32]) } }
     }
     for i in 0..IN.Count as i64 {
         let s = self.intrin[i] as i64

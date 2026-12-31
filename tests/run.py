@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fang's test runner: language tests, compile errors and run-time traps on both backends."""
 import subprocess, sys, os, json, tempfile, time, shutil, concurrent.futures as cf
+os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix="fang-tests-")
@@ -194,10 +195,10 @@ for m in ("--dev", "--release"):
     for redirect, rc, want in (("> /dev/full", 1, "0 y\nfang: the output could not be written\n"), ("<&-", 0, "0 y\n"), ("<&- >&-", 0, "0 y\n"), (">&-", 0, "0 y\n")):
         n += 1; r = subprocess.run(["bash", "-c", f"{tmp}/o {redirect}"], capture_output=True, text=True, encoding="utf-8")
         if r.returncode != rc or r.stderr != want: bad.append(f"output {m} {redirect}: {r}")
-# parallel float totals: the same digits from both backends (with --strict-fp) and from any number of threads
-n += 2; got = {(m, t): subprocess.run([fang, "run", *m.split(), f"{here}/sums.fang"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_THREADS": t}).stdout for m, t in (("--dev", "1"), ("--release --strict-fp", "1"), ("--release --strict-fp", "5"), ("--release", "1"), ("--release", "7"))}
-if len({v for (m, _), v in got.items() if m != "--release"}) != 1 or got["--dev", "1"].count("\n") < 30: bad.append(f"sums: strict differs from dev")
-if got["--release", "1"] != got["--release", "7"]: bad.append("sums: the number of threads changes the result")
+# parallel float totals: the same digits from both backends and from any number of threads
+n += 2; got = {(m, t): subprocess.run([fang, "run", *m.split(), f"{here}/sums.fang"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_THREADS": t}).stdout for m, t in (("--dev", "1"), ("--release", "1"), ("--release", "5"), ("--release --fast-fp", "1"), ("--release --fast-fp", "7"))}
+if len({v for (m, _), v in got.items() if "fast" not in m}) != 1 or got["--dev", "1"].count("\n") < 30: bad.append(f"sums: release differs from dev")
+if got["--release --fast-fp", "1"] != got["--release --fast-fp", "7"]: bad.append("sums: the number of threads changes the result")
 open(f"{tmp}/w.fang", "w", encoding="utf-8").write("fn row(b: List<i64>, i: i64) -> List<i64> {\n    var out = b\n    out.push(i)\n    return out\n}\nfn main() {\n    var b = List<i64>{}\n    for i in 0..20000 { b = row(b, i) }\n    print(b.len)\n}\n")
 open(f"{tmp}/nomain.fang", "w", encoding="utf-8").write("fn f() {}\n"); tool("no main", ["run", f"{tmp}/nomain.fang"], 1, "nomain.fang:1:1")
 # all modules together: their private names must not clash
@@ -294,6 +295,25 @@ tool("format", ["fmt", f"{tmp}/f.fang"], 0)
 if open(f"{tmp}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("{ if true { 1 } else { 2 } }")\n    }\n}\n': bad.append("format: " + open(f"{tmp}/f.fang", encoding="utf-8").read())
 tool("guide", ["guide"], 0, "# The Fang language")
 tool("version", ["version"], 0, "fang ")
+for a in (["guide.py", fang], ["fuzz_lists.py", fang, "12", "5"]):       # the programs in the guide; lists, sets and maps against Python
+    r = subprocess.run([sys.executable, f"{here}/{a[0]}", *a[1:]], capture_output=True, text=True, encoding="utf-8"); n += 1
+    if r.returncode: bad.append(a[0] + ": " + r.stdout[-800:] + r.stderr[-300:])
+n += 1; r = subprocess.run([fang, "check", f"{here}/whole.fang"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_INSIDE": "1"})
+if r.returncode or int(r.stdout.split(" functions")[0].split()[-1]) < 1200: bad.append("whole.fang: " + r.stdout[-800:] + r.stderr)
+r = subprocess.run([sys.executable, f"{here}/crowd_test.py", fang], capture_output=True, text=True, encoding="utf-8"); n += 1
+if r.returncode: bad.append("crowd_test.py: " + r.stdout + r.stderr)
+r = subprocess.run([sys.executable, f"{here}/powers.py"], capture_output=True, text=True, encoding="utf-8"); n += 1
+if r.returncode: bad.append("powers.py: " + r.stdout)
+open(f"{tmp}/inside.fang", "w", encoding="utf-8").write("//! looks inside the standard library\nfn main() { print(__spawn([\"ls\"], [0, 1, 2], \"\")) }\n")
+env = {k: v for k, v in os.environ.items() if k != "FANG_INSIDE"}; n += 1
+r = subprocess.run([fang, "check", f"{tmp}/inside.fang"], capture_output=True, text=True, encoding="utf-8", env=env)
+if r.returncode != 1 or "private" not in r.stdout + r.stderr: bad.append("inside: " + r.stdout + r.stderr)
+for code, what in (("private_dir().len", "write"), ('run_patiently(["ls"])', "run"), ('must(lookup_all("a")).len', "connect"), ('is_link("/")', "read")):
+    open(f"{tmp}/way.fang", "w", encoding="utf-8").write(f'use "std/compiler"\nuse "std/net"\nuse "std/fs"\nfn main() {{ print({code}) }}\n')
+    tool(f"no way out: {what}", ["check", "--allow", "none", f"{tmp}/way.fang"], 1, "not-allowed")
+# the numbers of loops and of functions that are used as values must not meet in the C text
+open(f"{tmp}/numbers.fang", "w", encoding="utf-8").write("fn ap(f: fn(i64) -> i64, x: i64) -> i64 { return f(x) }\n" + "".join(f"fn g{i}(x: i64) -> i64 {{ return x + {i} }}\n" for i in range(900)) + "".join(f"fn h{i}() -> i64 {{\n var o = [0; 40]\n par for i in 0..40 {{ o[i] += {i} }}\n return o.sum()\n}}\n" for i in range(4)) + "fn last() -> i64 {\n var t = 0\n" + "".join(f" t += ap(g{i}, 1)\n" for i in range(900)) + " return t\n}\nfn main() { print(" + "".join(f"h{i}() + " for i in range(4)) + "last()) }\n")
+for m in ("--dev", "--release"): tool("numbers " + m, ["run", m, f"{tmp}/numbers.fang"], 0, "405690")
 for b in bad: print(b)
 print(f"{n - len(bad)} passed, {len(bad)} failed")
 if not bad: shutil.rmtree(tmp, ignore_errors=True)

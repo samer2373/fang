@@ -104,7 +104,7 @@ fn Comp.keys_first(mut self, n: i64, to: i64) {
         let name = self.intern("$key{p}")
         self.nodes[nd.b].next = nd.c
         let find = self.node(NK.Method, nd.pos, self.clone1(nd.a), nd.b)
-        self.nodes[find].sym = self.intern("entry") as i32
+        self.nodes[find].sym = self.intern("__entry") as i32
         self.nodes[find].flag = 9
         let key = self.node(NK.Let, nd.pos, 0, find)
         self.nodes[key].sym = name as i32

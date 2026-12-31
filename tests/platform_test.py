@@ -3,6 +3,7 @@
 usage: platform_test.py FANG TARGET WORKDIR [RUNNER...]     RUNNER gets a program and its arguments; none = run directly
 WORKDIR must be visible to the runner under the same path."""
 import subprocess, sys, os, concurrent.futures as cf
+os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang, target, work, runner = os.path.abspath(sys.argv[1]), sys.argv[2], os.path.abspath(sys.argv[3]), sys.argv[4:]
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 here = os.path.dirname(os.path.abspath(__file__)); os.makedirs(work, exist_ok=True); bad = []; n = 0

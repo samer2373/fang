@@ -103,7 +103,15 @@ fn Comp.arms_ready(mut self, m: i64) {
     while arm != 0 {
         var p = self.nodes[arm].a as i64
         while p != 0 {
-            if none_said and self.nodes[p].flag == 16 { self.nodes[p].kind = NK.Name }
+            if none_said and self.nodes[p].flag == 16 {
+                let sym = self.nodes[p].sym as i64
+                if not is_lower(self.syms[sym][0]) and self.sym_const[self.seen(sym, self.nodes[p].pos)] != 0 {
+                    // a constant by its name, like the number itself
+                    self.nodes[p].b = self.name_node(self.nodes[p].pos, sym) as i32
+                    self.nodes[p].sym = 0
+                    self.nodes[p].flag = 0
+                } else { self.nodes[p].kind = NK.Name }
+            }
             deep = self.nodes[p].kind != NK.Name and self.needs_rows(p, mut at) or deep
             rows.push(Row{cells: [if self.takes_all(p) { 0 } else { p }], lets: [], id: rows.len})
             bodies.push(self.nodes[arm].b as i64)

@@ -146,7 +146,7 @@ test "maps with entries" {
     assert "{a} {b} {n} {lookup().len} {amount({"x": []})}" == "\{a: 1, b: 2\} \{q: 3\} \{x: \{y: 1\}, z: \{\}\} 0 1"
     assert (s.stock["nut"] ?? 0) == 3 and (s.stock["bolt"] ?? -1) == -1 and (s.names[2] ?? []).len == 0
     let maybe: Map<str, ?i64> = {"a": none, "b": 4}
-    assert (maybe["a"] ?? 9) == 9 and (maybe["b"] ?? 9) == 4
+    assert maybe["a"] == none and maybe["b"] == 4
     var all = 0
     for k, v in {1: 2, 3: 4} { all += k * v }
     assert all == 14

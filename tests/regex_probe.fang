@@ -1,3 +1,4 @@
+//! looks inside the standard library
 use "std/regex"
 
 // For tests/regex_test.py: a pattern and a text a line, hex; prints every match with its groups.
@@ -18,7 +19,7 @@ fn main() {
                         let n = m.groups.len + 1
                         if n > 1 {
                             for how in 1..3 {
-                                let same = regex_groups_for_test(r, text, m, how)
+                                let same = __regex_groups_for_test(r, text, m, how)
                                 for i, g in m.groups { assert g == same[i] }
                             }
                         }

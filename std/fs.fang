@@ -81,11 +81,6 @@ fn remove_dir(path: str) -> bool {
     scratch { r = __syscall(84, __cstr(path), 0, 0, 0, 0, 0) }
     return r == 0
 }
-fn rename(from: str, to: str) -> bool {
-    var r = 0
-    scratch { r = __syscall(82, __cstr(from), __cstr(to), 0, 0, 0, 0) }
-    return r == 0
-}
 // Replaces a file in one step: a crash leaves either the old contents or the new, never a mixture.
 fn replace_file(path: str, data: str) -> bool {
     let tmp = "{path}.tmp{process_id()}"
@@ -101,7 +96,7 @@ fn replace_file(path: str, data: str) -> bool {
     if mode >= 0 { __syscall(91, fd, mode, 0, 0, 0, 0) }
     let ok = __write_fd(fd, data) and __syscall(74, fd, 0, 0, 0, 0, 0) == 0
     __syscall(3, fd, 0, 0, 0, 0, 0)
-    if ok and rename(tmp, path) { return true }
+    if ok and move_file(tmp, path) { return true }
     remove_file(tmp)
     return false
 }

@@ -188,7 +188,7 @@ def alias(r, k):
             if r.random() < .3: out.extend(t for t in looks(d, p, i) if t.strip()); continue
             if z < .13: out.append(p + f"{r.choice(R)}.push({lst()})")
             elif z < .16: out.append(p + f"{r.choice(R)}.insert(0, {lst()})")
-            elif z < .18: out.append(p + r.choice([f"res = .Ok({lst()})", f"h.m.set(n, {lst()})", f"h.m.entry({r.randint(0, 3)}, {lst()})", f"if rows.len > 1 {{ {r.choice(L)} = rows.remove(0) }}"]))
+            elif z < .18: out.append(p + r.choice([f"res = .Ok({lst()})", f"h.m.set(n, {lst()})", f"h.m.set({r.randint(0, 3)}, {lst()})", f"if rows.len > 1 {{ {r.choice(L)} = rows.remove(0) }}"]))
             elif z < .24:
                 # given away, and a new value, maybe with a way out in between
                 l = r.choice(L); out.append(p + f"{r.choice(R)}.push({l})")

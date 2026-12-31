@@ -19,9 +19,10 @@ const LEN_MAX = 140737488355328
 
 fn Prover.term(mut self, key: i64) -> i64 {
     let n = self.tkey.len
-    let t = self.terms.entry(key, n)
-    if t == self.tkey.len { self.tkey.push(key) }
-    return t
+    if let t = self.terms.get(key) { return t }
+    self.terms.set(key, n)
+    self.tkey.push(key)
+    return n
 }
 fn Prover.add(mut self, x: i64, y: i64, c: i64) {
     if x < 0 or y < 0 or x == y { return }

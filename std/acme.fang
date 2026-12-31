@@ -18,7 +18,7 @@ fn listen_auto(address: str, port: i64, names: List<str>, folder: str) -> Result
     for n in names { if not __a_name(n) { return .Err("`{n}` is not a name to get a certificate for (small letters, no *)") } }
     if not make_dir(folder) { return .Err("cannot make the folder `{folder}`") }
     let file = "{folder}/cert.pem"
-    if pem_blocks(read_file(file) ?? "", "CERTIFICATE").len == 0 {
+    if __pem_blocks(read_file(file) ?? "", "CERTIFICATE").len == 0 {
         let k = new_key(256)
         // looks as if it were nearly over, so a real one is fetched
         let c = __make_certificate(k, names, now() - 30 * 86400, now() + 86400, "")
@@ -63,9 +63,9 @@ fn __tries(folder: str) -> List<i64> {
 fn __pause(times: i64) -> i64 { return if times <= 0 { 0 } else if times == 1 { 60 } else if times == 2 { 600 } else if times == 3 { 3600 } else { 6 * 3600 } }
 // Is it time for a new certificate? In the last third of its life, or if it is for other names.
 fn __too_old(g: i64) -> bool {
-    let certs = pem_blocks(read_file("{__buf_text(g + 160)}/cert.pem") ?? "", "CERTIFICATE")
+    let certs = __pem_blocks(read_file("{__buf_text(g + 160)}/cert.pem") ?? "", "CERTIFICATE")
     if certs.len == 0 { return true }
-    let c = read_certificate(certs[0]) else { return true }
+    let c = __read_certificate(certs[0]) else { return true }
     for n in __buf_text(g + 192).split(' ') { if not c.names.has(n) { return true } }
     return now() > c.until - (c.until - c.from) / 3
 }
@@ -245,11 +245,11 @@ fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
         if left == 0 { return .Err("the authority did not finish in time") }
     }
     let chain = (try a.ask(__field(order, "certificate"), "")).body
-    let certs = pem_blocks(chain, "CERTIFICATE")
+    let certs = __pem_blocks(chain, "CERTIFICATE")
     if certs.len == 0 { return .Err("the authority sent no certificate") }
-    let leaf = read_certificate(certs[0]) else { return .Err("the authority sent a certificate that cannot be read") }
+    let leaf = __read_certificate(certs[0]) else { return .Err("the authority sent a certificate that cannot be read") }
     if leaf.key != k.open { return .Err("the authority sent a certificate for another key") }
-    for c in certs { if read_certificate(c) == none { return .Err("the authority sent a certificate that cannot be read") } }
+    for c in certs { if __read_certificate(c) == none { return .Err("the authority sent a certificate that cannot be read") } }
     if leaf.until <= now() { return .Err("the authority sent a certificate that is over since {date_of(leaf.until)}. Is the clock of this computer right?") }
     for n in names { if not leaf.names.has(n) { return .Err("the authority sent a certificate that is not for {n}") } }
     var text = List<u8>{}

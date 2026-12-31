@@ -1,3 +1,4 @@
+//! looks inside the standard library
 use "std/net"
 use "std/random"
 
@@ -45,7 +46,7 @@ fn bytes(v: List<i64>) -> List<u8> {
 fn reply(flags: i64, code: i64, records: i64, rest: List<i64>) -> i64 {
     var b = bytes([0, 1, flags, code, 0, 1, 0, records, 0, 0, 0, 0, 1, 97, 0, 0, 1, 0, 1])
     b.append(bytes(rest))
-    let all = dns_addresses(b.view(), 19) else { return -2 }
+    let all = __dns_addresses(b.view(), 19) else { return -2 }
     if all.len == 0 { return -1 }
     // the last byte first, as before there was IPv6
     var v = 0

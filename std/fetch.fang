@@ -332,7 +332,7 @@ fn __head_of(c: Connection, live: bool) -> ?Stream {
     var a = Stream{}
     for turn in 0..21 {
         let head = try c.read_until("\r\n\r\n", 1000000)
-        let lines = head.split_on("\r\n")
+        let lines = head.__split_on("\r\n")
         let first = lines[0].split(' ')
         if first.len < 2 or not first[0].starts_with("HTTP/1.") or first[1].len != 3 { return none }
         a.status = try first[1].parse_int()

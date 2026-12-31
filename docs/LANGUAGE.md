@@ -21,6 +21,8 @@ fn main() {
 ```
 
 One statement per line; several on one line need a `;` between them. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
+A constant is numbers, texts, lists, maps, structs and enums put together, without calls of functions (but `min max abs sqrt floor` and `embed`). Without a type, a number in it
+takes the one that is wanted where it is used: `const HALF = 1 / 2` is 0.5 for an `f64` and 0 for an `i64`; `const HALF: f64 = 1 / 2` is always 0.5.
 Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
 Words of the language, which cannot be names of variables: `fn struct enum const let var if else while for return break continue assert mut new as and or not true false none try
 print write`. The words `in is match test use when par scratch prove requires ensures` can be both; which one is meant shows in where they stand (`if in == ""`, `job.when`).
@@ -31,7 +33,7 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | instead of | write |
 |---|---|
 | `"{"`, `"{{name}}"` for the character itself | `"\{"`, or the whole text between two `` ` ``, where nothing has a meaning: `` `{"a": 1}` `` |
-| `to_json(x)`, `rng(1)`, `now()` alone | `use "std/json"`, `use "std/random"`, `use "std/time"` at the top: what a heading below names has to be asked for |
+| `to_json(x)`, `rng(1)`, `now()` alone | `use "std/json"`, `use "std/random"`, `use "std/time"` at the top of one of your files: what a heading below names has to be asked for, also if another module uses it already |
 | `let new = ...`, `let none = ...` | another name, those are words of the language |
 | `result!`, `result ?? x` | `must(result)`, `try result`, or `match`: `!` and `??` are for optionals |
 | `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` |
@@ -41,7 +43,7 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
 | a slice of a list, used after `push` and `xs[i] = x` | take the slice again after them |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
-| `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
+| `(x as i32) << 40` | `(x as i64) << 40`: a shift by less than 0, or by the type's size or more, is an error, and stops the program if the count is not known before; `x << (n & 63)` for the low bits only |
 | a lambda that changes a variable around it | a loop, or return the new value |
 
 ## Types
@@ -126,9 +128,11 @@ match shape {                     // must cover every case
 }
 ```
 
+Ranges of small types can go to the very end: `for b in 0 as u8..=255 as u8`. `..=i64.max` stops with an integer overflow, for there is no number after it.
+
 `match` works on enums, integers, strings, optionals and tuples, and can be used as an expression; its blocks have values, too. One arm may have several patterns, `.Circle(r), .Ball(r) => r`: each
 gives the same names, of the same types. For a single case there is a shorter way, in the four
-forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
+forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants that begin with a capital letter.
 
 Patterns go inside patterns; the first arm that fits is taken, so the arm for the rest comes last:
 
@@ -153,7 +157,7 @@ match (n % 3, n % 5) {
     _ => "{n}",
 }
 match (door, event) { (.Open, .Push) => .Closed, (.Closed, .Pull) => .Open, (same, _) => same }
-match (old.get(name), new.get(name)) {      // where one arm says `none`, a name in another one is the value that is there
+match (first.get(name), last.get(name)) {      // where one arm says `none`, a name in another one is the value that is there
     (none, none) => "never was",
     (x, none), (none, x) => "only one: {x}",
     (x, y) => "{x} -> {y}",
@@ -168,7 +172,8 @@ match parser.next() { .Num(n) => n, .Word(w) => w.len, none => 0, _ => -1 }
 match s.parse_int() { none => "no number", 0 => "zero", n => "{n}" }
 ```
 
-`true` and `false` are patterns as well. A name in small letters takes any value: `other => f(other)` as the last arm. The name of a constant is refused inside of a tuple or a variant.
+`true` and `false` are patterns as well. A name in small letters takes any value: `other => f(other)` as the last arm. Constants keep their meaning only with a capital letter.
+An enum of the library that may get more variants, like `Event`, needs an `else`.
 
 ## Functions
 
@@ -176,14 +181,15 @@ match s.parse_int() { none => "no number", 0 => "zero", n => "{n}" }
 fn double(x: i64) -> i64 = x * 2
 fn half(x: i64) -> i64 { x / 2 }  // the last expression is returned; `return` leaves earlier
 fn bump(mut n: i64) { n += 1 }    // `mut` parameters change the caller's variable
-bump(mut count)                   // and are marked at the call
+bump(mut hits)                    // and are marked at the call
 fn largest<T>(xs: []T) -> T { ... }
 sort_by(mut xs, |a, b| a.score > b.score)
 fn Point.move(mut self, dx: i64) { self.x += dx }        // a method
 fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
 
-`x.f(y)` calls a method, or any function `f(x, y)`. For several results there are tuples:
+`x.f(y)` calls a method, or any function `f(x, y)` if there is no such method. `fn str.shout(self) -> str` adds a method to a type of the library; one that the
+library has too, like `fn str.trim`, is yours in your files and changes nothing elsewhere. For several results there are tuples:
 
 ```
 fn ends(xs: []i64) -> (i64, i64) { return (xs[0], xs[xs.len - 1]) }
@@ -232,7 +238,7 @@ var top = seen.pairs()            // a list of (key, value)
 top.sort_by_key(|p| -p.1)
 seen.remove("a")                  // gives the old value or none; the last entry takes its place
 for k, n in seen { print("{k} {n}") }
-let codes = map_of(["one", "two"], [1, 2])      // from a list of keys and one of values
+let codes = map_of(["one", "two"], [1, 2])      // from a list of keys and one of values; a key can be anything but a slice
 var tags = set_of(["a", "b"])     // Set<str>: each value once; an empty one is Set<str>{}
 if tags.add("c") { ... }          // was it new?
 for t in tags { print(t) }
@@ -347,8 +353,7 @@ par for i in 0..n { scratch { let t = big(i); total += t.len } }
 
 An iteration may write only to its own element, its own row, or a reduction variable. Anything else is a
 compile error (`data-race`). If two slices might overlap, that is checked once when the loop starts.
-Results are bit-identical for any number of threads, including floating-point sums. `--release` may round such a sum
-or product differently from `--dev`; `--strict-fp` makes them the same. A total is added up in at most 256 parts, each from zero, and then put together:
+Results are bit-identical for any number of threads, including floating-point sums. A total is added up in at most 256 parts, each from zero, and then put together:
 a whole number stops the program if one of these parts leaves its type, in both builds alike. `print` is not
 allowed inside; reading files is. `FANG_THREADS=n` limits the threads. `FANG_HUGE=0` stops a release build from asking Linux for huge
 pages, which are faster to use; it asks only for as many as lie ready.
@@ -359,6 +364,9 @@ Out-of-range indices, slices, division by zero, unwrapping `none`, invalid enum 
 their type (`+ - *`, `-x`, and dividing the smallest number by -1) stop the program with a message and exit code 101, in release builds too. In a small loop, a release build may look
 back for overflow at the end of the loop instead of at each step, and then names the first `+ - *` of the loop that went wrong. A program whose output cannot be written ends with exit code 1.
 `+% -% *%` wrap around, for hashes and the like.
+
+Floating-point numbers follow the usual rules (IEEE 754), and every step is rounded by itself, so `--dev` and `--release` give the same digits. `--fast-fp` lets a release build put
+`a*b+c` into one step and add up in another order: some programs get faster by a tenth to a quarter, and the last digits may differ. Use it for pictures, not for money.
 
 It also says how the program got there (on Linux, Windows and macOS; a program for macOS only if it was built on a Mac):
 
@@ -381,7 +389,7 @@ fn search(xs: []i64, want: i64) -> i64
 { ... }                                    // without a result, `ensures` can speak of `mut` parameters
 
 assert x > 0       // proven at compile time if possible, else checked
-assert n < max, "{n} of {max} places"     // with a text for whoever sees it fail; the text is only built then
+assert n < room, "{n} of {room} places"   // with a text for whoever sees it fail; the text is only built then
 prove i < xs.len   // compile error unless proven
 ```
 
@@ -415,14 +423,13 @@ or avoid the overflow. `--only NAME`, `--runs N` and `--json` are available.
 
 `fang audit FILE` lists what a program can touch (files, network, other programs, arguments, environment) with
 the call chain that proves it. `fang run --allow none FILE` refuses to compile a program that could do more, and
-also locks the process in the kernel. `--allow read,write,run,net,connect,window` (`net`: be a server, `connect`: call others) loosens it. Works with `build` too. The check
+also locks the process in the kernel. `--allow read,write,run,net,connect,window,c` (`net`: be a server, `connect`: call others, `c`: call C libraries) loosens it. Works with `build` too. The check
 is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
 
 ## Text
 
 `"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{c:c}` the character with this number, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
-a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts; there is no `+=` for text, because
-in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
+a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts, `s += x` puts one at the end, also in a long loop. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
 of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
 text that reads back exactly.
@@ -455,7 +462,7 @@ repeat upper lower chars parse_int parse_float`. `len` and indexing count bytes;
 
 ```
 struct Item { id: i64, name: str, tags: List<str>, note: ?str }
-let text = to_json(item)                      // any struct, list, map, optional or enum
+let text = to_json(item)                      // any struct, list, map, optional or enum, without private fields
 match read_json<Item>(text) { .Ok(x) => use_it(x), .Err(e) => print(e) }   // e: line, column, what, and in which field
 let maybe = from_json<Item>(text)             // ?Item, without the reason
 let any = from_json<Json>(text)!              // when the shape is not known: Null Bool(b) Int(i) Num(f) Str(s) Arr(list) Obj(map)
@@ -463,6 +470,8 @@ let n = any.get("items")!.at(0)!.as_int() ?? 0      // also as_str as_num as_boo
 ```
 
 These need `use "std/json"`. A missing optional field is `none`, a missing field with a default in its `struct` has the default, any other missing field is an error; unknown fields are ignored. `pretty_json(text)`.
+What JSON does not have becomes something else: a float that is `nan` or infinite is written as `null`, bytes that are not UTF-8 as the character U+FFFD. More than 200 levels are not read.
+`Store.save` gives `false` for all three instead of saving what does not come back.
 
 ### std/regex
 
@@ -476,10 +485,12 @@ mail.replace_with(text, |m| m.text.upper())
 must(regex("\\s*,\\s*")).split("a , b,c")
 ```
 
-One search takes time in proportion to the text, whatever the expression, so expressions and texts of strangers are safe. The price: no
+One search (`has`, `find`) takes time in proportion to the text, whatever the expression, so expressions and texts of strangers are safe there. `find_all`, `replace` and `split` search again
+after each match: with an expression like `a(.*z)?` that can add up to the square of the length, so keep a limit on the length of texts of strangers there, about 10 KB. The price: no
 backreferences and no lookaround. In a string of Fang a `\` is written `\\` and a `{` is written `\{`: `"\\d\{4}"`. Known are `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) (?<name> )`,
 `* + ? {2} {2,} {2,5}` (with `?` behind them: as little as possible) and the letters `(?i)`, `(?s)`, `(?m)` at the beginning or as `(?i: )`.
-Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `regex_escape(text)` makes text stand for itself.
+Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `$` is the very end of the text, also if a line break stands before it.
+`regex_escape(text)` makes text stand for itself.
 
 ### std/zip
 
@@ -506,7 +517,7 @@ fn main() {
 }
 fn handle(req: Request) {                     // req.method path query headers body
     match req.path {
-        "/" => { req.html("<h1>Hello {escape(req.query.get("name") ?? "you")}</h1>") }
+        "/" => { req.html("<h1>Hello {escape_html(req.query.get("name") ?? "you")}</h1>") }
         // req.address() is who asks: "203.0.113.7"; behind a proxy it is the proxy
         else => { req.error(404, "not found") }
     }
@@ -516,7 +527,7 @@ fn handle(req: Request) {                     // req.method path query headers b
 Answers: `req.reply(status, type, body)`, `html text json(value) error(status, message) redirect(to)`,
 `serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
 `cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
-changes the largest body (10 MB). `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
+changes the largest body (10 MB). All requests that are still on their way in may take 256 MB together, or four of the largest bodies; what is too much then gets a 503. `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
 For https without a proxy in front, see `std/https`.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
@@ -595,7 +606,7 @@ let u = db.load<User>("user:{id}") else { return }
 for k in db.keys("user:") { ... }             // sorted; takes only as long as there are such keys
 let k = db.first("job:")                      // the first of them, or `none`; also last(prefix), count(prefix)
 let page = db.keys_from("user:", from, 20)    // up to 20 of them, beginning with `from` or the next after it
-let id = db.next_id("user")                   // 1, 2, 3, ...
+let id = db.next_id("user")                   // 1, 2, 3, ...; never again the same, also after a restart
 db.remove("user:7")
 ```
 
@@ -603,7 +614,8 @@ db.remove("user:7")
 checksum. If the program is killed, nothing written is lost. `db.sync()` also protects against a power cut, and takes
 as long as the disk needs. One program at a time can open a file. A last write that a crash left unfinished is cut off when the store is
 opened next, and its bytes are kept in `app.db.lost`; damage anywhere else is an `Err` and changes nothing.
-`put`, `save` and `remove` give false when the change could not be saved: check it where it matters. `db.keys("")` also lists the
+`put`, `save` and `remove` give false when the change could not be saved: check it where it matters. `save` also does so for a `str` that is not UTF-8,
+which JSON cannot hold: keep bytes with `put`, or as `base64(bytes)`. `db.keys("")` also lists the
 counters of `next_id`.
 
 The keys are in the order of their bytes, so a number in one wants leading zeros: `job:{id:08}`. Then a store is also a queue, `first` and
@@ -662,7 +674,7 @@ while let m = ws.read() { print(m) }                 // none: it is over; ws.fai
 ws.close()
 ```
 
-The client end of a WebSocket. `wait(ms)` gives up after a while (`open()` tells if there may be more), `send_bytes` and `was_bytes()` are for
+The client end of a WebSocket. `wait(ms)` gives up after a while (`is_open()` tells if there may be more), `send_bytes` and `was_bytes()` are for
 data that is not text. Signs of life are asked for and given while you wait. Messages up to 16 MB.
 
 ### std/collections
@@ -724,13 +736,13 @@ cannot use the network or start programs; then `f` runs in the program itself, o
 ### std/crypto, std/random, std/time, std/fs, std/growing, std/csv
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
-  from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes from
+  from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes (more or fewer stop the program) from
   `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()` (0 is Monday), and prints as `2026-12-25T23:59:59Z`; all in UTC. What the clocks here show: `local_zone().text(now(), "D MMM YYYY, hh:mm")`; `zone("Europe/Berlin")` is
   another one, or `none` (Windows knows no names); `z.offset(seconds)` is how far it is ahead of UTC, `z.seconds(date)` the moment at which its clocks show a date. `parse_date` reads this
   form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
-- fs: `exists is_link make_dir remove_dir rename replace_file` (old or new content, never half), `full_path(path)`;
+- fs: `exists is_link make_dir remove_dir replace_file` (old or new content, never half), `full_path(path)`;
   `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;
   `walk(path)` the paths of all files below it; and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
@@ -749,7 +761,7 @@ if c.failed() != "" { eprint(c.failed()) }    // or this says what went wrong
 c.close()
 ```
 
-For any protocol: `wait(ms)`, `open()`, `read_most(n)`, `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
+For any protocol: `wait(ms)`, `is_open()`, `read_most(n)`, `read_exact(n)`, `read_until(mark, most)`, `limit(seconds)` for one call (30 at first), `connect_in(host, port, seconds)`
 (10), `lookup(name)`, `lookup_all(name)`. IPv4 and IPv6: all addresses of a name are tried, a silent one holds the others up for a quarter of a second. In an url an IPv6 address stands in brackets: `http://[::1]:8080/`. In a web server, talk to others inside `req.work`.
 
 ### std/tls
@@ -983,11 +995,30 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 
 ## What you can rely on
 
-- A program that compiled goes on doing the same with the next compiler as long as the first two numbers of `fang version` are the same (0.4.x). Until 1.0 a
-  change of the second number may refuse programs that compiled before; the error then says what to write. If something that still
-  compiles has to mean something else, because it was wrong, [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) says so.
-- A trap (index, overflow, `none!`, a broken contract, `panic`) always ends the program with exit code 101 and never goes on with a wrong value; `std/http`
-  answers the request with 500 first and starts the server again.
-- Fixed: values and what may share them, the order in which things run, integer arithmetic, the order of a map, which programs are refused. Not fixed: `hash(x)`, addresses,
-  how much memory something takes, the wording of messages, when `par for` runs what, and the last digits of a floating-point sum in a `par for`.
-- Same source, compiler and target give the same C text and, with the same C compiler, the same program.
+**From 1.0 on**, a program that compiles with one 1.x compiles with every later one and does the same. Until then a change of the second number of
+`fang version` (0.5, 0.6) may refuse what compiled before; the error says what to write instead, and [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) lists it.
+
+What that covers:
+
+- The language as this guide describes it, and which programs are accepted. More may be accepted later, never fewer.
+- Names, parameters, defaults and results of everything public in `std/`. What begins or ends with `__` is not public.
+- What is kept for long: the file of a `Store`, the JSON that `to_json` writes, what `hash_password` and `encrypt` give (a later version still reads it), `fang.pkgs`.
+- The text that `print` makes of a value, the order of a map or set (as put in; `remove` moves the last one into the gap), the numbers that `rng(seed)` gives.
+- The commands and options of `fang`, exit codes, and the fields of `--json`; there may be more fields. A trap (index, overflow, `none!`, a shift too far, a broken contract, `panic`)
+  always ends the program with exit code 101 and never goes on with a wrong value; `std/http` answers the request with 500 first and starts the server again.
+- The order in which things run: operands and arguments from left to right, the value of an assignment before its place, in `xs[f()]` first the index; in `m[key, start]` `start` is
+  worked out also if the key is there.
+- New names in the library never take over yours: your functions, types, constants and methods come first in your files, also where a later version has one of the same name. New words of the
+  language will only be words where nothing else could stand.
+- The same source, compiler and target give the same C text and, with the same C compiler, the same program.
+
+What may change within 1.x:
+
+- **Young modules**: `std/ui`, `std/window`, `std/draw`, `std/image`, `std/tls`, `std/acme` and `std/postgres` may still change where use shows that they have to, never without a line in CHANGES.md.
+  `std/compiler` is there for the compiler itself.
+- A program that is accepted by mistake: one that breaks memory, or that this guide says is an error. If something has to mean something else because it was wrong or not safe, CHANGES.md says so at the top.
+- The wording of messages, and warnings: there may be new ones. `hash(x)`, addresses, how much memory and time something takes, the text of the generated C, what a debugger or profile shows, when `par for`
+  runs what, and the last digits of a floating-point sum in a `par for` or with `--fast-fp`.
+- Which old systems are supported: a system that its maker has given up may be dropped.
+
+Good to know: a `Store`, `Server`, `Connection`, `Live`, `Regex` and the like stand for one thing outside of the variable, so two copies of the variable are the same store. Everything else is a value of its own.

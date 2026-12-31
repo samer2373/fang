@@ -171,7 +171,7 @@ fn main() {
     let t0 = clock_ns()
     par for y, row in rows(img, w * 3) {
         for x in 0..w {
-            var s = hash_int(hash_int((y * w + x + 1) as u64) ^ 0xBF58476D1CE4E5B9)
+            var s = hash(hash((y * w + x + 1) as u64) ^ 0xBF58476D1CE4E5B9)
             var c = v(0.0, 0.0, 0.0)
             for k in 0..samples {
                 let px = (2.0 * (x as f64 + rnd(mut s)) - w as f64) / h as f64 * 0.42

@@ -46,7 +46,7 @@ fn Live.send_bytes(self, data: str) -> bool { return __say(__handle(self.__id, "
 fn Live.read(self) -> ?str {
     while true {
         if let m = self.wait(1000) { return m }
-        if not self.open() { return none }
+        if not self.is_open() { return none }
     }
     return none
 }
@@ -75,7 +75,7 @@ fn Live.wait(self, ms: i64) -> ?str {
             __store(w + 72, 0)
         } else {
             let link = Connection{__id: __load(w + 8)}
-            if not link.open() { return __over(w, 0, if link.failed() != "" { link.failed() } else { "the other side is gone" }) }
+            if not link.is_open() { return __over(w, 0, if link.failed() != "" { link.failed() } else { "the other side is gone" }) }
             let t = clock_ns()
             let asked = __load(w + 72)
             if asked != 0 and t - asked > 30000000000 { return __over(w, 0, "no sign of life") }
@@ -90,7 +90,7 @@ fn Live.wait(self, ms: i64) -> ?str {
 }
 // Was the last message sent as bytes, not as text?
 fn Live.was_bytes(self) -> bool { return __load(__handle(self.__id, "WebSocket") + 48) == 1 }
-fn Live.open(self) -> bool { return __load(__handle(self.__id, "WebSocket") + 56) == 0 }
+fn Live.is_open(self) -> bool { return __load(__handle(self.__id, "WebSocket") + 56) == 0 }
 // What went wrong, or "" if nothing did, also when the other side said goodbye in peace.
 fn Live.failed(self) -> str { return __keep(__buf_text(__handle(self.__id, "WebSocket") + 80)) }
 fn Live.close(self) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """std/regex against Python's re on random expressions and texts. usage: regex_test.py FANG [COUNT] [SEED] [--release]"""
 import os, random, re, signal, subprocess, sys, tempfile, warnings
+os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 warnings.simplefilter("ignore")
 a = [x for x in sys.argv[1:] if not x.startswith("--")]; fang = os.path.abspath(a[0]); count = int(a[1]) if len(a) > 1 else 20000; R = random.Random(int(a[2]) if len(a) > 2 else 1)
 here = os.path.dirname(os.path.abspath(__file__)); sys.stdout.reconfigure(encoding="utf-8", errors="replace")

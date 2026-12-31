@@ -80,7 +80,7 @@ test "filter copy" {
 test "bump entry" {
     var m = Map<str, List<i64>>{}
     var a: List<i64> = [1]
-    m.entry("k", a)
+    m.set("k", a)
     m.set("j", a)
     a[0] = 9
     assert "{m["k"]} {m["j"]}" == "[1] [1]"

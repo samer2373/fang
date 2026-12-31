@@ -1,0 +1,139 @@
+// For the compiler itself. Nothing here is promised: it can change or go with every version.
+
+// Runs a program file that is not needed afterwards: the file is removed at once, and the program is
+// stopped if this one stops first.
+fn run_once(argv: []str) -> i64 {
+    if __host() >> 4 != 0 {
+        let r = run_process(argv)
+        remove_file(argv[0])
+        drop_private_dir(argv[0][0..argv[0].rfind("/") ?? 0])
+        return r
+    }
+    let me = __syscall(39, 0, 0, 0, 0, 0, 0)
+    let fd = __syscall(2, __cstr(argv[0]), 0x80000, 0, 0, 0, 0)
+    if fd < 0 { return -1 }
+    var av = List<str>{}
+    for i, a in argv { av.push(if i == 0 { "/proc/self/fd/{fd}" } else { a }) }
+    remove_file(argv[0])
+    drop_private_dir(argv[0][0..argv[0].rfind("/") ?? 0])
+    var code = -1
+    let pid = __spawn(av.view(), [0, 1, 2, me])
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    if pid > 0 { __wait(pid, mut code) }
+    return code
+}
+// The same for `fang profile`, whose file stays: Ctrl+C ends only the program, which takes care of that itself.
+fn run_patiently(argv: []str) -> i64 {
+    __syscall(13, 2, __ptr([1, 0, 0, 0]), 0, 8, 0, 0)
+    if __host() >> 4 != 0 { return run_process(argv) }
+    var code = -1
+    let pid = __spawn(argv, [0, 1, 2, process_id()])
+    if pid > 0 { __wait(pid, mut code) }
+    return code
+}
+struct TestRun { code: i64, failed: List<i64>, ended: List<i64>, known: i64 }
+// Runs a program of `count` tests that is not needed afterwards, again after each test that failed. `ended`: those that ended the
+// program although nothing failed. `code`: how the first one ended. Of the tests from number `known` on, nobody knows how they went.
+// `aside`: what they print goes to standard error.
+fn run_tests(argv: []str, count: i64, aside: bool) -> TestRun {
+    let dir = argv[0][0..argv[0].rfind("/") ?? 0]
+    var t = TestRun{code: 0}
+    var note = "{dir}/at"
+    let _ = write_file(note, "")
+    var av = List<str>{}
+    av.append(argv)
+    let said_to = if aside { 2 } else { 1 }
+    var files = [0, said_to, 2]
+    let linux = __host() >> 4 == 0
+    var fd = -1
+    var log = -1
+    if linux {
+        // both files go at once, so that nothing stays behind however this ends
+        let me = process_id()
+        fd = __syscall(2, __cstr(argv[0]), 0x80000, 0, 0, 0, 0)
+        log = __syscall(2, __cstr(note), 0x80000, 0, 0, 0, 0)
+        remove_file(argv[0])
+        remove_file(note)
+        drop_private_dir(dir)
+        if fd < 0 or log < 0 { return TestRun{code: -1} }
+        av[0] = "/proc/self/fd/{fd}"
+        note = "/proc/{me}/fd/{log}"
+        files = [0, said_to, 2, me]
+    }
+    var from = 0
+    while from < count {
+        set_env("FANG_TESTS", "{from}:{note}")
+        var code = -1
+        let pid = __spawn(av.view(), files)
+        if pid > 0 { __wait(pid, mut code) }
+        if linux { __syscall(8, log, 0, 0, 0, 0, 0) }
+        let said = (if linux { __read_fd(log) } else { read_file(note) }) ?? ""
+        let at = said.parse_int() ?? -1
+        if at == count and code == 0 {
+            t.known = count
+            break
+        }
+        if t.code == 0 { t.code = if code != 0 { code } else { 1 } }
+        if at < from or at >= count { break }
+        if code == 0 { t.ended.push(at) }
+        t.failed.push(at)
+        from = at + 1
+        t.known = from
+    }
+    if linux {
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+        __syscall(3, log, 0, 0, 0, 0, 0)
+    } else {
+        remove_file(argv[0])
+        remove_file(note)
+        drop_private_dir(dir)
+    }
+    return t
+}
+// Runs many programs, at most `jobs` at a time (0 = one per two processors), and returns their exit codes.
+fn run_all(cmds: []List<str>, jobs: i64) -> [mut]i64 {
+    var mask = [0; 16]
+    var most = jobs
+    if most <= 0 {
+        __syscall(204, 0, 128, __ptr(mask), 0, 0, 0)
+        for m in mask { most += popcount(m as u64) }
+        most = max(most / 2, 1)
+    }
+    var codes = [-1; cmds.len]
+    var pids = [0; cmds.len]
+    var next = 0
+    var live = 0
+    while next < cmds.len or live > 0 {
+        if next < cmds.len and live < most {
+            pids[next] = __spawn(cmds[next].view(), [0, 1, 2])
+            if pids[next] > 0 { live += 1 }
+            next += 1
+        } else {
+            var code = 0
+            let p = __wait(-1, mut code)
+            if p < 0 { break }
+            for i in 0..next {
+                if pids[i] == p {
+                    codes[i] = code
+                    live -= 1
+                }
+            }
+        }
+    }
+    return codes
+}
+fn write_exe(path: str, data: str) -> bool {
+    remove_file(path)                      // a running program cannot be overwritten
+    return __write_mode(path, data, 577, 511)
+}
+// A new folder for temporary files that only this user can enter, or "" if there cannot be one.
+fn private_dir() -> str {
+    for i in 0..100 {
+        let h = __hash_int((clock_ns() + i) as u64 ^ (process_id() as u64 << 32))
+        let dir = "{env("TMPDIR") ?? "/tmp"}/fang-{process_id()}-{(h >> 16) as i64}"
+        if __syscall(83, __cstr(dir), 448, 0, 0, 0, 0) == 0 { return dir }
+    }
+    return ""
+}
+// Removes a folder from `private_dir`, which must be empty.
+fn drop_private_dir(dir: str) { __syscall(84, __cstr(dir), 0, 0, 0, 0, 0) }

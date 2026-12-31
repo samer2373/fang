@@ -1,3 +1,4 @@
+use "std/fetch"
 // What tests/live_test.py runs: `stream` and the other end of a WebSocket.
 use "std/live"
 
@@ -58,7 +59,7 @@ fn talk(url: str) {
                 }
             }
         }
-        if not ws.open() { break }
+        if not ws.is_open() { break }
     }
     print("over {n} [{ws.failed()}] {ws.send("x")}")
     ws.close()
@@ -76,7 +77,7 @@ fn main() {
             let ws = must(join_with(Call{url: a[2], headers: h}))
             let t = clock_ns()
             let m = ws.wait(500)
-            print("{m == none} {ws.open()} {(clock_ns() - t) / 1000000}")
+            print("{m == none} {ws.is_open()} {(clock_ns() - t) / 1000000}")
         }
         else => { talk(a[2]) }
     }

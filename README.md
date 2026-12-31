@@ -3,7 +3,7 @@
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 0.4.8. Linux, macOS, Windows and WebAssembly.
+trusted by people, with what a web app needs built in. Version 0.5.0. Linux, macOS, Windows and WebAssembly.
 
 ```
 ./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)
@@ -181,7 +181,7 @@ compiles its own 17,700 lines in about 68 ms (debug build); the optimized build 
 
 ## Tests
 
-`python3 tests/run.py ./fang` runs about 1100 checks on both backends in two to three minutes, including the web servers over real sockets, the
+`python3 tests/run.py ./fang` runs about 1,500 checks on both backends in two to three minutes, including the web servers over real sockets, the
 example app, certificates from Let's Encrypt's test server, crashes during writes and short runs of the fuzzers. `build.sh` ends by checking that the compiler reproduces itself byte for byte.
 
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
@@ -203,6 +203,11 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/fuzz_math.py`: `exp ln pow` and others against exact arithmetic.
 - `tests/store_full_test.py`: the store on a real 3 MB disk that is full, killed at random. `tests/store_power_test.py`: the same file as a
   power cut could leave it, rebuilt from the recorded disk operations with unsynced writes missing.
+- `tests/fuzz_lists.py`: lists, maps, sets and tuples of random types against Python. `tests/guide.py`: every program in the guide compiles.
+- `tests/powers.py`: follows each function of the library to the system calls it can reach; `--allow` must know all of them.
+- `tests/whole.fang`: every function of the library is checked, also those that no example calls. `tests/crowd_test.py`: hundreds of megabytes of requests that never end; the server keeps its memory and answers others.
+- `tests/long_test.py`: a web server under constant load and a program that allocates all the time, for minutes in CI, for hours before a release.
+- `tests/compat.py`: the programs of an older version must compile and pass with the new one.
 - `tests/fuzz_syntax.py`: damaged programs; the compiler must answer, not crash.
 
 Two other AI models, GPT-6 Astra and Claude Fable 5.2, were asked to break Fang after version 0.1. Together with what turned up here
@@ -249,6 +254,8 @@ side changes in up to six ways, 78,170 programs in all. The other side must stay
 
 ## Limits
 
+- Young: nobody outside this project has run it in production for long, and nobody outside has examined its safety. Do not put payments, medical devices or anything of that kind on it yet.
+- What stays the same in every 1.x, and which modules are still young and may change, is in the last chapter of [the guide](docs/LANGUAGE.md#what-you-can-rely-on).
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or
   inline functions, `fang bind` cannot use. Windows have no native menus and only Fang's own file dialog, and screen readers see nothing of them.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by

@@ -4,6 +4,7 @@ use "ast"
 
 // `x.name(...)` or `x.name`, where `kind` is list, slice, map, text, number or other.
 fn method_habit(kind: str, name: str) -> str {
+    if kind == "" and name == "open" { return "`x.is_open()`" }
     let lists = kind == "list" or kind == "slice"
     if name == "to_string" or name == "toString" or name == "to_str" or name == "string" or name == "str" and kind != "list" and kind != "slice" { return "any value as text: `\"\{x\}\"`" }
     if name == "clone" or name == "to_owned" or name == "dup" or name == "deepcopy" or name == "to_vec" { return "`var b = a` is a copy of its own already" }
@@ -120,6 +121,8 @@ fn method_habit(kind: str, name: str) -> str {
 // `name(...)`, a function that does not exist.
 fn call_habit(name: str) -> str {
     return match name {
+        "escape", "html_escape", "escapeHtml", "htmlspecialchars" => "`escape_html(text)` in `use \"std/http\"`"
+        "rename", "rename_file" => "`move_file(from, to)`"
         "println", "printf", "puts", "echo", "console" => "use `print(\"...\")`; values go into the text: `print(\"\{x\}\")`"
         "eprintln", "log" => "use `eprint(\"...\")`"
         "parse_json", "json_parse", "json_decode", "decode_json", "json_loads", "loads", "from_json_str" => "`read_json<T>(text)` in `use \"std/json\"` gives a `Result<T, str>`, `from_json<T>(text)` a `?T`"

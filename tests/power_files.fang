@@ -8,7 +8,7 @@ fn main() {
     let dir = "{env("TMPDIR") ?? "/tmp"}/fang-power-{random_token(8)}"
     assert make_dir(dir)
     assert write_file("{dir}/a", "one\n") and append_file("{dir}/a", "two\n") and read_file("{dir}/a") == "one\ntwo\n"
-    assert replace_file("{dir}/a", "three") and rename("{dir}/a", "{dir}/b") and exists("{dir}/b") and list_dir(dir)!.len == 1
+    assert replace_file("{dir}/a", "three") and move_file("{dir}/a", "{dir}/b") and exists("{dir}/b") and list_dir(dir)!.len == 1
     let db = must(open_store("{dir}/db"))
     for i in 0..3000 { assert db.put("k{i % 50}", "v{i}") }
     assert db.sync()

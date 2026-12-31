@@ -1,0 +1,151 @@
+// What 0.5 settled before 1.0: whose names win, how far a shift may go, what can be saved.
+use "std/store"
+use "std/crypto"
+use "std/random"
+use "std/json"
+use "std/work"
+use "std/draw"
+use "std/regex"
+
+fn str.trim(self) -> str { return "[{self}]" }
+fn str.shout(self) -> str { return "{self.upper()}!" }
+fn List<T>.first(self) -> i64 { return self.len }
+fn upper(s: str) -> str { return "own {s.upper()}" }
+fn first(m: Map<str, i64>) -> i64 { return m.vals[0] }
+const Low = 3
+const BITS = 2
+const MASK = 1 << (BITS + 1)
+struct Item { name: str, data: str, at: ?i64 }
+
+test "methods of the program come first, in the program" {
+    assert " a ".trim() == "[ a ]" and "a".shout() == "A!" and [4, 5].first() == 2
+    assert " 12 ".parse_int() == none and " a , b ".split(',').map(|x| x.trim()).join("") == "[ a ][ b ]"
+    // a method of the library before a function of the program, and a function where there is no method
+    assert "x".upper() == "X" and upper("x") == "own X" and {"q": 8}.first() == 8
+}
+test "a small name in a pattern takes everything" {
+    let f = |n: i64| match n { Low => "low", other => "{other}" }
+    assert f(3) == "low" and f(4) == "4"
+}
+test "shifts" {
+    assert MASK == 8
+    var b: u8 = 1
+    for i in 0..8 { assert (1 as u8) << i == 1 << i }
+    b <<= 7
+    assert b == 128
+    let seven = popcount(b) + 6
+    b >>= seven
+    assert b == 1 and 1 << (70 & 63) == 64
+    let n: u8 = 5
+    assert 1 << n == 32
+}
+test "texts that JSON cannot hold are not saved" {
+    let db = memory_store()
+    assert db.save("a", Item{name: "ü", data: "\xEF\xBF\xBD", at: none})
+    assert not db.save("b", Item{name: "ü", data: "\xFF\x00", at: 1}) and not db.has("b")
+    assert db.load<Item>("a")!.data == "\xEF\xBF\xBD"
+    var t = db.batch()
+    t.save("c", "fine")
+    t.save("d", "\xC3")
+    assert not t.commit() and not db.has("c")
+    t.save("c", "fine")
+    assert t.commit() and db.has("c") and db.put("raw", "\xFF") and db.get("raw") == "\xFF"
+}
+test "a sealed text says how it was made" {
+    let key = random_bytes(32).str()
+    for i in 0..300 {
+        let s = encrypt(key, "text {i}")
+        assert s[0] == 1 and decrypt(key, s)! == "text {i}" and decrypt(key, s[1..])! == "text {i}" and decrypt(key, s[..s.len - 1]) == none
+    }
+}
+const LIMIT = 10
+const LOWEST = 0
+fn word(x: ?i64) -> str { return match x { LIMIT => "limit", LOWEST => "lowest", none => "none", _ => "other" } }
+fn rest(x: ?i64) -> i64 { return match x { LIMIT => 1, none => 2, other => other } }
+test "a constant in a pattern for what may be missing" {
+    assert word(10) == "limit" and word(0) == "lowest" and word(none) == "none" and word(7) == "other"
+    assert rest(10) == 1 and rest(none) == 2 and rest(77) == 77
+}
+test "ranges up to the largest number" {
+    var n = 0
+    for b in 0 as u8..=255 as u8 { n += b as i64 }
+    assert n == 32640
+    let top = i8.max
+    n = 0
+    var turns = 0
+    for b in i8.min..=top {
+        if b == 3 { continue }
+        n += b as i64
+        turns += 1
+    }
+    assert n == -131 and turns == 255
+    var last: List<u32> = []
+    for x in u32.max - 1..=u32.max { last.push(x) }
+    assert last == [4294967294, 4294967295]
+    for x in top..=i8.min { assert false }
+    let c: u8 = 'c'
+    var s = ""
+    for x in 'a'..=c { s += "{x:c}" }
+    assert s == "abc"
+}
+test "the opposite of what is known beforehand" {
+    let five: i8 = 5
+    assert -five == -5 and -i8.max == -127 and -(i64.min + 1) == i64.max and i64.min + 0 == -9223372036854775808
+    assert 3037000499 * 3037000499 == 9223372030926249001 and i64.min * 1 == i64.min and 1 * i64.min == i64.min and -1 * i64.max == i64.min + 1
+}
+test "constants without functions" {
+    assert SMALL == 6 and ROOT == 1.5 and OF_KIND == Shape.Circle(4) and TWICE(4) == 8 and PICKED == "a6"
+}
+enum Shape { Dot, Circle(i64) }
+const SMALL = min(3, 4) + abs(-3)
+const ROOT = sqrt(2.25)
+const OF_KIND = Shape.Circle(4)
+const TWICE = |x: i64| x * min(2, 3)
+const PICKED = "a{SMALL}"
+test "values that are no characters, and places far behind the end" {
+    var b = List<u8>{}
+    for c in [-1, 0xD800, 0xDFFF, 0x110000] { b.add_char(c) }
+    b.add_char(0x10FFFF)
+    assert b.str() == "\xEF\xBF\xBD".repeat(4) + "\xF4\x8F\xBF\xBF"
+    assert "abc".find_from("b", i64.max) == none and "abcabcabcabc".index_from('b', i64.max) == none and "abc".find_from("", 3) == 3
+}
+test "a map's values in place" {
+    var m = {"a": [1], "b": [2]}
+    m.vals[0].push(5)
+    for i in 0..m.len { m.vals[i][0] += 1 }
+    assert m["a"] == [2, 5] and m["b"] == [3]
+}
+struct Reading { at: f64, low: f32, more: Json, parts: List<Reading> }
+fn nested(n: i64) -> Reading { return Reading{at: 1.5, low: 0.0, more: .Null, parts: if n == 0 { [] } else { [nested(n - 1)] }} }
+test "numbers that JSON does not have" {
+    let zero = "0".parse_float()!
+    let db = memory_store()
+    assert not db.save("a", zero / zero) and not db.save("a", [1.0, 1.0 / zero]) and not db.save("a", Json.Num(-1.0 / zero)) and not db.has("a")
+    let gaps: List<?i64> = [none, 3]
+    assert db.save("a", gaps) and db.load<List<?i64>>("a")! == gaps and db.save("b", "null") and to_json([1.0 / zero, 2.0]) == "[null,2.0]"
+    assert "{at_once(4, 2, |i| [zero / zero, 1.0 / zero, -1.0 / zero, -zero][i])}" == "[nan, inf, -inf, -0.0]"
+    var w = start(|| Reading{at: zero / zero, low: (1.0 / zero) as f32, more: .Num(-1.0 / zero), parts: []})
+    assert "{w.wait()!}" == "Reading\{at: nan, low: inf, more: null, parts: []\}"
+}
+test "what is nested too deeply to be read is not saved" {
+    let db = memory_store()
+    assert db.save("a", nested(99)) and db.load<Reading>("a") != none and not db.save("b", nested(100)) and not db.has("b")
+    assert db.save("c", "[".repeat(500)) and db.load<str>("c")!.len == 500
+    var w = start(|| nested(700))
+    var x = w.wait()!
+    var n = 0
+    while x.parts.len > 0 {
+        x = x.parts[0]
+        n += 1
+    }
+    assert n == 700 and pretty_json("[".repeat(3000)).len < 3000 * 402
+}
+test "shapes with corners" {
+    let c = canvas(20, 20)
+    let before = c.png()
+    c.polygon([[1.0, 1.0], [18.0, 1.0], [18.0, 18.0]], 0x0000FF)
+    assert c.png() != before
+}
+test "what the library keeps for itself is not printed" {
+    assert "{must(regex("a(b)?")).find("xab")!}" == "Match\{text: ab, from: 1, to: 3, groups: [b]\}"
+}

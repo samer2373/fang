@@ -76,15 +76,15 @@ fn __stock(g: i64) -> str {
     return __take_pair(g, cert, key, cert_file, key_file)
 }
 fn __take_pair(g: i64, cert: str, key: str, cert_file: str, key_file: str) -> str {
-    let certs = pem_blocks(cert, "CERTIFICATE")
+    let certs = __pem_blocks(cert, "CERTIFICATE")
     if certs.len == 0 { return "there is no certificate in `{cert_file}`" }
     let k = match read_key(key) {
         .Ok(k) => k
         .Err(why) => return "`{key_file}`: {why}"
     }
-    let leaf = read_certificate(certs[0]) else { return "`{cert_file}`: a certificate that cannot be read" }
+    let leaf = __read_certificate(certs[0]) else { return "`{cert_file}`: a certificate that cannot be read" }
     if leaf.key != k.open { return "the key in `{key_file}` does not belong to the first certificate in `{cert_file}`" }
-    if not check_signature(k.open, signs_as(k), "a test", sign(k, "a test")) { return "`{key_file}`: this key does not work" }
+    if not check_signature(k.open, __signs_as(k), "a test", sign(k, "a test")) { return "`{key_file}`: this key does not work" }
     var list = List<u8>{}
     for c in certs { list.add("{__sized(3, c)}\0\0") }
     if list.len > 60000 { return "`{cert_file}`: too many certificates" }
@@ -420,7 +420,7 @@ fn __meet(s: i64, c: i64, t: i64, m: str, body: str) -> i64 {
     if proving {
         for ch in name { if not (ch >= 'a' and ch <= 'z' or ch >= '0' and ch <= '9' or ch == '-' or ch == '.') { return 112 } }
         let text = read_file("{__buf_text(g + 160)}/challenge-{name}.pem") ?? ""
-        let c = pem_blocks(text, "CERTIFICATE").first() else { return 112 }
+        let c = __pem_blocks(text, "CERTIFICATE").first() else { return 112 }
         key = match read_key(text) {
             .Ok(k) => k
             .Err(e) => return 80

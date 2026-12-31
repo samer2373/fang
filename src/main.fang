@@ -1,4 +1,5 @@
 // The Fang compiler driver.
+use "std/compiler"
 use "std/growing"
 use "tools"
 use "ast"
@@ -25,13 +26,13 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "0.4.8"
+const VERSION = "0.5.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing"
+const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing compiler"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -49,6 +50,7 @@ fn module_text(name: str) -> str {
         "csv" => embed("../std/csv.fang"),
         "args" => embed("../std/args.fang"),
         "collections" => embed("../std/collections.fang"),
+        "compiler" => embed("../std/compiler.fang"),
         "heap" => embed("../std/heap.fang"),
         "store" => embed("../std/store.fang"),
         "http" => embed("../std/http.fang"),
@@ -129,6 +131,8 @@ fn new_comp() -> Comp {
 }
 
 // `a/b/../c.fang` is `a/c.fang`: a file has one name, however it is reached.
+// A folder `std` of the program is not the library: what begins with `std/` is taken for that.
+fn not_ours(path: str) -> str { return if path.starts_with("std/") { "./{path}" } else { path } }
 fn tidy_path(p: str) -> str {
     if not p.contains("./") { return p }
     var out = List<str>{}
@@ -151,6 +155,13 @@ fn dir_of(p: str) -> str {
     return ""
 }
 
+// Modules whose names belong to another one: `use "std/https"` is enough for `Server`.
+fn comes_with(module: str) -> str {
+    return match module { "https" => "http", "acme" => "https http", "tls" => "net", "live" => "fetch http", "draw" => "window", "image" => "draw window", "ui" => "draw window", else => "" }
+}
+// A file that begins like this may use what is private to the library, if FANG_INSIDE is set, too. Only for the tests of the library: what is
+// in there can break memory and get around `--allow`, so no package may say this for itself.
+const INSIDE = "//! looks inside the standard library"
 // Collect a file and everything it `use`s.
 fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
     for f in c.files { if f.name == path { return true } }
@@ -166,7 +177,7 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
     let start = buf.len
     buf.add(text)
     buf.push('\n')
-    c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module, unit: c.unit_of(path, root)})
+    c.files.push(SrcFile{name: path, start: start, len: text.len, is_std: module, module: module, unit: c.unit_of(path, root), inside: text.starts_with(INSIDE) and env("FANG_INSIDE") != none})
     for l in text.lines() {
         let line = l.trim()
         if line.starts_with("use \"") {
@@ -174,7 +185,8 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
             let q = rest.index('"') ?? 0
             let own = rest[0..q].starts_with("std/")
             let pkg = rest[0..q].starts_with("pkg/")
-            let dep = if pkg { pkg_path(root, rest[0..q]) } else { tidy_path("{if own { "" } else { dir_of(path) }}{rest[0..q]}.fang") }
+            let dep = if pkg { pkg_path(root, rest[0..q]) } else if own { tidy_path("{rest[0..q]}.fang") } else { not_ours(tidy_path("{dir_of(path)}{rest[0..q]}.fang")) }
+            if own and not module { for m in "{rest[4..q]} {comes_with(rest[4..q])}".trim().split(' ') { c.brought.set("{c.unit_of(path, root)} std/{m}.fang", true) } }
             if pkg { c.deps.set(c.unit_of(path, root) * 4096 + c.unit_of(dep, root), 1) }
             if not load(mut c, mut buf, dep, root) {
                 if own {
@@ -275,7 +287,7 @@ fn usage() {
     print("  --only NAME, --runs N    with hunt: one function, inputs per function; with test: only tests whose name contains NAME")
     print("  --json                   machine-readable errors and results")
     print("  --time                   show compile phases")
-    print("  --strict-fp              no fused a*b+c and no reordered sums: float results identical to --dev")
+    print("  --fast-fp                with a release build: fuses a*b+c and adds floats in any order. Faster, but the last digits differ from --dev and between computers")
     print("  --no-prove               keep every run-time check (for testing the prover)")
     print("  --generic                build for any CPU of this kind instead of this one")
     print("  --target NAME            with build: {target_names()}")
@@ -313,7 +325,7 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
     buf.add(CORE)
     buf.push('\n')
     c.files.push(SrcFile{name: "core.fang", start: 0, len: CORE.len, is_std: true})
-    if not load(mut c, mut buf, file, pkg_root(file)) {
+    if not load(mut c, mut buf, not_ours(file), pkg_root(not_ours(file))) {
         eprint("error: cannot read `{file}`")
         exit(1)
     }
@@ -537,7 +549,7 @@ fn main() {
     var generic = false
     var noprove = false
     var doprove = false
-    var strict = false
+    var strict = true
     var release = cmd == "build" or cmd == "profile"
     var rest = List<str>{}
     var only = ""
@@ -600,7 +612,7 @@ fn main() {
         } else if a == "--quiet" { quiet = true } else if a == "--memory" and cmd == "profile" { by_memory = true } else if a == "--locked" { locked = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
             release = true
             asked = true
-        } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
+        } else if a == "--dev" { release = false } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--fast-fp" { strict = false } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
             eprint("unknown option {a}")
             exit(2)
         } else { file = a }
@@ -852,7 +864,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             // zig builds the C library anew for these, others have one that cannot share memory
             for a in ["-DFANG_THREADS", "-mcpu=generic+atomics+bulk_memory", "-Wl,--shared-memory", "-Wl,--import-memory", "-Wl,--max-memory=4294901760"] { cc.push(a) }
         }
-        if strict { cc.push("-DFANG_STRICT") }
+        if not strict { cc.push("-DFANG_FAST_FP") }
         cc.push(if strict { "-ffp-contract=off" } else { "-ffp-contract=on" })
         if target == own and not generic { cc.push(if target.ends_with("x64") { "-march=native" } else { "-mcpu=native" }) } else if target.ends_with("x64") {
             cc.push(if zig { "-mcpu=x86_64_v2" } else { "-march=x86-64-v2" })

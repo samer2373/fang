@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The compiler's own commands on the system it runs on: run, check, hunt, grade, fmt, --allow, the web server, the example app."""
 import subprocess, sys, os, tempfile, json, shutil, concurrent.futures as cf
+os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); t = tempfile.mkdtemp(prefix="fang-tools-"); bad = []; n = 0; os.environ["TMPDIR"] = t
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 win = os.name == "nt"; linux = sys.platform == "linux"

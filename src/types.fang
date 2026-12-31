@@ -1,10 +1,10 @@
 // Type interning, layout and predicates.
 fn Comp.mk_type(mut self, t: Ty) -> i64 {
-    var h = hash_int((t.kind as i64 + t.elem as i64 * 64 + t.bits as i64 * 4294967296) as u64)
-    h = hash_int(h ^ (t.n *% 31 + t.decl as i64 * 1048576) as u64)
+    var h = hash((t.kind as i64 + t.elem as i64 * 64 + t.bits as i64 * 4294967296) as u64)
+    h = hash(h ^ (t.n *% 31 + t.decl as i64 * 1048576) as u64)
     if t.mutable { h = h ^ 0x55555 }
     if t.signed { h = h ^ 0xAAAAA0 }
-    for i in 0..t.nargs { h = hash_int(h +% self.tylist[t.args + i] as u64) }
+    for i in 0..t.nargs { h = hash(h +% self.tylist[t.args + i] as u64) }
     var key = (h >> 1) as i64
     while true {
         let e = self.tymap.get(key) ?? -1
@@ -67,6 +67,7 @@ fn Comp.resolve(mut self, n: i64, soft: bool) -> i64 {
                 return self.t_err
             }
             let td = self.tdecls[d]
+            self.reach_name(nd.sym, td.pos, nd.pos)
             if self.noting { self.note(nd.pos, td.pos, 't', 0, d) }
             var args = List<i32>{}
             var a = nd.a as i64

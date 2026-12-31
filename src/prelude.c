@@ -274,7 +274,7 @@ static i64 rt_env(const char *name, i64 other) {
   return other;
 }
 INL b8 str_eq(str a, str b) { return a.n == b.n && (a.p == b.p || !memcmp(a.p, b.p, a.n)); }
-#ifndef FANG_STRICT
+#ifdef FANG_FAST_FP
 #pragma clang fp contract(on)
 #define RED_FREE _Pragma("clang fp reassociate(on)")
 #else

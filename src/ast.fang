@@ -41,7 +41,7 @@ struct FnDecl {
 }
 struct TypeDecl { sym: i32, pos: i32, is_enum: bool, tparams: i32, ntparams: i32, fields: i32, nfields: i32 }
 // `lit`: 0 not looked at, 1 a plain number, 2 not; `known` is its value when `known_for` was the wanted type (+1)
-struct ConstDecl { lit: i32, known: i32, known_for: i32, sym: i32, pos: i32, node: i32, tnode: i32, state: i32 }
+struct ConstDecl { lit: i32, looked: bool, known: i32, known_for: i32, sym: i32, pos: i32, node: i32, tnode: i32, state: i32 }
 
 // One checked, monomorphic copy of a function.
 struct FnInst {
@@ -88,7 +88,7 @@ struct ParSeen { region: i32, local: i32 }
 struct ParSite { contract: bool, pos: i32, first: i32, last: i32 }
 
 // `module`: a standard module, written in ordinary Fang but allowed to use the private parts of the library
-struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool, unit: i64, program: bool }
+struct SrcFile { name: str, start: i64, len: i64, is_std: bool, module: bool, unit: i64, program: bool, inside: bool }
 struct Diag { code: str, msg: str, pos: i64, fix: str, warn: bool }
 
 // `extern "name" { ... }`: a C library, or a C file next to the source file that names it
@@ -111,7 +111,7 @@ struct Comp {
     noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,
     externs: List<Extern>,
     // packages (0 is the program itself), names that more than one of them defines ("NAME PACKAGE"), and what these are called instead
-    units: List<str>, clash: Map<str, i64>, renamed: Map<i64, i64>, deps: Map<i64, i64>, own: Map<i64, i64>, again: bool,
+    units: List<str>, clash: Map<str, i64>, renamed: Map<i64, i64>, deps: Map<i64, i64>, brought: Map<str, bool>, missed: Map<str, bool>, all_there: i64, own: Map<i64, i64>, again: bool,
     // lambdas: may the one being checked share lists with its surroundings, and which variables the same call changes;
     // (function type, type of what it took along) of each; loops that use a function value while they write
     lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
@@ -126,7 +126,8 @@ struct Comp {
     // symbol -> declaration maps (indexed by symbol id)
     sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,
     bind_sym: List<i32>, bind_ty: List<i32>, bind_base: i64,
-    methods: Map<i64, i64>, tymap: Map<i64, i64>, uses: Map<str, i64>,
+    // `over`: methods of the program and of packages with the name of one that the library has, `also` which packages have one (by the same key)
+    methods: Map<i64, i64>, over: Map<i64, i64>, also: Map<i64, List<i64>>, tymap: Map<i64, i64>, uses: Map<str, i64>,
     // per-function checker state
     cur_inst: i64, cur_region: i64, in_path: bool, ro_hint: bool, stmt_ctx: bool,  cur_ret: i64,  loop_depth: i64, head_at: i64, scope_base: i64, in_std: bool, trusted: bool, gen: Growing, work: i64, quiet: bool, guess: i64, trace: i64, traced: List<i64>, trace_at: i64, rt_panic: i64,
     // functions that call something with a `requires`
@@ -184,6 +185,60 @@ fn Comp.seen_by(self, sym: i64, f: SrcFile) -> i64 {
     }
     return sym
 }
+// The method behind `key` (see find_method) where `pos` is: that of the program, or of the package, itself; then the library's. One that
+// came to the library after 1.0 gives way to that of a package that is used here, which was there before.
+fn Comp.method_at(self, key: i64, pos: i64) -> i64 {
+    let std = self.methods.get(key) ?? 0
+    if self.also.len() == 0 or not self.also.has(key) or self.in_std { return std }
+    for f in self.files {
+        if pos < f.start or pos > f.start + f.len { continue }
+        if f.is_std and not f.program { return std }
+        if let own = self.over.get(key * 4096 + f.unit) { return own }
+        if not self.is_later(self.fns[std]) { return std }
+        var found = 0
+        for u in self.also[key] {
+            if u == 0 or not self.deps.has(f.unit * 4096 + u) { continue }
+            if found != 0 { return std }
+            found = self.over[key * 4096 + u]
+        }
+        return if found != 0 { found } else { std }
+    }
+    return std
+}
+// `sym`, declared at `there`, is private, and the program writes it at `pos` in another file. What the compiler writes itself (the body of
+// `to_json`, say) has the position of something else; what a program hands to a function of the library is checked in there, and still its own.
+fn Comp.is_private(self, sym: i64, there: i64, pos: i64) -> bool {
+    let name = self.syms[sym]
+    if not name.starts_with("__") and not (name.ends_with("__") and self.in_library(there)) or self.in_library(pos) or self.same_file(there, pos) { return false }
+    var at = pos
+    while at < self.src.len and (self.src[at] == '.' or self.src[at] <= ' ') { at += 1 }
+    return self.src[at..].starts_with(name)
+}
+fn Comp.not_private(mut self, sym: i64, there: i64, pos: i64) -> bool {
+    if not self.is_private(sym, there, pos) { return false }
+    self.err(pos, "private", if self.in_library(there) { "`{self.syms[sym]}` is internal to the standard library" } else { "`{self.syms[sym]}` can only be used in the file that declares it" }, "")
+    return true
+}
+// May code at `pos` use the name `sym` that stands at `there`? One of a standard module needs a `use` of that module in the program (or
+// in the package): that some other module uses it too is not enough, for that may change.
+fn Comp.reach_name(mut self, sym: i64, there: i64, pos: i64) {
+    if self.not_private(sym, there, pos) or self.in_std or self.trusted { return }
+    if self.all_there == 1 { return }
+    if self.all_there == 0 {
+        self.all_there = 1
+        for f in self.files { if f.module { for u in 0..max(self.units.len, 1) { if not self.brought.has("{u} {f.name}") { self.all_there = 2 } } } }
+        if self.all_there == 1 { return }
+    }
+    var at = SrcFile{}
+    var of = SrcFile{}
+    for f in self.files {
+        if pos >= f.start and pos <= f.start + f.len { at = f }
+        if there >= f.start and there <= f.start + f.len { of = f }
+    }
+    if not of.module or at.is_std or self.brought.has("{at.unit} {of.name}") or self.missed.has("{at.unit} {of.name}") { return }
+    self.missed.set("{at.unit} {of.name}", true)
+    self.err(pos, "missing-use", "`{self.syms[sym]}` comes from `{of.name[..of.name.len - 5]}`, which this program does not use itself", "add `use \"{of.name[..of.name.len - 5]}\"` at the top of the file")
+}
 // A second symbol with the same text.
 fn Comp.twin(mut self, sym: i64) -> i64 {
     self.syms.push(self.syms[sym])
@@ -228,7 +283,8 @@ fn Comp.shared_name(mut self, name: i64, first: i64) -> bool {
 }
 // Is `pos` in the same file as `other`? What starts with `__` belongs to its file.
 fn Comp.same_file(self, pos: i64, other: i64) -> bool {
-    for f in self.files { if pos >= f.start and pos <= f.start + f.len { return other >= f.start and other <= f.start + f.len } }
+    for f in self.files { if pos >= f.start and pos <= f.start + f.len { if other >= f.start and other <= f.start + f.len { return true } } }
+    for f in self.files { if f.inside and other >= f.start and other <= f.start + f.len { return true } }
     return false
 }
 fn Comp.in_library(self, pos: i64) -> bool {
@@ -280,7 +336,7 @@ fn Comp.err(mut self, pos0: i64, code: str, msg: str, fix: str) {
 
 // ---- symbols ----
 fn Comp.intern(mut self, s: str) -> i64 {
-    let h = hash_str(s)
+    let h = hash(s)
     let mask = self.symtab.len - 1
     var i = (h & mask as u64) as i64
     while true {
@@ -301,7 +357,7 @@ fn Comp.intern(mut self, s: str) -> i64 {
         self.symtab = [0 as i32; n]
         for k in 1..self.syms.len {
             if k >= P.Fn as i64 and k < P.EndKw as i64 { continue }        // `as_names`
-            var j = (hash_str(self.syms[k]) & (n - 1) as u64) as i64
+            var j = (hash(self.syms[k]) & (n - 1) as u64) as i64
             while self.symtab[j] != 0 { j = (j + 1) & (n - 1) }
             self.symtab[j] = k as i32
         }

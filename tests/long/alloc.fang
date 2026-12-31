@@ -1,0 +1,67 @@
+// Allocates all the time, in the ways that programs do; every round has to give the same number. One line a second: rounds, number.
+use "std/json"
+use "std/regex"
+use "std/collections"
+
+struct Node { key: i64, left: ?&Node, right: ?&Node }
+struct Row { name: str, parts: List<i64>, more: Map<str, List<str>> }
+
+fn tree(depth: i64, key: i64) -> ?&Node {
+    if depth == 0 { return none }
+    return new Node{key: key, left: tree(depth - 1, key * 2), right: tree(depth - 1, key * 2 + 1)}
+}
+fn total(t: ?&Node) -> i64 { if let n = t { return n.key + total(n.left) + total(n.right) } return 0 }
+fn texts(n: i64) -> i64 {
+    var s = ""
+    var parts = List<str>{}
+    for i in 0..n {
+        s += "{i},"
+        if i % 10 == 0 { parts.push(s[s.len / 2..]) }
+    }
+    return s.len + parts.map(|p| p.len).sum()
+}
+fn rows(n: i64) -> i64 {
+    var all = List<Row>{}
+    for i in 0..n {
+        var r = Row{name: "row {i}"}
+        for j in 0..i % 7 { r.parts.push(i * j) }
+        r.more["k{i % 3}", []].push("v{i}")
+        all.push(r)
+    }
+    let other = all
+    for i in 0..n { all[i].parts.push(1) }
+    let back = must(read_json<List<Row>>(to_json(all)))
+    assert back == all and other != all
+    return back.map(|r| r.parts.sum() + r.name.len).sum()
+}
+fn counts(n: i64) -> i64 {
+    var m = Map<str, i64>{}
+    var q = Deque<str>{}
+    for i in 0..n {
+        let k = "w{i * 7919 % 501}"
+        m[k, 0] += 1
+        q.push(k)
+        if q.len() > 40 { if let old = q.pop_front() { m[old] -= 1; if m[old] == 0 { m.remove(old) } } }
+    }
+    return m.len() * 1000 + q.len()
+}
+fn main() {
+    let until = clock_ns() + (args()[1].parse_int()!) * 1_000_000_000
+    let r = must(regex("(\\d+)-(\\w+)"))
+    var want = 0
+    var n = 0
+    var said = clock_ns()
+    while clock_ns() < until {
+        var sum = total(tree(10, 1)) + texts(500) + rows(200) + counts(2000)
+        for m in r.find_all("12-ab 7-c 900-xyz ".repeat(20)) { sum += (m.group(1)!).parse_int()! }
+        let cubes = [0; 1000]
+        var c = cubes
+        par for i in 0..c.len { c[i] = i * i }
+        sum += c.sum()
+        if want == 0 { want = sum }
+        assert sum == want, "round {n}: {sum} and not {want}"
+        n += 1
+        if clock_ns() - said > 1_000_000_000 { said = clock_ns(); print("{n} {sum}"); flush() }
+    }
+    print("done {n} {want}")
+}

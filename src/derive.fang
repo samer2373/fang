@@ -8,6 +8,7 @@ fn Comp.json_err(mut self, pos: i64, t: i64, why: str) -> str {
 fn Comp.hidden(self, t: i64) -> bool {
     let ty = self.types[t]
     if self.is_list(t) or self.is_map(t) { return false }
+    // of a struct its fields, of an enum its variants
     for i in 0..ty.nfields { if self.syms[self.fields[ty.fields + i].sym].starts_with("__") { return true } }
     return false
 }
@@ -19,8 +20,8 @@ fn Comp.to_json_text(mut self, t: i64, pos: i64) -> str {
     o.add("\{\n")
     match ty.kind {
         .Str => { o.add("__json_text(mut b, x)\n") }
-        .Int => { o.add(if ty.signed { "b.add_int(x)\n" } else { "b.add_u64(x)\n" }) }
-        .Float => { o.add(if ty.bits == 32 { "if x - x != 0.0 \{ b.add(\"null\") \} else \{ b.add_f32(x as f64) \}\n" } else { "__json_num(mut b, x)\n" }) }
+        .Int => { o.add(if ty.signed { "b.add_int(x)\n" } else { "b.__add_u64(x)\n" }) }
+        .Float => { o.add(if ty.bits == 32 { "if x - x != 0.0 \{ __json_num(mut b, x as f64) \} else \{ b.__add_f32(x as f64) \}\n" } else { "__json_num(mut b, x)\n" }) }
         .Bool => { o.add("b.add(if x \{ \"true\" \} else \{ \"false\" \})\n") }
         .Slice, .Array => { o.add("b.push('[')\nfor i in 0..x.len \{\nif i > 0 \{ b.push(',') \}\n__to_json(mut b, x[i])\n\}\nb.push(']')\n") }
         .Opt => { o.add("if let v = x \{ __to_json(mut b, v) \} else \{ b.add(\"null\") \}\n") }
@@ -86,7 +87,7 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
     match ty.kind {
         .Str => { o.add("return r.text()\n") }
         .Bool => { o.add("return r.truth()\n") }
-        .Float => { o.add(if ty.bits == 32 { "let v = r.number() as f32\nif v - v != 0.0 \{ r.fail(\"the number is too large for f32\") \}\nreturn v\n" } else { "return r.number()\n" }) }
+        .Float => { o.add(if ty.bits == 32 { "return r.small()\n" } else { "return r.number()\n" }) }
         .Int => {
             if ty.bits == 64 and not ty.signed { o.add("return r.unsigned()\n") } else if ty.bits == 64 { o.add("return r.integer()\n") } else {
                 o.add("let v = r.integer()\nif v as {tn} as i64 != v \{ r.fail(\"\{v\} does not fit in {tn}\") \}\nreturn v as {tn}\n")
@@ -144,6 +145,7 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
         }
         .Enum => {
             if self.files[self.file_of(ty.decl)].module and self.syms[self.tdecls[ty.decl].sym] == "Json" { return "\{ return r.value() \}" }
+            if self.hidden(t) { return self.json_err(pos, t, "it has a private variant") }
             if not self.zeroable(t) { return self.json_err(pos, t, "its first variant has no zero value") }
             o.add("var v: __type_{t} = __zero_of()\nif r.at_text() \{\nmatch r.text() \{\n")
             var plain = 0
@@ -219,6 +221,7 @@ fn Comp.args_text(mut self, name: str, t: i64, pos: i64) -> str {
             .Float => { o.add("let v = text.parse_float() else \{\nwhy = \"a number\"\nreturn 0.0\n\}\nreturn v as {tn}\n") }
             .Opt => { o.add("let v: __type_{ty.elem} = __arg_value(text, mut why)\nreturn v\n") }
             .Enum => {
+                if self.hidden(t) { return self.args_err(pos, t, "it has a private variant") }
                 o.add("match text.lower() \{\n")
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]
@@ -232,7 +235,7 @@ fn Comp.args_text(mut self, name: str, t: i64, pos: i64) -> str {
     } else {
         if ty.kind != TyK.Struct or self.is_list(t) or self.is_map(t) or self.hidden(t) { return self.args_err(pos, t, "it is no struct of options") }
         let put = name == "__arg_put"
-        o.add(if put { "match name \{\n" } else { "var o = List<Arg_>\{\}\n" })
+        o.add(if put { "match name \{\n" } else { "var o = List<Arg__>\{\}\n" })
         for i in 0..ty.nfields {
             let f = self.fields[ty.fields + i]
             let nm = self.syms[f.sym]
@@ -251,7 +254,7 @@ fn Comp.args_text(mut self, name: str, t: i64, pos: i64) -> str {
                     else => "\"\{x.{nm}\}\"",
                 }
                 let note = self.note_of(f.pos).replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{")
-                o.add("o.push(Arg_\{name: \"{nm}\", kind: \"{self.arg_kind(f.ty)}\", start: {start}, about: \"{note}\"\})\n")
+                o.add("o.push(Arg__\{name: \"{nm}\", kind: \"{self.arg_kind(f.ty)}\", start: {start}, about: \"{note}\"\})\n")
             }
         }
         o.add(if put { "else => \{ return false \}\n\}\n" } else { "return o\n" })

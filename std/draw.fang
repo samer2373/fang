@@ -169,10 +169,10 @@ fn Canvas.polygon(self, points: [][2]f64, color: i64) {
     let h = min(y1 as i64 + 2, self.bottom) - top
     if w <= 0 or h <= 0 { return }
     scratch {
-        let acc = [0.0 as f32; (w + 2) * h]
+        var acc = [0.0 as f32; (w + 2) * h]
         for i, p in points {
             let q = points[(i + 1) % points.len]
-            __edge(acc, w, h, p[0] - left as f64, p[1] - top as f64, q[0] - left as f64, q[1] - top as f64)
+            __edge(mut acc, w, h, p[0] - left as f64, p[1] - top as f64, q[0] - left as f64, q[1] - top as f64)
         }
         for y in 0..h {
             var sum = 0.0
@@ -423,8 +423,8 @@ fn __glyph_of(s: i64, c: i64) -> i64 {
 fn __advance(s: i64, g: i64) -> i64 { return __be16(__in_font(s, __load(s + 40) + min(g, __load(s + 64) - 1) * 4, 2)) }
 
 // The outline of a glyph as line segments: x0 y0 x1 y1 in pixels, y down. `m` maps font units to pixels.
-struct Matrix_ { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
-fn __outline(s: i64, g: i64, m: Matrix_, mut out: List<f64>, depth: i64) {
+struct Matrix__ { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
+fn __outline(s: i64, g: i64, m: Matrix__, mut out: List<f64>, depth: i64) {
     if g < 0 or g >= __load(s + 72) or depth > 5 or out.len > 200000 { return }
     let long = __load(s + 56) != 0
     let l = __load(s + 32) + g * if long { 4 } else { 2 }
@@ -480,7 +480,7 @@ fn __outline(s: i64, g: i64, m: Matrix_, mut out: List<f64>, depth: i64) {
             }
             let x = dx as f64
             let y = dy as f64
-            __outline(s, part, Matrix_{a: m.a * a + m.c * b, b: m.b * a + m.d * b, c: m.a * c + m.c * d, d: m.b * c + m.d * d,
+            __outline(s, part, Matrix__{a: m.a * a + m.c * b, b: m.b * a + m.d * b, c: m.a * c + m.c * d, d: m.b * c + m.d * d,
                 x: m.a * x + m.c * y + m.x, y: m.b * x + m.d * y + m.y}, mut out, depth + 1)
             more = (flags & 32) != 0
         }
@@ -627,7 +627,7 @@ fn __drawn(s: i64, g: i64, size: i64, shift: i64) -> i64 {
     scratch {
         let k = size as f64 / 16.0 / __load(s + 48) as f64
         var segs: List<f64> = []
-        __outline(s, g, Matrix_{a: k, b: 0.0, c: 0.0, d: 0.0 - k, x: shift as f64 / 4.0, y: 0.0}, mut segs, 0)
+        __outline(s, g, Matrix__{a: k, b: 0.0, c: 0.0, d: 0.0 - k, x: shift as f64 / 4.0, y: 0.0}, mut segs, 0)
         if segs.len > 0 {
             var x0 = 1e9
             var x1 = -1e9

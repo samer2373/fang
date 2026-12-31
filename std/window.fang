@@ -53,7 +53,7 @@ struct Window {
     mouse_x: i64, mouse_y: i64,
     seconds: f64,                 // since the window was opened
     captured: bool,               // see `capture`
-    __room: [mut]u32, __raw: [mut]i64, __down: Map<i64, bool>, __buttons: i64, __at: i64, __start: i64, __open: bool, __x: X11_,
+    __room: [mut]u32, __raw: [mut]i64, __down: Map<i64, bool>, __buttons: i64, __at: i64, __start: i64, __open: bool, __x: X11__,
 }
 
 fn open_window(title: str, width: i64, height: i64) -> Result<Window, str> {
@@ -219,7 +219,7 @@ fn Window.__take(mut self, ms: i64) {
 }
 
 // ---- X11, for Linux and FreeBSD: the protocol itself, over its socket ----
-struct X11_ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64, held: bool, back: bool, px: i64, py: i64, clip: str, own: bool, now: i64, atoms: List<i64> }
+struct X11__ { fd: i64, win: i64, gc: i64, base: i64, delete: i64, protocols: i64, keys: [mut]u32, first: i64, per: i64, buf: [mut]u8, got: i64, w: i64, h: i64, held: bool, back: bool, px: i64, py: i64, clip: str, own: bool, now: i64, atoms: List<i64> }
 
 fn __put16(mut b: List<u8>, v: i64) {
     b.push((v & 255) as u8)
@@ -253,7 +253,7 @@ fn __x_secret(n: str) -> ?str {
     }
     return none
 }
-fn X11_.open(mut self, title: str, w: i64, h: i64) -> str {
+fn X11__.open(mut self, title: str, w: i64, h: i64) -> str {
     let display = env("DISPLAY") ?? ""
     if display.len == 0 { return "there is no screen here: DISPLAY is not set (on Wayland, Xwayland provides it)" }
     let colon = display.rfind(":") ?? 0
@@ -397,18 +397,18 @@ fn __property_more(mut b: List<u8>, win: i64, name: i64, kind: i64, bits: i64, d
     b.add(data)
     __pad4(mut b)
 }
-fn X11_.fail(mut self, why: str) -> str {
+fn X11__.fail(mut self, why: str) -> str {
     __syscall(3, self.fd, 0, 0, 0, 0, 0)
     self.fd = 0
     return why
 }
 // Reads until `n` bytes are there.
-fn X11_.fill(mut self, n: i64) -> bool {
+fn X11__.fill(mut self, n: i64) -> bool {
     while self.got < n { if not self.read(-1) { return false } }
     return true
 }
 // Reads what has come, after waiting at most `ms`. False when the connection has ended.
-fn X11_.read(mut self, ms: i64) -> bool {
+fn X11__.read(mut self, ms: i64) -> bool {
     var n = 1
     scratch {
         let p = [self.fd | 1 << 32]
@@ -421,19 +421,19 @@ fn X11_.read(mut self, ms: i64) -> bool {
     return n > 0 or n == -4 or n == -11
 }
 // Forgets the first `n` bytes.
-fn X11_.skip(mut self, n: i64) {
+fn X11__.skip(mut self, n: i64) {
     self.got -= n
     for i in 0..self.got { self.buf[i] = self.buf[i + n] }
 }
 // A message of the screen that starts at `at`: its length, or 0 if there is only a part of it.
-fn X11_.size(self, at: i64) -> i64 {
+fn X11__.size(self, at: i64) -> i64 {
     if self.got - at < 32 { return 0 }
     let kind = self.buf[at] & 127
     let n = 32 + if kind == 1 or kind == 35 { __u32(self.buf, at + 4) * 4 } else { 0 }
     return if self.got - at < n { 0 } else { n }
 }
 // The next answer; events before it are not needed yet.
-fn X11_.answer(mut self) -> str {
+fn X11__.answer(mut self) -> str {
     while true {
         let n = self.size(0)
         if n == 0 {
@@ -449,7 +449,7 @@ fn X11_.answer(mut self) -> str {
     return ""
 }
 // ---- the clipboard. The program that has the text keeps it, and hands it to each one that asks.
-fn X11_.offer(mut self, text: str) {
+fn X11__.offer(mut self, text: str) {
     self.clip = text
     self.own = true
     var b: List<u8> = []
@@ -462,7 +462,7 @@ fn X11_.offer(mut self, text: str) {
     __write_fd(self.fd, b.str())
 }
 // Another program asks: `e` says who, for what and where to put it.
-fn X11_.hand_over(self, e: []u8) {
+fn X11__.hand_over(self, e: []u8) {
     let who = __u32(e, 12)
     let kind = __u32(e, 20)
     var place = __u32(e, 24)
@@ -497,7 +497,7 @@ fn X11_.hand_over(self, e: []u8) {
     __write_fd(self.fd, b.str())
 }
 // The next message of this kind, taken from among the others, which stay. Empty if none comes within a second.
-fn X11_.await(mut self, kind: i64) -> str {
+fn X11__.await(mut self, kind: i64) -> str {
     let end = clock_ns() + 1000000000
     var at = 0
     while true {
@@ -519,7 +519,7 @@ fn X11_.await(mut self, kind: i64) -> str {
     }
     return ""
 }
-fn X11_.fetch(mut self) -> str {
+fn X11__.fetch(mut self) -> str {
     if self.own { return self.clip }
     var b: List<u8> = []
     b.push(24)
@@ -548,7 +548,7 @@ fn X11_.fetch(mut self) -> str {
     return out.str()
 }
 // Takes what another program put on the window, and gives its type.
-fn X11_.piece(mut self, mut out: List<u8>) -> i64 {
+fn X11__.piece(mut self, mut out: List<u8>) -> i64 {
     var at = 0
     var kind = 0
     while true {
@@ -573,7 +573,7 @@ fn X11_.piece(mut self, mut out: List<u8>) -> i64 {
     return kind
 }
 // Holds the mouse inside the window, without a picture for it.
-fn X11_.capture(mut self, on: bool) {
+fn X11__.capture(mut self, on: bool) {
     self.held = on
     self.back = on
     self.px = self.w / 2
@@ -634,7 +634,7 @@ fn __warp(mut b: List<u8>, win: i64, x: i64, y: i64) {
     __put16(mut b, x)
     __put16(mut b, y)
 }
-fn X11_.put(self, pixels: []u32, w: i64, h: i64) {
+fn X11__.put(self, pixels: []u32, w: i64, h: i64) {
     // the picture in strips: one message holds at most 256 KB
     let rows = max(1, 65000 / w)
     var y = 0
@@ -682,7 +682,7 @@ fn __x_char(sym: i64) -> i64 {
     return 0
 }
 // What the key writes with the modifiers in `state`.
-fn X11_.sym(self, code: i64, state: i64, plain: bool) -> i64 {
+fn X11__.sym(self, code: i64, state: i64, plain: bool) -> i64 {
     let at = (code - self.first) * self.per
     if at < 0 or self.per < 1 or at + self.per > self.keys.len { return 0 }
     let shift = (state & 1) != 0
@@ -702,7 +702,7 @@ fn X11_.sym(self, code: i64, state: i64, plain: bool) -> i64 {
     return if high != 0 { high } else if letter { low - 32 } else { low }
 }
 // Collects events as groups of four numbers.
-fn X11_.take(mut self, out: [mut]i64, ms: i64) -> i64 {
+fn X11__.take(mut self, out: [mut]i64, ms: i64) -> i64 {
     var n = 0
     if self.size(0) == 0 { if not self.read(ms) { return -1 } }
     var from = 0

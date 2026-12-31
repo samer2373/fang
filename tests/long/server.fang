@@ -1,0 +1,60 @@
+// The server of tests/long_test.py: a bit of everything that a web app does.
+use "std/http"
+use "std/json"
+use "std/store"
+use "std/regex"
+use "std/zip"
+use "std/crypto"
+use "std/time"
+
+struct Note { id: i64, title: str, tags: List<str>, at: ?i64 }
+
+fn handle(req: Request, db: Store) {
+    let id = (req.query.get("id") ?? "0").parse_int() ?? 0
+    match "{req.method} {req.path}" {
+        "POST /note" => {
+            let n = read_json<Note>(req.body)
+            match n {
+                .Ok(note) => {
+                    if not db.save("note:{note.id:06}", note) { req.error(507, "full") } else { req.json(note) }
+                }
+                .Err(why) => req.error(400, why)
+            }
+        }
+        "GET /note" => {
+            if let n = db.load<Note>("note:{id:06}") { req.json(n) } else { req.error(404, "no such note") }
+        }
+        "GET /list" => {
+            var rows = List<str>{}
+            for k in db.keys_from("note:", "note:{id:06}", 50) {
+                let n = db.load<Note>(k) else { continue }
+                rows.push("<li>{escape_html(n.title)} <i>{n.tags.join(", ")}</i></li>")
+            }
+            req.html("<ul>{rows.join("\n")}</ul>")
+        }
+        "GET /find" => {
+            let r = must(regex("(\\w+)-(\\d+)"))
+            var t: Map<str, i64> = {}
+            for k in db.keys_from("note:", "note:{id:06}", 20) { if let n = db.load<Note>(k) { for m in r.find_all(n.title) { t[m.group(1) ?? "", 0] += 1 } } }
+            req.text("{t.len()} {hex(sha256("{id}").view())}")
+        }
+        "GET /zip" => {
+            let text = "line {id}\n".repeat(200)
+            req.text("{must(gunzip(gzip(text), 100000)).len}")
+        }
+        "GET /work" => {
+            let n = req.work(|| db.count("note:")) else { return }
+            req.text("{n} {date_of(now()).year > 2020}")
+        }
+        "GET /trap" => { let xs = [1, 2]; req.text("{xs[id]}") }
+        else => req.error(404, "nothing here")
+    }
+}
+fn main() {
+    let a = args()
+    let db = must(open_store(a[2]))
+    let srv = must(listen(a[1].parse_int()!))
+    print("ready")
+    flush()
+    while true { let r = srv.next(); handle(r, db) }
+}

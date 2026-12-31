@@ -1,4 +1,5 @@
 // A small web app: accounts, sessions, a JSON API, a page, and storage that survives crashes.
+use "std/json"
 use "std/http"
 use "std/store"
 use "std/crypto"

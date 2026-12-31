@@ -1,5 +1,6 @@
 // Notes on the desktop: a list, a search, an editor, everything kept in one file. The same source is a program for Windows, macOS and Linux.
 //   notes [FILE]          `fang test examples/notes/main.fang` uses it without a window
+use "std/compiler"
 use "std/ui"
 use "std/store"
 use "std/json"

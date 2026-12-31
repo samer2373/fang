@@ -1,3 +1,4 @@
+use "std/json"
 use "std/http"
 use "std/store"
 
@@ -14,7 +15,7 @@ fn main() {
         scratch {
             let req = srv.next()
             match req.path {
-                "/" => { req.html("<p>{escape(req.query.get("q") ?? "")}</p>") }
+                "/" => { req.html("<p>{escape_html(req.query.get("q") ?? "")}</p>") }
                 "/echo" => { req.reply(200, "application/octet-stream", req.body) }
                 "/big" => { req.text("0123456789".repeat(req.query.get("n")!.parse_int()!)) }
                 "/item" => {

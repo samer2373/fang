@@ -17,7 +17,7 @@ fn from_json<T>(text: str) -> ?T {
     }
 }
 fn read_json<T>(text: str) -> Result<T, str> {
-    var r = JsonReader{__s: text}
+    var r = JsonReader__{__s: text}
     let v: T = __from_json(mut r)
     r.end()
     if r.__err.len > 0 { return .Err(if r.__at.len > 0 { "{r.__err} (in `{r.__at}`)" } else { r.__err }) }
@@ -112,7 +112,8 @@ fn pretty_json(text: str) -> str {
 }
 fn __json_line(mut b: List<u8>, deep: i64) {
     b.push('\n')
-    for i in 0..deep { b.add("  ") }
+    // no value that can be read is deeper; `[[[[...` could fill the memory with spaces
+    for i in 0..min(deep, 200) { b.add("  ") }
 }
 
 // ---- writing ----
@@ -129,7 +130,11 @@ fn __json_value(mut b: List<u8>, v: Json) {
     }
 }
 fn __json_num(mut b: List<u8>, x: f64) {
-    if x - x != 0.0 { b.add("null") } else { b.add_float(x) }
+    if x - x == 0.0 { b.__add_float(x) } else if __slot(24) == 1 {
+        // between two processes of one program every number arrives as it is
+        b.push('#')
+        b.add_int(f64_bits(x) as i64)
+    } else { b.add("null") }
 }
 fn __json_text(mut b: List<u8>, s: str) {
     let hex = "0123456789abcdef"
@@ -186,12 +191,12 @@ fn __all_utf8(s: str) -> bool {
 }
 
 // ---- reading ----
-struct JsonReader { __s: str, __p: i64, __err: str, __at: str, __deep: i64, __fresh: bool, __close: List<u8>, key: str }
+struct JsonReader__ { __s: str, __p: i64, __err: str, __at: str, __deep: i64, __fresh: bool, __close: List<u8>, key: str }
 
-fn __from_json<T>(mut r: JsonReader) -> T { return __zero_of() }
-struct Zero_<T> { v: T }
-fn __zero_of<T>() -> T { return Zero_<T>{}.v }
-fn JsonReader.fail(mut self, why: str) {
+fn __from_json<T>(mut r: JsonReader__) -> T { return __zero_of() }
+struct JsonZero__<T> { v: T }
+fn __zero_of<T>() -> T { return JsonZero__<T>{}.v }
+fn JsonReader__.fail(mut self, why: str) {
     if self.__err.len == 0 {
         var line = 1
         var col = 1
@@ -206,11 +211,11 @@ fn JsonReader.fail(mut self, why: str) {
     self.__p = self.__s.len
 }
 // Where in the value something went wrong, put together from the inside: `rooms[2].name`
-fn JsonReader.in_field(mut self, name: str) {
+fn JsonReader__.in_field(mut self, name: str) {
     if self.__err.len > 0 { self.__at = if self.__at.len == 0 or self.__at[0] == '[' { "{name}{self.__at}" } else { "{name}.{self.__at}" } }
 }
-fn JsonReader.in_item(mut self, i: i64) { self.in_field("[{i}]") }
-fn JsonReader.peek(mut self) -> u8 {
+fn JsonReader__.in_item(mut self, i: i64) { self.in_field("[{i}]") }
+fn JsonReader__.peek(mut self) -> u8 {
     while self.__p < self.__s.len {
         let c = self.__s[self.__p]
         if c != ' ' and c != '\n' and c != '\t' and c != '\r' { return c }
@@ -218,13 +223,13 @@ fn JsonReader.peek(mut self) -> u8 {
     }
     return 0
 }
-fn JsonReader.end(mut self) { if self.peek() != 0 or self.__p < self.__s.len { self.fail("unexpected text after the value") } }
-fn JsonReader.open(mut self, c: u8) {
+fn JsonReader__.end(mut self) { if self.peek() != 0 or self.__p < self.__s.len { self.fail("unexpected text after the value") } }
+fn JsonReader__.open(mut self, c: u8) {
     if self.peek() != c {
         self.fail(if c == '{' { "expected an object" } else { "expected a list" })
         return
     }
-    if self.__close.len >= 200 {
+    if self.__close.len >= (if __slot(24) == 1 { 5000 } else { 200 }) {
         self.fail("nested too deeply")
         return
     }
@@ -233,7 +238,7 @@ fn JsonReader.open(mut self, c: u8) {
     self.__fresh = true
 }
 // Moves to the next element; false at the end of the list or object.
-fn JsonReader.item(mut self) -> bool {
+fn JsonReader__.item(mut self) -> bool {
     if self.__err.len > 0 { return false }
     let c = self.peek()
     if c == self.__close[self.__close.len - 1] {
@@ -252,7 +257,7 @@ fn JsonReader.item(mut self) -> bool {
     self.__fresh = false
     return true
 }
-fn JsonReader.member(mut self) -> bool {
+fn JsonReader__.member(mut self) -> bool {
     if not self.item() { return false }
     self.key = self.text()
     if self.peek() != ':' {
@@ -262,20 +267,20 @@ fn JsonReader.member(mut self) -> bool {
     self.__p += 1
     return true
 }
-fn JsonReader.word(mut self, w: str) -> bool {
+fn JsonReader__.word(mut self, w: str) -> bool {
     self.peek()
     if not self.__s[self.__p..self.__s.len].starts_with(w) { return false }
     self.__p += w.len
     return true
 }
-fn JsonReader.null(mut self) -> bool { return self.word("null") }
-fn JsonReader.truth(mut self) -> bool {
+fn JsonReader__.null(mut self) -> bool { return self.word("null") }
+fn JsonReader__.truth(mut self) -> bool {
     if self.word("true") { return true }
     if not self.word("false") { self.fail("expected true or false") }
     return false
 }
-fn JsonReader.at_text(mut self) -> bool { return self.peek() == '"' }
-fn JsonReader.text(mut self) -> str {
+fn JsonReader__.at_text(mut self) -> bool { return self.peek() == '"' }
+fn JsonReader__.text(mut self) -> str {
     if self.peek() != '"' {
         self.fail("expected a string")
         return ""
@@ -366,7 +371,7 @@ fn __hex4(s: str, at: i64) -> i64 {
     return v
 }
 // The text of a number, checked against the JSON grammar.
-fn JsonReader.digits(mut self) -> str {
+fn JsonReader__.digits(mut self) -> str {
     self.peek()
     let s = self.__s
     let from = self.__p
@@ -395,8 +400,11 @@ fn JsonReader.digits(mut self) -> str {
     self.__p = i
     return s[from..i]
 }
-fn JsonReader.number(mut self) -> f64 {
-    self.peek()
+fn JsonReader__.number(mut self) -> f64 {
+    if self.peek() == '#' and __slot(24) == 1 {
+        self.__p += 1
+        return bits_f64(self.integer() as u64)
+    }
     let at = self.__p
     let v = self.digits().parse_float() ?? 0.0
     if v - v != 0.0 {
@@ -405,7 +413,12 @@ fn JsonReader.number(mut self) -> f64 {
     }
     return v
 }
-fn JsonReader.integer(mut self) -> i64 {
+fn JsonReader__.small(mut self) -> f32 {
+    let v = self.number()
+    if v - v == 0.0 and v as f32 - v as f32 != 0.0 { self.fail("the number is too large for f32") }
+    return v as f32
+}
+fn JsonReader__.integer(mut self) -> i64 {
     self.peek()
     let at = self.__p
     let v = self.digits().parse_int() else {
@@ -415,7 +428,7 @@ fn JsonReader.integer(mut self) -> i64 {
     }
     return v
 }
-fn JsonReader.unsigned(mut self) -> u64 {
+fn JsonReader__.unsigned(mut self) -> u64 {
     self.peek()
     let at = self.__p
     let d = self.digits()
@@ -440,7 +453,7 @@ fn JsonReader.unsigned(mut self) -> u64 {
     }
     return v
 }
-fn JsonReader.value(mut self) -> Json {
+fn JsonReader__.value(mut self) -> Json {
     match self.peek() {
         '"' => { return .Str(self.text()) }
         '{' => {
@@ -463,6 +476,7 @@ fn JsonReader.value(mut self) -> Json {
             if not self.null() { self.fail("expected a value") }
             return .Null
         }
+        '#' => { return .Num(self.number()) }
         else => {
             let at = self.__p
             let d = self.digits()
@@ -474,7 +488,7 @@ fn JsonReader.value(mut self) -> Json {
     return .Null
 }
 // Steps over a value of any kind.
-fn JsonReader.skip(mut self) {
+fn JsonReader__.skip(mut self) {
     match self.peek() {
         '"' => { self.text() }
         '{' => {

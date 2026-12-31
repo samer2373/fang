@@ -87,11 +87,11 @@ fn Comp.gen_type(mut self, mut g: Gen, t: i64) {
             g.w("    let v = h.int({lo}, {hi})\n")
             if not ty.signed and ty.bits == 64 { g.w("    if h.pick(24) == 23 \{ return v as u64 | 1 as u64 << 63 \}\n") }
             g.w("    return v as {nm}\n")
-            lit.add(if ty.signed { "    b.add_int(x)\n" } else { "    b.add_u64(x)\n" })
+            lit.add(if ty.signed { "    b.add_int(x)\n" } else { "    b.__add_u64(x)\n" })
         }
         .Float => {
             g.w("    return h.float() as {nm}\n")
-            lit.add(if ty.bits == 64 { "    b.add_float(x)\n" } else { "    b.add_f32(x as f64)\n" })
+            lit.add(if ty.bits == 64 { "    b.__add_float(x)\n" } else { "    b.__add_f32(x as f64)\n" })
         }
         .Bool => {
             g.w("    return h.pick(2) == 1\n")
@@ -363,7 +363,7 @@ const SWAPS = "<~<= <=~< >~>= >=~> ==~!= !=~== +~- -~+ *~+ /~* %~/ and~or or~and
 
 // ---- permissions ----
 // Std functions that touch the world, and the permission each one needs.
-const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin read_bytes:stdin input_waiting:stdin file_info:read list_dir:read full_path:read data_dir:write make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net connect_in:connect lookup:connect serve_file:read run_capture:run run_once:run open_window:window"
+const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin read_bytes:stdin input_waiting:stdin file_info:read list_dir:read full_path:read data_dir:write make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net connect_in:connect lookup:connect serve_file:read run_capture:run run_once:run run_patiently:run run_tests:run open_window:window is_link:read lookup_all:connect private_dir:write drop_private_dir:write __keep_private:write"
 
 struct Power { name: str, chain: str, pos: i64 }
 

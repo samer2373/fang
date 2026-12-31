@@ -200,12 +200,12 @@ fn __re_make(pattern: str, key: i64) {
     }
     let said = __slot(31) + __RE_TABLE * 8
     __store(said + 16, 0)
-    var p = RegexParser{s: pattern}
+    var p = RegexParser__{s: pattern}
     if pattern.len > 65536 { p.why = "the expression is too large: 64 KB at most" }
     let root = p.either(0)
     if p.why == "" and p.at < pattern.len { p.fail("a `)` without its `(`") }
-    var code = RegexCode{}
-    var back = RegexCode{back: true}
+    var code = RegexCode__{}
+    var back = RegexCode__{back: true}
     if p.why == "" {
         code.from(p, root)
         back.from(p, root)
@@ -309,29 +309,29 @@ fn __re_width(s: str, at: i64) -> i64 {
 }
 
 // ---- reading an expression ----
-enum RegexPart { Nothing, Chars, Row, Either, Repeat, Group, Look }
+enum RegexPart__ { Nothing, Chars, Row, Either, Repeat, Group, Look }
 // Chars: `a..b` in `ranges`. Row, Either: children `a..b` in `kids`. Repeat: child a, from b to c times (-1: any number). Group: child a, number b.
-struct RegexNode { part: RegexPart, a: i64, b: i64, c: i64, lazy: bool }
-struct RegexParser { s: str, at: i64, nodes: List<RegexNode>, kids: List<i64>, ranges: List<i64>, names: List<str>, why: str, fold: bool, lines: bool, all: bool }
+struct RegexNode__ { part: RegexPart__, a: i64, b: i64, c: i64, lazy: bool }
+struct RegexParser__ { s: str, at: i64, nodes: List<RegexNode__>, kids: List<i64>, ranges: List<i64>, names: List<str>, why: str, fold: bool, lines: bool, all: bool }
 
-fn RegexParser.fail(mut self, why: str) { if self.why == "" { self.why = "{why}, at character {self.at + 1} of `{self.s}`" } }
-fn RegexParser.node(mut self, n: RegexNode) -> i64 {
+fn RegexParser__.fail(mut self, why: str) { if self.why == "" { self.why = "{why}, at character {self.at + 1} of `{self.s}`" } }
+fn RegexParser__.node(mut self, n: RegexNode__) -> i64 {
     self.nodes.push(n)
     return self.nodes.len - 1
 }
-fn RegexParser.eat(mut self, c: u8) -> bool {
+fn RegexParser__.eat(mut self, c: u8) -> bool {
     if self.at >= self.s.len or self.s[self.at] != c { return false }
     self.at += 1
     return true
 }
-fn RegexParser.many(mut self, part: RegexPart, xs: List<i64>) -> i64 {
+fn RegexParser__.many(mut self, part: RegexPart__, xs: List<i64>) -> i64 {
     if xs.len == 1 { return xs[0] }
     let from = self.kids.len
     self.kids.append(xs)
-    return self.node(RegexNode{part: part, a: from, b: self.kids.len})
+    return self.node(RegexNode__{part: part, a: from, b: self.kids.len})
 }
 // Is this nothing at all, so that no instruction comes of it?
-fn RegexParser.hollow(self, n: i64) -> bool {
+fn RegexParser__.hollow(self, n: i64) -> bool {
     let d = self.nodes[n]
     match d.part {
         .Nothing => return true
@@ -343,7 +343,7 @@ fn RegexParser.hollow(self, n: i64) -> bool {
         else => return false
     }
 }
-fn RegexParser.either(mut self, depth: i64) -> i64 {
+fn RegexParser__.either(mut self, depth: i64) -> i64 {
     var ways = List<i64>{}
     if depth > 200 {
         self.fail("brackets in brackets in brackets: too deep")
@@ -352,12 +352,12 @@ fn RegexParser.either(mut self, depth: i64) -> i64 {
     while true {
         var row = List<i64>{}
         while self.why == "" and self.at < self.s.len and self.s[self.at] != '|' and self.s[self.at] != ')' { row.push(self.repeated(depth)) }
-        ways.push(if row.len == 0 { self.node(RegexNode{}) } else { self.many(.Row, row) })
+        ways.push(if row.len == 0 { self.node(RegexNode__{}) } else { self.many(.Row, row) })
         if self.why != "" or not self.eat('|') { break }
     }
     return self.many(.Either, ways)
 }
-fn RegexParser.repeated(mut self, depth: i64) -> i64 {
+fn RegexParser__.repeated(mut self, depth: i64) -> i64 {
     var n = self.one(depth)
     var times = 0
     while self.why == "" and self.at < self.s.len {
@@ -381,25 +381,25 @@ fn RegexParser.repeated(mut self, depth: i64) -> i64 {
         let lazy = self.eat('?')
         // to repeat nothing costs time and does nothing
         if self.hollow(n) {
-            self.nodes[n] = RegexNode{}
+            self.nodes[n] = RegexNode__{}
             continue
         }
         let inner = self.nodes[n]
         // `(a*)*` is `a*`
-        if inner.part == RegexPart.Repeat and inner.c < 0 and high < 0 and max(low, inner.b) <= 1 and not lazy and not inner.lazy { self.nodes[n].b = low * inner.b } else { n = self.node(RegexNode{part: .Repeat, a: n, b: low, c: high, lazy: lazy}) }
+        if inner.part == RegexPart__.Repeat and inner.c < 0 and high < 0 and max(low, inner.b) <= 1 and not lazy and not inner.lazy { self.nodes[n].b = low * inner.b } else { n = self.node(RegexNode__{part: .Repeat, a: n, b: low, c: high, lazy: lazy}) }
     }
     return n
 }
-fn RegexParser.number(mut self) -> i64 {
+fn RegexParser__.number(mut self) -> i64 {
     let from = self.at
     while self.at < self.s.len and self.s[self.at] >= '0' and self.s[self.at] <= '9' and self.at - from < 6 { self.at += 1 }
     return self.s[from..self.at].parse_int() ?? -1
 }
-fn RegexParser.look(mut self, what: i64) -> i64 { return self.node(RegexNode{part: .Look, a: what}) }
-fn RegexParser.one(mut self, depth: i64) -> i64 {
+fn RegexParser__.look(mut self, what: i64) -> i64 { return self.node(RegexNode__{part: .Look, a: what}) }
+fn RegexParser__.one(mut self, depth: i64) -> i64 {
     let c = self.s[self.at]
     match c {
-        '(' => return self.group(depth)
+        '(' => return self.__group(depth)
         '[' => return self.set()
         '.' => {
             self.at += 1
@@ -439,12 +439,12 @@ fn RegexParser.one(mut self, depth: i64) -> i64 {
     self.fold_from(from)
     return self.chars(from)
 }
-fn RegexParser.range(mut self, lo: i64, hi: i64) {
+fn RegexParser__.range(mut self, lo: i64, hi: i64) {
     self.ranges.push(lo)
     self.ranges.push(hi)
 }
 // With `i`, letters bring their other form along.
-fn RegexParser.fold_from(mut self, from: i64) {
+fn RegexParser__.fold_from(mut self, from: i64) {
     if not self.fold { return }
     let end = self.ranges.len
     var i = from
@@ -457,7 +457,7 @@ fn RegexParser.fold_from(mut self, from: i64) {
     }
 }
 // Sorts the ranges from here on and joins those that touch.
-fn RegexParser.tidy(mut self, from: i64) {
+fn RegexParser__.tidy(mut self, from: i64) {
     var xs = List<i64>{}
     for i in 0..(self.ranges.len - from) / 2 { xs.push(self.ranges[from + i * 2] << 24 | self.ranges[from + i * 2 + 1]) }
     sort(xs.view_mut())
@@ -469,7 +469,7 @@ fn RegexParser.tidy(mut self, from: i64) {
         if n > from and lo <= self.ranges[n - 1] + 1 { self.ranges[n - 1] = max(self.ranges[n - 1], hi) } else { self.range(lo, hi) }
     }
 }
-fn RegexParser.turn(mut self, from: i64) {
+fn RegexParser__.turn(mut self, from: i64) {
     self.tidy(from)
     var xs = List<i64>{}
     for i in from..self.ranges.len { xs.push(self.ranges[i]) }
@@ -481,12 +481,12 @@ fn RegexParser.turn(mut self, from: i64) {
     }
     if next <= 0x10FFFF { self.range(next, 0x10FFFF) }
 }
-fn RegexParser.chars(mut self, from: i64) -> i64 {
+fn RegexParser__.chars(mut self, from: i64) -> i64 {
     self.tidy(from)
-    return self.node(RegexNode{part: .Chars, a: from, b: self.ranges.len})
+    return self.node(RegexNode__{part: .Chars, a: from, b: self.ranges.len})
 }
 // One character, written out or behind `\`. -1: a class like `\d`, whose ranges were added.
-fn RegexParser.character(mut self) -> i64 {
+fn RegexParser__.character(mut self) -> i64 {
     if not self.eat('\\') {
         let n = __re_width(self.s, self.at)
         var v = self.s[self.at] as i64
@@ -554,7 +554,7 @@ fn RegexParser.character(mut self) -> i64 {
         }
     }
 }
-fn RegexParser.set(mut self) -> i64 {
+fn RegexParser__.set(mut self) -> i64 {
     let open = self.at
     self.at += 1
     let not_ = self.eat('^')
@@ -591,7 +591,7 @@ fn RegexParser.set(mut self) -> i64 {
     if not_ { self.turn(from) }
     return self.chars(from)
 }
-fn RegexParser.group(mut self, depth: i64) -> i64 {
+fn RegexParser__.__group(mut self, depth: i64) -> i64 {
     let open = self.at
     self.at += 1
     let fold = self.fold
@@ -624,7 +624,7 @@ fn RegexParser.group(mut self, depth: i64) -> i64 {
                     ')' => {
                         // for the rest of what is around it
                         self.at += 1
-                        return self.node(RegexNode{})
+                        return self.node(RegexNode__{})
                     }
                     '=', '!', '<' => { self.fail("there is no looking ahead or back: match more, and take a group") }
                     else => { self.fail("`(?` goes on with `:`, `<name>` or the letters i, m, s") }
@@ -645,16 +645,16 @@ fn RegexParser.group(mut self, depth: i64) -> i64 {
         self.at = open
         self.fail("a `(` without its `)`")
     }
-    return if number < 0 { inside } else { self.node(RegexNode{part: .Group, a: inside, b: number}) }
+    return if number < 0 { inside } else { self.node(RegexNode__{part: .Group, a: inside, b: number}) }
 }
 // The text that every match begins with.
-fn RegexParser.first(self, root: i64) -> str {
+fn RegexParser__.first(self, root: i64) -> str {
     var b = List<u8>{}
     self.first_of(root, mut b)
     return b.str()
 }
 // False: what follows need not come right behind.
-fn RegexParser.first_of(self, n: i64, mut b: List<u8>) -> bool {
+fn RegexParser__.first_of(self, n: i64, mut b: List<u8>) -> bool {
     let d = self.nodes[n]
     match d.part {
         .Nothing => return true
@@ -677,12 +677,12 @@ fn RegexParser.first_of(self, n: i64, mut b: List<u8>) -> bool {
     }
 }
 // Is it nothing but that text, without groups?
-fn RegexParser.is_text(self, root: i64) -> bool {
+fn RegexParser__.is_text(self, root: i64) -> bool {
     var b = List<u8>{}
     return self.names.len == 0 and self.first_of(root, mut b)
 }
 // Does every match begin where the text does?
-fn RegexParser.at_start(self, n: i64) -> bool {
+fn RegexParser__.at_start(self, n: i64) -> bool {
     let d = self.nodes[n]
     return match d.part {
         .Look => d.a == 0
@@ -699,8 +699,8 @@ const __FORK = 1
 const __SAVE = 2
 const __LOOK = 3
 const __DONE = 4
-struct RegexCode { ops: List<i64>, start: i64, back: bool }
-fn RegexCode.op(mut self, what: i64, next: i64, more: i64) -> i64 {
+struct RegexCode__ { ops: List<i64>, start: i64, back: bool }
+fn RegexCode__.op(mut self, what: i64, next: i64, more: i64) -> i64 {
     // too large: go on without growing, `__re_make` says so
     if self.ops.len > __RE_MOST * 3 { return 0 }
     self.ops.push(what)
@@ -709,14 +709,14 @@ fn RegexCode.op(mut self, what: i64, next: i64, more: i64) -> i64 {
     return self.ops.len / 3 - 1
 }
 // Written from the end: every part knows what comes behind it. Instruction 0 is the end, 1 and 2 begin anywhere, for the automaton.
-fn RegexCode.from(mut self, p: RegexParser, root: i64) {
+fn RegexCode__.from(mut self, p: RegexParser__, root: i64) {
     self.op(__DONE, 0, 0)
     self.op(__FORK, 0, 2)
     self.op(__BYTE, 1, 255 << 8)
     self.start = self.part(p, root, 0)
     self.ops[4] = self.start
 }
-fn RegexCode.part(mut self, p: RegexParser, n: i64, next: i64) -> i64 {
+fn RegexCode__.part(mut self, p: RegexParser__, n: i64, next: i64) -> i64 {
     let d = p.nodes[n]
     if self.ops.len > __RE_MOST * 3 { return 0 }
     match d.part {
@@ -765,7 +765,7 @@ fn RegexCode.part(mut self, p: RegexParser, n: i64, next: i64) -> i64 {
     }
 }
 // The same for a part of a loop that may match nothing: goes to `none_` if it did, to `some` if it took a byte.
-fn RegexCode.two(mut self, p: RegexParser, n: i64, none_: i64, some: i64) -> i64 {
+fn RegexCode__.two(mut self, p: RegexParser__, n: i64, none_: i64, some: i64) -> i64 {
     let d = p.nodes[n]
     if self.ops.len > __RE_MOST * 3 { return 0 }
     if none_ == some { return self.part(p, n, some) }
@@ -822,7 +822,7 @@ fn RegexCode.two(mut self, p: RegexParser, n: i64, none_: i64, some: i64) -> i64
         }
     }
 }
-fn RegexCode.may_be_nothing(self, p: RegexParser, n: i64) -> bool {
+fn RegexCode__.may_be_nothing(self, p: RegexParser__, n: i64) -> bool {
     let d = p.nodes[n]
     match d.part {
         .Chars => return false
@@ -840,7 +840,7 @@ fn RegexCode.may_be_nothing(self, p: RegexParser, n: i64) -> bool {
     }
 }
 // Characters as the bytes of UTF-8. Ranges are cut so that every byte of a piece has a range of its own.
-fn RegexCode.chars(mut self, p: RegexParser, d: RegexNode, next: i64) -> i64 {
+fn RegexCode__.chars(mut self, p: RegexParser__, d: RegexNode__, next: i64) -> i64 {
     var ways = List<i64>{}
     var bytes = [0; 8]
     // endings that many pieces share
@@ -1174,13 +1174,13 @@ fn __re_follow(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     }
 }
 // The places of the groups on some way; several ways share them until one of them changes something. `uses`: how many do.
-struct RegexPlaces { n: i64, all: List<i64>, uses: List<i64>, free: List<i64> }
-fn RegexPlaces.drop(mut self, id: i64) {
+struct RegexPlaces__ { n: i64, all: List<i64>, uses: List<i64>, free: List<i64> }
+fn RegexPlaces__.drop(mut self, id: i64) {
     self.uses[id] -= 1
     if self.uses[id] == 0 { self.free.push(id) }
 }
 // The same places, for one way alone.
-fn RegexPlaces.own(mut self, id: i64) -> i64 {
+fn RegexPlaces__.own(mut self, id: i64) -> i64 {
     if self.uses[id] == 1 { return id }
     var to = self.uses.len
     if let old = self.free.pop() { to = old } else {
@@ -1200,7 +1200,7 @@ fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     var pcs = [[0; count], [0; count]]
     var ids = [[0; count], [0; count]]
     var been = [-1; count]
-    var places = RegexPlaces{n: n}
+    var places = RegexPlaces__{n: n}
     for i in 0..n { places.all.push(-1) }
     places.uses.push(1)
     var now = 0
@@ -1276,4 +1276,4 @@ fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
     }
 }
 // Both ways to find groups must agree; tests/regex_probe.fang compares them.
-fn regex_groups_for_test(r: Regex, text: str, m: Match, how: i64) -> List<?str> { return __re_groups(__re(r), text, m.from, m.to, m.groups.len + 1, how) }
+fn __regex_groups_for_test(r: Regex, text: str, m: Match, how: i64) -> List<?str> { return __re_groups(__re(r), text, m.from, m.to, m.groups.len + 1, how) }

@@ -1185,7 +1185,7 @@ fn Comp.st(mut self, n: i64) {
             self.w("; ")
             let lt = self.types[self.locals[nd.x].ty]
             var q = Quick{}
-            let few = self.nodes[nd.a].kind == NK.Int and self.nodes[nd.b].kind == NK.Int and self.nodes[nd.b].x - self.nodes[nd.a].x < 16
+            let few = self.nodes[nd.a].kind == NK.Int and self.nodes[nd.b].kind == NK.Int and self.nodes[nd.b].x -% self.nodes[nd.a].x < 16 and (self.nodes[nd.b].x -% self.nodes[nd.a].x >= 0 or self.nodes[nd.b].x < self.nodes[nd.a].x)
             let quick = not few and (lt.signed or lt.bits < 64) and self.plan(nd.c, mut q)
             let saved = self.out
             self.out = List<u8>{}
@@ -1438,7 +1438,7 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.cty(self.locals[row].ty)
         self.w(" base; i64 w; ")
     }
-    self.w("i64 unused; \} C{id};\nstatic void p{id}(void *vc, i64 ch, i64 lo, i64 hi) \{ C{id} *c=vc; (void)ch; (void)c; ")
+    self.w("i64 unused; \} PC{id};\nstatic void par{id}(void *vc, i64 ch, i64 lo, i64 hi) \{ PC{id} *c=vc; (void)ch; (void)c; ")
     for l in caps.keys {
         let t = self.locals[l].ty as i64
         let br = self.locals[l].by_ref
@@ -1456,10 +1456,10 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
     self.w("\n")
     var hint = ""
     if row == 0 and self.simple_body(self.nodes[nd.c].a) {
-        // the hint also lets clang add floats in another order, which --strict-fp must not
+        // the hint also lets clang add floats in another order, for --fast-fp alone
         var floats = false
         for l in reds.keys { if self.types[self.locals[l].ty].kind == TyK.Float { floats = true } }
-        hint = if floats { "\n#ifndef FANG_STRICT\n#pragma clang loop vectorize(assume_safety)\n#endif\n" } else { "\n#pragma clang loop vectorize(assume_safety)\n" }
+        hint = if floats { "\n#ifdef FANG_FAST_FP\n#pragma clang loop vectorize(assume_safety)\n#endif\n" } else { "\n#pragma clang loop vectorize(assume_safety)\n" }
     }
     let head = "{hint}for(i64 l{iv}=lo;l{iv}<hi;l{iv}++)"
     var q = Quick{}
@@ -1491,15 +1491,15 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
     self.loops = loops
     self.loop_marks = loop_marks
     // call site
-    self.w("\{ C{id} c{id}; ")
+    self.w("\{ PC{id} pc{id}; ")
     if row != 0 {
-        self.w("c{id}.w=")
+        self.w("pc{id}.w=")
         self.ex(nd.b)
-        self.w("; c{id}.base=")
+        self.w("; pc{id}.base=")
         self.ex(nd.d)
-        self.w("; if(c{id}.w<=0||c{id}.base.n%c{id}.w)")
+        self.w("; if(pc{id}.w<=0||pc{id}.base.n%pc{id}.w)")
         self.trap_c(nd.pos, "slice length is not a multiple of the row width")
-        self.w("; i64 a{id}=0,b{id}=c{id}.base.n/c{id}.w; ")
+        self.w("; i64 a{id}=0,b{id}=pc{id}.base.n/pc{id}.w; ")
     } else {
         self.w("i64 a{id}=")
         self.ex(nd.a)
@@ -1511,8 +1511,8 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
     for l in caps.keys {
         if reds.has(l) {
             self.cty(self.locals[l].ty)
-            self.w(" r{l}[RT_CHUNKS]; c{id}.r{l}=r{l}; ")
-        } else { self.w("c{id}.l{l}=l{l}; ") }
+            self.w(" r{l}[RT_CHUNKS]; pc{id}.r{l}=r{l}; ")
+        } else { self.w("pc{id}.l{l}=l{l}; ") }
     }
     var q = nd.sym as i64
     while q != 0 {
@@ -1537,7 +1537,7 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.w("; ")
         q = self.nodes[q].next
     }
-    self.w("i64 n{id}={if self.par_reads.has(nd.pos) { "rt_par_here" } else { "rt_par" }}(p{id},&c{id},a{id},b{id},RT_CHUNKS); (void)n{id}; ")
+    self.w("i64 n{id}={if self.par_reads.has(nd.pos) { "rt_par_here" } else { "rt_par" }}(par{id},&pc{id},a{id},b{id},RT_CHUNKS); (void)n{id}; ")
     for l in reds.keys {
         let t = self.locals[l].ty as i64
         let op = self.locals[l].red
