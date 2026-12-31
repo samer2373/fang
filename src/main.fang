@@ -265,6 +265,7 @@ fn usage() {
     print("  fang bind  HEADER LIB    write the declarations to call a C library, from its header")
     print("  fang fmt   FILE...       tidy indentation and blank lines (--check only lists the files)")
     print("  fang lsp                 for editors: errors as you type, completion, definitions, renaming (Language Server Protocol)")
+    print("  fang version             print the version")
     print("  fang guide               print the whole language guide (give it to your coding agent)")
     print("  fang emit-c FILE         print the generated C\n")
     print("  --release / --dev        choose the backend for run, build and test")
@@ -507,6 +508,10 @@ fn ms(ns: i64) -> str { return "{ns as f64 / 1e6:.2} ms" }
 
 fn main() {
     let argv = args()
+    if argv.len == 2 and (argv[1] == "version" or argv[1] == "--version" or argv[1] == "-v") {
+        print("fang {VERSION}")
+        return
+    }
     if argv.len == 2 and argv[1] == "guide" {
         write_out(GUIDE)
         exit(0)

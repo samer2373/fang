@@ -1849,7 +1849,7 @@ enum W { X, Y(i64), Z(bool) }
 enum P { Q(W, W), R(?i64) }
 fn f(x: i64) -> Result<i64, W> { return .Err(.X) }
 fn main() { let b = true
-    match b { else => print(1) } }
+    match b { 2 => print(2), else => print(1) } }
 ### type-mismatch
 fn main() {
     var m = Map<str, i64>{}
@@ -1887,9 +1887,9 @@ fn main() {
     let w: (i64, str) = (1, 2)
 }
 ### not-ordered
-fn f() -> (i64, i64) { return (1, 2) }
+fn f() -> (i64, bool) { return (1, true) }
 fn main() {
-    print(f() < (1, 2))
+    print(f() < (1, true))
 }
 ### syntax
 fn f() -> (i64, i64) { return (1, 2) }
@@ -1909,7 +1909,7 @@ fn main() {
 ### bad-match
 fn f() -> (i64, i64) { return (1, 2) }
 fn main() {
-    match f() { else => {} }
+    match f() { 1 => {}, else => {} }
 }
 ### immutable
 fn f() -> (i64, i64) { return (1, 2) }
@@ -2002,7 +2002,7 @@ fn main() {}
 ### bad-match
 enum C { Red, Blue }
 const K = 1
-fn f(a: C, b: i64) -> i64 { return match (a, b) { _ => 2 } }
+fn f(a: C, b: i64) -> i64 { return match (a, b) { 1 => 1, _ => 2 } }
 fn main() {}
 ### syntax
 enum C { Red, Blue }
@@ -2039,3 +2039,68 @@ fn main() {
     scratch { s += "b" }
     print(s)
 }
+### non-exhaustive
+enum T { A, B }
+fn f(x: ?T) -> i64 { return match x { .A => 1, .B => 2 } }
+fn main() { print(f(.A)) }
+### non-exhaustive
+enum T { A, B }
+fn f(x: ?T) -> i64 { return match x { .A => 1, none => 2 } }
+fn main() { print(f(.A)) }
+### duplicate
+fn f(x: ?i64) -> i64 { return match x { none => 1, v => 2, 3 => 4 } }
+fn main() { print(f(1)) }
+### else-last
+fn f(x: i64) -> i64 { return match x { v => 2, 3 => 4 } }
+fn main() { print(f(1)) }
+### bad-pattern
+fn f(x: i64) -> i64 { return match x { LIMTI => 1, else => 4 } }
+fn main() { print(f(1)) }
+### unknown-variant
+enum T { red, blue }
+fn f(x: T) -> i64 { return match x { red => 1, bleu => 3 } }
+fn main() { print(f(.red)) }
+### non-exhaustive
+fn f(x: bool) -> i64 { return match x { true => 1 } }
+fn main() { print(f(true)) }
+### unknown-function
+fn main() {
+    let items = parse_json("[]")
+    print(items.map(|i| i.name).len)
+}
+### bad-pattern
+enum C { red, blue(i64), green }
+fn f(c: C) -> i64 {
+    return match c {
+        .blue(1) => 1
+        red => 2
+    }
+}
+fn main() { print(f(.red)) }
+### non-exhaustive
+enum E { A, B }
+fn main() { match E.A { } }
+### type-mismatch
+fn f() -> ?i64 { return 1 }
+fn main() {
+    let x: str = f() else { return }
+    print(x)
+}
+### type-mismatch
+fn main() { print({"x": 1, "y": "b"}) }
+### syntax
+fn main() { if { print(1) } }
+### syntax
+enum E { A { need: i64 }, B }
+fn main() {}
+### not-ordered
+struct Q { a: i64 }
+fn main() { print((1, Q{a: 1}) < (1, Q{a: 2})) }
+### not-ordered
+struct Q { a: i64 }
+fn main() {
+    var xs = [Q{a: 1}]
+    xs.sort()
+}
+### unknown-name
+fn main() { let b = { name: 1 } }

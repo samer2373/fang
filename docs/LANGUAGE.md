@@ -41,7 +41,6 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 | `db.put(k, v)` alone on a line | `if not db.put(k, v) { ... }`, or `let _ = db.put(k, v)` |
 | a slice of a list, used after `push` and `xs[i] = x` | take the slice again after them |
 | `x = y` inside `par for` on an outer variable | a reduction such as `x += y` |
-| `0..=n` | `0..n + 1` |
 | `(x as i32) << 40` | `(x as i64) << 40`: shifting by the type's size or more is an error, or uses only the low bits of the count if it is not a constant |
 | a lambda that changes a variable around it | a loop, or return the new value |
 
@@ -49,7 +48,7 @@ Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields e
 
 | type | notes |
 |---|---|
-| `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool` | integer literals are `i64` unless the context says otherwise |
+| `i8 i16 i32 i64`, `u8 u16 u32 u64`, `f32 f64`, `bool` | integer literals are `i64` unless the context says otherwise; `i64.max`, `u8.min`, `f64.max` are their limits |
 | `str` | immutable bytes with a length; `s[i]` is a `u8`; `s[a..b]` is a view |
 | `[]T`, `[mut]T` | view of elements, read-only or writable |
 | `[N]T` | fixed array, a value (copied on assignment) |
@@ -112,7 +111,7 @@ let price = if member {           // the last expression in a block is its value
     total - off
 } else if total > 0 { total } else { return }        // or the block leaves
 while cond { ... }                // break, continue
-for i in 0..n { ... }
+for i in 0..n { ... }          // 0 to n - 1; `0..=n` to n
 for x in xs { ... }
 for i, x in xs { ... }
 for k, v in m { ... }             // a map; `for k in m` for the keys only
@@ -127,7 +126,7 @@ match shape {                     // must cover every case
 }
 ```
 
-`match` works on enums, integers and strings, and can be used as an expression; its blocks have values, too. One arm may have several patterns, `.Circle(r), .Ball(r) => r`: each
+`match` works on enums, integers, strings, optionals and tuples, and can be used as an expression; its blocks have values, too. One arm may have several patterns, `.Circle(r), .Ball(r) => r`: each
 gives the same names, of the same types. For a single case there is a shorter way, in the four
 forms `if let .Circle(r) = shape { ... } else { ... }`, the same as a value, `while let .Data(d) = next() { ... }` and `let .Ok(x) = f() else { return }`. Integers and strings may also be the names of constants.
 
@@ -162,7 +161,14 @@ match (old.get(name), new.get(name)) {      // where one arm says `none`, a name
 match e { .Add(.Num(a), .Num(b)) => .Num(a + b), .Mul(.Num(0), _), .Mul(_, .Num(0)) => .Num(0), else => e }
 ```
 
-In a tuple or a variant `true`, `false` and `none` are patterns as well. A name takes any value; that of a constant is refused there.
+What may be missing is matched like the value that is there, with an arm for `none`, or one for the rest:
+
+```
+match parser.next() { .Num(n) => n, .Word(w) => w.len, none => 0, _ => -1 }
+match s.parse_int() { none => "no number", 0 => "zero", n => "{n}" }
+```
+
+`true` and `false` are patterns as well. A name in small letters takes any value: `other => f(other)` as the last arm. The name of a constant is refused inside of a tuple or a variant.
 
 ## Functions
 
@@ -186,7 +192,7 @@ let t = ends(xs)                      // t.0 and t.1
 (a, b) = (b, a)                       // all the values first, then the names
 ```
 
-A tuple has two to four parts, is a value like a `struct`, and is `[1,2]` in JSON. What is used in more than one place, or has parts of one
+A tuple has two to four parts, is a value like a `struct`, is compared with `<` from its first part on, and is `[1,2]` in JSON. What is used in more than one place, or has parts of one
 type that are easily mixed up, is better a `struct`: its parts have names.
 
 A lambda may use the variables around it. It takes a copy when it is made, so later changes on either side do not show on the other,
@@ -216,14 +222,20 @@ for line in read_stdin().lines() {
     let parts = line.split(' ')   // List<str>; two spaces in a row give an empty part
     let n = parts[0].parse_int() ?? 0
 }
-var seen: Map<str, i64> = Map<str, i64>{}
+var seen: Map<str, i64> = {}      // same as Map<str, i64>{}
+let price = {"nut": 3, "bolt": 5} // a map with entries
 seen[word, 0] += 1                // starting from 0 if `word` is new
 seen["a"] = 1
 let a = seen["a"]                 // stops the program if there is no "a"
-let c = seen.get("a") ?? 0
+let c = seen["a"] ?? 0            // `seen.get("a")` is an optional
+var top = seen.pairs()            // a list of (key, value)
+top.sort_by_key(|p| -p.1)
 seen.remove("a")                  // gives the old value or none; the last entry takes its place
 for k, n in seen { print("{k} {n}") }
-let codes = map_of(["one", "two"], [1, 2])      // keys and their values
+let codes = map_of(["one", "two"], [1, 2])      // from a list of keys and one of values
+var tags = set_of(["a", "b"])     // Set<str>: each value once; an empty one is Set<str>{}
+if tags.add("c") { ... }          // was it new?
+for t in tags { print(t) }
 var groups = Map<str, List<Row>>{}
 groups[row.kind, []].push(row)    // into the list where it lies, or into a new one
 groups["a"][0].n = 5              // changes the row in the map
@@ -256,7 +268,7 @@ let n = try text.parse_int()                 // return none (or Err) from this f
 A function that can fail with a reason returns a `Result`: `fn half(n: i64) -> Result<i64, str>` with `return .Ok(n / 2)` and
 `return .Err("odd")`. The caller writes `must(half(4))`, `try half(4)`,
 `let .Ok(x) = half(4) else { return }`, `if let .Err(why) = half(3) { ... }` or a `match`. The error may be of any type; `try` passes it on as it is, and
-`try half(4).or_fail(|e| Fault{line: 3, text: e})` as another.
+`try half(4).or_fail(|e| Fault{line: 3, text: e})` as another. An optional becomes a result with `ok_or`: `let a = try m.get(name).ok_or(.Unknown(name))`.
 
 What went wrong cannot be overlooked: a call whose `Result` nobody looks at is an error, and so are `write_file(...)`, `db.put(...)` and the others that say
 with `true` or `false` whether it worked. If it really does not matter, say so: `let _ = write_file(path, text)`.
@@ -408,7 +420,7 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
+`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{c:c}` the character with this number, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
 a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts; there is no `+=` for text, because
 in a loop a `List<u8>` with `add` is much faster. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
@@ -427,11 +439,12 @@ Always there:
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
-- `sort sort_by reverse swap copy sum map filter hash`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
+- `sort sort_by reverse swap copy sum map filter hash`; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
 
-**List** `push pop last first insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
-`pop last first index_of` give an optional. `has index_of join`, and `str` for bytes, also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
-**Map** `set get has remove bump clear len`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
+**List** `push pop last first get(i) insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
+`pop last first get index_of` give an optional. `has index_of join`, and `str` for bytes, also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
+**Set** `add remove has clear len items union(s) common(s) without(s) within(s)`; `add` says whether it was new, `remove` whether it was there.
+**Map** `set get has remove bump clear len pairs`, and `keys` / `vals`, which can be read but not changed directly. `m[k]` is the value itself, to read or to change,
 and must be there; `m[k] = v` puts it there. `m[k, start]`, only at the beginning of a statement, puts `start` there first if `k` is new. Do not take a list out with
 `get`, push and `set` it again: that copies the whole list each time.
 **str** `len split(u8) split(str) lines trim trim_start trim_end find(str) find_from(str, at) rfind index(u8) index_from(u8, at) contains starts_with ends_with after(prefix) replace

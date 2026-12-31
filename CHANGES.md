@@ -6,6 +6,22 @@
   that was so only where nothing else was made between two rounds; else each round copied all of `s`. A page of 2.3 MB put together in 200,000 rounds took 25 s and takes 0.1 s.
 - `s += x` works for texts.
 - The warning that `s = s + x` in a loop may copy all of `s` is gone, for that reason.
+- `match` works on what may be missing and on `bool`: `match find(x) { none => ..., 0 => ..., n => ... }`, `match o { .Word(w) => ..., else => ... }`.
+- The last arm of a `match` may give the rest a name: `other => ...`, in small letters. If there is a variant of this name, that is an error where it would take every value.
+- `for i in 1..=15`, `'a'..='z'`, `s[1..=3]`: ranges with their end.
+- `ok_or(x, error)` makes a `Result` of an optional: `let v = ok_or(m.get(k), .NotFound(k))?`.
+- `"{c:c}"` writes a number as the character it stands for.
+- Maps with entries: `{"a": 1, "b": 2}`, and `{}` where the type is known. `m[k] ?? 0` is `m.get(k) ?? 0`. `m.pairs()` is a list of `(key, value)`.
+- `Set<T>` and `set_of([1, 2])`, with `add`, `remove`, `has`, `union`, `common`, `without`, `within`.
+- Lists have `get(i)`, `sorted()`, `sort_by_key(|x| ...)`, `filter_map`, `partition` and `zip`.
+- Tuples have an order: `(1, "a") < (1, "b")`. So they can be sorted, and be the key by which something is sorted.
+- `i64.max`, `u8.min`, `f64.max`: the limits of the number types.
+- `let u: User = from_json(text)!`, `try read_json(text)`, `from_json(text) ?? []` and `let u: User = from_json(text) else { ... }` need no `<User>` any more.
+  With `else`, the type that was written there was not looked at: `let x: str = number() else { ... }` was accepted, and is an error now.
+- `fang version` prints the version.
+- `else` may stand on the line after the brace. `{x:.2f}` and `{n:5d}` are taken as `{x:.2}` and `{n:5}`.
+- Fixed: `let s = if let v = o { return ... } else { "a" }`, where one way leaves and the other gives a text, a list or an object, could not be built with `--release`.
+- One mistake leads to fewer errors that only follow from it. `parse_json`, `stringify`, `chr`, `char`, `trait`, `impl`, `use fs`, `[u8; 4]` and others get a hint at what there is instead.
 
 ## 0.4.7
 

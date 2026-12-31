@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random matches on several values at once (tuples, enums, numbers, texts, bools, optionals, in one another), against what Python says which arm
+"""Random matches on several values at once, or on one that may be missing (tuples, enums, numbers, texts, bools, optionals, in one another), against what Python says which arm
 fits first. Whether something is left out is worked out here, too: such a match must be refused. Usage: fuzz_rows.py FANG [MATCHES [SEED]]"""
 import sys, os, random, subprocess, tempfile, shutil, itertools
 fang = os.path.abspath(sys.argv[1]); count = int(sys.argv[2]) if len(sys.argv) > 2 else 200; seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1
@@ -60,7 +60,7 @@ def fits(p, v, got, path, at):
     return p[1] == v[1] and all(fits(a, b, got, (*path, p[1], i), at) for i, (a, b) in enumerate(zip(p[2], v[2])))
 def usable(p, t, path, at):     # an optional is only looked into where `none` stands in some arm
     if opt(t) is not None and p[0] not in "_n" and p != ("=", None):
-        if path not in at: return False
+        if path not in at and path != (): return False
         t = opt(t)
     if len(p) < 3: return True
     return all(usable(q, x, (*path, p[1], i), at) for i, (q, x) in enumerate(zip(p[2], VAR[t][p[1]] if p[0] == "v" else t)))
@@ -91,9 +91,10 @@ def first(arms, v, at):
             if fits(p, v, got, (), at): return " ".join([str(i)] + [shown(got[n]) for n in names])
 src = [DECL]; main = []; want = []; refused = []; made = 0
 while made < count:
-    t = tuple(rtype() for _ in range(r.choice([2, 2, 2, 3, 4]))); arms = []
+    one = r.random() < .4       # one value, not a tuple
+    t = r.choice(["?i64", "?str", "?bool", "?C", "?V", "?V", "bool", "V", "i64", "str", ("?", (rtype(1), rtype(1)))]) if one else tuple(rtype() for _ in range(r.choice([2, 2, 2, 3, 4]))); arms = []
     for _ in range(r.randrange(1, 9)):
-        several = r.random() < .2; names = []; ps = [pattern(t, None if several else names, 0, True) for _ in range(r.randrange(2, 4) if several else 1)]
+        several = r.random() < .2; names = []; ps = [pattern(t, None if several else names, 0, not one or several) for _ in range(r.randrange(2, 4) if several else 1)]
         arms.append((ps, names))
     at = set()
     for ps, _ in arms:
@@ -117,8 +118,9 @@ while made < count:
     for i, (ps, names) in enumerate(arms):
         b = f'"{i}' + "".join(f" {{{n}}}" for n in names) + '"'
         lines.append(f"        {', '.join(map(ptext, ps))} => {[b, 'return ' + b, '{ print(' + b + ') }', '{ let q = ' + b + chr(10) + ' q }'][style]}")
+    if one and size(t) <= 20000 and all(first(arms, v, at) is not None for v in every(t)): has_else = False; complete = True
     if has_else: lines.append(f"        {r.choice(['else', '_'])} => " + ['"else"', 'return "else"', 'print("else")', '"else"'][style])
-    apart = r.random() < .6; ps_ = ", ".join(f"a{i}: {tname(x)}" for i, x in enumerate(t)); head = "(" + ", ".join(f"a{i}" for i in range(len(t))) + ")"
+    apart = not one and r.random() < .6; ps_ = "" if one else ", ".join(f"a{i}: {tname(x)}" for i, x in enumerate(t)); head = "" if one else "(" + ", ".join(f"a{i}" for i in range(len(t))) + ")"
     sig = f"fn f{made}({ps_ if apart else 't: ' + tname(t)}) {'' if style == 2 else '-> str '}{{\n    {['return ', '', '', 'let z = '][style]}match {head if apart else 't'} {{\n" + "\n".join(lines) + "\n    }\n" + ("    return z\n" if style == 3 else "") + "}"
     if not has_else and not complete: refused.append(DECL + sig + "\nfn main() {}\n"); made += 1; continue
     src.append(sig)

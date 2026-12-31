@@ -48,8 +48,8 @@ fn Comp.want(mut self, p: P, what: str) {
     self.err(self.pos(), "syntax", "expected `{w}` {what}, found `{got}`", if what == "after print argument" and self.at(P.Comma) { PRINT_ONE } else { self.habit(p) })
     self.sync()
 }
-const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:<\{w\}\}` as wide as `w` says, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:,\}` 1,234,567"
-fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' or c == ',' }
+const FORMS = "there are `\{x:8\}` right in 8 characters, `\{x:<8\}` left, `\{x:08\}` with zeros, `\{x:.2\}` decimals, `\{x:8.2\}` both, `\{x:<\{w\}\}` as wide as `w` says, `\{x:x\}` `\{x:02X\}` hexadecimal, `\{x:b\}` binary, `\{x:c\}` as a character, `\{x:,\}` 1,234,567"
+fn is_spec(c: u8) -> bool { return is_digit(c) or c == '.' or c == '<' or c == '>' or c == 'x' or c == 'X' or c == 'b' or c == 'c' or c == 'f' or c == 'd' or c == ',' }
 // Habits from other languages: what to write instead. `want` is what the parser expected.
 fn Comp.habit(self, want: P) -> str {
     let t = self.toks[self.p]
@@ -78,7 +78,7 @@ fn Comp.habit(self, want: P) -> str {
     if t.kind == TK.Str and self.p > 0 and self.toks[self.p - 1].kind == TK.Str { return "text over several lines stands between two \x60, as it is" }
     if self.p > 0 and self.toks[self.p - 1].kind == TK.Str and t.pos > 0 and self.src[t.pos as i64 - 1] == '"' and t.kind != TK.Str { return "in a text write `\\\"` and `\\\{` for these characters, or put the whole text between two \x60, as it is" }
     if t.kind == TK.Str and want == P.RParen and before == "f" { return "no `f` is needed: every text takes `\{x\}`" }
-    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { PRINT_ONE } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "there are no tuples: declare a `struct` with a name for each part" } }
+    if self.at(P.Comma) and want == P.RParen { return if self.toks[head].sym == P.Print as i32 or self.toks[head].sym == P.Write as i32 { PRINT_ONE } else if self.toks[head].sym == P.Assert as i32 { "`assert a == b`, or `assert a == b, \"why\"`, without parentheses" } else { "" } }
     if self.at(P.Comma) and want == P.Assign { return "one variable a line" }
     if self.at(P.Assign) and want == P.In { return "write `for i in 0..n \{ ... \}`" }
     if self.at(P.Amp) { return "a parameter that may change is `mut x: T`, and is passed as `f(mut x)`; something that many share is `new T\{...\}` of the type `&T`" }
@@ -87,6 +87,7 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.Quest) and want == P.Assign { return "an optional type is `?i64`" }
     if self.at(P.New) and was == P.Dot as i64 { return "an empty one is `List<i64>\{\}`, a struct is `Name\{field: value\}`" }
     if word == "or" and was == P.Dot as i64 { return "`x ?? default`" }
+    if self.at(P.LBrace) and self.p > 1 and self.toks[self.p - 2].sym == P.Dot as i32 and before.len > 0 and not is_lower(before[0]) { return "the values of a variant stand in parentheses, in their order: `.{before}(a, b)`" }
     if self.at(P.LBrace) and was == P.Try as i64 { return "there are no exceptions: a function that can fail returns a `Result<T, E>`, and `try f()` passes its error on" }
     if self.at(P.Comma) and want == P.Zero { return "put each statement on its own line" }
     if self.tok_text() == "else" { return "`else` belongs on the line of the brace before it: `\} else \{`" }
@@ -97,8 +98,12 @@ fn Comp.habit(self, want: P) -> str {
     }
     if self.at(P.Star) and was == P.Star as i64 { return "use `pow(a, b)`" }
     if self.at(P.Quest) { return "for a choice write `if c \{ a \} else \{ b \}`; to pass on a missing value write `try x`" }
+    if self.at(P.Semi) and want == P.RBrack { return "an array of 8 numbers is `[8]i64`" }
+    if self.at(P.RBrack) and want == P.Zero { return "a slice is `[]i64`, a list `List<i64>`" }
+    if self.at(P.DotDot) and want == P.RParen { return "a range is no value of its own: `for i in a..b`, `xs[a..b]`" }
     if self.at(P.Colon) {
         if want == P.RBrack { return "part of a list is `xs[a..b]`" }
+        if want == P.Gt { return "`T` needs no bounds: `fn f<T>(x: T)` may use every method that the type it is called with has" }
         if want == P.LBrace { return "blocks are written in braces: `if x \{ ... \}`" }
         if self.toks[self.p + 1].sym == P.Assign as i32 { return "declare a variable with `let x = ...`, or `var x = ...` if it changes" }
     }
@@ -109,13 +114,15 @@ fn Comp.habit(self, want: P) -> str {
     if self.at(P.Mut) and was == P.Let as i64 { return "use `var x = ...` for a variable that changes" }
     if self.at(P.LParen) and was == P.For as i64 { return "write `for i in 0..n \{ ... \}`" }
     if (self.at(P.LBrace) or self.at(P.Return) or self.at(P.Break) or self.at(P.Continue)) and was == P.QuestQuest as i64 { return "to leave when there is no value: `let x = f() else \{ return ... \}`" }
-    if self.at(P.LBrace) and want == P.Zero { return "a map starts empty: `var m = Map<str, i64>\{\}`, then `m.set(key, value)`" }
-    if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "fields have names, `P\{x: 1, y: 2\}`; a list with elements is `var xs: List<i64> = [1, 2]`" } }
+    if self.at(P.LBrace) and want == P.Zero { return "a condition stands here; a map in it goes into parentheses: `(\{\"a\": 1\})`" }
+    if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if was == P.LBrace as i64 { return "fields have names, `P\{x: 1, y: 2\}`; a list with elements is `var xs: List<i64> = [1, 2]`, a map `var m: Map<str, i64> = \{\"a\": 1\}`" } }
     if self.p == 0 or self.toks[self.p - 1].kind == TK.Newline {
         let w = self.tok_text()
         if w == "def" or w == "func" or w == "function" or w == "pub" or w == "async" { return "a function starts with `fn`" }
         if w == "import" or w == "from" or w == "include" or w == "#" { return "use `use \"file\"` or `use \"std/json\"`" }
-        if w == "class" or w == "type" or w == "interface" { return "use `struct Name \{ field: Type \}`" }
+        if w == "trait" or w == "interface" or w == "protocol" { return "not needed: `fn f<T>(x: T)` may use every method that the type it is called with has. Values of several types in one list are an `enum`" }
+        if w == "impl" { return "methods stand by themselves: `fn Circle.area(self) -> f64 \{ ... \}`" }
+        if w == "class" or w == "type" { return "use `struct Name \{ field: Type \}`" }
         if w == "let" or w == "var" { return "only constants live outside functions: `const NAME = ...`" }
         if w == "elif" { return "use `else if` on the line of the closing brace" }
     }
@@ -516,7 +523,9 @@ fn Comp.postfix(mut self, e0: i64) -> i64 {
             if not self.at(P.DotDot) { a = self.expr() }
             if self.eat(P.DotDot) {
                 var b = 0
-                if not self.at(P.RBrack) { b = self.expr() }
+                let with_end = self.eat(P.Assign)
+                if with_end or not self.at(P.RBrack) { b = self.expr() }
+                if with_end { b = self.one_more(b) }
                 e = self.node(NK.Slice, pos, e, a)
                 self.nodes[e].c = b as i32
             } else {
@@ -631,10 +640,11 @@ fn Comp.string_lit(mut self, start: i64, end: i64) -> i64 {
                     if (ch == '<' or ch == '>') and q == k + 1 { if ch == '<' { more = more | 1 << 20 } } else if ch == ',' and not seen and at == 0 {
                         more = more | 1 << 25
                         at = q
+                    } else if q == j - 1 and (ch == 'f' and seen or ch == 'd' and not seen) { // as in other languages: `{x:.2f}`, `{n:5d}`
                     } else if at > 0 and ch != '.' and not seen {
                         self.err(i, "bad-interpolation", "`{self.src[k..j]}` is no way to write a value", "the comma comes after the width: `\{x:12,\}`, `\{x:12,.2\}`")
                         break
-                    } else if (ch == 'x' or ch == 'X' or ch == 'b') and q == j - 1 and not seen { more = more | (if ch == 'x' { 1 << 22 } else if ch == 'X' { 1 << 23 } else { 1 << 24 }) } else if not is_digit(ch) and (ch != '.' or seen) {
+                    } else if (ch == 'x' or ch == 'X' or ch == 'b' or ch == 'c') and q == j - 1 and not seen { more = more | (if ch == 'c' { 3 << 22 } else if ch == 'x' { 1 << 22 } else if ch == 'X' { 1 << 23 } else { 1 << 24 }) } else if not is_digit(ch) and (ch != '.' or seen) {
                         self.err(i, "bad-interpolation", "`{self.src[k..j]}` is no way to write a value", FORMS)
                         break
                     } else if ch == '0' and not seen and not is_digit(was) and more & 1 << 20 == 0 and q + 1 < j and is_digit(self.src[q + 1]) { more = more | 1 << 21 } else if ch == '.' { seen = true } else if seen { prec = min(prec * 10 + (ch - '0'), 9999) } else { width = min(width * 10 + (ch - '0'), 9999) }
@@ -746,6 +756,7 @@ fn Comp.primary(mut self) -> i64 {
         self.want(P.RParen, "to close `(`")
         return e
     }
+    if self.at(P.LBrace) and (not self.nostruct or self.map_here()) { return self.map_lit() }
     if self.eat(P.LBrack) {
         let ns = self.nostruct
         self.nostruct = false
@@ -798,7 +809,7 @@ fn Comp.primary(mut self) -> i64 {
             }
             self.want(P.Pipe, "after lambda parameters")
         } else { self.p += 1 }
-        let block = self.at(P.LBrace)
+        let block = self.at(P.LBrace) and not self.map_here()
         // a single statement such as `|x| print(x)` is a block too
         let one = self.at(P.Print) or self.at(P.Write) or self.at(P.Assert)
         var body = if block { self.block() } else if one { self.node(NK.Block, pos, self.stmt_among(), 0) } else { self.expr() }
@@ -825,7 +836,7 @@ fn Comp.primary(mut self) -> i64 {
         } else { c = self.expr() }
         self.nostruct = ns
         let a = self.way(self.block())
-        self.want(P.Else, "(an `if` used as a value needs both branches)")
+        if not self.eat_else() { self.want(P.Else, "(an `if` used as a value needs both branches)") }
         let b = if self.at(P.If) { self.primary() } else { self.way(self.block()) }
         if w != 0 {
             self.arms(w, a, b)
@@ -910,6 +921,54 @@ fn Comp.tuple_ahead(self, at: i64) -> bool {
     return false
 }
 
+// `{"a": 1, "b": 2}` is `map_with([("a", 1), ("b", 2)])`, and `{}` is `map_with([])`
+// Where a block may stand: is it `{"a": ...`?
+fn Comp.map_here(self) -> bool {
+    var p = self.p + 1
+    while self.toks[p].kind == TK.Newline { p += 1 }
+    let k = self.toks[p].kind
+    return (k == TK.Str or k == TK.Int) and self.toks[p + 1].kind == TK.Punct and self.toks[p + 1].sym == P.Colon as i32
+}
+// `else`, also on the line after the brace; `else => ...` there is the last arm of a `match`
+fn Comp.eat_else(mut self) -> bool {
+    let was = self.p
+    self.skip_nl()
+    if self.at(P.Else) {
+        self.p += 1
+        if self.p == was + 1 or self.at(P.LBrace) or self.at(P.If) or self.at(P.When) { return true }
+    }
+    self.p = was
+    return false
+}
+fn Comp.map_lit(mut self) -> i64 {
+    let pos = self.pos()
+    let at = self.p
+    self.p += 1
+    self.skip_nl()
+    var pairs = 0
+    var last = 0
+    while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof {
+        let here = self.pos()
+        let key = self.expr()
+        if not self.at(P.Colon) {
+            self.err(pos, "syntax", "expected an expression, found `\{`", "a map is written `\{\"a\": 1, \"b\": 2\}`; a value with steps before it is a function of its own, or `if`, `match`")
+            self.p = at
+            self.sync()
+            return self.node(NK.Int, pos, 0, 0)
+        }
+        self.p += 1
+        self.skip_nl()
+        self.nodes[key].next = self.expr() as i32
+        let pair = self.tuple(here, key)
+        if pairs == 0 { pairs = pair } else { self.nodes[last].next = pair as i32 }
+        last = pair
+        self.skip_nl()
+        if not self.eat(P.Comma) { break }
+        self.skip_nl()
+    }
+    self.want(P.RBrace, "to close the map")
+    return self.node(NK.Call, pos, self.name_node(pos, self.std_sym("map_with")), self.node(NK.ArrayLit, pos, pairs, 0))
+}
 fn Comp.struct_lit(mut self, pos: i64, tn: i64) -> i64 {
     var first = 0
     var last = 0
@@ -969,11 +1028,16 @@ fn Comp.pattern(mut self) -> i64 {
     if self.eat(P.Else) {
         pat = self.node(NK.Pat, ppos, 0, 0)
         self.nodes[pat].sym = self.s_wild as i32
-    } else if self.eat(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
+    } else if self.at(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
+        var bare = not self.eat(P.Dot)
         var name = self.ident("a variant name")
-        if self.eat(P.Dot) { name = self.ident("a variant name") }
+        if self.eat(P.Dot) {
+            name = self.ident("a variant name")
+            bare = false
+        }
         pat = self.node(NK.Pat, ppos, 0, 0)
         self.nodes[pat].sym = name as i32
+        if bare and not self.at(P.LParen) { self.nodes[pat].flag = 16 }       // `x => ...`: what is there, where another arm says `none`
         if self.eat(P.LParen) {
             var parts = 0
             while not self.at(P.RParen) and self.toks[self.p].kind != TK.Newline and self.toks[self.p].kind != TK.Eof {
@@ -1008,7 +1072,6 @@ fn Comp.pattern(mut self) -> i64 {
         let n = self.length(parts)
         if n < 2 { self.err(ppos, "syntax", "a tuple has two to four parts, this has {n}", "write it without the parentheses") }
     } else {
-        if self.nest == self.nest0 and (self.at(P.True) or self.at(P.False) or self.at(P.None)) { self.err(ppos, "bad-pattern", "`{self.tok_text()}` cannot be a pattern", if self.at(P.None) { "`if let v = x \{ ... \} else \{ ... \}`" } else { "`if x \{ ... \} else \{ ... \}`" }) }
         let lit = self.unary()
         pat = self.node(NK.Pat, ppos, 0, lit)
     }
@@ -1365,7 +1428,7 @@ fn Comp.match_expr(mut self) -> i64 {
         let apart = self.apart
         if apart != 0 and self.nodes[pf].next != 0 { self.err(apos, "bad-pattern", "a tuple in one of several patterns", "write separate arms, or give the tuple a name: `.A(t), .B(t) => t.0`") }
         var body = 0
-        if self.at(P.LBrace) { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) or self.at(P.Write) or self.at(P.Assert) or self.at(P.While) or self.at(P.For) or self.at(P.Scratch) {
+        if self.at(P.LBrace) and not self.map_here() { body = self.block() } else if self.at(P.Return) or self.at(P.Break) or self.at(P.Continue) or self.at(P.Print) or self.at(P.Write) or self.at(P.Assert) or self.at(P.While) or self.at(P.For) or self.at(P.Scratch) {
             let s = self.stmt()
             body = self.node(NK.Block, apos, s, 0)
         } else {
@@ -1515,7 +1578,7 @@ fn Comp.if_in(mut self) -> i64 {
             let w = self.let_pattern(pos, true)
             let yes = self.block()
             var no = 0
-            if self.eat(P.Else) { no = if self.at(P.If) { self.node(NK.Block, self.pos(), self.if_stmt(), 0) } else { self.block() } }
+            if self.eat_else() { no = if self.at(P.If) { self.node(NK.Block, self.pos(), self.if_stmt(), 0) } else { self.block() } }
             self.arms(w, yes, no)
             return self.node(NK.ExprStmt, pos, w, 0)
         }
@@ -1527,7 +1590,7 @@ fn Comp.if_in(mut self) -> i64 {
         let a = self.block()
         self.put_first(a, apart)
         var b = 0
-        if self.eat(P.Else) { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
+        if self.eat_else() { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
         let n = self.node(NK.IfLet, pos, e, a)
         self.nodes[n].sym = name as i32
         self.nodes[n].c = b as i32
@@ -1536,7 +1599,7 @@ fn Comp.if_in(mut self) -> i64 {
     let c = self.header()
     let a = self.block()
     var b = 0
-    if self.eat(P.Else) { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
+    if self.eat_else() { b = if self.at(P.If) { self.if_stmt() } else { self.block() } }
     let n = self.node(NK.If, pos, c, a)
     self.nodes[n].c = b as i32
     return n
@@ -1570,7 +1633,9 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     }
     let a = self.header()
     if self.eat(P.DotDot) {
-        let b = self.header()
+        let with_end = self.eat(P.Assign)
+        var b = self.header()
+        if with_end { b = self.one_more(b) }
         let body = self.block()
         let n = self.node(if ispar { NK.ParFor } else { NK.ForRange }, pos, a, b)
         self.nodes[n].c = body as i32
@@ -1587,6 +1652,19 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     return n
 }
 
+// The end of `a..=b`, which stands for `a..b + 1`
+fn Comp.one_more(mut self, e: i64) -> i64 {
+    let nd = self.nodes[e]
+    if nd.kind == NK.Int and nd.x < 1 << 62 {
+        self.nodes[e].x = nd.x + 1
+        return e
+    }
+    let one = self.node(NK.Int, nd.pos, 0, 0)
+    self.nodes[one].x = 1
+    let sum = self.node(NK.Bin, nd.pos, e, one)
+    self.nodes[sum].op = Op.Add
+    return sum
+}
 // At the comma of `"a" => assert x, "b" => ...` or `"a" => assert x, "b", "c" => ...`: does the text behind it begin another arm?
 fn Comp.arm_next(self) -> bool {
     if self.p + 3 >= self.toks.len { return false }
@@ -1730,7 +1808,7 @@ fn Comp.stmt_in(mut self) -> i64 {
         let u = self.parse_type()
         let a = self.block()
         var b = 0
-        if self.eat(P.Else) { b = if self.at(P.When) { self.stmt() } else { self.block() } }
+        if self.eat_else() { b = if self.at(P.When) { self.stmt() } else { self.block() } }
         let n = self.node(NK.When, pos, t, u)
         self.nodes[n].c = a as i32
         self.nodes[n].d = b as i32
@@ -1957,6 +2035,10 @@ fn Comp.type_decl(mut self, is_enum: bool) {
                     if not self.eat(P.Comma) { break }
                 }
                 self.want(P.RParen, "after variant fields")
+            } else if self.at(P.LBrace) {
+                self.err(self.pos(), "syntax", "the values of a variant stand in parentheses", "`{self.syms[fname]}(need: i64, have: i64)`; the names are for the reader, a pattern gives its own: `.{self.syms[fname]}(n, h)`")
+                while not self.at(P.RBrace) and self.toks[self.p].kind != TK.Eof { self.p += 1 }
+                self.p += 1
             }
         } else {
             self.want(P.Colon, "after field name")
@@ -2035,7 +2117,7 @@ fn Comp.parse_file(mut self) {
             self.fns.push(d)
         } else if self.at_extern() { self.extern_decl() } else if self.eat(P.Use) {
             let t = self.toks[self.p]
-            if t.kind != TK.Str { self.err(self.pos(), "syntax", "expected a file name in quotes after `use`", "write `use \"file\"`") } else { self.uses.set(self.src[t.pos + 1..t.x - 1], pos) }
+            if t.kind != TK.Str { self.err(self.pos(), "syntax", "expected a file name in quotes after `use`", if t.kind == TK.Ident and MODULES.split(" ").has(self.syms[t.sym]) { "write `use \"std/{self.syms[t.sym]}\"`" } else { "write `use \"file\"`" }) } else { self.uses.set(self.src[t.pos + 1..t.x - 1], pos) }
             self.p += 1
         } else {
             let got = self.tok_text()

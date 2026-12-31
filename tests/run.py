@@ -293,6 +293,7 @@ open(f"{tmp}/f.fang", "w", encoding="utf-8").write("fn main() {\nif true {\n\t\t
 tool("format", ["fmt", f"{tmp}/f.fang"], 0)
 if open(f"{tmp}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("{ if true { 1 } else { 2 } }")\n    }\n}\n': bad.append("format: " + open(f"{tmp}/f.fang", encoding="utf-8").read())
 tool("guide", ["guide"], 0, "# The Fang language")
+tool("version", ["version"], 0, "fang ")
 for b in bad: print(b)
 print(f"{n - len(bad)} passed, {len(bad)} failed")
 if not bad: shutil.rmtree(tmp, ignore_errors=True)

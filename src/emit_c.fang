@@ -551,7 +551,8 @@ fn Comp.ex_in(mut self, n: i64) {
         }
         .Str => { self.str_lit_c(self.strs[nd.x]) }
         .Bool => { self.w(if nd.x == 1 { "((b8)1)" } else { "((b8)0)" }) }
-        .None => {
+        // `.Default` stands behind a block that has left, and is never reached
+        .None, .Default => {
             self.w("((")
             self.cty(nd.ty)
             self.w(if self.is_scalar(nd.ty) { ")0)" } else { ")\{0\})" })

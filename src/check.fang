@@ -861,6 +861,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         var fix = ""
         if self.is_num(have) and self.is_num(want) { fix = "convert explicitly: `x as {wn}`" }
         if want == self.t_str and (self.is_num(have) or h.kind == TyK.Bool) { fix = "as text: `\"\{x\}\"`" }
+        if want == self.t_bool and self.is_num(have) { fix = if self.nodes[n].kind == NK.Bin { "to sort, say whether the first one comes before the second: `|a, b| a.x < b.x`; for a condition compare: `x != 0`" } else { "compare: `x != 0`" } }
         if want == self.t_str and self.is_list(have) and self.elem_of(have) == self.t_u8 { fix = "add `.str()`" }
         if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
@@ -874,6 +875,11 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
     self.nodes[r].next = self.nodes[n].next
     self.nodes[n].next = 0
     return r
+}
+// `let u: User = from_json(text)!`: what is wanted says what the call has to give
+fn Comp.opt_hint(mut self, n: i64, exp: i64) -> i64 {
+    if exp == 0 or exp == self.t_err or self.nodes[n].kind != NK.Call { return 0 }
+    return self.opt_of(exp)
 }
 // element type suggested to `[...]` by the type expected of it
 fn Comp.elem_hint(self, exp: i64) -> i64 {
@@ -1062,7 +1068,7 @@ fn Comp.lvalue_in(mut self, n: i64, why: str) -> bool {
             }
             if not l.mutable {
                 let nm = self.syms[l.name]
-                self.err(nd.pos, "immutable", "cannot {why} `{nm}`: it is not mutable", if l.loopvar { "loop variables are fixed; copy it into a `var`" } else if l.taken { "a lambda works with a copy of it: return the result instead, or use a loop" } else if l.is_param { "declare the parameter as `mut {nm}`" } else { "declare it with `var {nm}`" })
+                self.err(nd.pos, "immutable", "cannot {why} `{nm}`: it is not mutable", if l.loopvar and not self.is_scalar(l.ty) { "it is a copy of what is in the list: `for i, {nm} in xs \{ xs[i].name = ... \}` changes the list itself" } else if l.loopvar { "loop variables are fixed; copy it into a `var`" } else if l.taken { "a lambda works with a copy of it: return the result instead, or use a loop" } else if l.is_param { "declare the parameter as `mut {nm}`" } else { "declare it with `var {nm}`" })
                 return false
             }
             return true
@@ -1356,6 +1362,10 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 if (ty.kind == TyK.Struct or ty.kind == TyK.Enum) and self.tdecls[ty.decl].sym == tn.sym { continue }
                 self.err(self.nodes[args[q]].pos, "type-mismatch", "argument of `{name}`: expected a `{self.syms[tn.sym]}`, found `{self.type_name(t)}`", if ty.kind == TyK.Opt { "the value may be missing: `x ?? other`, `x!` or `if let v = x`" } else { "" })
                 return self.t_err
+            }
+            for a in args {      // that is said already
+                let t = self.nodes[a].ty as i64
+                if t == self.t_err or t != 0 and (self.types[t].kind == TyK.Array or self.types[t].kind == TyK.Slice) and self.types[t].elem as i64 == self.t_err { return self.t_err }
             }
             self.err(pos, "cannot-infer", "cannot infer type parameter `{tp}` of `{name}`", "annotate the result: `let x: T = ...`")
             return self.t_err
@@ -2115,7 +2125,7 @@ fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
         if own != 0 { exp = own }
     }
     if exp == 0 or self.types[exp].kind != TyK.Fn {
-        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the types: `let f = |x: i64| ...`")
+        self.err(nd.pos, "lambda-type", "cannot tell the parameter types of this lambda", "pass it directly to a function that takes `fn(...)`, or name the types: `|x: i64| ...`")
         return self.t_err
     }
     let ty = self.types[exp]
@@ -2552,6 +2562,10 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if not ok and h != self.t_err and t != self.t_err {
                 let hn = self.type_name(h)
                 let tn = self.type_name(t)
+                if self.syms[self.fns[self.insts[self.cur_inst].decl].sym] == "__sort_key" {
+                    self.err(nd.pos, "not-ordered", "`{hn}` values have no order", "say what counts: `xs.sort_by_key(|x| x.name)`, or `xs.sort_by(|a, b| a.x < b.x)`")
+                    return t
+                }
                 self.err(nd.pos, "bad-cast", "cannot convert `{hn}` to `{tn}`", if tk == TyK.Bool { "compare instead: `x != 0`" } else if tk == TyK.Struct and self.elem_of(self.nodes[nd.a].ty) != 0 { "each one by itself: `xs.map(|x| x as f64)`" } else { "" })
             }
             return t
@@ -2563,7 +2577,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         .Interp => { return self.check_interp(n, nd) }
         .Unwrap => {
-            let t = self.check(nd.a, 0)
+            let t = self.check(nd.a, self.opt_hint(nd.a, exp))
             if self.types[t].kind != TyK.Opt {
                 if t != self.t_err { self.err(nd.pos, "not-optional", "`!` unwraps an optional, but this is not one", if self.type_name(t).starts_with("Result<") { "`must(x)` takes out the value or stops the program; also `try x`, and `if let .Ok(v) = x`" } else { "remove `!`" }) }
                 return t
@@ -2571,7 +2585,18 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.types[t].elem
         }
         .OrElse => {
-            let t = self.check(nd.a, 0)
+            let l = self.nodes[nd.a]
+            if l.kind == NK.Index {
+                // `m[k] ?? 0` is `m.get(k) ?? 0`
+                let m = self.check(l.a, 0)
+                let map = if self.types[m].kind == TyK.Ref { self.types[m].elem as i64 } else { m }
+                let vals = self.intern("vals")
+                if self.is_map(map) and self.types[self.elem_of(self.fields[self.find_field(map, vals)].ty)].kind != TyK.Opt {
+                    self.nodes[nd.a].kind = NK.Method
+                    self.nodes[nd.a].sym = self.intern("get") as i32
+                }
+            }
+            let t = self.check(nd.a, self.opt_hint(nd.a, exp))
             if self.types[t].kind != TyK.Opt {
                 if t != self.t_err { self.err(nd.pos, "not-optional", "left side of `??` is not optional", if self.type_name(t).starts_with("Result<") { "`match x \{ .Ok(v) => v, .Err(_) => other \}`" } else { "remove `??`" }) }
                 return t
@@ -2583,7 +2608,7 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         .Try => {
             let errs = self.diags.len
-            let t = self.check_try(n, nd)
+            let t = self.check_try(n, nd, exp)
             if errs == self.diags.len and t != self.t_err and self.fns[self.insts[self.cur_inst].decl].enss != 0 { self.try_checked(n, nd.pos) }
             return t
         }
@@ -2661,6 +2686,19 @@ fn Comp.if_let_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     self.nodes[n].sym = 0
     let pos = nd.pos as i64
     let vt = self.check(nd.a, 0)
+    if self.types[vt].kind != TyK.Opt and self.syms[nd.sym].starts_with("$vm") {
+        // see `by_rows`: nothing can be missing here
+        let all = self.locals.len
+        let l = self.new_local(nd.sym, vt, false, pos)
+        let bind = self.tnode(NK.Let, pos, 0, nd.a, self.t_void)
+        self.nodes[bind].x = l
+        self.look(l, nd.a, bind, false)
+        let b = if exp == 0 { nd.b as i64 } else { self.check_to(nd.b, exp, "the value of this block") }
+        let t = if exp == 0 { self.check(b, 0) } else { exp }
+        self.pop_scope(all)
+        self.nodes[n] = Node{kind: NK.Seq, pos: nd.pos, a: bind as i32, b: b as i32, next: self.nodes[n].next, ty: t as i32}
+        return t
+    }
     if self.types[vt].kind != TyK.Opt {
         if vt != self.t_err { self.err(pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
         return self.t_err
@@ -2923,9 +2961,10 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         return self.t_bool
     }
     if cmp {
-        if k == TyK.Str {
+        let parts = if self.is_tuple(t) and self.has_order(t) { self.types[t].nfields as i64 } else { 0 }
+        if k == TyK.Str or parts > 0 {
             self.nodes[self.nodes[n].a].next = self.nodes[n].b
-            let c = self.mk_call(nd.pos, "__str_cmp", self.nodes[n].a)
+            let c = self.mk_call(nd.pos, if parts > 0 { "__cmp{parts}" } else { "__str_cmp" }, self.nodes[n].a)
             let std0 = self.in_std
             self.in_std = true
             self.check(c, self.t_i64)
@@ -2936,13 +2975,13 @@ fn Comp.check_bin(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         if not self.is_num(t) {
             let tn = self.type_name(t)
-            self.err(nd.pos, "not-ordered", "`{tn}` values have no order", "")
+            self.err(nd.pos, "not-ordered", "`{tn}` values have no order", if k == TyK.Struct or k == TyK.Enum { "compare the parts that count: `a.x < b.x`" } else { "" })
         }
         return self.t_bool
     }
     if not self.is_num(t) {
         let tn = self.type_name(t)
-        self.err(nd.pos, "type-mismatch", "arithmetic needs numbers, found `{tn}`", if k == TyK.Str and op == Op.Add { "add text to text: `\"\" + a`, or put values into it: `\"\{a\}\{b\}\"`" } else if k == TyK.Opt { "the value may be missing: `x ?? 0`, `x!` or `if let v = x`" } else { "" })
+        self.err(nd.pos, "type-mismatch", "arithmetic needs numbers, found `{tn}`", if self.elem_of(t) != 0 and op == Op.Add { "for lists: `var zs = xs`, then `zs.append(ys)`; `zs.push(y)` adds one" } else if k == TyK.Str and op == Op.Add { "add text to text: `\"\" + a`, or put values into it: `\"\{a\}\{b\}\"`" } else if k == TyK.Opt { "the value may be missing: `x ?? 0`, `x!` or `if let v = x`" } else { "" })
         return self.t_err
     }
     let bitop = op == Op.And or op == Op.Or or op == Op.Xor or op == Op.WAdd or op == Op.WSub or op == Op.WMul
@@ -3034,6 +3073,23 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
+    }
+    if b.kind == NK.Name and self.sym_local[b.sym] == 0 and (self.syms[nd.sym] == "max" or self.syms[nd.sym] == "min") and self.sym_const[self.seen(b.sym, b.pos)] == 0 {
+        // `i64.max`, `f64.min`
+        let t = self.lookup_bind(b.sym) as i64
+        let ty = self.types[t]
+        let big = self.syms[nd.sym] == "max"
+        if ty.kind == TyK.Int {
+            let top = if ty.signed { ((1 << (ty.bits - 2)) - 1) * 2 + 1 } else if ty.bits == 64 { -1 } else { (1 << ty.bits) - 1 }
+            self.nodes[n] = Node{kind: NK.Int, pos: nd.pos, x: if big { top } else if ty.signed { -top - 1 } else { 0 }, next: nd.next, ty: t as i32}
+            return t
+        }
+        if ty.kind == TyK.Float {
+            let sign = if big { "" } else { "-" }
+            self.strs.push("{sign}{if ty.bits == 32 { "3.4028234663852886e38" } else { "1.7976931348623157e308" }}")
+            self.nodes[n] = Node{kind: NK.Float, pos: nd.pos, x: self.strs.len - 1, next: nd.next, ty: t as i32}
+            return t
+        }
     }
     self.in_path = true
     var t = self.check(nd.a, 0)
@@ -3204,6 +3260,7 @@ fn Comp.infer_struct(mut self, nd: Node, di: i64, wanted: i64) -> i64 {
             if td.fields != 0 and self.syms[self.fields[td.fields].sym] == "0" { self.err(nd.pos, "cannot-infer", "cannot tell the type of part {i} of this tuple", "give it one: `let t: (i64, ?str) = (1, none)`") } else { self.err(nd.pos, "cannot-infer", "cannot infer type parameter `{self.syms[self.tpsyms[td.tparams + i]]}` of `{self.syms[td.sym]}`", "write it out: `{self.syms[td.sym]}<...>\{ ... \}`") }
             return self.t_err
         }
+        if bind[i] as i64 == self.t_err { return self.t_err }
         args.push(bind[i])
     }
     return self.named_type(di, args)
@@ -3233,7 +3290,7 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             if self.syms[fd.sym].starts_with("__") and not self.in_std and not self.trusted and not self.same_file(self.fields[i].pos, fd.pos) { self.err(fd.pos, "private", "`{self.syms[fd.sym]}` can only be used in the file that declares it", "") }
             if seen[i - ty.fields] { self.err(fd.pos, "duplicate", "field is set twice", "") }
             seen[i - ty.fields] = true
-            self.nodes[f].a = self.own(self.check_to(fd.a, self.fields[i].ty, "field `{self.syms[fd.sym]}`")) as i32
+            self.nodes[f].a = self.own(self.check_to(fd.a, self.fields[i].ty, if is_digit(self.syms[fd.sym][0]) { "part {self.syms[fd.sym]}, counted from 0" } else { "field `{self.syms[fd.sym]}`" })) as i32
             self.nodes[f].x = i
             if self.noting { self.note(fd.pos, self.fields[i].pos, 'm', self.fields[i].ty, 0) }
         }
@@ -3357,7 +3414,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if t == self.t_err {
         var a = nd.b as i64
         while a != 0 {
-            self.check(a, 0)
+            if self.nodes[a].kind != NK.Lambda { self.check(a, 0) }
             a = self.nodes[a].next
         }
         return t
@@ -3696,10 +3753,21 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
 }
 
 // `try e`: unwrap an optional or Result, returning early from the function otherwise.
-fn Comp.check_try(mut self, n: i64, nd: Node) -> i64 {
-    let t = self.check(nd.a, 0)
-    let ty = self.types[t]
+fn Comp.check_try(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let r = self.types[self.cur_ret]
+    let of = self.nodes[nd.a]
+    if of.kind == NK.Method and self.syms[of.sym] == "ok_or" and of.b != 0 and self.nodes[of.b].next == 0 and r.kind == TyK.Enum and self.tdecls[r.decl].sym == self.s_Result {
+        // the error is what this function can return: `.Unknown(name)` needs no more than that
+        self.nodes[nd.a].b = self.check_to(of.b, self.tylist[r.args + 1], "the error") as i32
+    }
+    // `let u: User = try read_json(text)`
+    var want = 0
+    if exp != 0 and exp != self.t_err and of.kind == NK.Call {
+        if r.kind == TyK.Opt { want = self.opt_of(exp) }
+        if r.kind == TyK.Enum and self.tdecls[r.decl].sym == self.s_Result { want = self.named_type(r.decl, [exp as i32, self.tylist[r.args + 1]]) }
+    }
+    let t = self.check(nd.a, want)
+    let ty = self.types[t]
     if self.cur_region != 0 {
         self.err(nd.pos, "early-exit", "`try` cannot leave a `par for` or `scratch` block", "handle the failure inside the block")
         return self.t_err
@@ -3811,6 +3879,23 @@ fn Comp.whichever(mut self, sty: Ty, of: i64, first: i64, b: Node, t: i64) -> i6
     }
     return self.tnode(NK.Match, b.pos, self.local_node(b.pos, of), arms, t)
 }
+// `other => ...`: a name for whatever is there, the value itself is in the local `l`. Constants and variants begin with a capital: a name like
+// theirs that does not exist is a mistake, and so is one of a variable: it is not compared with that. (Only `match n { 0 => 1, n => n * 2 }` means the same.)
+fn Comp.name_arms(mut self, first: i64, l: i64, sty: Ty, of: i64) {
+    if sty.kind == TyK.Enum { for i in 0..sty.nfields { if is_lower(self.syms[self.fields[sty.fields + i].sym][0]) { return } } }
+    var arm = first
+    while arm != 0 {
+        let p = self.nodes[arm].a as i64
+        let sym = self.nodes[p].sym as i64
+        let known = self.sym_local[sym] as i64
+        if self.nodes[p].flag == 16 and self.nodes[p].next == 0 and (known == 0 or self.nodes[of].kind == NK.Local and self.nodes[of].x == known) and is_lower(self.syms[sym][0]) and self.sym_const[self.seen(sym, self.nodes[p].pos)] == 0 {
+            self.nodes[p].sym = self.s_wild as i32
+            self.nodes[p].flag = 0
+            self.nodes[arm].b = self.with_names(self.let_node(self.nodes[p].pos, sym, self.local_node(self.nodes[p].pos, l)), self.nodes[arm].b) as i32
+        }
+        arm = self.nodes[arm].next
+    }
+}
 fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     var nd = nd0
     let as_stmt = self.stmt_ctx
@@ -3828,8 +3913,25 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     }
     let sty = self.types[st]
     if st == self.t_err { return st }
+    if sty.kind == TyK.Opt {
+        let base = self.locals.len
+        let there = self.tmp_let(nd.a)
+        self.name_arms(nd.b, self.nodes[there].x, sty, nd.a)
+        let m = self.match_there(nd.pos, self.nodes[there].x, nd.b)
+        self.stmt_ctx = as_stmt
+        let rt = self.check(m, exp)
+        self.stmt_ctx = false
+        self.pop_scope(base)
+        let made = self.nodes[m]
+        if made.kind != NK.Seq { return self.t_err }
+        self.nodes[n].kind = NK.Seq
+        self.nodes[n].a = self.link(there, made.a) as i32
+        self.nodes[n].b = made.b
+        return rt
+    }
     let is_enum = sty.kind == TyK.Enum
-    if not is_enum and sty.kind != TyK.Int and sty.kind != TyK.Str {
+    let only_rest = nd.b != 0 and (self.takes_all(self.nodes[nd.b].a) or self.nodes[self.nodes[nd.b].a].flag == 16)
+    if not is_enum and sty.kind != TyK.Int and sty.kind != TyK.Str and not only_rest {
         let tn = self.type_name(st)
         self.err(nd.pos, "bad-match", "cannot match on `{tn}`", if sty.kind == TyK.Opt { "use `if let v = x \{ ... \} else \{ ... \}`" } else if sty.kind == TyK.Bool { "use `if x \{ ... \} else \{ ... \}`" } else if self.is_tuple(st) { "take it apart: `match (a, b) \{ (.A, _) => ..., _ => ... \}`" } else { "" })
         return self.t_err
@@ -3838,6 +3940,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     let base = self.locals.len
     let tl = self.tmp_let(nd.a)
     let sl = self.nodes[tl].x
+    self.name_arms(nd.b, sl, sty, nd.a)
     var covered = [false; sty.nfields + 1]
     var has_else = false
     var rt = if as_stmt { self.t_void } else { exp }
@@ -3949,7 +4052,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
         }
         if bk == NK.Block {
             self.check_block(body)
-            if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", "end it with an expression, or leave it with `return`") }
+            if rt != self.t_void and not self.diverges(body) and not as_stmt { self.err(self.nodes[body].pos, "match-value", "this arm produces no value", if self.nodes[body].a == 0 { "an empty map here is `(\{\})`" } else { "end it with an expression, or leave it with `return`" }) }
         } else if as_stmt {
             let es = self.node(NK.ExprStmt, self.nodes[body].pos, body, 0)
             self.check_stmt(es)
@@ -3993,7 +4096,7 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     self.pop_scope(base)
     if rt == 0 { rt = self.t_void }
     // { let $m = scrutinee; match $m { ... } }
-    let sn = self.local_node(nd.pos, sl)
+    let sn = if is_enum or sty.kind == TyK.Int or sty.kind == TyK.Str { self.local_node(nd.pos, sl) } else { self.tnode(NK.Int, nd.pos, 0, 0, self.t_i64) }
     let m = self.nodes.len
     var mn = self.nodes[n]
     mn.a = sn as i32
@@ -4006,6 +4109,14 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
     return rt
 }
 
+// Numbers, texts, and tuples of them: compared from the first part on
+fn Comp.has_order(self, t: i64) -> bool {
+    if self.is_num(t) or t == self.t_str { return true }
+    if not self.is_tuple(t) { return false }
+    let ty = self.types[t]
+    for i in 0..ty.nfields { if not self.has_order(self.fields[ty.fields + i].ty) { return false } }
+    return true
+}
 // ---- interpolation and printing ----
 fn Comp.mk_method(mut self, pos: i64, recv: i64, name: str, args: i64) -> i64 {
     let m = self.node(NK.Method, pos, recv, args)
@@ -4075,7 +4186,7 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
             let base = spec >> 22 & 7
             let commas = spec & 1 << 25 != 0
             let tk = self.types[t].kind
-            if t != self.t_err and (base != 0 and tk != TyK.Int or (zero or commas) and tk != TyK.Int and tk != TyK.Float) { self.err(pd.pos, "bad-interpolation", "`{if commas { "," } else if zero { "0" } else if base == 4 { "b" } else { "x" }}` is for {if zero or commas { "" } else { "whole " }}numbers, and this is a `{self.type_name(t)}`", "") }
+            if t != self.t_err and (base != 0 and tk != TyK.Int or (zero or commas) and tk != TyK.Int and tk != TyK.Float) { self.err(pd.pos, "bad-interpolation", "`{if commas { "," } else if zero { "0" } else if base == 4 { "b" } else if base == 3 { "c" } else { "x" }}` is for {if zero or commas { "" } else { "whole " }}numbers, and this is a `{self.type_name(t)}`", "") }
             if pd.b != 0 { self.nodes[p].b = self.check_to(pd.b, self.t_i64, "width") as i32 }
             var mark = 0
             if t != self.t_err and commas and (zero or base != 0) { self.err(pd.pos, "bad-interpolation", "`,` goes with a width and decimals only", "") }
@@ -4120,6 +4231,8 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
 }
 // The same for a whole number by its bits, `{x:x}`: base 1 = ff, 2 = FF, 4 = 11111111.
 fn Comp.base_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, base: i64) -> i64 {
+    // `{c:c}`: a character; a byte of a text as it is, others of the same character may come before and after it
+    if base == 3 { return self.mk_method(pos, recv, if t == self.t_u8 { "push" } else { "add_char" }, if t == self.t_u8 { e } else { self.tnode(NK.Cast, pos, e, 0, self.t_i64) }) }
     let c = self.tnode(NK.Cast, pos, e, 0, self.t_u64)
     let bits = self.int_node(pos, self.types[t].bits as i64, self.t_i64)
     let b = self.int_node(pos, if base == 4 { 2 } else { 16 }, self.t_i64)
@@ -4634,9 +4747,16 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
         }
         .IfLet => {
             let t = self.check(nd.a, 0)
+            if self.types[t].kind != TyK.Opt and self.syms[nd.sym].starts_with("$vm") {
+                // see `by_rows`: nothing can be missing here
+                let l = self.let_node(nd.pos, nd.sym, self.local_node(nd.pos, self.nodes[nd.a].x))
+                self.nodes[n] = Node{kind: NK.Block, pos: nd.pos, a: self.link(l, nd.b) as i32, next: nd.next}
+                self.check_block(n)
+                return
+            }
             let base = self.locals.len
             var et = self.t_err
-            if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err { self.err(nd.pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
+            if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err and self.is_there(nd.sym) { self.err(nd.pos, "bad-pattern", "`none` is a pattern for what may be missing, and this is a `{self.type_name(t)}`", "") } else if t != self.t_err { self.err(nd.pos, "not-optional", "`if let` and `while let` need an optional value", "use a plain `if` or `while`") }
             let outer = self.scope_to
             if self.nodes[nd.b].kind == NK.Block and self.nodes[nd.b].x > 0 { self.scope_to = self.nodes[nd.b].x }
             self.nodes[n].x = self.new_local(nd.sym, et, false, nd.pos)
@@ -4708,7 +4828,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let un = self.nodes[nd.b]
             var yes = false
             let us = if un.kind == NK.TName { self.syms[un.sym] } else { "" }
-            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else if us == "Zeros" { yes = self.zeroable(t) } else { yes = t == self.resolve(nd.b, false) }
+            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else if us == "Zeros" { yes = self.zeroable(t) } else if us == "Tuples" { yes = self.is_tuple(t) } else { yes = t == self.resolve(nd.b, false) }
             let pick = (if yes { nd.c } else { nd.d }) as i64
             self.nodes[n].kind = NK.Block
             self.nodes[n].a = 0
@@ -4750,7 +4870,8 @@ fn Comp.only_par(self) -> bool {
 fn Comp.no_const(mut self, sym: i64, pos: i64) {
     if self.sym_const[self.seen(sym, pos)] != 0 { self.err(pos, "bad-pattern", "`{self.syms[sym]}` is a constant, but a name in here takes any value", "write the value itself, or give what is there a name and compare it in the arm") }
 }
-fn Comp.check_let(mut self, n: i64, nd: Node) {
+fn Comp.check_let(mut self, n: i64, nd0: Node) {
+    var nd = nd0
     if nd.b != 0 and self.nodes[nd.b].kind == NK.Name and self.syms[self.nodes[nd.b].sym][0] == '$' { self.no_const(nd.sym, nd.pos) }
     var want = 0
     if nd.a != 0 {
@@ -4759,7 +4880,13 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         self.nodes[n].a = 0
     }
     if nd.c != 0 {
-        let t = self.check(nd.b, 0)
+        let t = if want == 0 { self.check(nd.b, 0) } else {
+            let as_one = self.opt_of(want)
+            let e = self.check_to(nd.b, as_one, "variable `{self.syms[nd.sym]}`")
+            self.nodes[n].b = e as i32
+            self.nodes[e].ty as i64
+        }
+        nd.b = self.nodes[n].b
         var et = self.t_err
         if self.types[t].kind == TyK.Opt { et = self.types[t].elem } else if t != self.t_err { self.err(nd.pos, "not-optional", "`let ... else` needs an optional value", "") }
         self.check_block(nd.c)
@@ -4770,6 +4897,7 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
         return
     }
     let ek = self.nodes[nd.b].kind
+    let each = ek == NK.Index and self.nodes[self.nodes[nd.b].a].kind == NK.Name and self.nodes[self.nodes[nd.b].a].sym as i64 == self.s_it
     if want == 0 and nd.x == 1 and self.syms[nd.sym] == "$right" {
         let other = self.sym_local[self.intern("$left")] as i64
         if other != 0 { self.check(nd.b, self.locals[other].ty) }
@@ -4787,11 +4915,17 @@ fn Comp.check_let(mut self, n: i64, nd: Node) {
     let moves = nd.flag == 1 and self.cursor(n, nd.sym, e)
     self.nodes[n].b = (if nd.flag == 1 and not moves { self.own(e) } else { e }) as i32
     let t = self.nodes[e].ty as i64
+    if nd.b != 0 and ek == NK.Name and self.types[t].kind == TyK.Enum and self.syms[nd.sym][0] != '$' and self.syms[self.nodes[nd.b].sym][0] == '$' {
+        // a name in a pattern, see `by_rows`: it takes all there is, and this is not what is meant here
+        let ty = self.types[t]
+        for i in 0..ty.nfields { if self.fields[ty.fields + i].sym == nd.sym { self.err(nd.pos, "bad-pattern", "`{self.syms[nd.sym]}` is a variant of `{self.type_name(t)}`; as a name it would take every value", "write `.{self.syms[nd.sym]}`") } }
+    }
     if t == self.t_void {
         self.err(nd.pos, "no-value", "the right side has no value", "")
         self.nodes[e].ty = self.t_err as i32
     }
     self.nodes[n].x = self.new_local(nd.sym, self.nodes[e].ty, nd.flag == 1, nd.pos)
+    self.locals[self.nodes[n].x].loopvar = each
     self.locals[self.nodes[n].x].got = nd.flag == 1 and self.loop_depth > 0 and self.listy(t) and (self.from_map(e) or self.nodes[e].kind == NK.Local and self.locals[self.nodes[e].x].got)
     if nd.flag == 2 {
         self.nodes[n].flag = 0

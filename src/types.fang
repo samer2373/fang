@@ -517,10 +517,11 @@ fn Comp.suggest_type(self, name: str) -> str {
     if name == "Vec" { return "use `List<T>`" }
     if name == "Option" or name == "Optional" or name == "Maybe" { return "use `?T`" }
     if name == "boolean" or name == "Bool" { return "use `bool`" }
-    if name == "char" or name == "byte" or name == "rune" { return "use `u8`" }
+    if name == "char" or name == "rune" { return "a character is a number, `u8` for a byte of a text; `\"\{c:c\}\"` writes it as a character" }
+    if name == "byte" { return "use `u8`" }
     if name == "long" or name == "Int" or name == "integer" { return "use `i64`" }
     if name == "void" or name == "unit" { return "leave the type out" }
-    if name == "HashSet" or name == "Set" { return "use `Map<K, bool>`" }
+    if name == "HashSet" { return "use `Set<T>`" }
     if name == "Array" or name == "ArrayList" or name == "Slice" or name == "list" { return "use `List<T>`" }
     if name == "HashMap" or name == "Dict" or name == "dict" or name == "BTreeMap" or name == "map" { return "use `Map<K, V>`" }
     return self.suggest(name, 0)
