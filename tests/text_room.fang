@@ -1,0 +1,57 @@
+// A long text that keeps growing has room behind it (std/core, `__join_long`). When the memory is given back, that room is gone, too: what lies there
+// next, and by chance is a text that ends where the old one did, must not write into what comes after it.
+fn grown(k: i64, long: i64) -> i64 {
+    var t = "t".repeat(long)
+    var n = 0
+    for i in 0..4 {
+        t = t + "ab"
+        n += "{k}{i}".len          // something else in between
+    }
+    return n + t.len
+}
+// does a text of this length, joined with another, leave its neighbour alone? (`"u" + x` has no room behind it: `v` begins right there)
+fn alone(j: i64, us: str, vs: str) -> bool {
+    let u = "u" + us[..j]
+    let v = "v" + vs
+    let w = u + "!".repeat(40)
+    return w.len == j + 41 and v.len == vs.len + 1 and v[1..] == vs
+}
+fn main() {
+    var bad = 0
+    let us = "u".repeat(9000)
+    let vs = "v".repeat(300)
+    // given back by a `scratch`
+    for j in 1024..9000 {
+        scratch { bad += min(grown(j, 1100 + j % 3 * 900), 0) }
+        scratch { if not alone(j, us, vs) { bad += 1 } }
+    }
+    print(bad)
+    // by a loop
+    for j in 2048..18000 { if j % 2 == 0 { bad += min(grown(j, 1100 + j % 3 * 900), 0) } else if not alone(j / 2, us, vs) { bad += 1 } }
+    print(bad)
+    // three texts at once, and what each of them was before
+    var a = "a"
+    var b = "b"
+    var c = "c"
+    var was: List<str> = []
+    for i in 0..3000 {
+        a += "{i % 10}"
+        b = "{b}{i % 7}"
+        c = c + a[a.len - 1..]
+        if i % 500 == 0 {
+            was.push(a)
+            was.push(b + "x")
+            was.push(c + "y")
+            let other = b + "zzz"
+            assert other.len == b.len + 3
+        }
+    }
+    for i, w in was {
+        let full = if i % 3 == 0 { a } else if i % 3 == 1 { b + "x" } else { c }
+        let n = if i % 3 == 0 { w.len } else { w.len - 1 }
+        assert w[0..n] == full[0..n]
+        if i % 3 == 1 { assert w[n] == 'x' }
+        if i % 3 == 2 { assert w[n] == 'y' }
+    }
+    print("{a.len} {b.len} {c.len}")
+}

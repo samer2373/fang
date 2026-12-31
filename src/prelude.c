@@ -226,7 +226,7 @@ static u64 rt_ticks(void) { i64 t[2]; rt_syscall(228, 1, (i64)t, 0, 0, 0, 0); re
 #endif
 #endif
 // ---- per-thread runtime slots, addressed through a register where there is one ----
-typedef struct rt_thread { struct rt_thread *self; i64 slot[47]; } rt_thread;
+typedef struct rt_thread { struct rt_thread *self; i64 slot[58]; } rt_thread;
 #define RT_MAXT 256
 static rt_thread rt_t[RT_MAXT];
 #if RT_FREE && RT_CPU == 0
@@ -594,7 +594,7 @@ INL i64 rt_mark_get(void) { rt_set(43, 0); return rt_get(0); }
 #else
 #define RT_POISON(from, to) (void)0
 #endif
-INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); rt_set(43, 0); }
+INL void rt_mark_put(i64 m) { i64 c = rt_get(0); RT_POISON(m, c); if (c > rt_get(2)) rt_set(2, c); rt_set(0, m); rt_set(43, 0); if (rt_get(47) > m) rt_set(47, 0); }
 //GLUE
 // Where the program stands, for the list of calls after a trap: slot 33 address in the code, 34 stack, 35 frame pointer, 36 way back (arm), 39 whether the message says where, 37 the
 // table that src/trace.fang makes, 38 how far the program lies from where it was made for. The first one to come here counts.
@@ -810,7 +810,7 @@ INL void rt_scratch_end(rt_scratch *m) { rt_mark_put(m->cur);
     i64 to = i < m->n ? m->w[i] : rt_t[i].slot[6], c = rt_t[i].slot[0];
     if (c > rt_t[i].slot[2]) rt_t[i].slot[2] = c;
     RT_POISON(to, c);
-    rt_t[i].slot[0] = to;
+    rt_t[i].slot[0] = to; if (rt_t[i].slot[47] > to) rt_t[i].slot[47] = 0;
   }
 #endif
 }

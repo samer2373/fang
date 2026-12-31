@@ -23,7 +23,7 @@ fn cut(s: str, i: i64, j: i64) -> str {
 }
 """
 class P:
-    def __init__(s, seed): s.r = random.Random(seed); s.n = 0; s.old = []
+    def __init__(s, seed): s.r = random.Random(seed); s.n = 0; s.old = []; s.long = seed % 2 == 1     # (from 1024 bytes on a text gets room to grow)
     def lit(s): return "".join(s.r.choice("abcxyz.-") for _ in range(s.r.choice([0, 1, 1, 2, 5, 15, 16, 17, 40])))
     # an expression: Fang's text, and a function from the variables to its value
     def ex(s, vs, deep=0):
@@ -49,7 +49,7 @@ class P:
                 s.n += 1; v = f"v{s.n}"; x, f = s.ex(vs); out.append(f"{pad}var {v} = {x}"); vs.append(v); own.append(v)
                 py.append(lambda e, v=v, f=f: e.__setitem__(v, f(e)))
             elif z < .55 and own:
-                v = r.choice(own); y, g = s.ex(vs); out.append(f"{pad}{v} = {v} + {y}")
+                v = r.choice(own); y, g = s.ex(vs); out.append(f"{pad}{v} = {v} + {y}" if r.random() < .5 or "far(" in y else f"{pad}{v} += {y}")
                 def go(e, v=v, g=g): a = e[v]; e[v] = a + g(e)
                 py.append(go)
             elif z < .65 and own:
@@ -76,15 +76,15 @@ class P:
                     n = r.randrange(1, 5); o, p = s.body(vs, depth + 1, own); out += [f"{pad}for i{depth} in 0..{n} {{"] + o + [f"{pad}}}"]
                     def go(e, p=p, n=n):
                         for _ in range(n):
-                            if sum(len(x) for x in e["keep"]) + sum(len(x) for x in e["box"][1]) + sum(len(x) for x in e.values() if isinstance(x, str)) > 300000: raise OverflowError
+                            if sum(len(x) for x in e["keep"]) + sum(len(x) for x in e["box"][1]) + sum(len(x) for x in e.values() if isinstance(x, str)) > (6000000 if s.long else 300000): raise OverflowError
                             for q in p: q(e)
                     py.append(go)
         return out, py
     def make(s):
         s.scr = False; o, p = s.body(["a", "k"], 0, ["a"])
-        return HEAD + 'fn main() {\n    let k = "k"\n    var a = "a" + k\n    var keep: List<str> = []\n    let b = new Box{s: "", all: []}\n' + "\n".join(o) + '\n    for x in keep { print(x) }\n    for x in b.all { print(x) }\n    print(a + "|" + b.s)\n}\n', p
+        return HEAD + 'fn main() {\n    let k = "k"\n    var a = ' + ('"0123456789abcdef".repeat(70)' if s.long else '"a"') + ' + k\n    var keep: List<str> = []\n    let b = new Box{s: "", all: []}\n' + "\n".join(o) + '\n    for x in keep { print(x) }\n    for x in b.all { print(x) }\n    print(a + "|" + b.s)\n}\n', p
 def one(seed):
-    p = P(seed); src, py = p.make(); e = {"k": "k", "a": "ak", "keep": [], "out": [], "box": ["", []]}
+    p = P(seed); src, py = p.make(); e = {"k": "k", "a": ("0123456789abcdef" * 70 if p.long else "a") + "k", "keep": [], "out": [], "box": ["", []]}
     try:
         for q in py: q(e)
     except OverflowError: return ("skipped", 0)

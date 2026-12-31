@@ -261,6 +261,14 @@ for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/ref_memory.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "60"})
     if r.stdout != "9000030 n2999999 n2999998 3 n2999998 true\n": bad.append(f"memory of a loop with references {m}: {r}")
+    # long texts that grow: no copy of them in each round, and the room they have is gone when the memory is given back
+    n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/text_grow.fang", "-o", f"{tmp}/w"], env=off)
+    r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "150"})
+    if r.stdout != "400000 2888890 200000 2288890 1241267\n": bad.append(f"growing texts {m}: {r}")
+    for tidy in ("off", "0", "2500", "1048576"):
+        n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/text_room.fang", "-o", f"{tmp}/w"], env={**os.environ, "FANG_TIDY": tidy})
+        r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8")
+        if r.stdout != "0\n0\n3001 3001 3001\n": bad.append(f"room of a growing text {m} {tidy}: {r}")
     # where nothing can be given back, looking for it does not take the room that the program itself just needs
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/ref_tight.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "93"})

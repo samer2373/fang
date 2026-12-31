@@ -1543,11 +1543,6 @@ fn Comp.from_map(self, n: i64) -> bool {
     let d = self.fns[self.insts[nd.x].decl]
     return self.files[d.file].is_std and self.syms[d.sym] == "get" and d.recv == self.s_Map
 }
-fn Comp.warn_text(mut self, pos: i64, name: str) {
-    if self.quiet or self.in_library(pos) or self.warns.len >= 20 { return }
-    for w in self.warns { if w.pos == pos { return } }
-    self.warns.push(Diag{code: "copies", msg: "each round of this loop may copy all of `{name}`", pos: pos, fix: "collect the pieces in a list: `var b = List<u8>\{\}` before the loop, `b.add(...)` in it, `b.str()` after", warn: true})
-}
 // Will a later argument change the memory of `arg`, a list or map passed by value?
 fn Comp.altered(mut self, arg: i64, args: []i64, i: i64) -> bool {
     if self.is_new(arg) { return false }
@@ -3527,7 +3522,7 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         for i in 0..IN.Count as i64 { if self.intrin[i] == c.sym { return self.check_intrin(n, nd, i as IN, exp) } }
         let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
         if f != 0 {
-            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" and not self.same_file(self.fns[f].pos, nd.pos) { self.err(nd.pos, "private", "`{self.syms[c.sym]}` can only be used in the file that declares it", "") }
+            if self.syms[c.sym].starts_with("__") and not self.in_std and not self.trusted and self.syms[c.sym] != "__said" and self.syms[c.sym] != "__extend" and not self.same_file(self.fns[f].pos, nd.pos) { self.err(nd.pos, "private", "`{self.syms[c.sym]}` can only be used in the file that declares it", "") }
             return self.call_decl(n, f, nd.b, exp, false)
         }
         if self.syms[c.sym] == "embed" and nd.b != 0 and self.nodes[nd.b].kind == NK.Str {
@@ -4903,14 +4898,6 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
         self.check(nd.b, 0)
         return
     }
-    if to.kind == NK.Name and nd.op == Op.None and self.loop_depth > 0 {
-        // `s = s + x` in a loop
-        var first = nd.b as i64
-        while self.nodes[first].kind == NK.Bin and self.nodes[first].op == Op.Add { first = self.nodes[first].a }
-        if self.nodes[first].kind == NK.Interp and self.nodes[first].a != 0 and self.nodes[self.nodes[first].a].kind == NK.FieldInit { first = self.nodes[self.nodes[first].a].a }
-        let l = self.sym_local[to.sym] as i64
-        if self.nodes[first].kind == NK.Name and self.nodes[first].sym == to.sym and first != nd.b and l != 0 and self.locals[l].ty == self.t_str and self.locals[l].depth < self.loop_depth { self.warn_text(nd.pos, self.syms[to.sym]) }
-    }
     if to.kind == NK.Index and nd.op == Op.None {
         self.in_path = true
         let t = self.check(to.a, 0)
@@ -4947,6 +4934,17 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
     let t = self.check(nd.a, 0)
     self.in_path = false
     var op = nd.op
+    if op == Op.Add and t == self.t_str {
+        // `s += x`
+        let more = self.check_to(nd.b, t, "assignment")
+        if self.nodes[more].ty == self.t_err { return }
+        self.nodes[nd.a].next = more as i32
+        self.nodes[nd.a].flag = 1
+        let c = self.mk_call(nd.pos, "__extend", nd.a)
+        self.check(c, 0)
+        self.nodes[n] = Node{kind: NK.ExprStmt, pos: nd.pos, a: c as i32, next: nd.next, ty: self.t_void as i32}
+        return
+    }
     // reduction forms on captured variables
     if self.cur_region != 0 and self.nodes[nd.a].kind == NK.Local {
         let l = self.nodes[nd.a].x
@@ -5004,7 +5002,7 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
     if op != Op.None {
         if not self.is_num(t) and t != self.t_err {
             let tn = self.type_name(t)
-            self.err(nd.pos, "type-mismatch", "`{tn}` does not support this operator", if self.types[t].kind == TyK.Str { "text is put together with `a + b`; piece by piece it is faster in a list: `var b = List<u8>\{\}`, `b.add(s)`, at the end `b.str()`" } else if self.is_list(t) { "`xs.push(x)` for one, `xs.append(ys)` for many" } else { "" })
+            self.err(nd.pos, "type-mismatch", "`{tn}` does not support this operator", if self.types[t].kind == TyK.Str { "text is put together with `a + b` or `a += b`" } else if self.is_list(t) { "`xs.push(x)` for one, `xs.append(ys)` for many" } else { "" })
         }
         if self.types[t].kind == TyK.Float and (op == Op.And or op == Op.Or or op == Op.Xor or op == Op.Rem or op == Op.Shl or op == Op.Shr or op == Op.WAdd or op == Op.WSub or op == Op.WMul) { self.err(nd.pos, "type-mismatch", "this operator needs integers", "") }
     }

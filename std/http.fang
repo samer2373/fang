@@ -411,6 +411,7 @@ fn __next(id: i64, s: i64, until: i64) -> ?Request {
         __set_slot(2, max(__slot(2), __slot(0)))
         __set_slot(0, m)
         __set_slot(43, 0)
+        __set_slot(47, 0)
         let gone = __load(s + 128)
         if gone != 0 {
             __store(s + 128, __load(gone + 264))

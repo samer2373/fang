@@ -89,8 +89,8 @@ better than `row.clear()` after a push.
 Copies cost time and memory. In a loop, `page = add_row(page, x)` with `var out = page` inside `add_row` copies the whole
 page every round; the compiler warns (`copies`). Let the function change it instead: `fn add_row(mut page: List<u8>, x: Row)`,
 called as `add_row(mut page, x)`. `vm.show(x, mut vm.out)` copies nothing if `show` does not look at `out` in the `vm` it gets, else
-only that field, and says so. `fang copies FILE` lists every place where a list, a map or something that holds one is copied, those in loops first. `s = s + x` is quick
-while nothing else is made between two rounds; where it is, build long text in a `List<u8>` with `.add(...)`, not with `s = "{s}..."`.
+only that field, and says so. `fang copies FILE` lists every place where a list, a map or something that holds one is copied, those in loops first. `s += x`,
+`s = s + x` and `s = "{s}..."` in a loop are quick, too: a text that keeps growing gets room for that. (For up to four texts at a time; more of them belong in a `List<u8>` each, with `.add(...)`.)
 
 If a program is slow, do not guess: `fang profile FILE [args]` runs it optimized and then says which lines and which functions took the time,
 with what they called in the library (Linux; Ctrl+C ends a server and shows what it did). Only work counts, not waiting. `fang profile --memory FILE` says who made

@@ -68,6 +68,7 @@ fn __own_text(s: str) -> str {
 fn __join2(a: str, b: str) -> str {
     let p = __ptr(a.bytes)
     let n = a.len + b.len
+    if a.len >= 1024 { return __join_long(a, b) }
     if __newest(a) {
         __alloc_up_to(p + n)
         __copy(p + a.len, __ptr(b.bytes), b.len)
@@ -81,6 +82,48 @@ fn __join2(a: str, b: str) -> str {
     __set_slot(46, q)
     return __mem(q, n)
 }
+// Where something else was asked for in between, a long text gets room to grow, twice its size, when it is joined for the second time. Slots 48 to 55: four times
+// the address where such a text ends and where its room does; whoever has a text that ends there may go on in it. Slot 47: no room ends after that; where memory
+// is given back up to a place before it, it becomes 0 and all four are void. Slot 57: which of the four is the next to be used.
+fn __join_long(a: str, b: str) -> str {
+    let p = __ptr(a.bytes)
+    let n = a.len + b.len
+    let i = __room_of(p + a.len)
+    var q = p
+    if i > 0 and p + n <= __slot(i + 1) or __at_top(p + a.len, i) {
+        if p + n > __slot(0) { __alloc_up_to(p + n) }
+    } else {
+        q = __alloc(if i > 0 or __slot(43) == p + a.len { n * 2 } else { n })
+        __copy(q, p, a.len)
+    }
+    __copy(q + a.len, __ptr(b.bytes), b.len)
+    __note_room(i, q + n, if q == p and i > 0 { max(__slot(i + 1), p + n) } else if q == p { p + n } else { __slot(0) })
+    __set_slot(43, q + n)
+    __set_slot(46, q)
+    return __mem(q, n)
+}
+// Can the text that ends at `e` go on there because nothing was asked for since?
+fn __at_top(e: i64, i: i64) -> bool { return (i > 0 or e == __slot(43)) and (e + 15) & -16 == __slot(0) }
+fn __room_of(e: i64) -> i64 {
+    if __slot(47) == 0 { return 0 }
+    if __slot(48) == e { return 48 }
+    if __slot(50) == e { return 50 }
+    if __slot(52) == e { return 52 }
+    return if __slot(54) == e { 54 } else { 0 }
+}
+fn __note_room(at: i64, e: i64, room: i64) {
+    var i = at
+    if __slot(47) == 0 { for k in 48..56 { __set_slot(k, 0) } }
+    // (0: the list that `__text_from` made took it over)
+    if i == 0 { i = __room_of(0) }
+    if i == 0 {
+        i = 48 + (__slot(57) & 3) * 2
+        __set_slot(57, __slot(57) + 1)
+    }
+    __set_slot(i, e)
+    __set_slot(i + 1, room)
+    if room > __slot(47) { __set_slot(47, room) }
+}
 fn __newest(a: str) -> bool {
     let e = __ptr(a.bytes) + a.len
     return a.len > 0 and e == __slot(43) and (e + 15) & -16 == __slot(0)
@@ -93,6 +136,28 @@ fn __alloc_up_to(end: i64) {
 // The same for `"{a}: {n}"`: the list in which it is put together takes over `a`, and gives back at the end what it did not need.
 fn __text_from(a: str) -> List<u8> {
     let p = __ptr(a.bytes)
+    if a.len >= 1024 {
+        let e = p + a.len
+        let i = __room_of(e)
+        if i > 0 and p & 15 == 0 and __slot(i + 1) - e >= 64 {
+            let n = __slot(i + 1) - p
+            __set_slot(i, 0)
+            __set_slot(56, p)
+            let all: [mut]u8 = __mem(p, n)
+            return List<u8>{items: all, len: a.len}
+        }
+        if not __at_top(e, i) {
+            let n = if i > 0 or __slot(43) == e { a.len * 2 } else { a.len + 256 }
+            let q = __alloc(n)
+            __copy(q, p, a.len)
+            if n == a.len * 2 { __set_slot(56, q) }
+            if i > 0 { __set_slot(i, 0) }
+            let all: [mut]u8 = __mem(q, n)
+            return List<u8>{items: all, len: a.len}
+        }
+        __set_slot(43, e)
+        if i > 0 { __set_slot(i, 0) }
+    }
     if not __newest(a) or p & 15 != 0 {
         var b = List<u8>{}
         b.add(a)
@@ -106,6 +171,19 @@ fn __text_from(a: str) -> List<u8> {
 }
 fn __text_end(b: List<u8>) -> str {
     let p = __ptr(b.items)
+    if b.len >= 1024 {
+        // (what was set aside for growing stays so)
+        let keeps = __slot(56) == p
+        if not keeps and p + ((b.items.len + 15) & -16) == __slot(0) {
+            if __slot(0) > __slot(2) { __set_slot(2, __slot(0)) }
+            __set_slot(0, p + ((b.len + 15) & -16))
+        }
+        __set_slot(43, p + b.len)
+        __set_slot(46, p)
+        __note_room(0, p + b.len, if keeps { p + b.items.len } else { p + b.len })
+        __set_slot(56, 0)
+        return __str(b.items[0..b.len])
+    }
     if b.len > 0 and p + ((b.items.len + 15) & -16) == __slot(0) {
         if __slot(0) > __slot(2) { __set_slot(2, __slot(0)) }
         __set_slot(0, p + ((b.len + 15) & -16))
@@ -114,6 +192,8 @@ fn __text_end(b: List<u8>) -> str {
     }
     return __str(b.items[0..b.len])
 }
+// `s += x`
+fn __extend(mut s: str, x: str) { s = __join2(s, x) }
 fn __join3(a: str, b: str, c: str) -> str { return __join2(__join2(a, b), c) }
 fn __join4(a: str, b: str, c: str, d: str) -> str { return __join2(__join2(__join2(a, b), c), d) }
 fn List<T>.add(mut self, s: str) {
@@ -1134,6 +1214,7 @@ fn __give_back(to: i64, base: i64) {
     if end > __slot(2) { __set_slot(2, end) }
     __set_slot(0, to)
     __set_slot(43, 0)
+    __set_slot(47, 0)
 }
 fn __keep_start(mut m: Moved__) {
     m.phase = 1
@@ -1327,6 +1408,7 @@ fn __refs_leave(mut m: Moved__, room: i64) {
     let top = __slot(0)
     if top > __slot(2) { __set_slot(2, top) }
     __set_slot(0, m.end)
+    __set_slot(47, 0)
 }
 fn __refs_seen(w: &mut Keeping__, p: i64) -> bool {
     if w.list.len * 2 >= w.index.len {

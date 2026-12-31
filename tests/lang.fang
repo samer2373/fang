@@ -526,3 +526,29 @@ test "a loop that ends with the change" {
     }
     assert k == 1 + 0 + 5 + 4 + 30
 }
+
+struct Tagged { name: str, tags: List<str> }
+fn at_zero(mut n: i64) -> i64 {
+    n += 1
+    return 0
+}
+test "a text is added to with +=" {
+    var s = "a"
+    s += "b"
+    s += "{s}{s.len}"
+    assert s == "abab2"
+    var p = Tagged{name: "p", tags: ["x", "y"]}
+    p.name += s + "!"
+    p.tags[1] += p.name
+    var calls = 0
+    p.tags[at_zero(mut calls)] += "z"
+    assert p.tags == ["xz", "ypabab2!"] and calls == 1
+    let o = new Tagged{name: "o", tags: ["q"]}
+    let before = o.name
+    o.name += "k"
+    o.tags[0] += o.name
+    assert o.tags[0] == "qok" and before == "o"
+    var m = Map<str, str>{}
+    for w in ["a", "b", "a"] { m[w, ""] += w + ";" }
+    assert m["a"] == "a;a;" and m["b"] == "b;"
+}

@@ -1870,6 +1870,12 @@ fn Comp.scratch_end_x(mut self, m: i64) {
     self.bind(l)
     self.load(RCX, mem(RBP, m))
     self.store(mem(-1, SLOTS), RCX)
+    let k = self.label()
+    self.rm(0, 1, 0x3B, RCX, mem(-1, SLOTS + 376), false)
+    self.jcc(CC_AE, k)
+    self.movi(RCX, 0)
+    self.store(mem(-1, SLOTS + 376), RCX)
+    self.bind(k)
     self.no_newest()
 }
 // No text may grow in its place from before a mark into what is given back later: slot 43, see __join2 in std/core.

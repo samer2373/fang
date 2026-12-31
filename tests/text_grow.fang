@@ -1,0 +1,17 @@
+// Four texts that grow side by side, each in another way, with others made in between. If each round copied one of them, that would be some 100 GB.
+struct Page { head: str, body: str }
+struct Out { text: str, n: i64 }
+fn emit(o: &mut Out, s: str) { o.text = o.text + s + "\n" }
+fn main() {
+    var p = Page{head: "", body: ""}
+    let o = new Out{text: "", n: 0}
+    var log = ""
+    for i in 0..200000 {
+        p.head = p.head + "h{i % 10}"
+        p.body = "{p.body}<li>{i}</li>"
+        log += "x"
+        emit(o, "line {i}")
+        o.n += "{i * 7}".len
+    }
+    print("{p.head.len} {p.body.len} {log.len} {o.text.len} {o.n}")
+}

@@ -1,5 +1,12 @@
 # Changes that may concern your programs
 
+## 0.4.8
+
+- Long texts that grow piece by piece are quick in all ways to write it: `s = s + x`, `s = "{s}{x}"`, also in a field of an object, and when other texts are made in between. Until now
+  that was so only where nothing else was made between two rounds; else each round copied all of `s`. A page of 2.3 MB put together in 200,000 rounds took 25 s and takes 0.1 s.
+- `s += x` works for texts.
+- The warning that `s = s + x` in a loop may copy all of `s` is gone, for that reason.
+
 ## 0.4.7
 
 - Loops give memory back in programs with references, too: objects made with `new` that nobody can reach any more are given back while the loop runs. A loop that

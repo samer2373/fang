@@ -2028,3 +2028,14 @@ fn main() {
     let g = |x: i64| { o.n += x }
     g(1)
 }
+### type-mismatch
+fn main() {
+    var s = "a"
+    s += 3
+}
+### scratch-escape
+fn main() {
+    var s = "a"
+    scratch { s += "b" }
+    print(s)
+}
