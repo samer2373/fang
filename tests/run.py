@@ -64,6 +64,7 @@ tool("allow read release", ["run", "--release", "--allow", "read", "power.fang"]
 tool("allow write only", ["run", "--allow", "write", "power_files.fang"], 1, "not-allowed")
 tool("allow files", ["run", "--allow", "read,write", "power_files.fang"], 0, "files fine 4950")
 tool("allow files release", ["run", "--release", "--allow", "read,write", "power_files.fang"], 0, "files fine 4950")
+if os.path.exists("/bin/true"): tool("allow run", ["run", "--allow", "run", "power_run.fang"], 0, "started 0 text"); tool("allow run only", ["run", "--allow", "read", "power_run.fang"], 1, "not-allowed")
 tool("server not allowed", ["run", "--allow", "read,write,run", "http_server.fang"], 1, "not-allowed", "use the network")
 tool("audit server", ["audit", "http_server.fang"], 0, "accept network connections", "read files", no=("run other",))
 tool("no lock", ["run", "power.fang"], 0, "locked false")

@@ -397,7 +397,7 @@ test "ignored results leave memory alone" {
     var n = 0
     xs.pop()
     ys.pop()
-    ys.last()
+    let _ = ys.last()
     three(mut n)
     for i in 0..3 { three(mut n) }
     if n > 0 { ys.pop() } else { three(mut n) }

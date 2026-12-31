@@ -1413,6 +1413,8 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
             if fills and not marked and not (recv and i == 0) and not self.in_std and self.is_list(self.nodes[arg].ty) and is_path(self.nodes[arg].kind) { self.err(self.nodes[arg].pos, "needs-mut", "`{name}` writes to the elements of this list", if self.may_change(arg) { "write `mut` before it at the call" } else { "declare it with `var` and write `mut` before it at the call" }) }
             let st = self.nodes[self.cur_stmt]
             let put = name == "set" and (st.kind == NK.ExprStmt and st.x != 0 or st.kind == NK.Assign and self.nodes[st.a].kind == NK.Index)      // `m[k] = v`
+            // the window itself is handed over, not the place where it is kept
+            if marked and fills { self.nodes[arg].flag = 0 }
             arg = self.coerce(arg, pt, if put { if i == 1 { "the key" } else { "the value" } } else { "argument {i + 1} of `{name}`" })
             let stale = not self.in_std and self.nodes[arg].kind == NK.Local and self.warn_before(args, arg, i, name)
             if not self.in_std and self.listy(pt) {
@@ -2853,6 +2855,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if nm == "this" { fix = "the value of a method is `self`" }
     if nm == "True" or nm == "TRUE" { fix = "use `true`" }
     if nm == "False" or nm == "FALSE" { fix = "use `false`" }
+    if nd.flag == 17 { fix = "in a pattern a capital letter means a constant; a variant has a dot, `.{nm}`, and a name for what is there begins with a small letter" }
     self.err(nd.pos, "unknown-name", "unknown name `{nm}`", fix)
     return self.t_err
 }
@@ -3574,6 +3577,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 return self.t_err
             }
         }
+        if di == 0 and nd.b == 0 and (k == TyK.Float and " sqrt floor ".contains(" {self.syms[nd.sym]} ") or k == TyK.Int and " popcount clz ctz ".contains(" {self.syms[nd.sym]} ")) { di = self.sym_fn[self.intern("__num_{self.syms[nd.sym]}")] }
         if di == 0 and k == TyK.Slice {
             let mn = self.syms[nd.sym]
             if mn == "has" or mn == "index_of" or mn == "join" or mn == "to_list" or mn == "str" and self.types[t].elem as i64 == self.t_u8 { di = self.sym_fn[self.intern("__slice_{mn}")] }
@@ -3600,6 +3604,9 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         if self.types[t].kind == TyK.Slice or self.types[t].kind == TyK.Array {
             if mn == "push" or mn == "append" or mn == "add" or mn == "pop" or mn == "insert" or mn == "remove" { fix = "its length is fixed; a list that can grow is `var xs: List<{self.type_name(self.types[t].elem)}> = [...]`" }
         }
+        let key = rs * 67108864 + nd.sym
+        if self.methods.has(key) and not self.also.has(key) and self.of_library(rs) { fix = "`{mn}` was added elsewhere, and counts only there and in files with a `use` of that package" }
+        if self.methods.has(key) and self.also.has(key) { fix = "several packages add one, each for itself; write a function of your own, or call one that a package has" }
         if nd.flag == 9 { self.err(nd.pos, "map-place", "`[key, start]` is for maps, and this is a `{tn}`", "") } else { self.err(nd.pos, "unknown-method", "`{tn}` has no method `{mn}`", fix) }
         return self.t_err
     }
@@ -4129,7 +4136,9 @@ fn Comp.check_match(mut self, n: i64, nd0: Node, exp: i64) -> i64 {
                     value = self.name_node(pd.pos, pd.sym)          // a constant by its name
                     self.nodes[p].sym = 0
                 }
-                if value == 0 { self.err(pd.pos, "bad-pattern", "expected a constant or `else`", "a name here must be that of a `const`") } else {
+                if value == 0 {
+                    if pd.sym != 0 and self.sym_local[pd.sym] != 0 { self.err(pd.pos, "bad-pattern", "`{self.syms[pd.sym]}` is a variable here, and a pattern does not compare with variables", "to compare: `if x == {self.syms[pd.sym]}`; for whatever is left: `else`, or a name that is not in use") } else { self.err(pd.pos, "bad-pattern", "expected a constant or `else`", "a name here must be that of a `const`") }
+                } else {
                     self.nodes[p].b = self.check_to(value, st, "pattern") as i32
                     let pk = self.nodes[self.nodes[p].b].kind
                     if pk != NK.Int and pk != NK.Str { self.err(pd.pos, "bad-pattern", "patterns must be constants", "") }
@@ -4725,6 +4734,19 @@ fn Comp.twice(mut self, n: i64, d: FnDecl) {
 }
 // What tells of a failure has to be looked at: a Result, and the `bool` of what writes.
 const MAY_FAIL = " write_file append_file write_exe move_file replace_file rename put save commit sync "
+// A method of the core of the library, or one of these functions, that does nothing but give a value: it can change nothing, nor call
+// anything that does.
+const ANSWERS = " sorted copy sum largest smallest set_of map_of min max abs hash round ceil clamp exp ln pow sin cos tan atan ok_or table same map filter filter_map partition fold any all count find "
+fn Comp.only_answers(self, d: FnDecl, pos: i64) -> bool {
+    let name = self.syms[d.sym]
+    if d.file != 0 or d.recv == 0 and not ANSWERS.contains(" {name} ") or not self.text_says(name, pos) and not self.src[..pos].trim_end().ends_with(name) { return false }
+    if d.recv == 0 { return true }
+    for i in 0..d.nparams {
+        let p = self.params[d.params + i]
+        if p.mutable or p.tnode != 0 and self.nodes[p.tnode].kind != NK.TName { return false }
+    }
+    return true
+}
 fn Comp.ignored(mut self, n: i64) {
     let nd = self.nodes[n]
     if nd.kind == NK.Match {
@@ -4742,6 +4764,11 @@ fn Comp.ignored(mut self, n: i64) {
     }
     let t = nd.ty as i64
     let ty = self.types[t]
+    if t != self.t_void and nd.kind == NK.Call and nd.flag != 4 and self.only_answers(self.fns[self.insts[nd.x].decl], nd.pos) {
+        let name = self.syms[self.fns[self.insts[nd.x].decl].sym]
+        self.err(nd.pos, "unused-value", "`{name}` changes nothing, it gives a new value, and that is not used", "keep it: `let y = ...`, or `x = ...` with the same variable")
+        return
+    }
     if ty.kind == TyK.Enum and self.tdecls[ty.decl].sym == self.s_Result {
         self.err(nd.pos, "unused-result", "this may fail, and nobody looks at the Result", "pass it on with `try`, stop with `must(...)`, or look at it with `match`; if it does not matter: `let _ = ...`")
     } else if t == self.t_bool and nd.kind == NK.Call and nd.flag != 4 {
@@ -5538,6 +5565,11 @@ fn Comp.check_par(mut self, n: i64, nd: Node) {
         elem = t
     } else {
         self.nodes[n].a = self.check_to(nd.a, self.t_i64, "range start") as i32
+        let last = self.nodes[nd.b]
+        if last.kind == NK.Bin and last.flag == 9 {
+            // `a..=b`: the number after `b` may not be there in the type of `b`
+            self.nodes[nd.b].a = self.check_to(last.a, self.t_i64, "range end") as i32
+        }
         self.nodes[n].b = self.check_to(nd.b, self.t_i64, "range end") as i32
     }
     let first_call = self.calls.len
@@ -5685,8 +5717,8 @@ fn Comp.check_inst(mut self, id: i64) {
             }
             o.add(if eq { "return true\n\}" } else { "return h\n\}" })
             body = self.gen_body(o.str())
-        } else if self.types[bt].kind == TyK.Struct and self.hidden(bt) and self.has_items(bt) {
-            // what is in it counts, not how it is stored
+        } else if self.types[bt].kind == TyK.Struct and self.hidden(bt) and self.has_items(bt) and self.syms[self.tdecls[self.types[bt].decl].sym] != "Set" {
+            // what is in it counts, not how it is stored; a set has a map in it, which is compared without looking at the order
             body = self.gen_body(if eq { "\{ return a.items() == b.items() \}" } else { "\{ return hash({self.syms[self.params[d.params].sym]}.items()) \}" })
         } else if self.types[bt].kind == TyK.Struct and not self.is_list(bt) and not self.is_map(bt) { body = self.node(NK.Block, d.pos, self.fields_body(d.pos, base, self.syms[d.sym] == "__eq"), 0) } else { body = self.gen_body(if eq { self.eq_text(bt) } else { self.hash_text(bt) }) }
     } else if d.ext != 0 {
@@ -5828,6 +5860,20 @@ fn Comp.check_rest(mut self, from: i64) {
 }
 fn Comp.check_all(mut self, all: bool) {
     for nm in ["__print", "__alloc", "__alloc_zero", "__regrow", "__trap_bounds", "__trap_msg", "exit", "__test_ok", "__test_begin", "__init", "__trap_fault"] { self.root_fn(nm) }
+    // `fn List<Point>.total(self)` would be a method of every list, with `Point` as a name for any type. (A type that comes to the
+    // library after 1.0 must not count here: a program may have had a type parameter of that name before.)
+    for i in 1..self.fns.len {
+        let f = self.fns[i]
+        if self.files[f.file].is_std { continue }
+        for j in 0..f.ntparams {
+            let sym = self.tpsyms[f.tparams + j] as i64
+            // `T` is the usual name for any type, also in a program that has a type `T`
+            if self.syms[sym].len < 2 { continue }
+            let d = self.sym_type[self.seen(sym, f.pos)] as i64
+            if d == 0 or self.in_library(self.tdecls[d].pos) and not self.has_use(self.tdecls[d].pos, f.pos) { continue }
+            self.err(f.pos, "type-as-parameter", "`{self.syms[sym]}` is a type, and here stands a name for any type", type_param_fix(self.syms[sym]))
+        }
+    }
     let m = self.sym_fn[self.intern(if self.entry.len > 0 { self.entry } else { "main" })] as i64
     if self.test_mode {
         for i in 1..self.fns.len {

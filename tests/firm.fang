@@ -83,6 +83,14 @@ test "ranges up to the largest number" {
     for x in u32.max - 1..=u32.max { last.push(x) }
     assert last == [4294967294, 4294967295]
     for x in top..=i8.min { assert false }
+    let from: u8 = 250
+    n = 0
+    for x in from..=255 { n += x as i64 }
+    assert n == 1515
+    n = 0
+    par for x in from..=u8.max { n += x }
+    par for x in 0..=9 { n += x }
+    assert n == 1560
     let c: u8 = 'c'
     var s = ""
     for x in 'a'..=c { s += "{x:c}" }
@@ -149,3 +157,113 @@ test "shapes with corners" {
 test "what the library keeps for itself is not printed" {
     assert "{must(regex("a(b)?")).find("xab")!}" == "Match\{text: ab, from: 1, to: 3, groups: [b]\}"
 }
+enum Token { Num(i64), Pair(i64, i64), Word(str), Sub(?i64), End }
+const WHO = "bob"
+fn told(t: Token) -> str {
+    return match t {
+        .Num(LIMIT) => "limit",
+        .Num(n) => "num {n}",
+        .Pair(LIMIT, LIMIT) => "both",
+        .Pair(LIMIT, b) => "first {b}",
+        .Pair(a, LIMIT) => "second {a}",
+        .Pair(_, _) => "pair",
+        .Word(WHO) => "bob it is",
+        .Word(w) => w,
+        .Sub(none) => "none",
+        .Sub(LIMIT) => "sub limit",
+        .Sub(x) => "sub {x}",
+        else => "end",
+    }
+}
+fn two(a: ?i64, b: ?i64) -> str {
+    return match (a, b) {
+        (none, none) => "none",
+        (LIMIT, none) => "limit none",
+        (x, none) => "a {x}",
+        (none, y) => "b {y}",
+        (LIMIT, LIMIT) => "limits",
+        (x, y) => "{x + y}",
+    }
+}
+test "constants inside of patterns" {
+    assert [Token.Num(10), .Num(3), .Pair(10, 10), .Pair(10, 1), .Pair(1, 10), .Pair(1, 1)].map(told).join(" ") == "limit num 3 both first 1 second 1 pair"
+    assert [Token.Word("bob"), .Word("x"), .Sub(none), .Sub(10), .Sub(4), .End].map(told).join(" ") == "bob it is x none sub limit sub 4 end"
+    assert two(none, none) == "none" and two(10, none) == "limit none" and two(3, none) == "a 3" and two(none, 10) == "b 10" and two(10, 10) == "limits" and two(10, 1) == "11"
+    let t = Token.Num(3)
+    if let .Num(LIMIT) = t { assert false }
+}
+struct Rows { rows: List<List<i64>> }
+fn turn(xs: [mut]i64) { if xs.len > 1 { swap(xs, 0, xs.len - 1) } }
+fn swap(xs: [mut]i64, a: i64, b: i64) {
+    let x = xs[a]
+    xs[a] = xs[b]
+    xs[b] = x
+}
+test "a part of a list where something is changed" {
+    var a = [5, 4, 3, 2, 1]
+    sort(mut a[1..])
+    assert a == [5, 1, 2, 3, 4]
+    turn(mut a[..a.len - 1])
+    assert a == [3, 1, 2, 5, 4]
+    var r = Rows{rows: [[3, 2, 1], [9, 8, 7]]}
+    for i in 0..2 { sort(mut r.rows[i][i..]) }
+    assert r.rows == [[1, 2, 3], [9, 7, 8]]
+    var w = a[3..]
+    sort(mut w)
+    assert a == [3, 1, 2, 4, 5]
+}
+struct Bag { s: Set<i64>, n: i64 }
+test "sets are what is in them" {
+    var s = set_of([1, 2, 3])
+    assert s == set_of([3, 1, 2]) and s != set_of([1, 2]) and s != set_of([1, 2, 4]) and hash(s) == hash(set_of([2, 3, 1]))
+    assert {s: "x"}.get(set_of([3, 2, 1])) == "x" and Bag{s: s, n: 1} == Bag{s: set_of([2, 1, 3]), n: 1}
+    s.remove(1)
+    assert s == set_of([2, 3])
+}
+const DOWN = -5
+test "minus" {
+    let m = 128
+    let b: u8 = 3
+    let small: i32 = -(-7)
+    assert -(-17) == 17 and small == 7 and -DOWN == 5 and - -3 == 3 and -(-1.5) == 1.5 and -(-(-2)) == -2
+    assert -1e30 as i64 == i64.min and -m as i8 == i8.min and -(b as i64) == -3 and -m as f64 == -128.0
+}
+test "words that are names" {
+    let test = 1
+    let prove = [1, 2]
+    let match = 3
+    let requires = 9
+    let ensures = 4
+    let use = 5
+    let scratch = 6
+    let when = 7
+    assert "{test}{prove}{match}{requires}{ensures}{use}{scratch}{when}" == "1[1, 2]394567" and prove[requires - 8] == 2
+    var n = 0
+    for x in prove { n += x }
+    for x in 0..match { n += x }
+    assert n == 6
+}
+enum Val { Int(i64), Str(str), No }
+fn both(a: Val, b: Val) -> i64 {
+    if let (.Int(x), .Int(y)) = (a, b) { return x + y }
+    let (.Int(z), _) = (a, b) else { return -1 }
+    return z
+}
+test "patterns within a tuple, without match" {
+    assert both(.Int(1), .Int(2)) == 3 and both(.Int(5), .No) == 5 and both(.No, .Int(2)) == -1
+    let word = if let (.Str(s), 1) = (Val.Str("a"), 1) { s } else { "no" }
+    assert word == "a"
+    let one: ?i64 = 1
+    if let (none, n) = (one, 2) { assert n == 0 }
+    var k = 0
+    while let (true, .Int(n)) = (k < 3, Val.Int(k)) { k = n + 1 }
+    assert k == 3
+    let pair: ?(i64, i64) = (1, 2)
+    if let (a, b) = pair { assert a + b == 3 } else { assert false }
+}
+test "what the processor does, as a method" {
+    let x = 6.25
+    let n: u32 = 12
+    assert x.sqrt() == 2.5 and x.floor() == 6.0 and n.popcount() == 2 and n.ctz() == 2 and n.clz() == clz(n)
+}
+test "a text as it stands within a value" { assert "{`a}b"`.len} {`{`}" == "4 \{" }

@@ -74,6 +74,7 @@ test "numbers as C has them" {
     let all: u64 = ODD_WHOLE
     assert all == 0xFFFFFFFFFFFFFFFF and ODD_ESCAPE == "\x1b[0mA"
 }
+test "names that end in __" { assert "{ODD_HUGE}" == "18446744073709551600" and ODD_NEEDS_ == 12 and odd_room_size__([Odd_room_{size_: 3, nEEDS_ROOM_: 4}]) == 7 }
 test "types that differ only in capitals, arrays, sizes" {
     assert odd_pair_sum([Odd_pair{x: 1.5, y: 2.0}]) == 3.5 and odd_pair_add([Odd_pair2{x: 1, y: 2}]) == 3
     var two = [0 as i32; 3]

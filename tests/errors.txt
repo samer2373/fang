@@ -1981,12 +1981,10 @@ fn f(a: C, b: C) -> i64 { return match (a, b) { (x, x) => 1 } }
 fn main() {}
 ### bad-pattern
 enum C { Red, Blue }
-const K = 1
-fn f(a: i64, b: i64) -> i64 { return match (a, b) { (K, 1) => 1, _ => 2 } }
+fn f(a: C, b: i64) -> i64 { return match (a, b) { (Red, 1) => 1, _ => 2 } }
 fn main() {}
-### bad-pattern
+### unknown-name
 enum C { Red, Blue }
-const K = 1
 fn f(a: Result<i64, str>) -> i64 { return match a { .Ok(K) => 1, _ => 2 } }
 fn main() {}
 ### not-a-tuple
@@ -2214,3 +2212,60 @@ enum Kind { A, __B }
 fn main() {
     let k: ?Kind = from_json("\"__B\"")
 }
+### private
+fn main() { print("made.txt". // a comment in between
+    __write_mode("x", 577, 438)) }
+### private
+use "std/regex"
+fn main() {
+    print(must(regex("a")). // one
+
+        // and another
+        __key)
+}
+### type-as-parameter
+fn List<u8>.total(self) -> i64 { return self.len }
+fn main() { print([1, 2].total()) }
+### type-as-parameter
+struct Point { x: i64 }
+fn List<Point>.total(self) -> i64 { return self.len }
+fn main() { print([1, 2].total()) }
+### type-as-parameter
+fn first<str>(xs: List<str>) -> str { return xs[0] }
+fn main() { print(first([1])) }
+### type-as-parameter
+struct Box<i64> { x: i64 }
+fn main() { print(Box{x: "a"}) }
+### unused-value
+fn main() {
+    let xs = [2, 1]
+    xs.sorted()
+    print(xs)
+}
+### unused-value
+fn main() {
+    var s = " a"
+    if s.len > 1 { s.replace(" ", "") }
+    print(s)
+}
+### show-of-library
+fn i64.show(self) -> str = "i"
+fn main() { print(3) }
+### show-of-library
+fn List<T>.show(self) -> str = "list"
+fn main() { print([3]) }
+### bad-pattern
+fn main() {
+    let n = 3
+    print(match 4 { 1 => "one", n => "is {n}" })
+}
+### literal-range
+fn main() { print(-(-9223372036854775808)) }
+### unknown-method
+fn main() { print("a".shout()) }
+### unused-value
+fn main() { table([["a"]]) }
+### unused-value
+fn main() { [1].map(|x| x + 1) }
+### unknown-method
+fn main() { print([3].second()) }

@@ -47,20 +47,23 @@ fn pkg_head(dir: str) -> str {
 fn fetch_pkg(name: str, url: str, want: str) -> str {
     let dir = "vendor/{name}"
     if want.starts_with("-") or url.starts_with("-") { give_up("a version or address cannot start with `-`") }
+    // git reads a path that does not begin at the top from the folder it works in, which is another one for a second visit
+    let from = if not url.contains("://") and exists(url) { full_path(url) } else { url }
     if exists("{dir}/.git") {
         if want.len > 0 and pkg_head(dir) == want { return want }
         if git(["-C", dir, "status", "--porcelain"]).out.trim().len > 0 { give_up("{dir} has changes of your own; move them away first") }
-        let r = git(["-C", dir, "fetch", "-q", "--tags", "--", url, "+refs/heads/*:refs/remotes/origin/*", "+HEAD:refs/remotes/origin/HEAD"])
+        let r = git(["-C", dir, "fetch", "-q", "--tags", "--", from, "+refs/heads/*:refs/remotes/origin/*", "+HEAD:refs/fang/HEAD"])
         if r.code != 0 { give_up("cannot fetch {url}\n{r.err.trim()}") }
     } else {
         if exists(dir) { give_up("{dir} exists and was not made by `fang add`") }
         if not exists("vendor") and not make_dir("vendor") { give_up("cannot make the folder `vendor`") }
-        let r = git(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "--", url, dir])
+        let r = git(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "--", from, dir])
         if r.code != 0 { give_up("cannot get {url}\n{r.err.trim()}") }
     }
     var found = ""
-    for t in ["origin/{want}", "refs/tags/{want}", want] {
-        let r = git(["-C", dir, "rev-parse", "-q", "--verify", "--end-of-options", "{if t == "origin/" { "origin/HEAD" } else { t }}^\{commit\}"])
+    // `origin/HEAD` stands for a branch, which the same `fetch` writes: git refuses to write it twice, so the newest has a place of its own
+    for t in if want == "" { ["refs/fang/HEAD", "origin/HEAD"] } else { ["origin/{want}", "refs/tags/{want}", want] } {
+        let r = git(["-C", dir, "rev-parse", "-q", "--verify", "--end-of-options", "{t}^\{commit\}"])
         if found == "" and r.code == 0 { found = r.out.trim() }
     }
     if found == "" { give_up("{url} has no version `{want}`") }

@@ -9,9 +9,9 @@ def ok(what, cond, info=""):
     global done
     if not cond: print("FAILED", what, info); sys.exit(1)
     done += 1
-c, o = go("bind", "odd.h", "./odd.c", "-o", "odd.fang"); ok("bind", c == 0 and "27 functions, 11 types, 23 constants; 3 functions" in o, o)
-c, o = go("test", "use.fang"); ok("use", c == 0 and o.count(" ok") == 6, o)
-c, o = go("test", "--release", "use.fang"); ok("use, optimized", c == 0 and o.count(" ok") == 6, o)
+c, o = go("bind", "odd.h", "./odd.c", "-o", "odd.fang"); ok("bind", c == 0 and "28 functions, 12 types, 25 constants; 3 functions" in o, o)
+c, o = go("test", "use.fang"); ok("use", c == 0 and o.count(" ok") == 7, o)
+c, o = go("test", "--release", "use.fang"); ok("use, optimized", c == 0 and o.count(" ok") == 7, o)
 c, o = go("check", "odd.fang"); ok("all of it", c == 0 or o.count("error[") == 1 and "no-main" in o, o)
 c, o = go("bind", "odd.h", "odd", "--", "-DODD_H"); ok("nothing in it", c == 1 and "declares nothing" in o, o)
 c, o = go("bind", "no_such.h", "x"); ok("no such header", c == 1 and "cannot read no_such.h" in o, o)

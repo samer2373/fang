@@ -276,7 +276,7 @@ side changes in up to six ways, 78,170 programs in all. The other side must stay
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It tries generic functions with whole numbers only,
   skips functions that take functions, and cannot meet very narrow `requires`.
-- `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything.
+- `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything, and there is no lock in the kernel then.
 - Not measured: Anthropic's Rattle, whose bootstrap needs 32 GB of memory and four to six hours. It proves programs down to their machine code, which Fang does not attempt.
 
 ## Licence

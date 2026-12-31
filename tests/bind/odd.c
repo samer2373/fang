@@ -38,3 +38,4 @@ int odd_shifted_c(struct odd_shifted *s) { return s->i == 1 && s->a == 2 && s->b
 double odd_either_d(struct odd_either e) { return e.u.d; }
 odd_quad odd_quadruple(odd_quad a) { return a * 4; }
 enum odd_tiny odd_tiny_of(int x) { return x == 1 ? ODD_TB : ODD_TC; }
+int odd_room_size__(const struct odd_room__ *r__) { return r__->size__ + r__->NEEDS_ROOM__; }

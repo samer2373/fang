@@ -189,35 +189,61 @@ fn Comp.seen_by(self, sym: i64, f: SrcFile) -> i64 {
 // came to the library after 1.0 gives way to that of a package that is used here, which was there before.
 fn Comp.method_at(self, key: i64, pos: i64) -> i64 {
     let std = self.methods.get(key) ?? 0
-    if self.also.len() == 0 or not self.also.has(key) or self.in_std { return std }
+    if std != 0 and not self.files[self.fns[std].file].is_std and not self.also.has(key) and self.of_library(key / 67108864) and self.text_says(self.syms[key % 67108864], pos) {
+        // added to a type of the library by the program or a package: it counts there, and in what uses that package
+        let from = self.files[self.fns[std].file].unit
+        for f in self.files {
+            if pos < f.start or pos > f.start + f.len { continue }
+            return if f.unit == from and (not f.is_std or f.program) or not f.is_std and from != 0 and self.deps.has(f.unit * 4096 + from) { std } else { 0 }
+        }
+    }
+    if self.also.len() == 0 or not self.also.has(key) or self.in_std or not self.text_says(self.syms[key % 67108864], pos) { return std }
     for f in self.files {
         if pos < f.start or pos > f.start + f.len { continue }
         if f.is_std and not f.program { return std }
         if let own = self.over.get(key * 4096 + f.unit) { return own }
-        if not self.is_later(self.fns[std]) { return std }
+        let theirs = not self.files[self.fns[std].file].is_std
+        if not theirs and not self.is_later(self.fns[std]) { return std }
         var found = 0
         for u in self.also[key] {
             if u == 0 or not self.deps.has(f.unit * 4096 + u) { continue }
-            if found != 0 { return std }
+            if found != 0 { return if theirs { 0 } else { std } }
             found = self.over[key * 4096 + u]
         }
-        return if found != 0 { found } else { std }
+        return if found != 0 { found } else if theirs { 0 } else { std }
     }
     return std
+}
+// Does the source say `name` at `pos`, or behind the dot that is there? Else the compiler means it.
+fn Comp.text_says(self, name: str, pos: i64) -> bool {
+    var at = pos
+    while at < self.src.len {
+        if self.src[at..].starts_with("//") { at += self.src[at..].index('\n') ?? self.src.len } else if self.src[at] == '.' or self.src[at] <= ' ' { at += 1 } else { break }
+    }
+    if at >= self.src.len { return false }
+    return self.src[at..].starts_with(name)
 }
 // `sym`, declared at `there`, is private, and the program writes it at `pos` in another file. What the compiler writes itself (the body of
 // `to_json`, say) has the position of something else; what a program hands to a function of the library is checked in there, and still its own.
 fn Comp.is_private(self, sym: i64, there: i64, pos: i64) -> bool {
     let name = self.syms[sym]
     if not name.starts_with("__") and not (name.ends_with("__") and self.in_library(there)) or self.in_library(pos) or self.same_file(there, pos) { return false }
-    var at = pos
-    while at < self.src.len and (self.src[at] == '.' or self.src[at] <= ' ') { at += 1 }
-    return self.src[at..].starts_with(name)
+    return self.text_says(name, pos)
 }
 fn Comp.not_private(mut self, sym: i64, there: i64, pos: i64) -> bool {
     if not self.is_private(sym, there, pos) { return false }
     self.err(pos, "private", if self.in_library(there) { "`{self.syms[sym]}` is internal to the standard library" } else { "`{self.syms[sym]}` can only be used in the file that declares it" }, "")
     return true
+}
+// Does the file at `pos` have the module of the library in which `there` lies? True for what needs no `use`.
+fn Comp.has_use(self, there: i64, pos: i64) -> bool {
+    var at = SrcFile{}
+    var of = SrcFile{}
+    for f in self.files {
+        if pos >= f.start and pos <= f.start + f.len { at = f }
+        if there >= f.start and there <= f.start + f.len { of = f }
+    }
+    return not of.module or self.brought.has("{at.unit} {of.name}")
 }
 // May code at `pos` use the name `sym` that stands at `there`? One of a standard module needs a `use` of that module in the program (or
 // in the package): that some other module uses it too is not enough, for that may change.

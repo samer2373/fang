@@ -1,0 +1,2 @@
+// Starts programs: with `--allow run` it can.
+fn main() { print("started {run_process(["/bin/true"])} {run_capture(["/bin/echo", "text"], "").out.trim()}") }

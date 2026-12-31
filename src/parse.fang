@@ -441,17 +441,7 @@ fn Comp.unary(mut self) -> i64 {
 }
 fn Comp.unary_in(mut self) -> i64 {
     let pos = self.pos()
-    if self.eat(P.Minus) {
-        let e = self.unary()
-        if self.nodes[e].kind == NK.Int {
-            self.nodes[e].x = 0 -% self.nodes[e].x
-            self.nodes[e].op = Op.Sub
-            return e
-        }
-        let n = self.node(NK.Un, pos, e, 0)
-        self.nodes[n].op = Op.Neg
-        return n
-    }
+    if self.at(P.Minus) { return self.casts(self.minus()) }
     if self.at(P.Bang) {
         self.err(pos, "use-not", "Fang spells logical negation as `not`", "replace `!` with `not `")
         self.p += 1
@@ -465,7 +455,27 @@ fn Comp.unary_in(mut self) -> i64 {
         let e = self.unary()
         return self.node(NK.New, pos, e, 0)
     }
-    var e = self.postfix(self.primary())
+    return self.casts(self.postfix(self.primary()))
+}
+// `-x as T` is `(-x) as T`
+fn Comp.minus(mut self) -> i64 {
+    let pos = self.pos()
+    self.p += 1
+    self.nest += 1
+    if self.nest > 250 { self.too_deep(pos) }
+    let e = if self.nest > 250 { self.node(NK.Nil, pos, 0, 0) } else if self.at(P.Minus) { self.minus() } else if self.at(P.Bang) or self.at(P.Try) or self.at(P.New) { self.unary() } else { self.postfix(self.primary()) }
+    self.nest -= 1
+    if self.nodes[e].kind == NK.Int {
+        self.nodes[e].x = 0 -% self.nodes[e].x
+        self.nodes[e].op = if self.nodes[e].op == Op.Sub { Op.None } else { Op.Sub }
+        return e
+    }
+    let n = self.node(NK.Un, pos, e, 0)
+    self.nodes[n].op = Op.Neg
+    return n
+}
+fn Comp.casts(mut self, e0: i64) -> i64 {
+    var e = e0
     while self.at(P.As) {
         let ap = self.pos()
         self.p += 1
@@ -534,7 +544,7 @@ fn Comp.postfix(mut self, e0: i64) -> i64 {
                 var b = 0
                 let with_end = self.eat(P.Assign)
                 if with_end or not self.at(P.RBrack) { b = self.expr() }
-                if with_end { b = self.one_more(b) }
+                if with_end { b = self.one_more(b, false) }
                 e = self.node(NK.Slice, pos, e, a)
                 self.nodes[e].c = b as i32
             } else {
@@ -837,7 +847,7 @@ fn Comp.primary(mut self) -> i64 {
         var c = 0
         self.nostruct = true
         if self.eat(P.Let) {
-            if self.at(P.Dot) { w = self.let_pattern(pos, true) } else {
+            if self.at(P.Dot) or self.tests_parts() { w = self.let_pattern(pos, true) } else {
                 name = self.ident("a name")
                 self.want(P.Assign, "in `if let`")
                 c = self.expr()
@@ -1031,6 +1041,15 @@ fn Comp.part(mut self) -> i64 {
 fn Comp.name_ahead(self) -> bool {
     return self.toks[self.p].kind == TK.Ident and not (self.at(P.True) or self.at(P.False) or self.at(P.None) or self.at(P.Else)) and self.toks[self.p + 1].sym != P.Dot as i32
 }
+// Within a pattern a name in small letters is given to what is there; one with a capital letter is a constant, like the value itself.
+fn Comp.name_or_const(mut self) -> i64 {
+    let pos = self.pos()
+    let n = self.name_node(pos, self.ident("a name to bind"))
+    let c = self.syms[self.nodes[n].sym][0]
+    if c < 'A' or c > 'Z' { return n }
+    self.nodes[n].flag = 17
+    return self.node(NK.Pat, pos, 0, n)
+}
 fn Comp.pattern(mut self) -> i64 {
     let ppos = self.pos()
     var pat = 0
@@ -1040,11 +1059,13 @@ fn Comp.pattern(mut self) -> i64 {
     } else if self.at(P.Dot) or (self.toks[self.p].kind == TK.Ident and self.toks[self.p].sym >= P.EndKw as i64) {
         var bare = not self.eat(P.Dot)
         var name = self.ident("a variant name")
+        var at = ppos
         if self.eat(P.Dot) {
+            at = self.pos()
             name = self.ident("a variant name")
             bare = false
         }
-        pat = self.node(NK.Pat, ppos, 0, 0)
+        pat = self.node(NK.Pat, at, 0, 0)
         self.nodes[pat].sym = name as i32
         if bare and not self.at(P.LParen) { self.nodes[pat].flag = 16 }       // `x => ...`: what is there, where another arm says `none`
         if self.eat(P.LParen) {
@@ -1058,7 +1079,7 @@ fn Comp.pattern(mut self) -> i64 {
                     var whole = 0
                     self.apart = self.link(self.apart, self.names_apart(false, mut whole))
                     parts = self.link(parts, self.name_node(at, whole))
-                } else { parts = self.link(parts, if named { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() }) }
+                } else { parts = self.link(parts, if named { self.name_or_const() } else { self.part() }) }
                 if self.p == p0 or not self.eat(P.Comma) { break }
             }
             self.want(P.RParen, "after pattern bindings")
@@ -1072,7 +1093,7 @@ fn Comp.pattern(mut self) -> i64 {
         while not self.at(P.RParen) and self.toks[self.p].kind != TK.Eof {
             let p0 = self.p
             self.skip_nl()
-            parts = self.link(parts, if self.name_ahead() { self.name_node(self.pos(), self.ident("a name to bind")) } else { self.part() })
+            parts = self.link(parts, if self.name_ahead() { self.name_or_const() } else { self.part() })
             self.skip_nl()
             if self.p == p0 or not self.eat(P.Comma) { break }
         }
@@ -1086,11 +1107,36 @@ fn Comp.pattern(mut self) -> i64 {
     }
     return pat
 }
+// Does the pattern that follows look into the parts of a tuple, `(.Ok(x), 0)`, instead of only naming them, `(a, b)`?
+fn Comp.tests_parts(self) -> bool {
+    var open: List<bool> = []           // for each parenthesis: is it that of a tuple?
+    var k = self.p
+    while k < self.toks.len {
+        let t = self.toks[k]
+        let was = if k > self.p { self.toks[k - 1] } else { Tok{kind: TK.Newline} }
+        let first = open.len > 0 and open[open.len - 1] and was.kind == TK.Punct and (was.sym == P.LParen as i32 or was.sym == P.Comma as i32)
+        if t.kind == TK.Int or t.kind == TK.Str or t.kind == TK.Float { if first { return true } } else if t.kind == TK.Ident {
+            let c = self.syms[t.sym]
+            if first and (c == "true" or c == "false" or c == "none" or c[0] >= 'A' and c[0] <= 'Z') { return true }
+        } else if t.kind == TK.Punct {
+            if first and (t.sym == P.Dot as i32 or t.sym == P.Minus as i32) { return true }
+            if t.sym == P.LParen as i32 { open.push(was.kind != TK.Ident) } else if t.sym == P.RParen as i32 {
+                if open.len == 0 { return false }
+                open.pop()
+            } else if t.sym != P.Dot as i32 and t.sym != P.Comma as i32 { return false }
+        } else { return false }
+        if open.len == 0 and k > self.p and t.sym == P.RParen as i32 { return false }
+        k += 1
+    }
+    return false
+}
 // `if let .Ok(x) = value`, at the dot: a `match` with one pattern, whose arms are added by the caller
 fn Comp.let_pattern(mut self, pos: i64, head: bool) -> i64 {
     self.apart = 0
     self.nest0 = self.nest
+    self.rows = self.tests_parts()
     let pat = self.pattern()
+    self.rows = false
     let apart = self.apart
     self.want(P.Assign, "after the pattern")
     let e = if head { self.header() } else { self.expr() }
@@ -1583,7 +1629,7 @@ fn Comp.if_in(mut self) -> i64 {
     let pos = self.pos()
     self.want(P.If, "")
     if self.eat(P.Let) {
-        if self.at(P.Dot) {
+        if self.at(P.Dot) or self.tests_parts() {
             let w = self.let_pattern(pos, true)
             let yes = self.block()
             var no = 0
@@ -1644,7 +1690,7 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
     if self.eat(P.DotDot) {
         let with_end = self.eat(P.Assign)
         var b = self.header()
-        if with_end { b = self.one_more(b) }
+        if with_end { b = self.one_more(b, true) }
         let body = self.block()
         let n = self.node(if ispar { NK.ParFor } else { NK.ForRange }, pos, a, b)
         self.nodes[n].c = body as i32
@@ -1662,9 +1708,9 @@ fn Comp.for_stmt(mut self, ispar: bool) -> i64 {
 }
 
 // The end of `a..=b`, which stands for `a..b + 1`
-fn Comp.one_more(mut self, e: i64) -> i64 {
+fn Comp.one_more(mut self, e: i64, loop: bool) -> i64 {
     let nd = self.nodes[e]
-    if nd.kind == NK.Int and nd.x < 1 << 62 {
+    if not loop and nd.kind == NK.Int and nd.x < 1 << 62 {
         self.nodes[e].x = nd.x + 1
         return e
     }
@@ -1701,7 +1747,7 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.at(P.Let) or self.at(P.Var) {
         let m = self.at(P.Var)
         self.p += 1
-        if self.at(P.Dot) {
+        if self.at(P.Dot) or self.tests_parts() {
             // let x = match value { .Ok(x) => x, else => { ... } }
             let w = self.let_pattern(pos, false)
             let binds = self.only_name(self.nodes[self.nodes[w].b].a)
@@ -1740,7 +1786,7 @@ fn Comp.stmt_in(mut self) -> i64 {
     if self.eat(P.While) {
         if self.eat(P.Let) {
             // while true { if let v = x { ... } else { break } }
-            if self.at(P.Dot) {
+            if self.at(P.Dot) or self.tests_parts() {
                 let w = self.let_pattern(pos, true)
                 self.arms(w, self.block(), self.node(NK.Block, pos, self.node(NK.Break, pos, 0, 0), 0))
                 let always = self.node(NK.Bool, pos, 0, 0)
@@ -1831,11 +1877,14 @@ fn Comp.stmt_in(mut self) -> i64 {
 }
 
 // ---- items ----
+fn type_param_fix(name: str) -> str { return "a method counts for every kind of element: `fn List<T>.total(self)`; for `{name}` alone, write a function: `fn total(xs: List<{name}>)`" }
 fn Comp.tparams_decl(mut self) -> i64 {
     var n = 0
     if self.eat(P.Lt) {
         while true {
+            let spos = self.pos()
             let s = self.ident("a type parameter")
+            if self.bind_sym[..].any(|b| b as i64 == s) { self.err(spos, "type-as-parameter", "`{self.syms[s]}` is a type, and here stands a name for any type", type_param_fix(self.syms[s])) }
             self.tpsyms.push(s as i32)
             n += 1
             if not self.eat(P.Comma) { break }
@@ -1845,13 +1894,19 @@ fn Comp.tparams_decl(mut self) -> i64 {
     return n
 }
 
+// Is this the name of a type of the language or of the library?
+fn Comp.of_library(self, sym: i64) -> bool {
+    if self.bind_sym[..].any(|b| b as i64 == sym) { return true }
+    let d = self.sym_type[sym] as i64
+    return d != 0 and self.in_library(self.tdecls[d].pos)
+}
 fn Comp.fn_decl(mut self, ext: i64) {
     let pos = self.pos()
     self.p += 1
     var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, ext: ext as i32}
     d.tparams = self.tpsyms.len as i32
     let npos = self.pos()
-    var name = self.new_name("a function name")
+    var name = if ext != 0 { self.ident("a function name") } else { self.new_name("a function name") }
     d.pos = npos as i32
     var ntp = self.tparams_decl()
     let own = ntp                       // type parameters of the receiver
@@ -1958,6 +2013,10 @@ fn Comp.fn_decl(mut self, ext: i64) {
     }
     let id = self.fns.len
     self.fns.push(d)
+    if d.recv != 0 and d.sym as i64 == self.s_show and not self.files[self.cur_file].is_std and self.of_library(d.recv) {
+        let of = self.syms[d.recv]
+        self.err(npos, "show-of-library", "`{of}` is not a type of your own, and `print` shows it in its own way", "give the method another name and call it, or put the `{of}` into a struct of your own that has a `show`")
+    }
     if d.recv != 0 {
         let key = d.recv as i64 * 67108864 + d.sym
         let f = self.files[self.cur_file]
@@ -1966,6 +2025,16 @@ fn Comp.fn_decl(mut self, ext: i64) {
             self.over.set(key * 4096 + f.unit, id)
             var units = self.also.get(key) ?? []
             units.push(f.unit)
+            self.also.set(key, units)
+        } else if before != 0 and not f.is_std and self.of_library(d.recv) and self.files[self.fns[before].file].unit != f.unit and not self.over.has(key * 4096 + f.unit) {
+            // two packages, or one and the program, add the same method to a type of the library: each has its own
+            var units = self.also.get(key) ?? []
+            if units.len == 0 {
+                units.push(self.files[self.fns[before].file].unit)
+                self.over.set(key * 4096 + units[0], before)
+            }
+            units.push(f.unit)
+            self.over.set(key * 4096 + f.unit, id)
             self.also.set(key, units)
         } else {
             if before != 0 { self.err(npos, "duplicate", "method is already defined", "rename or remove one of them") }

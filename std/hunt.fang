@@ -104,6 +104,7 @@ fn __lit_str(mut b: List<u8>, s: str) {
 // ---- processes ----
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
 // `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window, 64 = may connect to others.
+// (4, may start programs, and 32, may call C: there is no lock then, for it would hold for the started programs as well.)
 fn __lock(may: i64) {
     // on Linux a window needs a secret from a file: the lock lets it read, the compiler has made sure the program itself does not
     let allow = if (may & 16) != 0 { may | 1 } else { may }

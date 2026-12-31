@@ -370,14 +370,16 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
     c.nodes.truncate(1)
     c.lines.push(0)
     for k in 0..c.src.len { if c.src[k] == '\n' { c.lines.push(k + 1) } }
-    for k in 0..c.files.len {
+    // the library first: a program's own method beside one of the library's is known by the one that is there already
+    for turn in 0..2 { for k in 0..c.files.len {
         let f = c.files[k]
+        if (f.is_std and not f.program) != (turn == 0) { continue }
         c.toks.clear()
         c.p = 0
         c.cur_file = k
         c.lex(f.start, f.start + f.len, true)
         c.parse_file()
-    }
+    } }
     return c
 }
 
@@ -657,9 +659,10 @@ fn main() {
     if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
     var c = front(file, "", "")
     if allow >= 0 and c.sym_fn[c.intern("main")] != 0 {
-        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") and (allow & 32) == 0 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
+        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") and (allow & 36) == 0 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
         if not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
         if (allow & 32) != 0 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
+        if (allow & 4) != 0 and target.starts_with("linux") and not quiet { eprint("note: with `run`, --allow is checked while compiling and there is no second lock in the kernel: it would hold for the programs that are started, too") }
         c.entry = "__main"
     }
     if locked { check_locked(pkg_root(file), c.units[..]) }

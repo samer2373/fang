@@ -26,7 +26,7 @@ takes the one that is wanted where it is used: `const HALF = 1 / 2` is 0.5 for a
 Lengths, `parse_int` and range loops are `i64`. `//` comments. Type names start with a capital letter.
 Words of the language, which cannot be names of variables: `fn struct enum const let var if else while for return break continue assert mut new as and or not true false none try
 print write`. The words `in is match test use when par scratch prove requires ensures` can be both; which one is meant shows in where they stand (`if in == ""`, `job.when`).
-Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), fields except `let var if else while for return break continue assert mut as and or not true false none try`.
+Fields and methods may have any name (`log.write(x)`, `Rule{test: t}`), methods except `or`, fields except `let var if else while for return break continue assert mut as and or not true false none try`.
 
 ## Mistakes to avoid
 
@@ -68,7 +68,7 @@ let a = Account{name: "eve"}      // level .User, limit 10
 ```
 
 Small integers widen automatically when nothing can be lost. Everything else needs `as`: between integers
-it wraps, from a float it cuts off the fraction, and gives the nearest value the type can hold when it is too large (not-a-number gives 0). `==` works on
+it wraps, from a float it cuts off the fraction, and gives the nearest value the type can hold when it is too large (not-a-number gives 0). `-x as T` is `(-x) as T`. `==` works on
 everything except functions and references: optionals (`m.get("a") == 1`), lists, maps, structs and enums are
 compared by content (not-a-number is not equal to itself, as everywhere, so a struct or list that holds one is not either, and as a key of a map it is never found again). Anything that can be compared can be a map key; the order of a map is the order of insertion, while `hash(x)` differs from one run to the next. A type can be given explicitly:
 `from_json<Point>(text)`.
@@ -172,7 +172,7 @@ match parser.next() { .Num(n) => n, .Word(w) => w.len, none => 0, _ => -1 }
 match s.parse_int() { none => "no number", 0 => "zero", n => "{n}" }
 ```
 
-`true` and `false` are patterns as well. A name in small letters takes any value: `other => f(other)` as the last arm. Constants keep their meaning only with a capital letter.
+`true` and `false` are patterns as well. A name in small letters takes any value: `other => f(other)` as the last arm; it has to be a new name, not that of a variable there. A name with a capital letter is a constant, also further inside: `.Num(LIMIT) => ...`, `(LIMIT, n) => ...`.
 An enum of the library that may get more variants, like `Event`, needs an `else`.
 
 ## Functions
@@ -189,7 +189,7 @@ fn Stack<T>.push(mut self, x: T) { self.items.push(x) }  // of a generic struct
 ```
 
 `x.f(y)` calls a method, or any function `f(x, y)` if there is no such method. `fn str.shout(self) -> str` adds a method to a type of the library; one that the
-library has too, like `fn str.trim`, is yours in your files and changes nothing elsewhere. For several results there are tuples:
+library has too, like `fn str.trim`, is yours in your files and changes nothing elsewhere. Two packages may add the same one, too. For several results there are tuples:
 
 ```
 fn ends(xs: []i64) -> (i64, i64) { return (xs[0], xs[xs.len - 1]) }
@@ -225,7 +225,7 @@ var xs: List<i64> = []            // same as List<i64>{}
 xs.push(4)
 xs[0] += 1
 for line in read_stdin().lines() {
-    let parts = line.split(' ')   // List<str>; two spaces in a row give an empty part
+    let parts = line.split(' ')   // List<str>; two spaces in a row give an empty part, an empty text gives no parts
     let n = parts[0].parse_int() ?? 0
 }
 var seen: Map<str, i64> = {}      // same as Map<str, i64>{}
@@ -428,10 +428,10 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 ## Text
 
-`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{c:c}` the character with this number, `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
+`"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{c:c}` the character with this number (a `u8` is a byte of a text and is written as it is), `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and
 a character `\u{20AC}`; text between two \` may go over several lines and is taken as it is, without `{}` and `\`. `a + b` joins two texts, `s += x` puts one at the end, also in a long loop. Write `\{` for a brace; where no value can begin, as in `"{"` and `"{}"`, a plain one
 will do. Text between two `` ` `` stands as it is, with every `\` and `{` in it, over any number
-of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to change how a type prints. Floats print the shortest
+of lines (a line break right at its start does not count): good for JSON, HTML and SQL. Any value can be printed. Define `fn T.show(self) -> str` to say how a type of your own prints. Floats print the shortest
 text that reads back exactly.
 
 ## Standard library
@@ -602,7 +602,7 @@ no names with `*`.
 ```
 let db = must(open_store("data/app.db"))      // one file; memory_store() for tests
 if not db.save("user:{id}", user) { ... }     // any value that has a JSON form
-let u = db.load<User>("user:{id}") else { return }
+let u = db.load<User>("user:{id}") else { return }    // none if it is not there; a value of another shape stops the program
 for k in db.keys("user:") { ... }             // sorted; takes only as long as there are such keys
 let k = db.first("job:")                      // the first of them, or `none`; also last(prefix), count(prefix)
 let page = db.keys_from("user:", from, 20)    // up to 20 of them, beginning with `from` or the next after it
@@ -921,7 +921,7 @@ The language and `std/` are the same everywhere, except:
 
 - The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig,
   and take a second or so (with zig, the very first build of each kind takes up to a minute).
-- The kernel lock behind `--allow` is Linux only. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
+- The kernel lock behind `--allow` is Linux only. With `run` or `c` there is none: it would hold for the started program, too. Elsewhere it is checked while compiling, and the compiler says so. `hunt` skips
   functions that touch files, programs or the network there.
 - Making room in a store on a full disk works on Linux only.
 - `wasm` is WASI preview 1, for node, wasmtime and others; `web` keeps files in memory until the page closes. Neither has a web server, other programs or `fetch`, and memory ends at about 1 GB. A store does not notice a second
@@ -995,7 +995,7 @@ notes on putting it on a server. `fang build main.fang -o app` gives one static 
 
 ## What you can rely on
 
-**From 1.0 on**, a program that compiles with one 1.x compiles with every later one and does the same. Until then a change of the second number of
+**From 1.0 on**, a program that `fang check` accepts with one 1.x is accepted with every later one and does the same. Until then a change of the second number of
 `fang version` (0.5, 0.6) may refuse what compiled before; the error says what to write instead, and [CHANGES.md](https://github.com/samer2373/fang/blob/main/CHANGES.md) lists it.
 
 What that covers:

@@ -1896,6 +1896,12 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
 }
 fn __copy_to<T>(to: [mut]T, from: []T) { for i in 0..min(to.len, from.len) { to[i] = from[i] } }
 // `xs.has(x)`, `xs.index_of(x)` and `xs.join(sep)` for what is not a list
+// `x.sqrt()`: what the compiler does itself, as functions
+fn __num_sqrt<T>(x: T) -> T { return sqrt(x) }
+fn __num_floor<T>(x: T) -> T { return floor(x) }
+fn __num_popcount<T>(x: T) -> i64 { return popcount(x) }
+fn __num_clz<T>(x: T) -> i64 { return clz(x) }
+fn __num_ctz<T>(x: T) -> i64 { return ctz(x) }
 fn __slice_has<T>(xs: []T, x: T) -> bool {
     for i in 0..xs.len { if xs[i] == x { return true } }
     return false

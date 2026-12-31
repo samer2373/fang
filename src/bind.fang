@@ -702,6 +702,7 @@ fn c_safe(n: str, i: i64) -> str {
     if s == "" or c_digit(s[0]) { return "a{i + 1}" }
     // names that begin with a capital letter are types
     if s[0] >= 'A' and s[0] <= 'Z' { s = "{s[0..1].lower()}{s[1..]}" }
+    while s.ends_with("__") { s = s[..s.len - 1] }
     return if C_WORDS.contains(" {s} ") { "{s}_" } else { s }
 }
 fn c_type_name(n: str) -> str {
@@ -961,9 +962,13 @@ fn c_quoted(s: str) -> str {
     b.push('"')
     return b.str()
 }
-fn c_const_name(n: str) -> str { return if C_WORDS.contains(" {n} ") { "{n}_" } else { n } }
+fn c_const_name(n: str) -> str {
+    var s = n
+    while s.ends_with("__") { s = s[..s.len - 1] }
+    return if C_WORDS.contains(" {s} ") { "{s}_" } else { s }
+}
 fn c_number(v: CValue) -> str { return if v.i < -0x7FFFFFFFFFFFFFFF { "0x8000000000000000" } else if v.unsigned and v.i < 0 { "{v.i as u64}" } else { "{v.i}" } }
-struct CConst { name: str, text: str, check: str }
+struct CConst { name: str, text: str, check: str, big: bool }
 
 struct CText { calls: str, structs: str, check: str, count: i64, kinds: i64 }
 fn Bind.write_down(mut self) -> CText {
@@ -1108,7 +1113,7 @@ fn bind_header(argv: []str) {
         if not v.ok or b.p != to { continue }
         let text = if v.float { "{v.f}" } else { c_number(v) }
         if text == "inf" or text == "-inf" or text == "nan" { continue }
-        consts.push(CConst{name: name, text: text, check: if v.float { "" } else if v.i < -0x7FFFFFFFFFFFFFFF { "({name}) == -0x7FFFFFFFFFFFFFFFLL - 1" } else if v.unsigned { "({name}) == {v.i as u64}ULL && ({name}) > 0" } else { "({name}) == {v.i}LL && (({name}) < 0) == {if v.i < 0 { 1 } else { 0 }}" }})
+        consts.push(CConst{name: name, text: text, big: not v.float and v.unsigned and v.i < 0, check: if v.float { "" } else if v.i < -0x7FFFFFFFFFFFFFFF { "({name}) == -0x7FFFFFFFFFFFFFFFLL - 1" } else if v.unsigned { "({name}) == {v.i as u64}ULL && ({name}) > 0" } else { "({name}) == {v.i}LL && (({name}) < 0) == {if v.i < 0 { 1 } else { 0 }}" }})
     }
     // the C compiler has the last word on each of them
     var probe = List<u8>{}
@@ -1127,7 +1132,7 @@ fn bind_header(argv: []str) {
             b.lost.push(c.name)
             continue
         }
-        lines.add("const {c_const_name(c.name)} = {c.text}\n")
+        lines.add("const {c_const_name(c.name)}{if c.big { ": u64" } else { "" }} = {c.text}\n")
         many += 1
     }
 

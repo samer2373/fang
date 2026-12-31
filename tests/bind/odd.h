@@ -28,6 +28,8 @@ extern "C" {
 #define ODD_ONE (-1 > 0U)
 #define ODD_ESCAPE "\033[0m\x41"
 #define ODD_ELSEWHERE some_name_nobody_knows
+#define ODD_NEEDS__ 12
+#define ODD_HUGE 0xFFFFFFFFFFFFFFF0ULL
 #define ODD_CALL(x) odd_add(x, 1)
 
 typedef struct odd_thing odd_thing;          /* nobody says what is in it */
@@ -49,6 +51,7 @@ typedef struct odd_box {
 struct odd_bits { unsigned a : 3, b : 29; int c; };
 struct odd_tight { char a; int b; } __attribute__((packed));
 typedef int (*odd_compare)(const void *, const void *);
+struct odd_room__ { int size__; int NEEDS_ROOM__; };
 typedef void odd_visit(int i, const char *name, void *data);
 typedef unsigned long long odd_big;
 
@@ -86,6 +89,7 @@ ODD_API int odd_shifted_c(struct odd_shifted *s);
 ODD_API double odd_either_d(struct odd_either e);
 ODD_API odd_quad odd_quadruple(odd_quad a);
 ODD_API enum odd_tiny odd_tiny_of(int x);
+ODD_API int odd_room_size__(const struct odd_room__ *r__);
 ODD_API int8_t odd_small(int8_t a, uint16_t b, _Bool c);
 static inline int odd_twice(int x) { return x * 2; }
 #ifdef __cplusplus

@@ -23,7 +23,7 @@ fn whole(mut o: Obj, m: List<i64>) -> i64 { obj(mut o); return m[0] }
 fn part(mut o: In, m: List<i64>) -> i64 { o.xs[0] = 77; return m[0] }
 fn part2(mut o: In, m: In) -> i64 { o.xs[0] = 77; return m.xs[0] }
 fn rows(mut o: List<List<i64>>, m: List<i64>) -> i64 { o[0][0] = 77; return m[0] }
-fn List<i64>.over(mut self, m: List<i64>) -> i64 { self[0] = 77; return m[0] }
+fn List<T>.over(mut self, v: T, m: List<i64>) -> i64 { self[0] = v; return m[0] }
 '''
 # the parameters of the function that does it, what it calls the object when reading and when writing, how it is called with `r`
 NAMES = [("a: &mut Obj, b: &Obj", "b", "a", "work(r, r)"), ("mut a: Obj, b: &Obj", "b", "a", "work(mut r, r)"), ("mut b: Obj, a: &mut Obj", "b", "a", "work(mut r, r)"), ("mut a: Obj, b: List<&Obj>", "b[0]", "a", "work(mut r, [r])"), ("a: Hold, b: Hold", "b.r", "a.r", "work(Hold{r: r}, Hold{r: r})"),
@@ -34,7 +34,7 @@ WRITE = ["P[0] = 77", "set(mut P)", "set2(mut P)", "P.push(3)\nP[0] = 77", "P.in
 TAKE = [("let m = A", "m[0]"), ("var m = A", "m[0]"), ("let m: ?List<i64> = A", "(m ?? [0])[0]"), ("let m = In{n: 0, xs: A}", "m.xs[0]"), ("let m = [A]", "m[0][0]"), ("let m = E.Has(A)", "(match m { .Has(q) => q[0], else => 0 })"), ("let m = id(A)", "m[0]"), ("let m = opt(A) ?? [0]", "m[0]"), ("let m0 = A\nlet m = m0", "m[0]"),
  ("let m = if A.len > 0 { A } else { [0] }", "m[0]")]
 BLOCK = ["if let m = opt(A) {\n    W\n    print(m[0])\n}", "for m in [A] {\n    W\n    print(m[0])\n}", "for m in A {\n    W\n    print(m)\n    break\n}", "match E.Has(A) {\n    .Has(m) => {\n        W\n        print(m[0])\n    }\n    else => {}\n}", "for i, m in A {\n    if i == 0 { W }\n    if i == 1 { print(m) }\n}"]
-CALL = ["both(mut P, A)", "grown(mut P, A)", "elem(mut P[0], A)", "whole(mut O, A)", "part(mut O.x, A)", "part2(mut O.x, B.x)", "rows(mut O.g, A)", "P.over(A)"]
+CALL = ["both(mut P, A)", "grown(mut P, A)", "elem(mut P[0], A)", "whole(mut O, A)", "part(mut O.x, A)", "part2(mut O.x, B.x)", "rows(mut O.g, A)", "P.over(77, A)"]
 def program(names, where, body):
     params, rd, wr, call = names; a = where.replace("O", rd); p = where.replace("O", wr)
     if "OREF" in body and not (wr in ("a", "p") and "mut a: Obj" not in params or wr in ("a.r", "a[0]")): return None

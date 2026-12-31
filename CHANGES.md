@@ -20,7 +20,14 @@ What may concern your programs:
 - No type or function may have a name that ends in `__`.
 - Release builds no longer put `a*b+c` into one step, so their floating-point results are the same as those of `--dev`, to the last digit. `--fast-fp` brings that back; it made
   programs like the Mandelbrot benchmark a fifth faster. `--strict-fp` is still taken and is what happens anyway.
+- `fn List<u8>.total(self)` is an error. It looked like a method for lists of `u8`, but `u8` was only a name for any type there, so every list got it. Write a function that takes a `List<u8>`.
 - A constant cannot call functions (but `min max abs sqrt floor` and `embed`): they ran again at each place that used it.
+- A line with nothing but `xs.sorted()`, `s.trim()` or `table(rows)` is an error: it changes nothing, and what it gives was lost.
+- A method that a program or a package adds to a type of the library counts in its own files and where that package is used, also where the library has a function of that name (`fn List<T>.sorted`): until now
+  it counted in all packages and in the library itself.
+- `fn i64.show`, or one for another type of the language or the library, is an error: `print` did not look at it for some types, and one for `List` in a package changed what
+  the whole program printed.
+- `-x as T` means `(-x) as T`, as in C and Rust. It was `-(x as T)`, so `-1e30 as i64` was not the smallest number.
 - `m.vals` of a map: its elements can be changed, but not how many there are or their order. That gave the keys the wrong values.
 - `Store.save` also gives `false` for a number that is `nan` or infinite and for more than 200 levels, for the same reason: it saved them, and `load` stopped the program.
 - A struct that holds one with private fields cannot be made without giving it, and a number cannot be turned into an enum with private variants, outside of the file that declares them.
@@ -39,7 +46,17 @@ Fixed:
 - Whole numbers that are written down and too large when put together, like `4294967296 * 4294967296`, wrapped around without a word. They stop the program like any other sum.
 - Private functions, constants and variants (`__name`) of another file or of the library could be reached in roundabout ways: as a value, as a method, from a lambda, through JSON.
 - `for b in a..=b` with a small type can go up to its largest number: `0 as u8..=255 as u8` stopped with an overflow.
-- A constant can stand in a pattern beside `none`: `match x { LIMIT => ..., none => ..., _ => ... }`.
+- A constant can stand in a pattern beside `none`: `match x { LIMIT => ..., none => ..., _ => ... }`, and further inside: `.Num(LIMIT)`, `(LIMIT, n)`. There a name with a capital letter was a new name for
+  whatever is there, which was an error for constants of the same file but went unseen for one of another file. A capital letter now always means a constant.
+- Two sets with the same in them are equal, and are the same key of a map, whatever order it was put in.
+- `sort(mut xs[1..])`, and everything else that fills a part of a list, failed to build with `--release`.
+- `fang add ADDRESS` for a package that is there already failed when its main branch had changed, and `fang add ../lib` kept the old version and said nothing.
+- `fn Date.format(...)` in a program: a method of your own on a type of a module (`std/time`, `std/collections` and so on) was refused where the module has one of that name. Two packages may add
+  a method of the same name to a type of the library; each uses its own.
+- `--allow run` started no program at all.
+- `if let (.Int(x), .Int(y)) = (a, b)`, and the same with `let ... else` and `while let`; `x.sqrt()`, `x.floor()`, `n.popcount()`; a brace between two ` in a value of a text.
+- `fang bind`: constants above the largest `i64` get the type `u64`.
+- `-(-17)` was refused, and so were `match`, `test`, `prove` and other words as names of variables in some places, like `"{test}"`.
 - `Canvas.polygon` could not be called at all. A test now checks every function of the library, also those that no example uses.
 - `req.work`, `at_once` and `start` carry `nan`, infinite numbers and deep values; they stopped the program.
 - A server could run out of memory when hundreds of connections sent large bodies and never finished. All that is on its way in may now take 256 MB; what is too much gets a 503.

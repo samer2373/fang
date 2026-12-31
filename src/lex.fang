@@ -71,7 +71,11 @@ fn brace_end(s: str, i0: i64, to: i64) -> i64 {
     var depth = 1
     while i < to and s[i] != '\n' {
         let c = s[i]
-        if c == '"' {
+        if c == '`' {
+            // text between two ` stands as it is
+            i += 1
+            while i < to and s[i] != '`' { i += 1 }
+        } else if c == '"' {
             var open = false
             i = string_end(s, i, to, mut open)
             if i < 0 { return -1 }
@@ -120,8 +124,10 @@ fn Comp.is_name(self, word: i64, was: Tok, next: Tok, k: i64) -> bool {
         .Assign, .Dot, .Comma, .RParen, .RBrack, .EqEq, .NotEq, .Lt, .LtEq, .Gt, .GtEq, .Plus, .Star, .Slash, .Percent, .PlusEq, .MinusEq, .StarEq, .SlashEq, .Quest, .QuestQuest, .And, .Or, .As, .In, .Pipe, .RBrace, .Semi => { return true }
         else => {}
     }
-    if next.kind == TK.Newline { return true }
-    if w == P.Scratch { return not starts }
+    if next.kind == TK.Newline or next.kind == TK.Eof { return true }
+    if w == P.Scratch or w == P.Prove { return not starts }
+    if q == P.LBrace and not starts { return true }         // `for x in match { ... }`
+    if p == P.LBrack or p == P.LParen or p == P.Assign or p == P.In { if w == P.Requires or w == P.Ensures { return true } }
     if w == P.When { return not (next.kind == TK.Ident and k + 2 < self.toks.len and mark(self.toks[k + 2]) == P.Is) }
     if w == P.Test or w == P.Use { return not starts or q == P.LBrack }
     return false
