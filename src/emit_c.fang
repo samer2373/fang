@@ -745,14 +745,18 @@ fn Comp.ex_in(mut self, n: i64) {
             self.w(" o{k}=")
             self.ex(nd.a)
             if self.types[ot].kind == TyK.Enum {
-                self.w("; if(UNLIKELY(o{k}.tag!=0))\{ T{self.cur_ret} e{k}; e{k}.tag=1; e{k}.u.v1.f0=o{k}.u.v1.f0; return e{k}; \} o{k}.u.v0.f0; \})")
+                self.w("; if(UNLIKELY(o{k}.tag!=0))\{ T{self.cur_ret} e{k}; e{k}.tag=1; e{k}.u.v1.f0=o{k}.u.v1.f0; ")
+                self.leave_marks()
+                self.w("return e{k}; \} o{k}.u.v0.f0; \})")
                 return
             }
             let sc = self.is_scalar(ot)
-            self.w(if sc { "; if(!o{k})return " } else { "; if(!o{k}.has)return " })
+            self.w(if sc { "; if(!o{k})\{ " } else { "; if(!o{k}.has)\{ " })
+            self.leave_marks()
+            self.w("return ")
             self.w("(")
             self.cty(self.cur_ret)
-            self.w(if self.is_scalar(self.cur_ret) { ")0; " } else { ")\{0\}; " })
+            self.w(if self.is_scalar(self.cur_ret) { ")0; \} " } else { ")\{0\}; \} " })
             self.w(if sc { "o{k}; \})" } else { "o{k}.v; \})" })
         }
         .IfExpr => {
@@ -891,6 +895,14 @@ fn Comp.intrin_c(mut self, nd: Node) {
             return
         }
         .Shift => {
+            if self.types[nd.ty].kind == TyK.Ref {
+                self.w("((void*)((i64)")
+                self.ex(nd.a)
+                self.w("-(")
+                self.ex(self.nodes[nd.a].next)
+                self.w(")))")
+                return
+            }
             self.w("(\{ ")
             self.cty(nd.ty)
             self.w(" s=")
@@ -908,7 +920,9 @@ fn Comp.intrin_c(mut self, nd: Node) {
         }
         .Mem => {
             let b = self.nodes[nd.a].next as i64
-            self.w("((str)\{(u8*)")
+            self.w("((")
+            self.cty(nd.ty)
+            self.w(")\{(void*)")
             self.ex(nd.a)
             self.w(",")
             self.ex(b)
@@ -982,14 +996,53 @@ fn Comp.decl_c(mut self, l: i64) {
     self.cty(self.locals[l].ty)
     self.w(" l{l}=")
 }
-// Before `break` or `continue`: end the outermost `scratch` that was opened inside this loop.
-fn Comp.leave_loop_marks(mut self) {
-    let m = self.loop_marks[self.loop_marks.len - 1]
-    if self.marks.len > m { self.w("rt_scratch_end(&m{self.marks[m]}); ") }
+// A `Scratch` with the flag 1 gives no memory back, it keeps slot 45 as it was, see src/tidy.fang. Among the open blocks it has a number from here on.
+const WATCH = 1 << 40
+// What src/tidy.fang does now and then with the variables in `nd.c`. It gets their addresses, and a variable whose address somebody has cannot stay in a
+// register, in all the rounds where nothing is to be done either. So it works on copies with the same names.
+fn Comp.rare_c(mut self, nd: Node) {
+    self.w("if(UNLIKELY(")
+    self.ex(nd.a)
+    self.w("))\{ ")
+    var to = List<u8>{}
+    var back = List<u8>{}
+    var n = nd.c as i64
+    while n != 0 {
+        let l = self.nodes[n].x
+        self.cty(self.locals[l].ty)
+        self.w(" c{l}=l{l}; ")
+        to.add("__typeof__(c{l}) l{l}=c{l}; ")
+        back.add("c{l}=l{l}; ")
+        n = self.nodes[n].next
+    }
+    self.w("\{ {to.str()}")
+    self.st(nd.b)
+    self.w("{back.str()}\} ")
+    n = nd.c as i64
+    while n != 0 {
+        let l = self.nodes[n].x
+        self.w("l{l}=c{l}; ")
+        n = self.nodes[n].next
+    }
+    self.w("\}\n")
 }
-fn Comp.leave_marks(mut self) {
-    // unwind the outermost scratch block of this function
-    if self.marks.len > 0 { self.w("rt_scratch_end(&m{self.marks[0]}); ") }
+// Before `break` or `continue`: end the outermost `scratch` that was opened inside this loop.
+fn Comp.leave_loop_marks(mut self) { self.leave_from(self.loop_marks[self.loop_marks.len - 1]) }
+// unwind the outermost scratch block of this function
+fn Comp.leave_marks(mut self) { self.leave_from(0) }
+fn Comp.leave_from(mut self, from: i64) {
+    var scratches = 0
+    var watches = 0
+    for i in from..self.marks.len {
+        let k = self.marks[i]
+        if k >= WATCH {
+            if watches == 0 { self.w("rt_set(45,m{k - WATCH}); ") }
+            watches += 1
+        } else {
+            if scratches == 0 { self.w("rt_scratch_end(&m{k}); ") }
+            scratches += 1
+        }
+    }
 }
 // A print's own temporaries can be released if nothing else could have kept them.
 fn Comp.self_contained(self, n: i64, bl: i64) -> bool {
@@ -1052,6 +1105,10 @@ fn Comp.st(mut self, n: i64) {
             self.w(";\n")
         }
         .If => {
+            if nd.flag == 1 {
+                self.rare_c(nd)
+                return
+            }
             self.w("if(")
             self.ex(nd.a)
             self.w(")")
@@ -1174,6 +1231,14 @@ fn Comp.st(mut self, n: i64) {
         }
         .Scratch => {
             let k = self.fresh()
+            if nd.flag == 1 {
+                self.w("\{ i64 m{k}=rt_get(45); ")
+                self.marks.push(WATCH + k)
+                self.st(nd.a)
+                self.marks.truncate(self.marks.len - 1)
+                self.w("rt_set(45,m{k}); \}\n")
+                return
+            }
             self.w("\{ rt_scratch m{k}; rt_scratch_begin(&m{k}); ")
             self.marks.push(k)
             self.st(nd.a)

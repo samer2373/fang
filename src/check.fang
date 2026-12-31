@@ -3615,7 +3615,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     var ret = self.t_i64
     var any = false
     match k {
-        .Mem => { ret = if exp != 0 and self.types[exp].kind == TyK.Slice and self.types[exp].elem == self.t_u8 { exp } else { self.t_str } }
+        .Mem => { ret = if exp != 0 and self.types[exp].kind == TyK.Slice { exp } else { self.t_str } }
         .SetSlot, .Copy, .Zero, .Store => { ret = self.t_void }
         .Ptr, .Str, .Grow, .Shift => { any = true }
         .Sqrt, .Floor => {

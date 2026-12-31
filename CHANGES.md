@@ -1,5 +1,12 @@
 # Changes that may concern your programs
 
+## 0.4.7
+
+- Loops give memory back in programs with references, too: objects made with `new` that nobody can reach any more are given back while the loop runs. A loop that
+  made three million linked objects took 750 MB and takes 20. Nothing has to be written for that. What is not given back is in the chapter on memory of `fang guide`.
+- Loops begin to do so after 1 MB instead of 8. Small programs need about 3 MB instead of 10, at the same speed.
+- A loop that calls functions which call each other in a circle could keep all memory until its end.
+
 ## 0.4.6
 
 - `same(a, b)`: do two references lead to the same object? Until now one had to number the objects. The error for `a == b` names it.

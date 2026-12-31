@@ -97,7 +97,7 @@ and nothing else: no other files, programs or network, no foreign code, no syste
       <article>
         <h3>Memory</h3>
         <p>Each thread allocates memory in an arena. A <code>scratch</code> block releases its allocations on exit. Fang rejects references that could escape the block.</p>
-        <p>There’s no garbage collector, no lifetime syntax and no <code>unsafe</code>.</p>
+        <p>Loops give back what their rounds no longer need. There’s no garbage collector in the background, no lifetime syntax and no <code>unsafe</code>.</p>
       </article>
       <article>
         <h3>Parallel loops</h3>

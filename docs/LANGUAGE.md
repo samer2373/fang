@@ -279,13 +279,15 @@ same object, so objects need no numbers of their own for that.
 
 ## Memory
 
-There is no garbage collector, no `free` and no lifetimes. Lists, strings and `new` take memory from a
+There is no garbage collector that starts by itself in the middle of the work, no `free` and no lifetimes. Lists, strings and `new` take memory from a
 per-thread arena, which costs an add and a compare.
 
-Loops give memory back by themselves. When the rounds of a loop have made more than 8 MB, what the variables outside of it still hold is moved
-together, and the rest is free again. This is left out, and memory kept until something further out gives it back, where a loop changes
-variables that hold slices, references, functions or a handle with text in it, where a slice of texts or lists still looks into something the
-loop changes, where more than a quarter is still needed, and in programs that call C.
+Loops give memory back by themselves, at the start of a round and nowhere else. When the rounds have made more than 1 MB, what is still needed is moved
+together, and the rest is free again; that takes as long as there is much to move, some milliseconds for 10 MB. Objects made with `new` are moved like everything else, and
+all references to them follow. Memory is kept until something further out gives it back: where a loop changes variables that hold slices, functions or a handle with text
+in it, where a slice of texts or lists still looks into something the loop changes, where more than a quarter is still needed, and in programs that call C.
+A function that calls itself without a loop gives nothing back on the way. An object from before the loop counts as needed as long as the loop runs, with all it
+leads to: whoever takes the first one out of a chain of objects should also set its `next = none` (or use a `Deque`).
 
 A `scratch` block gives everything allocated inside it back at the end, at once and always:
 

@@ -3,7 +3,7 @@
 # Fang
 
 A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 0.4.6. Linux, macOS, Windows and WebAssembly.
+trusted by people, with what a web app needs built in. Version 0.4.7. Linux, macOS, Windows and WebAssembly.
 
 ```
 ./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)
@@ -75,7 +75,7 @@ An agent writes code faster than anyone can review it. So Fang moves the review 
 Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
 them in one compiler that takes 3 ms, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
 
-No garbage collector, no lifetimes, no `unsafe`: memory lives in arenas, loops give back what their rounds no longer need, `scratch { }` gives back everything
+No garbage collector in the background, no lifetimes, no `unsafe`: memory lives in arenas, loops give back what their rounds no longer need when a round begins, `scratch { }` gives back everything
 made inside it, and the compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
 with the wrapped number and C promises nothing. `par for` rejects data races at compile time and gives
 bit-identical results for any number of threads.
@@ -187,6 +187,7 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/fuzz.py`: random programs, compared between backends and with and without the prover.
 - `tests/fuzz_values.py`: random programs that copy, share and change nested lists and maps, compared with Python.
 - `tests/fuzz_share.py`: random functions that hand lists around, compared with a compiler that copies whenever in doubt.
+- `tests/fuzz_refs.py`: the same for objects that lead to each other while callers hold references to them, with cases by hand (`tests/ref_loops.txt`) for each thing that keeps this safe.
 - `tests/fuzz_tidy.py`: programs whose loops change what lies outside of them; they must print the same whether loops give memory back never, now and then, or in every round while the rest is overwritten. The other tests pass in that mode, too.
 - `tests/fuzz_views.py`: programs that keep slices while lists grow; whatever is accepted must not depend on how much room the lists have.
 - `tests/table_views.py`: every way to keep a slice, with every way to grow and to write to its list, about 16,000 programs; needless refusals count as mistakes, too.
@@ -260,7 +261,7 @@ side changes in up to six ways, 78,170 programs in all. The other side must stay
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
   and until a loop or `scratch` gives that memory back it adds up: one test app used 8.7 GB this way before 0.4.3. The compiler warns about the
   common forms, and `fang copies FILE` lists all copies of lists and maps. `FANG_MEMORY` limits the damage.
-- Loops give memory back only where that is certain to be safe. A loop that changes a variable that holds slices or references does not, nor does any in a program that calls C.
+- Loops give memory back only where that is certain to be safe. A loop that changes a variable that holds slices or functions does not, nor does any in a program that calls C, and recursion without a loop gives nothing back until it is over: an interpreter that walks over a tree and works out `fib(32)` that way takes 1.1 GB.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - The dev backend runs `par for` on one thread.

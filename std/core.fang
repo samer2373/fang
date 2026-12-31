@@ -64,7 +64,7 @@ fn __own_text(s: str) -> str {
     return __mem(p, s.len)
 }
 // `a + b`. Texts never change: the one that was joined last, if nothing was asked for since, grows in its place, so that `s = s + x` does not go
-// through all of `s` each time. The old `s` stays what it was, its end is only no longer the end. Slot 43 says where that text ends.
+// through all of `s` each time. The old `s` stays what it was, its end is only no longer the end. Slot 43 says where that text ends, 46 where it begins.
 fn __join2(a: str, b: str) -> str {
     let p = __ptr(a.bytes)
     let n = a.len + b.len
@@ -78,6 +78,7 @@ fn __join2(a: str, b: str) -> str {
     __copy(q, p, a.len)
     __copy(q + a.len, __ptr(b.bytes), b.len)
     __set_slot(43, q + n)
+    __set_slot(46, q)
     return __mem(q, n)
 }
 fn __newest(a: str) -> bool {
@@ -109,6 +110,7 @@ fn __text_end(b: List<u8>) -> str {
         if __slot(0) > __slot(2) { __set_slot(2, __slot(0)) }
         __set_slot(0, p + ((b.len + 15) & -16))
         __set_slot(43, p + b.len)
+        __set_slot(46, p)
     }
     return __str(b.items[0..b.len])
 }
@@ -1116,11 +1118,10 @@ fn __zero_room(p: i64, n: i64) {
 
 // ---- loops that give memory back, see src/tidy.fang ----
 // Since the loop began (`mark`) more than `limit` bytes were asked for. Phase 1 goes through what is still needed and adds it up (`seen`; `walked`: how
-// much there was to go through); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
+// much there was to go through, at most `far`); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
 // before that, and then it is moved there. 0: not worth it.
-struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, deep: i64, top: i64, to: i64, by: i64 }
+struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, far: i64, deep: i64, top: i64, to: i64, by: i64, old: i64, end: i64, work: ?&mut Keeping__ }
 fn __moved(base: i64) -> Moved__ {
-    __set_slot(43, 0)
     return Moved__{mark: __slot(0), limit: base, base: base}
 }
 fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit }
@@ -1129,7 +1130,7 @@ fn __carry<T>(mut x: T, mut m: Moved__) {}
 fn __keep_none(mut m: Moved__) { __give_back(m.mark, m.base) }
 fn __give_back(to: i64, base: i64) {
     let end = __slot(0)
-    if base < 4096 { for i in 0..(end - to) / 8 { __store(to + i * 8, -2459565876494606883) } }    // a test: whoever still looks there shall notice
+    if base < 4096 { for i in 0..(end - to) / 8 { __store(to + i * 8, to + i * 8) } }    // a test: whoever still looks there shall notice (as an address it leads to more of this, as a length it is far too much)
     if end > __slot(2) { __set_slot(2, end) }
     __set_slot(0, to)
     __set_slot(43, 0)
@@ -1142,6 +1143,7 @@ fn __keep_start(mut m: Moved__) {
     m.deep = 0
     m.top = __slot(0)
     m.most = if m.base == 0 { 1 << 50 } else { (m.top - m.mark) / 4 }     // more is not worth moving
+    m.far = m.most * 8
 }
 fn __keep_worth(mut m: Moved__) -> bool {
     let end = m.top + m.seen + 65536
@@ -1174,17 +1176,18 @@ fn __keep_end(mut m: Moved__) {
 }
 // Was the list at `p` gone through before, as part of something else? And is it not too deep in others?
 fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {
-    if m.phase == 0 or n == 0 and m.phase == 1 { return true }
+    if m.phase == 0 or m.phase == 4 or n == 0 and m.phase == 1 { return true }
     if m.phase == 2 and p >= m.top and p < __slot(0) or m.phase == 3 and p >= m.mark and p < m.top { return true }
     m.deep += 1
     if m.phase == 1 {
         // only now can it be given up: later, half of it would have moved
         m.walked += n * 16
-        if m.deep > 300 or m.walked > m.most * 8 { m.phase = 0 }
+        if m.deep > 300 or m.walked > m.far { m.phase = 0 }
     }
     return m.phase == 0
 }
 fn __keep_items<T>(xs: [mut]T, n: i64, size: i64, mut m: Moved__) -> [mut]T {
+    if m.phase == 4 { return xs }
     let p = __ptr(xs)
     if m.phase == 3 { return if p >= m.top and p < m.to { __shift(xs, m.by) } else { xs } }
     // (the last list from before the loop may have grown in its place, into what came after)
@@ -1202,6 +1205,7 @@ fn __keep_items<T>(xs: [mut]T, n: i64, size: i64, mut m: Moved__) -> [mut]T {
     return __shift(xs[0..n], p - q)
 }
 fn __keep_text(s: str, mut m: Moved__) -> str {
+    if m.phase == 4 { return s }
     let p = __ptr(s.bytes)
     if m.phase == 3 { return if p >= m.top and p < m.to { __mem(p - m.by, s.len) } else { s } }
     if p >= m.top or p + s.len <= m.mark or m.phase == 0 { return s }
@@ -1214,6 +1218,192 @@ fn __keep_text(s: str, mut m: Moved__) -> str {
     __copy(q, p, s.len)
     return __mem(q, s.len)
 }
+
+// The same where references are involved. Whoever called this loop may hold a reference to something, or have handed on a place in a list, that the loop
+// changes and then lets go of; it must stay whole. So the first time that there is enough to give back, nothing is: from there on (`mark`) memory
+// is given back, and everything from before that the loop could change at all, objects and what lists have their elements in, is noted
+// (phase 4, `Known__`). What is noted counts as needed from then on, also in the loops inside of this one: slot 45 leads to the lists of all that are at work.
+// Everything new that is needed later can be reached from there or from the loop's variables.
+// `Kept__`: `at`: the address of something, with the number of its type from bit 48 on; `n`: phase 4: so many of them lie there. Else it is a new object,
+// and this is where the copy lies. `Kind__`: what there is to know about a type; `go` takes `n` things at an address through `__carry`.
+struct Kept__ { at: i64, n: i64 }
+struct Kind__ { size: i64, deep: bool, go: ?fn(i64, i64, &mut Keeping__) }
+struct Known__ { before: i64, list: List<Kept__>, kinds: List<Kind__> }
+// `index`: phase 4: which addresses are noted (a table with gaps), else for every 16 bytes from `mark` on which of `list` begins there, plus one.
+struct Keeping__ { m: Moved__, list: List<Kept__>, kinds: List<Kind__>, index: [mut]i64, places: [mut]i32 }
+// The first time comes early: then there is not much yet.
+fn __moved_refs(base: i64) -> Moved__ { return Moved__{mark: __slot(0), limit: min(base, 1 << 18), base: base} }
+// A long text that grows in its place is no reason: after this it would be moved, which looks like something new the next time.
+fn __full_refs(mut m: Moved__) -> bool {
+    let since = __slot(0) - m.mark
+    if since <= m.limit { return false }
+    if m.old != 0 or m.base == 0 or __slot(43) == 0 or (__slot(43) + 15) & -16 != __slot(0) { return true }
+    return since - (__slot(0) - max(__slot(46), m.mark)) > m.limit
+}
+fn __refs_start(mut m: Moved__) {
+    __keep_start(mut m)
+    m.end = m.top
+    // what this needs for itself, at worst: a program that just fits must not stop here
+    let room = m.top + (m.top - m.mark) * 2 + (1 << 20)
+    if m.base > 0 and room > __slot(1) and __syscall(1004, room, 0, 0, 0, 0, 0) != 0 {
+        m.phase = 0
+        return
+    }
+    // going from object to object is slow: it must cost much less than making what might be given back
+    if m.base > 0 { m.far = (m.top - m.mark) / if m.old == 0 { 8 } else { 2 } }
+    let w = new Keeping__{m: m, list: [], kinds: [], index: [], places: []}
+    if m.old == 0 {
+        m.phase = 4
+        w.index = [0; 256]
+    } else { w.places = [0 as i32; (m.top - m.mark) / 16 + 1] }
+    m.work = w
+}
+// Everything that is noted, and what turns up on the way.
+fn __refs_go(mut m: Moved__) {
+    if m.phase == 0 { return }
+    let w = m.work!
+    w.m = m
+    if m.phase != 4 {
+        var at = m.old
+        while at != 0 and w.m.phase != 0 {
+            let k: [mut]Known__ = __mem(at, 1)
+            let known = k[0]
+            for e in known.list.items[0..known.list.len] {
+                if w.m.phase == 1 {
+                    w.m.walked += e.n * 16
+                    if w.m.walked > w.m.far { w.m.phase = 0 }
+                }
+                let go = known.kinds.items[e.at >> 48].go!
+                go(e.at & (1 << 48) - 1, e.n, w)
+            }
+            at = known.before
+        }
+    }
+    var i = 0
+    while i < w.list.len and w.m.phase != 0 {
+        let e = w.list.items[i]
+        let k = w.kinds.items[e.at >> 48]
+        let go = k.go!
+        if m.phase == 4 { if k.deep { go(e.at & (1 << 48) - 1, e.n, w) } } else { go(if e.n == 0 { e.at & (1 << 48) - 1 } else { e.n }, 1, w) }
+        i += 1
+    }
+    m = w.m
+}
+fn __refs_worth(mut m: Moved__) -> bool {
+    let room = m.limit
+    if m.phase == 0 {
+        __refs_leave(mut m, room)
+        return false
+    }
+    let w = m.work!
+    if m.phase == 4 {
+        // (what this took on the way goes with it, but not all of it is needed)
+        let k = new Known__{before: __slot(45), list: w.list, kinds: w.kinds}
+        m.old = __ptr(k)
+        __set_slot(45, m.old)
+        m.limit = if m.base == 0 { 0 } else { max(m.base, m.walked * 2) }
+        m.mark = __slot(0)
+        m.phase = 0
+        return false
+    }
+    if m.phase == 1 and __keep_worth(mut m) {
+        m.top = __slot(0)
+        for i in 0..w.list.len {
+            let e = w.list.items[i]
+            let size = w.kinds.items[e.at >> 48].size
+            let q = __alloc(size)
+            __copy(q, e.at & (1 << 48) - 1, size)
+            w.list.items[i].n = q
+        }
+        return true
+    }
+    __refs_leave(mut m, room)
+    return false
+}
+// Not worth it, or no room for it: again when there is twice as much.
+fn __refs_leave(mut m: Moved__, room: i64) {
+    if m.limit == room { m.limit = (m.end - m.mark) * 2 }
+    m.phase = 0
+    let top = __slot(0)
+    if top > __slot(2) { __set_slot(2, top) }
+    __set_slot(0, m.end)
+}
+fn __refs_seen(w: &mut Keeping__, p: i64) -> bool {
+    if w.list.len * 2 >= w.index.len {
+        let old = w.index
+        w.index = [0; old.len * 2]
+        for q in old { if q != 0 { let _ = __refs_put(w.index, q) } }
+    }
+    return __refs_put(w.index, p)
+}
+fn __refs_put(index: [mut]i64, p: i64) -> bool {
+    var i = ((p >> 3) *% 11400714819323 >> 20) & (index.len - 1)
+    while index[i] != 0 {
+        if index[i] == p { return true }
+        i = (i + 1) & (index.len - 1)
+    }
+    index[i] = p
+    return false
+}
+fn __refs_walk<T>(p: i64, n: i64, w: &mut Keeping__) {
+    let xs: [mut]T = __mem(p, n)
+    for i in 0..n {
+        if w.m.phase == 0 { return }
+        __carry(mut xs[i], mut w.m)
+    }
+}
+// `t`: the number of the type
+fn __refs_add<T>(one: ?&T, w: &mut Keeping__, t: i64, p: i64, n: i64, size: i64, deep: bool) {
+    if t >= w.kinds.len { __refs_kinds(w, t) }
+    if w.kinds.items[t].go == none { w.kinds.items[t] = Kind__{size: size, deep: deep, go: |p, k, w| __refs_walk<T>(p, k, w)} }
+    w.list.push(Kept__{at: p | t << 48, n: n})
+}
+fn __refs_kinds(w: &mut Keeping__, t: i64) { while w.kinds.len <= t { w.kinds.push(Kind__{size: 0, deep: false, go: none}) } }
+fn __refs_note<T>(xs: []T, n: i64, t: i64, size: i64, deep: bool, mut m: Moved__) {
+    if m.phase == 0 or n == 0 { return }
+    let w = m.work!
+    if __refs_seen(w, __ptr(xs)) { return }
+    let one: ?&T = none
+    __refs_add(one, w, t, __ptr(xs), n, size, deep)
+    m.walked += n * 16 + 64
+    if m.walked > m.far or t > 32767 { m.phase = 0 }
+}
+// By how much the reference has to move. `size`: of what it leads to; `holds`: 1 there are texts, lists or references in it, 2 and something can be changed through it
+fn __keep_ref<T>(x: &T, t: i64, size: i64, holds: i64, mut m: Moved__) -> i64 {
+    let p = __ptr(x)
+    if p == 0 or m.phase == 0 { return 0 }
+    if m.phase == 3 { return if p >= m.top and p < m.to { m.by } else { 0 } }
+    if m.phase == 4 {
+        if holds == 2 {
+            let one: []T = __mem(p, 1)
+            __refs_note(one, 1, t, size, true, mut m)
+        }
+        return 0
+    }
+    if p < m.mark or p >= m.end {
+        // made by another thread: nobody knows since when
+        if m.phase == 1 and (p < __slot(6) or p >= m.end) { m.phase = 0 }
+        return 0
+    }
+    let w = m.work!
+    let at = (p - m.mark) >> 4
+    if m.phase == 2 { return p - w.list.items[w.places[at] as i64 - 1].n }
+    if w.places[at] != 0 { return 0 }
+    __refs_add(x, w, t, p, 0, size, holds != 0)
+    w.places[at] = w.list.len as i32
+    m.seen += (size + 15) & -16
+    m.walked += 32
+    if m.seen > m.most or m.walked > m.far or t > 32767 { m.phase = 0 }
+    return 0
+}
+// What the loop cannot change, but gets at things through that it can.
+fn __refs_look<T>(x: T, mut m: Moved__) {
+    if m.phase != 4 { return }
+    var y = x
+    __carry(mut y, mut m)
+}
+// For a loop that changes something handed to it: where it stands inside of one with such a list, that one has to do it.
+fn __full_alone(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit and __slot(45) == 0 }
 
 // ---- results ----
 enum Result<T, E> { Ok(T), Err(E) }

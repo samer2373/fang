@@ -1,0 +1,18 @@
+// Objects that are all needed until the end: with little room, giving back must not be what needs the rest.
+struct Node { n: i64, a: i64, next: ?&mut Node }
+fn main() {
+    var head: ?&mut Node = none
+    var i = 0
+    while i < 3_000_000 {
+        head = new Node{n: i, a: i * 2, next: head}
+        i += 1
+    }
+    var t = 0
+    var at = head
+    while true {
+        let x = at else { break }
+        t += x.n
+        at = x.next
+    }
+    print(t)
+}

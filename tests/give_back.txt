@@ -1,0 +1,149 @@
+//// a grid that is worked out anew, after another loop
+fn step(g: List<List<i64>>) -> List<List<i64>> {
+    var out: List<List<i64>> = []
+    for y in 0..g.len {
+        var row: List<i64> = []
+        for x in 0..g[y].len { row.push((g[y][x] * 3 + g[(y + 1) % g.len][x] + 1) % 1000) }
+        out.push(row)
+    }
+    return out
+}
+fn main() {
+    var g: List<List<i64>> = []
+    for y in 0..100 { g.push([y; 100]) }
+    for i in 0..1500 { g = step(g) }
+    print(g[3][4])
+}
+//// counting words
+fn main() {
+    var known = Map<str, i64>{}
+    for i in 0..300000 {
+        for w in "alpha beta{i % 100} gamma delta{i % 7} epsilon".split(' ') { known.bump(w.upper(), 1) }
+    }
+    print(known.len)
+}
+//// a map for each round, in a `while`
+fn main() {
+    var t = 0
+    var i = 0
+    while i < 40000 {
+        var m = Map<i64, str>{}
+        for k in 0..40 { m[k * 7 % 41] = "v{k}" }
+        t += m.len
+        i += 1
+    }
+    print(t)
+}
+//// a world of things that move, by a function that gets it as `mut`
+struct Thing { name: str, at: (i64, i64), trail: List<(i64, i64)> }
+struct World { things: List<Thing>, log: List<str>, tick: i64 }
+fn World.update(mut self) {
+    for i in 0..self.things.len {
+        var t = self.things[i]
+        t.at = (t.at.0 + i, t.at.1 + 1)
+        t.trail.push(t.at)
+        if t.trail.len > 20 { t.trail = t.trail[10..].map(|p| p) }
+        t.name = "thing {i} at {t.at.0}"
+        self.things[i] = t
+    }
+    self.log.push("tick {self.tick}")
+    if self.log.len > 50 { self.log = [] }
+    self.tick += 1
+}
+fn run(mut w: World, n: i64) { for i in 0..n { w.update() } }
+fn main() {
+    var w = World{things: [], log: [], tick: 0}
+    for i in 0..100 { w.things.push(Thing{name: "t", at: (i, 0), trail: []}) }
+    run(mut w, 30000)
+    print("{w.things[7].name} {w.tick}")
+}
+//// the same with references, after a loop that made them
+struct Thing { name: str, x: i64, trail: List<i64>, near: ?&mut Thing }
+struct World { things: List<&mut Thing>, log: List<str>, tick: i64 }
+fn World.update(self: &mut World) {
+    for i, t in self.things {
+        t.x += i
+        t.trail.push(t.x)
+        if t.trail.len > 20 { t.trail = [] }
+        t.name = "thing {i} at {t.x}"
+        t.near = self.things[(i * 7 + self.tick) % self.things.len]
+    }
+    self.tick += 1
+}
+fn main() {
+    let w = new World{things: [], log: [], tick: 0}
+    for i in 0..100 { w.things.push(new Thing{name: "t"}) }
+    for i in 0..30000 { w.update() }
+    print("{w.things[7].name} {w.tick}")
+}
+//// two loops with references, one after the other and one in the other
+struct Node { text: str, next: ?&mut Node }
+fn chain(n: i64) -> &mut Node {
+    var first = new Node{text: "end"}
+    for i in 0..n { first = new Node{text: "node {i}", next: first} }
+    return first
+}
+fn main() {
+    var keep = chain(3)
+    for i in 0..300000 { keep.next = new Node{text: "x{i}"} }
+    var t = 0
+    for i in 0..3000 {
+        let c = chain(1000)
+        t += c.text.len
+        for k in 0..10 { keep = new Node{text: "k{k}{c.text}", next: c} }
+    }
+    print("{t} {keep.text}")
+}
+//// a loop in a function that callers call in rounds, out of it by `return`
+struct Job { id: i64, parts: List<str>, by: ?&mut Job }
+fn find(jobs: List<&mut Job>, id: i64) -> ?&mut Job {
+    for j in jobs {
+        j.parts = ["looked at {id}", "by {j.id}"]
+        if j.id == id { return j }
+    }
+    return none
+}
+fn main() {
+    var jobs: List<&mut Job> = []
+    for i in 0..50 { jobs.push(new Job{id: i, parts: []}) }
+    var t = 0
+    for i in 0..100000 { if let j = find(jobs, i % 60) { t += j.parts[0].len } }
+    print(t)
+}
+//// objects taken out of a map and put into it
+struct Item { key: i64, text: str }
+fn main() {
+    var by = Map<i64, &mut Item>{}
+    for i in 0..2000000 {
+        by[i % 1000] = new Item{key: i, text: "item {i}"}
+        if by.len > 900 { by.remove(i % 1000) }
+    }
+    print(by.len)
+}
+//// a text in parts
+fn main() {
+    var out: List<u8> = []
+    var n = 0
+    for i in 0..3000000 {
+        out.add("line {i} of many\n")
+        if out.len > 60000 {
+            n += out.str().len
+            out = []
+        }
+    }
+    print(n + out.len)
+}
+//// functions that call each other in a circle
+fn even(n: i64) -> i64 {
+    if n == 0 { return 0 }
+    let r = odd(n - 1)
+    let xs = [n; 50]
+    return r + xs.len
+}
+fn odd(n: i64) -> i64 { return if n == 0 { 1 } else { even(n - 1) } }
+fn main() {
+    var t = 0
+    for i in 0..3 { t += even(4) }
+    for i in 0..300000 { t += odd(5) }
+    print(t)
+}

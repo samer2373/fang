@@ -1,0 +1,21 @@
+// Three million objects, most of them out of reach soon: this fits into 60 MB, see run.py
+struct Node { name: str, n: i64, next: ?&mut Node, kids: List<&mut Node>, by: Map<str, &mut Node> }
+enum V { Nil, Num(i64), Text(str), Obj(&mut Obj) }
+struct Obj { items: List<V>, up: ?&mut Obj }
+fn total(o: &Obj) -> i64 { var t = 0
+    for v in o.items { match v { .Num(n) => { t += n }, .Text(s) => { t += s.len }, .Obj(p) => { t += total(p) }, .Nil => {} } }
+    return t }
+fn main() {
+    let root = new Obj{items: [V.Nil, V.Nil, V.Nil], up: none}
+    var ring = new Node{name: "first", next: none}
+    ring.next = ring
+    let held = root.items[..]
+    for i in 0..3000000 {
+        let o = new Obj{items: [V.Num(i), V.Text("text {i}")], up: root}
+        root.items[i % 3] = V.Obj(o)
+        ring = new Node{name: "n{i}", n: i, next: ring, kids: [ring]}
+        if i % 10 == 0 { ring.next = ring
+            ring.kids = [] }
+    }
+    print("{total(root)} {ring.name} {ring.next!.name} {held.len} {ring.kids[0].name} {same(ring.kids[0], ring.next!)}")
+}
