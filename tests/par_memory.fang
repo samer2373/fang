@@ -1,0 +1,57 @@
+// What a round of `par for` makes goes back when the round is over, unless somebody outside can have it.
+struct Cell { n: i64, name: str }
+
+fn digits(n: i64) -> List<str> {
+    var all: List<str> = []
+    for k in 0..n { all.push("{n}-{k}") }
+    return all
+}
+
+fn squares(n: i64) -> List<i64> {
+    var all: List<i64> = []
+    for x in 0..n { all.push(x * n) }
+    return all
+}
+
+fn main() {
+    // numbers only: nothing stays
+    var sums = [0; 300]
+    par for i in 0..300 {
+        let d = digits(i)
+        var t = 0
+        for s in d { t += s.len }
+        sums[i] = t
+    }
+    print(sums.sum())
+
+    // texts go into a list outside: they have to stay
+    var names = [""; 300]
+    par for i in 0..300 { names[i] = digits(i + 1).join("+") }
+    var far = 0
+    for s in names { far += s.len }
+    print("{names[2]} {far}")
+
+    // structs with a text, and lists in a list
+    var cells = [Cell{n: 0, name: ""}; 200]
+    par for i in 0..200 { cells[i] = Cell{n: i, name: "cell {i * i}"} }
+    print("{cells[199].name} {cells[7].name} {cells[0].n}")
+    var rows: List<List<i64>> = [[]; 100]
+    par for i in 0..100 { rows[i] = squares(i) }
+    print("{rows[3]} {rows[99].sum()}")
+
+    // adding up
+    var total = 0
+    par for i in 0..500 {
+        let m = digits(i % 40)
+        total += m.len
+    }
+    print(total)
+
+    // one inside another
+    var table = [0; 64]
+    par for i in 0..8 {
+        let d = digits(i + 3)
+        for j in 0..8 { table[i] += d[j % d.len].len * j }
+    }
+    print(table.sum())
+}

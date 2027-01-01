@@ -145,9 +145,36 @@ fn Comp.tidy_in(mut self, first: i64, inst: i64) {
         let nd = self.nodes[n]
         if nd.kind as i64 >= NK.TName as i64 { return }
         for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { self.tidy_in(k, inst) } }
+        if nd.kind == NK.ParFor and self.leaves_nothing(nd) {
+            let pos = nd.pos as i64
+            let all = self.tnode(NK.Scratch, pos, nd.c, 0, self.t_void)
+            self.nodes[all].flag = 2
+            self.nodes[n].c = self.tnode(NK.Block, pos, all, 0, self.t_void) as i32
+        }
         if nd.kind == NK.While or nd.kind == NK.ForRange { if let l = self.loops_seen.get(n) { self.tidy(l, inst) } }
         n = nd.next
     }
+}
+
+// Does a round of this `par for` make something that nobody can have when it is over? It writes to elements of lists and slices from outside, and adds to
+// numbers there: as long as no texts, lists and the like are among these, what it made goes back at once.
+fn Comp.leaves_nothing(mut self, nd: Node) -> bool {
+    if not self.makes_any(nd.c) { return false }
+    let row = nd.x >> 32
+    if row != 0 and self.has_ptr(self.types[self.locals[row].ty].elem, 0) { return false }
+    var used = Map<i64, i64>{}
+    self.captures(nd.c, self.regions[nd.flag].first_local, mut used)
+    for l in used.keys {
+        let v = self.locals[l]
+        let t = self.types[v.ty]
+        var seen: List<i64> = []
+        if t.kind == TyK.Fn or self.leads_on(v.ty, mut seen) { return false }
+        if v.mutable or v.by_ref {
+            let into = if self.is_list(v.ty) { self.elem_of(v.ty) } else if t.kind == TyK.Slice or t.kind == TyK.Array { t.elem as i64 } else { v.ty as i64 }
+            if self.has_ptr(into, 0) { return false }
+        } else if self.has_ptr(v.ty, 2) { return false }
+    }
+    return true
 }
 
 // A function that calls itself, perhaps through others, and can leave nothing behind that it made: neither what it returns nor what it may change has
