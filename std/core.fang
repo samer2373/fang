@@ -810,8 +810,8 @@ fn __shift_by(n: i64, bits: i64) -> i64 {
     if n as u64 >= bits as u64 { panic("cannot shift {bits} bits by {n}") }
     return n
 }
-// where `m[k]` is
-fn __at<K, V>(m: Map<K, V>, k: K) -> i64 {
+// Where `m[k]` is. The key comes first: if working it out makes `m` grow, `m` has to be read after that, as a list is in `xs[f(mut xs)]`.
+fn __at<K, V>(k: K, m: Map<K, V>) -> i64 {
     let e = m.index_of(k)
     if e < 0 { panic("the map has no key {k}") }
     return e

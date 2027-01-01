@@ -57,8 +57,9 @@ fn Comp.check_key(mut self, n: i64, exp: i64) -> i64 {
     let map = self.clone1(nd.a)
     let key = self.check_to(nd.b, self.tylist[self.types[self.nodes[nd.a].ty].args], "the key")
     if self.nodes[key].ty == self.t_err { return self.t_err }
-    self.nodes[map].next = key as i32
-    let at = self.mk_call(nd.pos, "__at", map)
+    self.nodes[map].next = 0
+    self.nodes[key].next = map as i32
+    let at = self.mk_call(nd.pos, "__at", key)
     let std0 = self.in_std
     self.in_std = true
     self.check(at, 0)

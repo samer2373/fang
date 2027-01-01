@@ -150,3 +150,19 @@ test "an array that is turned" {
     }
     assert s == [1, 0, 0]
 }
+// The key makes the map grow, which writes over its old slots: so the map is looked at after the key is known, as a list is after its index.
+fn more(mut m: Map<i64, i64>, n: i64, back: i64) -> i64 {
+    for i in 0..n { m[i + 50] = i }
+    return back
+}
+test "a key that lets its map grow" {
+    for n in [0, 1, 8, 9, 100] {
+        var m: Map<i64, i64> = {}
+        for i in 0..8 { m[i] = i * 3 }
+        assert m[more(mut m, n, 5)] == 15 and m.len() == 8 + n
+        m[more(mut m, n * 2, 6)] += 1
+        assert m[6] == 19
+        var all = [m, m]
+        assert all[1][more(mut all[1], 500, 7)] == 21 and all[1][more(mut all[1], 501, 550)] == 500 and all[0] == m
+    }
+}

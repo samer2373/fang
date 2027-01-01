@@ -1915,7 +1915,7 @@ fn Comp.number_stays(self, n: i64, args: i64) -> bool {
     if nd.kind == NK.Call and nd.flag != 4 {
         // `m[k]`, where the function gets a value of `m`, which cannot change what the keys are
         let d = self.fns[self.insts[nd.x].decl]
-        return self.files[d.file].is_std and self.syms[d.sym] == "__at" and self.same_again(nd.b, args) and self.number_stays(self.nodes[nd.b].next, args)
+        return self.files[d.file].is_std and self.syms[d.sym] == "__at" and self.number_stays(nd.b, args) and self.same_again(self.nodes[nd.b].next, args)
     }
     if nd.kind != NK.Local { return false }
     var a = args
