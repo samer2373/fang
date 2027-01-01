@@ -1579,11 +1579,9 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.w(" base; i64 w; ")
     }
     self.w("i64 unused; \} PC{id};\nstatic void par{id}(void *vc, i64 ch, i64 lo, i64 hi) ")
-    let front = self.out
-    self.out = List<u8>{}
     let stubs_used = self.stubs_used
-    self.stubs_used = 0
-    self.w("\{ PC{id} *c=vc; (void)ch; (void)c; ")
+    let at = self.stubs_begin()
+    self.w("PC{id} *c=vc; (void)ch; (void)c; ")
     for l in caps.keys {
         let t = self.locals[l].ty as i64
         let br = self.locals[l].by_ref
@@ -1629,10 +1627,7 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.local_c(l)
         self.w("; ")
     }
-    self.w("\}\n")
-    let inside = self.out.str()
-    self.out = front
-    self.with_stubs(inside)
+    self.stubs_end(at)
     self.stubs_used = stubs_used
     self.pre.add(self.out.str())
     self.out = saved
@@ -1968,12 +1963,9 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     return self.out.str()
 }
 fn Comp.body_c(mut self, i: i64) {
-    let before = self.out
-    self.out = List<u8>{}
+    let at = self.stubs_begin()
     self.st(self.insts[i].body)
-    let body = self.out.str()
-    self.out = before
-    self.with_stubs(body)
+    self.stubs_end(at)
 }
 // Functions written into their callers are most of what a profile would gain. In a program of ordinary size clang may do more of it than usual (`inline` here, and
 // a higher limit for these in `make_c`). A big one would get a fifth bigger, take a third longer to build, and run 2 to 4% faster.

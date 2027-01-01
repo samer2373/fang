@@ -14,22 +14,23 @@ fn Comp.stub_c(mut self, kind: i64) {
     self.stubs_used |= kind
     self.w(if kind == STUB_OVER { "RT_OVER(" } else if kind == STUB_FAIL { "RT_FAIL(" } else if kind == STUB_OOB { "RT_OOB(" } else { "RT_SLICE(" })
 }
-// Writes the body of a function that came out as `body`, with the calls that its checks jump to.
-fn Comp.with_stubs(mut self, body: str) {
+// Around the body of a function: what the checks note is declared at its beginning, in room that is left there until it is known which of it is needed.
+const STUB_ROOM = "\{                                     "
+fn Comp.stubs_begin(mut self) -> i64 {
+    self.stubs_used = 0
+    self.w(STUB_ROOM)
+    return self.out.len - STUB_ROOM.len
+}
+fn Comp.stubs_end(mut self, at: i64) {
     let u = self.stubs_used
     self.stubs_used = 0
-    if u == 0 or self.debug {
-        self.w(body)
-        return
+    if u != 0 and not self.debug {
+        let notes = "\{ const char *t_{if u & STUB_FAIL != 0 { ",*m_" } else { "" }};{if u & (STUB_OOB | STUB_SLICE) != 0 { "i64 i_,n_" } else { "" }}{if u & STUB_SLICE != 0 { ",e_" } else { "" }};"
+        for i, c in notes { self.out[at + i] = c }
+        if u & STUB_OVER != 0 { self.w("if(0)\{ uo_: rt_over(t_); \} ") }
+        if u & STUB_FAIL != 0 { self.w("if(0)\{ uf_: rt_fail(t_,m_); \} ") }
+        if u & STUB_OOB != 0 { self.w("if(0)\{ ub_: rt_oob(t_,i_,n_); \} ") }
+        if u & STUB_SLICE != 0 { self.w("if(0)\{ us_: rt_slice(t_,i_,e_,n_); \} ") }
     }
-    self.w("\{ const char *t_")
-    if u & STUB_FAIL != 0 { self.w(",*m_") }
-    if u & (STUB_OOB | STUB_SLICE) != 0 { self.w("; i64 i_,n_") }
-    if u & STUB_SLICE != 0 { self.w(",e_") }
-    self.w("; {body}")
-    if u & STUB_OVER != 0 { self.w("if(0)\{ uo_: rt_over(t_); \} ") }
-    if u & STUB_FAIL != 0 { self.w("if(0)\{ uf_: rt_fail(t_,m_); \} ") }
-    if u & STUB_OOB != 0 { self.w("if(0)\{ ub_: rt_oob(t_,i_,n_); \} ") }
-    if u & STUB_SLICE != 0 { self.w("if(0)\{ us_: rt_slice(t_,i_,e_,n_); \} ") }
     self.w("\}\n")
 }
