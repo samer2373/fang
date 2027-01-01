@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+tests/strangers/* binary
+tests/strangers/probe.fang text eol=lf
