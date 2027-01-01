@@ -208,7 +208,7 @@ Rust's own map is slower than others that can be had for it, and Fang has CSV an
 
 Debug build of the 14 small programs above (median program, best of 5 builds each): **Fang 3.1 ms**, C 44 ms, Rust 54 ms, Odin 277 ms,
 Blood 548 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
-compiles itself, 38,300 lines with the library, in about 0.25 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 28 s.
+compiles itself, 38,300 lines with the library, in about 0.35 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 38 s.
 
 ## Can an AI use a language it has never seen?
 

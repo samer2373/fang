@@ -21,7 +21,7 @@ Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[
 - Memory: a list or map that grows leaves its old, smaller block behind until a loop gives it back, where Rust uses it again at once. That looks like a large part of what Fang needs more in `bench/memory` (reckoned for `longlive`, not measured for the others). Using it again
   is safe only where nothing can still point into it, and the compiler has to know that for certain. (How long loops wait before they give back hardly matters: waiting a third as long changed seven of the eight programs by nothing.)
 - An attack by people who do that for a living.
-- Optimized builds of large programs in several pieces at once: the compiler itself takes 26 s in one piece.
+- Optimized builds of large programs in several pieces at once: the compiler itself takes 38 s in one piece.
 - The checks of slices and shared memory, and the proofs, take about two thirds of the time that the compiler needs for large programs.
 
 ## Decided in the review of names and rules (for 3)
