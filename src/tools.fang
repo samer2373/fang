@@ -1,4 +1,5 @@
 // `fang fmt` and `fang new`
+use "std/fs"
 
 // Sets indentation from the brackets, drops trailing spaces and extra blank lines. Never changes what is inside a line.
 fn format(src: str) -> str {
@@ -82,9 +83,8 @@ fn format_files(files: []str, only_check: bool) {
         if s == t { continue }
         off += 1
         if only_check { print(f) } else {
-            // written next to the file first, so that a full disk cannot destroy it
-            let tmp = "{f}.fmt-{process_id()}"
-            if not write_file(tmp, t) or not move_file(tmp, f) {
+            // in one step, so that a full disk cannot destroy it; who may read it stays as it is
+            if not replace_file(f, t) {
                 eprint("error: cannot write `{f}`")
                 exit(1)
             }

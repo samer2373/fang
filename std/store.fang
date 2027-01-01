@@ -131,6 +131,11 @@ fn open_store(path: str) -> Result<Store, str> {
         }
         __store(s + 112, max(__load(s + 112), n))
         if k == __BATCH {
+            // the checksum tells an accident, not somebody who made this file to do harm
+            if not __whole(at + p + __HEAD, v) {
+                bad = true
+                break
+            }
             __apply(s, at + p + __HEAD, v)
             p += n
             continue
@@ -157,7 +162,15 @@ fn open_store(path: str) -> Result<Store, str> {
     if p < size or p < 8 {
         // an unfinished write from a crash: keep it aside, then continue after the last good record
         // (nobody was ever told that it was kept, so a full disk is no reason not to go on)
-        if p >= 8 { let _ = append_file("{path}.lost", all[p..size]) }
+        if p >= 8 {
+            // (for nobody else to read, like the store itself, and not where a link leads that somebody put there)
+            let aside = __syscall(2, __cstr("{path}.lost"), 0xA0441, 384, 0, 0, 0)
+            if aside >= 0 {
+                __syscall(91, aside, 384, 0, 0, 0, 0)
+                __write_fd(aside, all[p..size])
+                __syscall(3, aside, 0, 0, 0, 0, 0)
+            }
+        }
         if p < 8 { p = 0 }
         __syscall(77, fd, p, 0, 0, 0, 0)
         __syscall(8, fd, p, 0, 0, 0, 0)
@@ -170,6 +183,18 @@ fn open_store(path: str) -> Result<Store, str> {
     __store(s + 64, p)
     __reserve(s, 0, __spare(s, 0))
     return .Ok(Store{__id: __handle_new(s)})
+}
+// Are these `n` bytes records and nothing else, none of them longer than what is there?
+fn __whole(at: i64, n: i64) -> bool {
+    var left = n
+    while left >= __HEAD {
+        let k = __load(at + n - left + 8)
+        let v = __load(at + n - left + 16)
+        left -= __HEAD
+        if k < 0 or k > left or v < -1 or v > left - k { return false }
+        left -= k + max(v, 0)
+    }
+    return left == 0
 }
 // Makes the changes of a batch: `n` bytes of records.
 fn __apply(s: i64, at: i64, n: i64) {
@@ -769,7 +794,9 @@ fn __tidy(s: i64) {
     scratch {
         let path = __buf_text(s + 40)
         let tmp = "{path}.new"
-        fd = __syscall(2, __cstr(tmp), 0x80242, 384, 0, 0, 0)
+        // one that a crash left behind goes; what is opened then is new for certain, and no link to another file
+        remove_file(tmp)
+        fd = __syscall(2, __cstr(tmp), 0x800C2, 384, 0, 0, 0)
         if fd >= 0 {
             let st = [0; 18]
             if __syscall(5, __load(s + 32), __ptr(st), 0, 0, 0, 0) == 0 { __syscall(91, fd, st[3] & 511, 0, 0, 0, 0) }

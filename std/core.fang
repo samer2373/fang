@@ -1042,7 +1042,7 @@ fn read_file(path: str) -> ?str {
     var fd = 0
     var size = 0
     scratch {
-        fd = __syscall(2, __cstr(path), 0, 0, 0, 0, 0)
+        fd = __syscall(2, __cstr(path), 0x80000, 0, 0, 0, 0)
         let st = [0; 18]
         if fd >= 0 and __syscall(5, fd, __ptr(st), 0, 0, 0, 0) == 0 { size = st[6] }
     }
@@ -1064,7 +1064,8 @@ fn write_file(path: str, data: str) -> bool { return __write_mode(path, data, 57
 fn append_file(path: str, data: str) -> bool { return __write_mode(path, data, 1089, 438) }
 fn __write_mode(path: str, data: str, how: i64, mode: i64) -> bool {
     var fd = 0
-    scratch { fd = __syscall(2, __cstr(path), how, mode, 0, 0, 0) }
+    // (a program started meanwhile must not get it along)
+    scratch { fd = __syscall(2, __cstr(path), how | 0x80000, mode, 0, 0, 0) }
     if fd < 0 { return false }
     let ok = __write_fd(fd, data)
     return __syscall(3, fd, 0, 0, 0, 0, 0) == 0 and ok
