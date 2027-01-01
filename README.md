@@ -42,7 +42,7 @@ and nothing else: no other files, programs or network, no foreign code, no syste
 `fang run --allow read=data,connect=api.example.com:443 tool.fang` lets it do that much: the compiler refuses every other kind of access, and the Linux
 kernel every other folder and address (elsewhere whole kinds only: `--allow read,connect`).
 
-Programs run about as fast as C and Rust ([measured, with the cases where Fang loses](#speed)), a debug build takes about 5 ms, and the library has what an app
+Programs run about as fast as C and Rust ([measured, with the cases where Fang loses](#speed)), a debug build takes about 3 ms, and the library has what an app
 needs: web server, TLS, storage, JSON, windows. Linux, macOS, Windows and WebAssembly. It is young: read [the limits](#limits) first.
 
 ## Install
@@ -134,55 +134,81 @@ Their pages say how they were measured and where they lose.
 
 ## Speed
 
-i7-11800H, all compilers at their optimizing settings, best of 9 interleaved rounds, seconds, version 1.1.0, measured on 1 January 2027. Fang asks
+i7-11800H, all compilers at their optimizing settings, best of 9 interleaved rounds, seconds, version 1.2.0, measured on 1 January 2027. Fang asks
 Linux for huge pages, which the others do not; "4k" is Fang without that.
 
 | | Fang | Fang 4k | Rust 1.99.1 | Odin 2026-12 | Blood 0.0.23 | C (clang 21) |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | **0.354** | **0.354** | 0.508 | 0.545 | 0.864 | 0.546 |
-| nbody | 0.602 | 0.602 | 0.703 | 0.604 | 0.644 | **0.544** |
+| fib | **0.353** | **0.353** | 0.509 | 0.546 | 0.865 | 0.546 |
+| nbody | 0.603 | 0.603 | 0.704 | 0.604 | 0.643 | **0.545** |
 | spectral | **0.158** | **0.158** | 0.161 | 0.161 | 0.367 | **0.158** |
-| mandel | **0.906** | **0.906** | 0.932 | 0.933 | 0.935 | 0.936 |
-| matmul | **0.152** | 0.161 | 0.172 | 0.174 | 0.177 | 0.169 |
-| sieve | **0.059** | 0.079 | 0.099 | 0.137 | 0.140 | 0.080 |
-| trees | **0.205** | 0.209 | 0.366 | 0.385 | 0.409 | 0.370 |
-| hashmap | **0.054** | 0.068 | 0.077 | 0.067 | 0.068 | 0.065 |
-| sort | **0.155** | 0.179 | 0.178 | 0.251 | 0.199 | 0.203 |
-| dot | **0.294** | 0.332 | 0.347 | 0.341 | 0.335 | 0.308 |
-| spectral_par | 0.024 | **0.023** | **0.023** | 0.030 | 0.057 | 0.024 |
+| mandel | **0.907** | **0.907** | 0.933 | 0.933 | 0.935 | 0.936 |
+| matmul | **0.147** | 0.163 | 0.173 | 0.176 | 0.177 | 0.170 |
+| sieve | **0.062** | 0.083 | 0.099 | 0.137 | 0.140 | 0.080 |
+| trees | **0.205** | 0.206 | 0.363 | 0.384 | 0.408 | 0.371 |
+| hashmap | **0.054** | 0.067 | 0.077 | 0.067 | 0.067 | 0.064 |
+| sort | **0.153** | 0.177 | 0.178 | 0.252 | 0.199 | 0.201 |
+| dot | **0.301** | 0.333 | 0.347 | 0.338 | 0.326 | 0.305 |
+| spectral_par | **0.024** | **0.024** | 0.026 | 0.031 | 0.058 | 0.025 |
 | mandel_par | **0.068** | **0.068** | 0.070 | 0.071 | 0.071 | 0.070 |
-| matmul_par | **0.022** | 0.024 | 0.030 | 0.029 | 0.031 | 0.025 |
-| dot_par | 0.189 | 0.177 | **0.174** | **0.174** | 0.179 | 0.177 |
+| matmul_par | **0.021** | 0.025 | 0.030 | 0.028 | 0.031 | 0.025 |
+| dot_par | 0.194 | 0.177 | 0.177 | **0.176** | 0.181 | **0.176** |
 
-Compared by geometric mean, C takes 15% longer than Fang, Rust 21%, Odin 27% and Blood 47%. Without huge pages, which is the fairer comparison of the compilers, C takes 8% longer, Rust 14%, Odin 20%
-and Blood 38%. **Much of that comes from two programs**, `fib` (calls) and `trees` (many small objects). Over the other twelve, without huge pages, Fang and C are equal (C takes 1% longer), Rust takes 8% longer, Odin 13%, Blood 27%.
+Compared by geometric mean, C takes 15% longer than Fang, Rust 22%, Odin 27% and Blood 46%. Without huge pages, which is the fairer comparison of the compilers, C takes 8% longer, Rust 14%, Odin 19%
+and Blood 37%. **Much of that comes from two programs**, `fib` (calls) and `trees` (many small objects). Over the other twelve, without huge pages, Fang and C are equal, Rust takes 8% longer, Odin 12%, Blood 26%.
 
-**Where Fang loses:** `nbody` to C by 11%, because C is allowed to put `a*b+c` into one step there, which changes the last digits of results; Fang does it with `--fast-fp`. `dot_par` to all four by 6 to 9% with huge pages
-and to Rust and Odin by 2% without. Without huge pages also `dot` to C by 8% and `hashmap` by 5%. All five use LLVM for this, so large differences should not be expected.
+**Where Fang loses:** `nbody` to C by 11%, because C is allowed to put `a*b+c` into one step there, which changes the last digits of results; Fang does it with `--fast-fp`. `dot_par` to all four by 7 to 10% with huge pages
+and by 1% at most without. Without huge pages also to C: `dot` by 9%, `hashmap` by 5%, `sieve` by 4%. All five use LLVM for this, so large differences should not be expected.
 
 Huge pages depend on the state of the machine. This one had been running for 18 days and had few large pieces of free memory left. In `dot_par` sixteen threads ask for them at once, and Linux stopped them about 25 times
-per run to make room. What made the others faster where they were, and what 1.1 does about it, is in [CHANGES.md](CHANGES.md); see also `bench/NOTES.md`.
+per run to make room. See also `bench/NOTES.md`.
+
+**Sixteen longer programs**, closer to what programs do all day (`bench/work`), best of 7. They were written before anything in Fang was tuned for them, and 1.1.0 needed 1.8 times the time of C and 1.7 times that of Rust.
+Then we looked for the reasons and changed the compiler and the library, not the programs. So this is no longer a neutral test: it shows what was learned from them.
+
+| | Fang | Fang 4k | Rust | C | Blood |
+|---|---:|---:|---:|---:|---:|
+| json | 0.495 | 0.539 | **0.486** | 0.571 |  |
+| vm | 0.931 | 0.936 | 0.776 | **0.724** |  |
+| bignum | 0.355 | 0.355 | **0.354** | 0.355 | 0.386 |
+| text | 0.703 | 0.703 | 0.967 | **0.682** |  |
+| grid | 0.177 | 0.191 | 0.181 | 0.223 | **0.155** |
+| btree | **0.219** | 0.257 | 0.248 | 0.255 | 0.294 |
+| lz | 0.262 | 0.277 | **0.216** | 0.223 | 0.232 |
+| sha256 | 0.330 | 0.340 | **0.242** | 0.336 | 0.245 |
+| blur | 0.229 | 0.233 | 0.414 | **0.197** | 1.020 |
+| fft | 0.185 | 0.185 | 0.184 | **0.175** | 0.188 |
+| herd | 0.374 | 0.378 | **0.247** | 0.324 |  |
+| nn | 0.509 | 0.504 | 0.309 | **0.275** | 0.789 |
+| search | **0.326** | 0.374 | 0.339 | 0.343 | 0.351 |
+| strsort | **0.175** | 0.203 | 0.359 | 0.381 |  |
+| lu | **0.235** | 0.247 | 0.249 | 0.249 | 0.249 |
+| uneven | 0.193 | 0.203 | 0.286 | **0.192** | 0.287 |
+
+By geometric mean Fang takes as long as C, 4% less than Rust, and 19% less than Blood in the eleven programs that exist for it. Without huge pages it takes 5% longer than C, 1% longer than Rust and 15% less than Blood. Peak memory is about that of C and Rust.
+**Single programs differ much more than the mean.** Fang is far behind in `nn` (1.9 times C: there C knows while it compiles that a layer is ten wide), `herd` (1.5 times Rust), `sha256` (1.4 times Rust and Blood), `vm` (1.3 times C: the checks) and
+`lz` (1.2 times Rust), and far ahead in `strsort` and, against Rust and Blood, in `blur` and `uneven`. Optimized builds of these take 0.6 s with Fang, 0.1 s with C, 1.8 s with Rust and 0.8 s with Blood.
 
 Peak memory and processor time of eight ordinary programs, each written in the usual way of its language (`bench/memory`, best of 5):
 
 | | memory, Fang | Rust | time, Fang | Rust |
 |---|---:|---:|---:|---:|
-| logs: summary of a log of 30 MB | 83 MB | 53 MB | 0.13 s | 0.16 s |
-| csv: table to structs to JSON and back | 94 MB | 156 MB | 0.07 s | 0.19 s |
+| logs: summary of a log of 30 MB | 70 MB | 53 MB | 0.14 s | 0.16 s |
+| csv: table to structs to JSON and back | 98 MB | 156 MB | 0.07 s | 0.20 s |
 | text: building and changing a large text | 74 MB | 70 MB | 0.04 s | 0.07 s |
-| index: which word is in which line | 40 MB | 30 MB | 0.06 s | 0.08 s |
-| sortrec: sorting 500,000 records | 76 MB | 57 MB | 0.19 s | 0.28 s |
+| index: which word is in which line | 40 MB | 30 MB | 0.05 s | 0.08 s |
+| sortrec: sorting 500,000 records | 77 MB | 57 MB | 0.19 s | 0.28 s |
 | graph: shortest ways, a million edges | 40 MB | 36 MB | 0.05 s | 0.08 s |
-| longlive: 200,000 customers whose lists change | 71 MB | 47 MB | 0.07 s | 0.15 s |
-| lru: cache with 3 million requests | 32 MB | 12 MB | 0.12 s | 0.15 s |
+| longlive: 200,000 customers whose lists change | 72 MB | 47 MB | 0.06 s | 0.15 s |
+| lru: cache with 3 million requests | 30 MB | 12 MB | 0.11 s | 0.15 s |
 
-**Fang needs more memory than Rust in seven of the eight**, up to 2.6 times as much: loops give memory back in portions, and a list that grows leaves its old block behind until then, where Rust uses both again at once. In processor time Fang is ahead
-in all eight (1.0.0 was behind in three).
+**Fang needs more memory than Rust in seven of the eight**, up to 2.5 times as much: loops give memory back in portions, and a list that grows leaves its old block behind until then, where Rust uses both again at once. In processor time Fang is ahead
+in all eight.
 Rust's own map is slower than others that can be had for it, and Fang has CSV and JSON in its library, which the Rust program does by hand: another choice there would change these numbers.
 
-Debug build of the 14 small programs above (median program, best of 5 builds each): **Fang 4.7 ms**, C 44 ms, Rust 53 ms, Odin 274 ms,
-Blood 552 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
-compiles itself, 30,600 lines with the library, in about 0.25 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 28 s.
+Debug build of the 14 small programs above (median program, best of 5 builds each): **Fang 3.1 ms**, C 44 ms, Rust 54 ms, Odin 277 ms,
+Blood 548 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
+compiles itself, 38,300 lines with the library, in about 0.25 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 28 s.
 
 ## Can an AI use a language it has never seen?
 
@@ -240,8 +266,8 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/compat.py`: the programs of an older version must compile and pass with the new one.
 - `tests/fuzz_syntax.py`: damaged programs; the compiler must answer, not crash. `tests/storm.py`: damaged pictures, archives, JSON, expressions, keys, messages, fonts and stores; before 1.0 it tried 14 million.
 
-Eight times an AI model was asked to break the language: memory errors, data races, false proofs and silent wrong results came out, most of all in the first rounds. Every one was reproduced and
-fixed, and almost all have a regression test. [What they found](docs/ATTACKS.md).
+Eight times an AI model was asked to break the language: memory errors, data races, false proofs and silent wrong results came out, most of all in the first rounds. For 1.2 six of them took one part each,
+with the security bugs of other languages as a guide, and found more, some of it there since the first version. Every mistake was reproduced and fixed, and almost all have a regression test; what stays as it is, is named there and below. [What they found](docs/ATTACKS.md).
 
 ## Limits
 

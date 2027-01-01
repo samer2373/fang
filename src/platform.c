@@ -545,7 +545,8 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 44: { NEED(); int r = NET(send)((SOCKET)x->h, (char *)b, c > 1 << 30 ? 1 << 30 : (int)c, 0); return r < 0 ? rt_net_err() : r; }
   case 48: NEED(); return NET(shutdown)((SOCKET)x->h, (int)b) ? rt_net_err() : 0;
   case 49: { NEED(); struct sockaddr_storage s; int z = rt_to_sa(b, &s); return NET(bind)((SOCKET)x->h, (void *)&s, z) ? rt_net_err() : 0; }
-  case 50: NEED(); return NET(listen)((SOCKET)x->h, SOMAXCONN) ? rt_net_err() : 0;
+  // so many may wait while the server starts again (SOMAXCONN_HINT: a negative number; with SOMAXCONN Windows takes a few hundred and turns others away)
+  case 50: NEED(); return NET(listen)((SOCKET)x->h, -4096) ? rt_net_err() : 0;
   case 51: { NEED(); struct sockaddr_storage s; int z = sizeof s; if (NET(getsockname)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); rt_from_sa(&s, b); return 0; }
   case 52: { NEED(); struct sockaddr_storage s; int z = sizeof s; if (NET(getpeername)((SOCKET)x->h, (void *)&s, &z)) return rt_net_err(); rt_from_sa(&s, b); return 0; }
   case 54: { NEED(); if (b == 41) { int no = 0; return NET(setsockopt)((SOCKET)x->h, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&no, 4) ? rt_net_err() : 0; } int y = 1; // an address in use must stay refused, which SO_REUSEADDR would change here

@@ -15,7 +15,7 @@
 
 ## First things for what comes next
 
-Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[j - 1], ...)`) keep it in a register. Still open:
+Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[j - 1], ...)`) keep it in a register. Done in 1.2.0: what made sixteen longer programs slower than C and Rust (`bench/work`), but for a few; and a round of attacks with the security bugs of other languages as a guide. Still open:
 
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
 - Memory: a list or map that grows leaves its old, smaller block behind until a loop gives it back, where Rust uses it again at once. That looks like a large part of what Fang needs more in `bench/memory` (reckoned for `longlive`, not measured for the others). Using it again
