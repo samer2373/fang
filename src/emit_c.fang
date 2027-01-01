@@ -1871,6 +1871,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     for t in 1..self.types.len { self.emit_type(t) }
     let usual = self.usual_fns()
     for i in 1..self.insts.len {
+        if not self.insts[i].done { continue }
         let title = self.syms[self.fns[self.insts[i].decl].sym]
         let last_words = (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std
         if last_words { self.w("COLD ") } else if not usual[i] { self.w("__attribute__((cold)) ") }
@@ -1891,6 +1892,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     let head = self.out
     self.out = List<u8>{}
     for i in 1..self.insts.len {
+        if not self.insts[i].done { continue }
         self.cur_ret = self.insts[i].ret
         self.cur_inst = i
         let title = self.syms[self.fns[self.insts[i].decl].sym]
@@ -1967,7 +1969,7 @@ fn Comp.calls_under(self, n: i64, mut out: List<i64>) {
 fn Comp.values_c(mut self) {
     var done = [false; self.insts.len]
     for i in self.fnvals {
-        if done[i] { continue }
+        if done[i] or not self.insts[i].done { continue }
         done[i] = true
         let f = self.insts[i]
         self.w("static ")

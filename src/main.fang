@@ -8,6 +8,7 @@ use "lex"
 use "parse"
 use "types"
 use "check"
+use "chains"
 use "last"
 use "tidy"
 use "tables"
@@ -34,7 +35,7 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "args collections json mcp fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing compiler"
+const MODULES = "args collections json mcp fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing parts compiler"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -45,6 +46,7 @@ fn module_text(name: str) -> str {
         "zip" => embed("../std/zip.fang"),
         "work" => embed("../std/work.fang"),
         "growing" => embed("../std/growing.fang"),
+        "parts" => embed("../std/parts.fang"),
         "postgres" => embed("../std/postgres.fang"),
         "image" => embed("../std/image.fang"),
         "time" => embed("../std/time.fang"),
@@ -760,6 +762,7 @@ fn main() {
     // (to try things out: after how many bytes a loop gives memory back; 0: in every round)
     c.tidy_after = (env("FANG_TIDY") ?? "").parse_int() ?? 1048576
     c.no_tidy = env("FANG_TIDY") == "off"
+    c.no_chains = env("FANG_CHAINS") == "off"
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
     if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs) }

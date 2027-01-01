@@ -363,7 +363,7 @@ const SWAPS = "<~<= <=~< >~>= >=~> ==~!= !=~== +~- -~+ *~+ /~* %~/ and~or or~and
 
 // ---- permissions ----
 // Std functions that touch the world, and the permission each one needs.
-const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin read_bytes:stdin input_waiting:stdin file_info:read list_dir:read full_path:read data_dir:write make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net connect_in:connect lookup:connect serve_file:read run_capture:run run_once:run run_patiently:run run_tests:run open_window:window is_link:read lookup_all:connect private_dir:write drop_private_dir:write __keep_private:write"
+const POWERS = "read_file:read move_file:write write_file:write append_file:write write_exe:write remove_file:write run_process:run run_all:run args:args env:env read_stdin:stdin read_line:stdin read_bytes:stdin input_waiting:stdin file_info:read open_lines:read csv_reader:read list_dir:read full_path:read data_dir:write make_dir:write remove_dir:write rename:write replace_file:write open_store:read open_store:write listen_on:net connect_in:connect lookup:connect serve_file:read run_capture:run run_once:run run_patiently:run run_tests:run open_window:window is_link:read lookup_all:connect private_dir:write drop_private_dir:write __keep_private:write"
 
 struct Power { name: str, chain: str, pos: i64 }
 

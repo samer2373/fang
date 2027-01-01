@@ -2794,7 +2794,7 @@ fn Comp.emit_x86(mut self) -> str {
     } else { self.call_inst(self.main_inst) }
     self.movi(RDI, 0)
     self.call_inst(self.rt[6])
-    for i in 1..self.insts.len { self.fn_x(i) }
+    for i in 1..self.insts.len { if self.insts[i].done { self.fn_x(i) } }
     while self.code.len & 15 != 0 { self.b(0xCC) }
     // link
     let hdr = 176
@@ -2804,6 +2804,7 @@ fn Comp.emit_x86(mut self) -> str {
     for q in 0..self.callfix.len / 2 {
         let at = self.callfix[q * 2]
         let to = self.fnpos[self.callfix[q * 2 + 1]]
+        if to == 0 { panic("a mistake in the compiler: function {self.callfix[q * 2 + 1]} is called, but was never checked") }
         if at < 0 { put32(mut self.code, 0 - at, base + to) } else { put32(mut self.code, at, to - at - 4) }
     }
     let cv = self.code.view_mut()

@@ -1,0 +1,775 @@
+// Chains without lists in between.
+//
+//     let t = xs.filter(|x| x % 3 == 0).map(|x| x * 2).sum()
+//
+// is, as the library has it, three loops and two lists. Here it becomes one loop:
+//
+//     { let $s = xs; var $r = 0; for $0 in $s { if $0 % 3 == 0 { let $1 = $0 * 2; $r += $1 } }; $r }
+//
+// and `for x in xs.filter(..) { ... }` a loop over `xs` itself. (Wadler, Deforestation, 1990, is the general idea; here the chain is taken
+// apart by name, as the list functions of the library are few.)
+//
+// What the program does must stay the same. In the chain as written the first lambda is done with all elements before the second one begins.
+// Lambdas cannot change variables, and what goes through here leads to nothing that can be written to, so they can only notice each other's order
+// by what they do outside: print, read files and so on. So one of them may do such things, if the others do nothing of the kind and cannot fail either.
+// If nobody prints or the like, it does not show where in the chain the program stops (only the message may name another mistake of the same chain). But
+// it has to stop: behind `any` and `find` the steps before go on to the end, unless they cannot fail.
+// What a lambda does is found out from the source, before its types are known: when in doubt, the lists are made.
+use "types"
+
+const TRAPS = 1         // may stop the program, or not come to an end
+const ACTS = 2          // may do something that shows outside, or nobody knows
+const LOOKS = 4         // may read what does not lie in its variables: a store, a file
+const TAKES = 8         // may ask for memory
+
+struct Step { how: str, arg: i64, call: i64, from: i64, to: i64, does: i64, inst: i64, env: i64, inline: i64, here: bool }
+struct Seek { params: List<(i64, i64)>, bound: List<i64>, here: bool, seen: List<i64>, todo: List<i64>, does: i64 }
+
+// Functions of the core that neither fail nor do anything but look at what they get; the second ones ask for memory.
+const HARMLESS = " trim trim_start trim_end starts_with ends_with contains find_from rfind index index_from has get first last after parse_int parse_float is_digit is_upper is_lower is_alpha is_alnum is_space min max round ceil clamp same "
+const MAKERS = " upper lower split lines to_list "
+const ON_STEPS = " map filter filter_map "
+const ON_ENDS = " sum any all count find fold largest smallest first last has index_of join sorted "
+
+// The function of the core that the checked call `n` is for, or "".
+fn Comp.core_call(self, n: i64) -> str {
+    let c = self.nodes[n]
+    if c.kind != NK.Call or c.flag == 4 { return "" }
+    let d = self.fns[self.insts[c.x].decl]
+    let f = self.files[d.file]
+    if not f.is_std or f.module or d.recv != 0 and d.recv != self.s_List { return "" }
+    let name = self.syms[d.sym]
+    return if name == "find" and d.nparams != 2 { "" } else { name }
+}
+// A list that was made a slice for the call, as the list.
+fn Comp.bare_list(self, n: i64) -> i64 {
+    let s = self.nodes[n]
+    return if s.kind == NK.Slice and s.b == 0 and s.c == 0 and self.is_list(self.nodes[s.a].ty) { s.a } else { n }
+}
+fn Comp.on_chain(self, di: i64) -> bool {
+    if di == 0 or self.no_chains or self.in_std or self.quiet or self.noting { return false }
+    let d = self.fns[di]
+    let f = self.files[d.file]
+    if not f.is_std or f.module or d.recv != 0 and d.recv != self.s_List { return false }
+    let name = self.syms[d.sym]
+    return ON_STEPS.contains(" {name} ") or ON_ENDS.contains(" {name} ")
+}
+fn Comp.holds_fn(self, t: i64, mut seen: List<i64>) -> bool {
+    let ty = self.types[t]
+    if ty.kind == TyK.Fn { return true }
+    if ty.kind == TyK.Slice or ty.kind == TyK.Array or ty.kind == TyK.Opt or ty.kind == TyK.Ref { return self.holds_fn(ty.elem, mut seen) }
+    if ty.kind != TyK.Struct and ty.kind != TyK.Enum or seen.has(t) { return false }
+    seen.push(t)
+    for i in 0..ty.nargs { if self.holds_fn(self.tylist[ty.args + i], mut seen) { return true } }
+    for i in 0..ty.nfields {
+        let f = self.fields[ty.fields + i]
+        if ty.kind == TyK.Struct { if self.holds_fn(f.ty, mut seen) { return true } } else { for j in 0..f.nptys { if self.holds_fn(self.tylist[f.ptys + j * 2], mut seen) { return true } } }
+    }
+    return false
+}
+// May values of this type go from step to step? Nothing in them may be written to by others, nor be a function or a slice.
+fn Comp.goes_through(mut self, t: i64) -> bool {
+    var seen: List<i64> = []
+    return t != self.t_err and t != self.t_void and not self.has_ptr(t, 1) and not self.holds_slice(t, -1) and not self.holds_fn(t, mut seen)
+}
+
+// ---- what a lambda does ----
+fn Comp.does(mut self, body: i64, mut s: Seek) -> i64 {
+    let q = self.quiet
+    self.quiet = true
+    self.binders(body, false, mut s.bound)
+    self.does_in(body, mut s)
+    s.here = false
+    s.params.clear()
+    while s.todo.len > 0 {
+        if (s.does & ACTS) != 0 { break }
+        let d = self.fns[s.todo.pop()!]
+        s.bound.clear()
+        for i in 0..d.nparams { s.bound.push(self.params[d.params + i].sym) }
+        self.binders(d.body, false, mut s.bound)
+        self.does_in(d.body, mut s)
+    }
+    self.quiet = q
+    return s.does
+}
+// Every name that something in `n` may give to a value.
+fn Comp.binders(self, n0: i64, pat: bool, mut out: List<i64>) {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return }
+        let named = match nd.kind { .Name => pat, .Field, .Method, .FieldInit, .DotName, .StructLit => false, else => nd.sym != 0 }
+        if named and not out.has(nd.sym) { out.push(nd.sym) }
+        if nd.kind == NK.ForIn and nd.x != 0 { out.push(nd.x) }
+        let p = pat or nd.kind == NK.Pat
+        self.binders(nd.a, p or nd.kind == NK.Lambda, mut out)
+        self.binders(nd.b, p, mut out)
+        self.binders(nd.c, p, mut out)
+        self.binders(nd.d, p, mut out)
+        n = nd.next
+    }
+}
+// The type of `n`, which nobody has checked yet, if that is easy to see; else 0.
+fn Comp.type_seen(mut self, n: i64, s: Seek) -> i64 {
+    let nd = self.nodes[n]
+    if nd.ty != 0 { return nd.ty }
+    match nd.kind {
+        .Str, .Interp => { return self.t_str }
+        .Int => { return self.t_i64 }
+        .Float => { return self.t_f64 }
+        .Bool => { return self.t_bool }
+        .Name => {
+            if s.bound.has(nd.sym) { return 0 }
+            for p in s.params { if p.0 == nd.sym { return p.1 } }
+            let l = if s.here { self.sym_local[nd.sym] as i64 } else { 0 }
+            return if l != 0 { self.locals[l].ty as i64 } else { 0 }
+        }
+        .Field, .Index, .Method => {
+            var t = self.type_seen(nd.a, s)
+            if t != 0 and self.types[t].kind == TyK.Ref { t = self.types[t].elem }
+            if t == 0 { return 0 }
+            self.layout(t)
+            if nd.kind == NK.Index { return if t == self.t_str { self.t_u8 } else if nd.c != 0 or self.is_map(t) { 0 } else { self.elem_of(t) } }
+            if nd.kind == NK.Field {
+                if nd.sym == self.s_len { return self.t_i64 }
+                let f = self.find_field(t, nd.sym)
+                return if f >= 0 { self.fields[f].ty as i64 } else { 0 }
+            }
+            let m = self.find_method(t, nd.sym, nd.pos)
+            if m == 0 or self.fns[m].ntparams > 0 or self.fns[m].ret == 0 { return 0 }
+            return self.resolve(self.fns[m].ret, true)
+        }
+        .Bin => {
+            if nd.op as i64 >= Op.Eq as i64 and nd.op as i64 <= Op.LOr as i64 { return self.t_bool }
+            let a = self.type_seen(nd.a, s)
+            return if a != 0 and not self.is_lit(nd.a) { a } else { self.type_seen(nd.b, s) }
+        }
+        .Un => { return self.type_seen(nd.a, s) }
+        else => { return 0 }
+    }
+    return 0
+}
+fn Comp.does_in(mut self, n0: i64, mut s: Seek) {
+    var n = n0
+    while n != 0 and (s.does & ACTS) == 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return }
+        match nd.kind {
+            .Print, .ParFor, .Scratch => { s.does |= ACTS }
+            .Index, .Slice, .Unwrap, .While, .Assert, .Require => { s.does |= TRAPS }
+            .New, .ArrayLit => { s.does |= TAKES }
+            .ArrayRep => { s.does |= TAKES | TRAPS }
+            .Interp => {
+                s.does |= TAKES
+                var p = nd.a as i64
+                while p != 0 {
+                    if self.nodes[p].b != 0 { s.does |= TRAPS }
+                    if not self.is_plain(self.nodes[p].a, s) { self.own_ways(mut s) }
+                    p = self.nodes[p].next
+                }
+            }
+            .ForIn => {
+                let t = self.type_seen(nd.a, s)
+                if t == 0 or self.types[t].kind == TyK.Struct and not self.is_list(t) and not self.is_map(t) { self.own_ways(mut s) }
+            }
+            .Cast => { if self.nodes[nd.b].kind != NK.TName or not " i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 ".contains(" {self.syms[self.nodes[nd.b].sym]} ") { s.does |= TRAPS } }
+            .Assign => { if nd.op != Op.None { s.does |= TRAPS | TAKES } }
+            .Un => { if nd.op == Op.Neg and self.nodes[nd.a].kind != NK.Int and self.type_kind(nd.a, s) != TyK.Float { s.does |= TRAPS } }
+            .Bin => {
+                if nd.op == Op.Eq or nd.op == Op.Ne { if not self.is_plain(nd.a, s) and not self.is_plain(nd.b, s) { self.own_ways(mut s) } } else if (nd.op as i64) < Op.Eq as i64 {
+                    let k = self.type_kind(n, s)
+                    let by = self.nodes[nd.b]
+                    let plain = nd.op == Op.WAdd or nd.op == Op.WSub or nd.op == Op.WMul or nd.op == Op.And or nd.op == Op.Or or nd.op == Op.Xor
+                    if k == TyK.Str or k == TyK.Err and nd.op == Op.Add { s.does |= TAKES }
+                    if k != TyK.Float and k != TyK.Str and not plain and not ((nd.op == Op.Div or nd.op == Op.Rem) and by.kind == NK.Int and by.x > 0) { s.does |= TRAPS }
+                }
+            }
+            .StructLit => {
+                // fields that are left out may have a value that is worked out
+                let d = self.sym_type[self.seen(self.nodes[nd.a].sym, self.nodes[nd.a].pos)] as i64
+                if d == 0 { s.does |= ACTS } else { for i in 0..self.tdecls[d].nfields {
+                    let f = self.fields[self.tdecls[d].fields + i]
+                    if f.init > 0 { self.does_fn(self.sym_fn[f.init], false, mut s) }
+                    if f.node != 0 and self.nodes[f.node].kind == NK.TName and f.init == 0 { s.does |= TRAPS }
+                } }
+            }
+            .Name => {
+                if not s.bound.has(nd.sym) and not self.is_param(nd.sym, s) {
+                    let l = if s.here { self.sym_local[nd.sym] as i64 } else { 0 }
+                    var seen: List<i64> = []
+                    if l != 0 { if self.holds_fn(self.locals[l].ty, mut seen) { s.does |= ACTS } } else {
+                        let f = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
+                        if f != 0 { self.does_fn(f, false, mut s) }
+                    }
+                }
+            }
+            .Call => { self.does_call(nd, mut s) }
+            .Method => { self.does_method(nd, mut s) }
+            else => {}
+        }
+        // (the name of a function that is called is looked at above)
+        if nd.kind != NK.Call or self.nodes[nd.a].kind != NK.Name { self.does_in(nd.a, mut s) }
+        self.does_in(nd.b, mut s)
+        self.does_in(nd.c, mut s)
+        self.does_in(nd.d, mut s)
+        n = nd.next
+    }
+}
+// A number, text or bool?
+fn Comp.is_plain(mut self, n: i64, s: Seek) -> bool {
+    let t = self.type_seen(n, s)
+    return self.is_num(t) or t != 0 and (t == self.t_str or t == self.t_bool)
+}
+fn Comp.is_param(self, sym: i64, s: Seek) -> bool {
+    for p in s.params { if p.0 == sym { return true } }
+    return false
+}
+fn Comp.type_kind(mut self, n: i64, s: Seek) -> TyK {
+    let t = self.type_seen(n, s)
+    return if t == 0 { TyK.Err } else { self.types[t].kind }
+}
+// Printing and comparing a value, and a loop over it, may use methods of the program.
+fn Comp.own_ways(mut self, mut s: Seek) { for name in ["show", "items", "next"] { self.does_named(self.intern(name), true, mut s) } }
+fn Comp.does_named(mut self, sym: i64, own: bool, mut s: Seek) -> bool {
+    var found = false
+    for i in 1..self.fns.len {
+        if self.fns[i].sym != sym or own and self.files[self.fns[i].file].is_std { continue }
+        found = true
+        self.does_fn(i, false, mut s)
+    }
+    return found
+}
+fn Comp.does_call(mut self, nd: Node, mut s: Seek) {
+    let c = self.nodes[nd.a]
+    if c.kind != NK.Name {
+        s.does |= TRAPS | TAKES
+        return
+    }
+    let here = s.here and self.sym_local[c.sym] != 0
+    if s.bound.has(c.sym) or here or self.is_param(c.sym, s) {
+        // a function in a variable: made in here, or looked at as what somebody was given
+        if here and not s.bound.has(c.sym) { s.does |= ACTS }
+        s.does |= TRAPS | TAKES
+        return
+    }
+    for i in 0..IN.Count as i64 {
+        if self.intrin[i] != c.sym { continue }
+        match i as IN {
+            .Syscall, .Store, .SetSlot, .Claim, .Zero, .Copy => { s.does |= ACTS }
+            .Slot, .Load, .Mem => { s.does |= LOOKS | TRAPS }
+            .Grow => { s.does |= TAKES }
+            else => {}
+        }
+        return
+    }
+    let f = self.sym_fn[self.seen(c.sym, c.pos)] as i64
+    if f == 0 { s.does |= ACTS } else { self.does_fn(f, false, mut s) }
+}
+fn Comp.does_method(mut self, nd: Node, mut s: Seek) {
+    let b = self.nodes[nd.a]
+    // `Shape.Circle(r)`
+    if b.kind == NK.TName or b.kind == NK.Name and not s.bound.has(b.sym) and not self.is_param(b.sym, s) and not (s.here and self.sym_local[b.sym] != 0) and self.sym_type[self.seen(b.sym, b.pos)] != 0 { return }
+    var t = self.type_seen(nd.a, s)
+    if t != 0 and self.types[t].kind == TyK.Ref { t = self.types[t].elem }
+    if t != 0 {
+        let m = self.find_method(t, nd.sym, nd.pos)
+        if m != 0 {
+            let e = if self.is_map(t) { self.tylist[self.types[t].args] as i64 } else { self.elem_of(t) }
+            self.does_fn(m, t == self.t_str or e != 0 and (self.is_num(e) or e == self.t_str or e == self.t_bool), mut s)
+            return
+        }
+    }
+    let f = self.sym_fn[self.seen(nd.sym, nd.pos)] as i64
+    let any = self.does_named(nd.sym, false, mut s)
+    if f != 0 { self.does_fn(f, false, mut s) } else if not any { s.does |= TRAPS | TAKES }       // a function in a field: made in here
+}
+// `plain`: on a list or map of numbers or texts
+fn Comp.does_fn(mut self, f: i64, plain: bool, mut s: Seek) {
+    let d = self.fns[f]
+    let file = self.files[d.file]
+    let name = self.syms[d.sym]
+    if d.ext != 0 {
+        s.does |= ACTS
+        return
+    }
+    if file.is_std and not file.module {
+        if name == "find" and d.recv != 0 or HARMLESS.contains(" {name} ") or MAKERS.contains(" {name} ") {
+            if MAKERS.contains(" {name} ") { s.does |= TAKES }
+            // (these compare values)
+            if not plain and " has get index_of ".contains(" {name} ") { self.own_ways(mut s) }
+            return
+        }
+        if name == "panic" or name == "must" {
+            s.does |= TRAPS
+            return
+        }
+    }
+    s.does |= TRAPS | TAKES
+    if s.seen.has(f) { return }
+    s.seen.push(f)
+    s.todo.push(f)
+}
+
+// ---- the chain ----
+// The lambda (or function) that the checked `arg` is: what it does, and whether its body can stand in the loop itself.
+fn Comp.step_fn(mut self, mut st: Step, looped: bool) -> bool {
+    let a = self.nodes[st.arg]
+    var inst = 0
+    if a.kind == NK.FnRef { inst = a.x } else if a.kind == NK.Retype and self.nodes[a.a].kind == NK.New {
+        let lit = self.nodes[self.nodes[a.a].a]
+        if lit.kind != NK.StructLit or self.nodes[lit.b].kind != NK.FieldInit { return false }
+        let code = self.nodes[self.nodes[lit.b].a]
+        if code.kind != NK.FnRef { return false }
+        inst = code.x
+        st.env = a.a
+    } else { return false }
+    st.inst = inst
+    let fi = self.insts[inst]
+    let d = self.fns[fi.decl]
+    if d.ext != 0 or d.ntparams > 0 and self.syms[d.sym] != "lambda" { return false }
+    var s = Seek{here: self.syms[d.sym] == "lambda"}
+    let given = if st.env != 0 { fi.nparams as i64 - 1 } else { fi.nparams as i64 }
+    for i in 0..given { s.params.push((self.params[d.params + i].sym as i64, self.tylist[fi.ptys + i] as i64)) }
+    if not s.here {
+        st.does = self.does(d.body, mut s) | TRAPS
+        return true
+    }
+    // behind the variables that it took along
+    var first = self.nodes[d.body].a as i64
+    var plain = not self.listy(fi.ret)
+    for i in 0..given { if self.listy(self.tylist[fi.ptys + i]) { plain = false } }
+    while self.nodes[first].kind == NK.Let and self.nodes[first].flag == 2 and st.env != 0 and self.nodes[self.nodes[first].b].kind == NK.Field and self.nodes[self.nodes[self.nodes[first].b].a].sym == self.intern("$env") {
+        let l = self.sym_local[self.nodes[first].sym] as i64
+        if l == 0 { return false }
+        if looped {
+            // the loop may change these variables, and the lambda has what they were before
+            if self.has_ptr(self.locals[l].ty, 0) and self.locals[l].ty as i64 != self.t_str { return false }
+            if self.locals[l].mutable or self.locals[l].by_ref { plain = false }
+        }
+        first = self.nodes[first].next
+    }
+    st.does = self.does(first, mut s)
+    let r = self.nodes[first]
+    if plain and r.kind == NK.Return and r.next == 0 and r.a != 0 and not self.gets_out(r.a) { st.inline = r.a }
+    return true
+}
+// Is there a `return` or `try` in `n`, or something that keeps its own account of where it stands?
+fn Comp.gets_out(self, n0: i64) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind == NK.Return or nd.kind == NK.Try or nd.kind == NK.Break or nd.kind == NK.Continue { return true }
+        if nd.kind != NK.Lambda and (self.gets_out(nd.a) or self.gets_out(nd.b) or self.gets_out(nd.c) or self.gets_out(nd.d)) { return true }
+        n = nd.next
+    }
+    return false
+}
+fn beside(a: i64, b: i64) -> bool { return (a & 7) == 0 or (b & 7) == 0 or ((a | b) & ACTS) == 0 }
+
+// The steps that `n` is made by, the last one first, as far as they can be done in one loop with what comes after them, which does `after`.
+fn Comp.steps_of_chain(mut self, n0: i64, after: i64, looped: bool, mut all: i64) -> List<Step> {
+    var out: List<Step> = []
+    var n = self.bare_list(n0)
+    all = after
+    while true {
+        let how = self.core_call(n)
+        if how == "" or not ON_STEPS.contains(" {how} ") { break }
+        let xs = self.nodes[n].b as i64
+        var st = Step{how: how, call: n, arg: self.nodes[xs].next, from: self.types[self.nodes[xs].ty].elem, to: self.elem_of(self.nodes[n].ty)}
+        if not self.goes_through(st.from) or not self.goes_through(st.to) or not self.step_fn(mut st, looped) { break }
+        if not beside(all, st.does) { break }
+        all |= st.does
+        out.push(st)
+        n = self.bare_list(xs)
+    }
+    return out
+}
+// A value that can be worked out at any time.
+fn Comp.any_time(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind { .Int, .Float, .Str, .Bool, .None, .Local => true, .Field, .Wrap => self.any_time(nd.a), else => false }
+}
+// The call `n` will not be made.
+fn Comp.forget(mut self, inst: i64, value: bool) {
+    self.insts[inst].wanted -= 1
+    var i = self.calls.len - 1
+    while i >= 0 and self.calls[i] != inst { i -= 1 }
+    if i >= 0 { self.calls[i] = 0 }
+    if not value { return }
+    i = self.fnvals.len - 1
+    while i >= 0 and self.fnvals[i] != inst { i -= 1 }
+    if i >= 0 {
+        self.fnvals.remove(i)
+        self.fntys.remove(i)
+    }
+}
+fn Comp.drop_steps(mut self, steps: List<Step>) {
+    for st in steps {
+        self.forget(self.nodes[st.call].x, false)
+        if st.inline != 0 { self.forget(st.inst, true) }
+    }
+}
+fn Comp.at_step(mut self, i: i64) -> i64 { return self.intern("$${i}") }
+fn Comp.typed_let(mut self, pos: i64, sym: i64, t: i64, init: i64, changes: bool) -> i64 {
+    let l = self.new_let(pos, sym, init, changes)
+    let tn = self.tnode(NK.TName, pos, 0, 0, t)
+    self.nodes[l].a = tn as i32
+    return l
+}
+fn Comp.blk(mut self, pos: i64, first: i64) -> i64 { return self.node(NK.Block, pos, first, 0) }
+fn Comp.if_node(mut self, pos: i64, cond: i64, yes: i64) -> i64 { return self.node(NK.If, pos, cond, self.blk(pos, yes)) }
+fn Comp.is_true(mut self, pos: i64) -> i64 {
+    let b = self.node(NK.Bool, pos, 0, 0)
+    self.nodes[b].x = 1
+    return b
+}
+// What the lambda of `st` gives for the variables `xs`
+fn Comp.step_value(mut self, pos: i64, st: Step, number: i64, xs: List<i64>) -> i64 {
+    let fi = self.insts[st.inst]
+    let d = self.fns[fi.decl]
+    if st.inline != 0 {
+        // { let x = $0; x * 2 }
+        var lets = 0
+        for i, x in xs { lets = self.link(lets, self.typed_let(pos, self.params[d.params + i].sym, self.tylist[fi.ptys + i], self.name_node(pos, x), false)) }
+        let v = self.node(NK.Seq, pos, lets, self.clone1(st.inline))
+        self.nodes[v].flag = 8
+        let t = self.tnode(NK.TName, pos, 0, 0, fi.ret)
+        self.nodes[v].c = t as i32
+        return v
+    }
+    let f = self.tnode(NK.FnRef, pos, 0, 0, self.nodes[st.arg].ty)
+    self.nodes[f].x = st.inst
+    self.nodes[f].flag = 8
+    if st.env != 0 { self.nodes[f].b = self.name_node(pos, self.intern("$$e{number}")) as i32 }
+    var args = 0
+    for x in xs { args = self.link(args, self.name_node(pos, x)) }
+    return self.node(NK.Call, pos, f, args)
+}
+// What stands before the loop: what is gone through, and what the lambdas took along.
+fn Comp.before_steps(mut self, pos: i64, steps: List<Step>, last: Step, mut source: i64) -> i64 {
+    let first = steps[steps.len - 1]
+    let xs = self.nodes[first.call].b as i64
+    self.nodes[xs].next = 0
+    source = self.bare_list(xs)
+    var all = 0
+    if not self.calls_text(source, "lines") and not self.calls_text(source, "split") {
+        let s = self.intern("$$s")
+        all = self.new_let(pos, s, xs, false)
+        source = self.name_node(pos, s)
+    }
+    var i = steps.len
+    while i >= 0 {
+        let st = if i == 0 { last } else { steps[i - 1] }
+        if st.env != 0 and st.inline == 0 { all = self.link(all, self.new_let(pos, self.intern("$$e{i}"), st.env, false)) }
+        i -= 1
+    }
+    return all
+}
+// The body of the loop: the steps, and `then` for what has come through them, which is in the variable `$$0`.
+fn Comp.through_steps(mut self, pos: i64, steps: List<Step>, then: i64) -> i64 {
+    var body = then
+    for i in 0..steps.len {
+        let st = steps[i]
+        let x = self.at_step(self.changed_before(steps, i + 1))
+        let y = self.at_step(self.changed_before(steps, i))
+        let v = self.step_value(pos, st, i + 1, [x])
+        if st.how == "map" { body = self.link(self.typed_let(pos, y, st.to, v, false), body) } else if st.how == "filter" { body = self.if_node(pos, v, body) } else {
+            let n = self.node(NK.IfLet, pos, v, self.blk(pos, body))
+            self.nodes[n].sym = y as i32
+            body = n
+        }
+    }
+    return body
+}
+// How many of the steps from `i` on give another value than they get: each has a variable of its own, numbered from the end.
+fn Comp.changed_before(self, steps: List<Step>, i: i64) -> i64 {
+    var k = 0
+    for j in 0..i { if steps[j].how != "filter" { k += 1 } }
+    return k
+}
+fn Comp.loop_over(mut self, pos: i64, steps: List<Step>, source: i64, body: i64) -> i64 {
+    let n = self.node(NK.ForIn, pos, source, 0)
+    self.nodes[n].sym = self.at_step(self.changed_before(steps, steps.len)) as i32
+    self.nodes[n].c = self.blk(pos, body) as i32
+    return n
+}
+
+// `n` has been checked, and nobody goes on with what it makes: can it be one loop?
+fn Comp.fuse(mut self, n: i64) {
+    if self.no_chains or self.in_std or self.quiet or self.noting or self.diags.len > 0 { return }
+    let c = self.nodes[n]
+    let pos = c.pos as i64
+    var name = self.core_call(n)
+    if name == "" { return }
+    var end = Step{how: name}
+    var list = n
+    if ON_STEPS.contains(" {name} ") { name = "" } else if not ON_ENDS.contains(" {name} ") { return } else { list = c.b }
+    let arg = if name == "" { 0 } else { self.nodes[list].next as i64 }
+    let elem = if name == "" { self.elem_of(c.ty) } else { self.elem_of(self.nodes[list].ty) }
+    let scalar = self.is_num(elem) or elem == self.t_str or elem == self.t_bool
+    var ok = self.goes_through(elem)
+    var after = 0
+    match name {
+        "any", "all", "count", "find" => {
+            end.arg = arg
+            ok = ok and self.step_fn(mut end, false)
+            after = end.does
+        }
+        "fold" => {
+            end.arg = self.nodes[arg].next
+            ok = ok and self.any_time(arg) and self.goes_through(c.ty) and not self.listy(c.ty) and self.step_fn(mut end, false)
+            after = end.does
+        }
+        "sum" => { after = if self.types[elem].kind == TyK.Float { 0 } else { TRAPS } }
+        "has", "index_of" => { ok = ok and scalar and self.any_time(arg) }
+        "join" => { ok = ok and scalar and self.any_time(arg) }
+        "largest", "smallest" => { ok = ok and scalar }
+        "sorted" => { ok = ok and scalar }
+        else => {}
+    }
+    var all = 0
+    var steps = if ok { self.steps_of_chain(list, after, false, mut all) } else { [] }
+    let few = if steps.len > 0 { self.nodes[steps[steps.len - 1].call].b as i64 } else { self.nodes[list].b as i64 }
+    let made = self.listy(elem) and self.changed_before(steps, steps.len) == 0
+    // one filter alone is worth it if its list can have all the room it may need, and give back what is left
+    if name == "" and (steps.len == 0 or steps.len == 1 and (steps[0].how != "filter" or (all & TAKES) != 0 or self.listy(elem))) or made and (name == "find" or name == "first" or name == "last") { steps = [] }
+    if steps.len == 0 {
+        self.fuse_before(list, name == "")
+        return
+    }
+    self.fuse_before(few, false)
+    var source = 0
+    var stmts = self.before_steps(pos, steps, end, mut source)
+    self.drop_steps(steps)
+    if name != "" { self.forget(c.x, false) }
+    if end.inline != 0 { self.forget(end.inst, true) }
+    let x = self.at_step(0)
+    let r = self.intern("$$r")
+    let d = self.intern("$$d")
+    // can what comes after the answer be left out?
+    let stops = (all & 7) == 0
+    var then = 0
+    var result = self.name_node(pos, r)
+    let opt = self.opt_of(elem)
+    match name {
+        "", "sorted" => {
+            stmts = self.link(stmts, self.typed_let(pos, r, self.list_of_type(elem), self.empty_list(pos, elem), true))
+            // with lists in it, what comes from the source is somebody else's
+            var v = self.name_node(pos, x)
+            if made { v = self.mk_call(pos, "__dup", v) }
+            var only_maps = true
+            for st in steps { if st.how != "map" { only_maps = false } }
+            let sized = self.nodes[source].kind == NK.Name and (only_maps or (all & TAKES) == 0)
+            var room = self.int_node(pos, 0, self.t_i64)
+            if sized {
+                room = self.node(NK.Field, pos, self.name_node(pos, self.intern("$$s")), 0)
+                self.nodes[room].sym = self.s_len as i32
+            }
+            then = self.node(NK.ExprStmt, pos, self.mk_call(pos, "__chain_put", self.link(self.marked(pos, r), self.link(v, room))), 0)
+        }
+        "sum" => {
+            stmts = self.link(stmts, self.typed_let(pos, r, elem, self.node(NK.Int, pos, 0, 0), true))
+            then = self.step_node(pos, r, Op.Add, self.name_node(pos, x))
+        }
+        "count" => {
+            stmts = self.link(stmts, self.typed_let(pos, r, self.t_i64, self.int_node(pos, 0, self.t_i64), true))
+            then = self.if_node(pos, self.step_value(pos, end, 0, [x]), self.step_node(pos, r, Op.Add, self.int_node(pos, 1, self.t_i64)))
+        }
+        "fold" => {
+            self.nodes[arg].next = 0
+            stmts = self.link(stmts, self.typed_let(pos, r, c.ty, arg, true))
+            then = self.step_node(pos, r, Op.None, self.step_value(pos, end, 0, [r, x]))
+        }
+        "any", "all", "has" => {
+            // `$$d`: the answer is there
+            stmts = self.link(stmts, self.new_let(pos, d, self.node(NK.Bool, pos, 0, 0), true))
+            var look = if name == "has" { self.node_of(NK.Bin, Op.Eq, pos, self.name_node(pos, x), arg) } else { self.step_value(pos, end, 0, [x]) }
+            if name == "all" { look = self.node_of(NK.Un, Op.Not, pos, look, 0) }
+            then = self.once(pos, d, look, 0, stops)
+            result = self.name_node(pos, d)
+            if name == "all" { result = self.node_of(NK.Un, Op.Not, pos, result, 0) }
+        }
+        "find", "first", "index_of" => {
+            let t = if name == "index_of" { self.opt_of(self.t_i64) } else { opt }
+            stmts = self.link(stmts, self.new_let(pos, d, self.node(NK.Bool, pos, 0, 0), true))
+            stmts = self.link(stmts, self.typed_let(pos, r, t, self.node(NK.None, pos, 0, 0), true))
+            let look = if name == "first" { 0 } else if name == "find" { self.step_value(pos, end, 0, [x]) } else { self.node_of(NK.Bin, Op.Eq, pos, self.name_node(pos, x), arg) }
+            let k = self.intern("$$k")
+            then = self.once(pos, d, look, self.step_node(pos, r, Op.None, self.name_node(pos, if name == "index_of" { k } else { x })), stops)
+            if name == "index_of" {
+                stmts = self.link(stmts, self.new_let(pos, k, self.int_node(pos, 0, self.t_i64), true))
+                then = self.link(then, self.step_node(pos, k, Op.Add, self.int_node(pos, 1, self.t_i64)))
+            }
+        }
+        "last" => {
+            stmts = self.link(stmts, self.typed_let(pos, r, opt, self.node(NK.None, pos, 0, 0), true))
+            then = self.step_node(pos, r, Op.None, self.name_node(pos, x))
+        }
+        "largest", "smallest" => {
+            stmts = self.link(stmts, self.new_let(pos, d, self.node(NK.Bool, pos, 0, 0), true))
+            stmts = self.link(stmts, self.typed_let(pos, r, elem, if elem == self.t_str { self.str_const(pos, "") } else if elem == self.t_bool { self.node(NK.Bool, pos, 0, 0) } else { self.node(NK.Int, pos, 0, 0) }, true))
+            let more = self.mk_call(pos, if name == "largest" { "max" } else { "min" }, self.link(self.name_node(pos, r), self.name_node(pos, x)))
+            then = self.link(self.if_node(pos, self.node_of(NK.Un, Op.Not, pos, self.name_node(pos, d), 0), self.link(self.step_node(pos, r, Op.None, self.name_node(pos, x)), self.step_node(pos, d, Op.None, self.is_true(pos)))), self.step_node(pos, r, Op.None, more))
+            let pick = self.node(NK.IfExpr, pos, self.name_node(pos, d), self.name_node(pos, r))
+            self.nodes[pick].c = self.node(NK.None, pos, 0, 0) as i32
+            result = pick
+        }
+        "join" => {
+            let bytes = self.list_of_type(self.t_u8)
+            stmts = self.link(stmts, self.new_let(pos, d, self.node(NK.Bool, pos, 0, 0), true))
+            stmts = self.link(stmts, self.typed_let(pos, r, bytes, self.empty_list(pos, self.t_u8), true))
+            then = self.node(NK.ExprStmt, pos, self.mk_call(pos, "__join_one", self.link(self.marked(pos, r), self.link(self.name_node(pos, x), self.link(arg, self.marked(pos, d))))), 0)
+            result = self.mk_call(pos, "__joined", self.name_node(pos, r))
+        }
+        else => {}
+    }
+    stmts = self.link(stmts, self.loop_over(pos, steps, source, self.through_steps(pos, steps, then)))
+    if name == "sorted" { stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__sort_own", self.marked(pos, r)), 0)) } else if name == "" and steps.len > 0 {
+        stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__no_room", self.marked(pos, r)), 0))
+    }
+    self.become(n, stmts, result, c.ty)
+}
+// The checked node `n` is this block now, which is written as the library is: what it does with lists is right without copies.
+fn Comp.become(mut self, n: i64, stmts: i64, result: i64, t: i64) {
+    let all = self.node(NK.Seq, self.nodes[n].pos, stmts, result)
+    let was = (self.in_std, self.trusted, self.moving, self.last_text)
+    self.lambda_std = was.1
+    self.in_std = true
+    self.trusted = false
+    self.moving = false
+    self.last_text = 0
+    self.check_to(all, t, "this chain")
+    (self.in_std, self.trusted, self.moving, self.last_text) = was
+    let next = self.nodes[n].next
+    self.nodes[n] = self.nodes[all]
+    self.nodes[n].next = next
+    self.nodes[n].ty = t as i32
+}
+fn Comp.marked(mut self, pos: i64, sym: i64) -> i64 {
+    let n = self.name_node(pos, sym)
+    self.nodes[n].flag = 1
+    return n
+}
+fn Comp.list_of_type(mut self, t: i64) -> i64 {
+    let l = self.named_type(self.sym_type[self.s_List], [t as i32])
+    self.layout(l)
+    return l
+}
+fn Comp.empty_list(mut self, pos: i64, t: i64) -> i64 {
+    let tn = self.tnode(NK.TName, pos, 0, 0, self.list_of_type(t))
+    return self.node(NK.StructLit, pos, tn, 0)
+}
+// if not $$d { if look { then; $$d = true } }, or with `stops`: if look { then; $$d = true; break }
+fn Comp.once(mut self, pos: i64, d: i64, look: i64, then: i64, stops: bool) -> i64 {
+    var found = self.link(then, self.step_node(pos, d, Op.None, self.is_true(pos)))
+    if stops { found = self.link(found, self.node(NK.Break, pos, 0, 0)) }
+    let n = if look != 0 { self.if_node(pos, look, found) } else if stops { found } else { 0 }
+    if stops { return n }
+    return self.if_node(pos, self.node_of(NK.Un, Op.Not, pos, self.name_node(pos, d), 0), if look != 0 { n } else { found })
+}
+// What a chain begins with, or a part of it that has to stay as it is, may have chains in it.
+fn Comp.fuse_before(mut self, n: i64, same: bool) {
+    let b = self.bare_list(if same { self.nodes[n].b } else { n })
+    if ON_STEPS.contains(" {self.core_call(b)} ") { self.fuse(b) }
+}
+// `xs.filter(f).len`
+fn Comp.fuse_len(mut self, n: i64, pos: i64) -> bool {
+    let list = self.nodes[n].a as i64
+    if self.no_chains or self.in_std or self.quiet or self.noting or self.diags.len > 0 { return false }
+    var all = 0
+    let steps = self.steps_of_chain(list, 0, false, mut all)
+    if steps.len == 0 { return false }
+    self.fuse_before(self.nodes[steps[steps.len - 1].call].b, false)
+    var source = 0
+    var stmts = self.before_steps(pos, steps, Step{}, mut source)
+    self.drop_steps(steps)
+    let r = self.intern("$$r")
+    stmts = self.link(stmts, self.typed_let(pos, r, self.t_i64, self.int_node(pos, 0, self.t_i64), true))
+    let then = self.step_node(pos, r, Op.Add, self.int_node(pos, 1, self.t_i64))
+    stmts = self.link(stmts, self.loop_over(pos, steps, source, self.through_steps(pos, steps, then)))
+    self.become(n, stmts, self.name_node(pos, r), self.t_i64)
+    return true
+}
+// Is the checked list or slice `n` the same all the time while `body` runs, which nobody has checked yet? Without the loop's own list in between a write in
+// there would show. Where that is not easy to see, the answer is no.
+fn Comp.stays_same(mut self, n: i64, body: i64) -> bool {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .ArrayLit => { return true }
+        .Retype, .Slice, .Field => { return self.types[self.nodes[nd.a].ty].kind != TyK.Ref and self.stays_same(nd.a, body) }
+        .Local => {
+            let l = self.locals[nd.x]
+            let k = self.types[l.ty].kind
+            if k == TyK.Ref or self.has_ptr(l.ty, 1) { return false }
+            if k == TyK.Slice or self.holds_slice(l.ty, -1) {
+                // what a slice from elsewhere looks into can only change through what was given to be changed, and through references
+                return k == TyK.Slice and l.is_param and not l.mutable and not l.by_ref and not self.gets_at(body, 0, true)
+            }
+            return not l.mutable and not l.by_ref or not self.gets_at(body, l.sym, false)
+        }
+        else => { return self.is_list(nd.ty) and self.is_new(n) }
+    }
+    return false
+}
+// Does `n` name the variable `sym`, or one through which others may be written to? `given`: also what the caller of this function lent.
+fn Comp.gets_at(mut self, n0: i64, sym: i64, given: bool) -> bool {
+    var n = n0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return false }
+        if nd.kind == NK.Name {
+            if nd.sym == sym { return true }
+            let l = self.sym_local[nd.sym] as i64
+            if l != 0 {
+                let v = self.locals[l]
+                var seen: List<i64> = []
+                if self.has_ptr(v.ty, 1) or given and (v.is_param and (v.mutable or v.by_ref) or self.has_ref(v.ty, mut seen)) { return true }
+            }
+        }
+        if self.gets_at(nd.a, sym, given) or self.gets_at(nd.b, sym, given) or self.gets_at(nd.c, sym, given) or self.gets_at(nd.d, sym, given) { return true }
+        n = nd.next
+    }
+    return false
+}
+// `for x in xs.filter(f) { body }`. The body runs for the first element before `f` has seen the second: so `f` may do nothing that shows, and
+// not fail either, unless the body does nothing that shows and goes through to the end.
+fn Comp.fuse_for(mut self, n: i64, nd: Node) -> bool {
+    if self.no_chains or self.in_std or self.quiet or self.noting or self.diags.len > 0 { return false }
+    if not ON_STEPS.contains(" {self.core_call(nd.a)} ") { return false }
+    var all = 0
+    var steps = self.steps_of_chain(nd.a, 0, true, mut all)
+    if steps.len == 0 { return false }
+    if (all & 7) != 0 {
+        var s = Seek{here: true}
+        s.bound.push(nd.sym)
+        if nd.x != 0 { s.bound.push(nd.x) }
+        if (all & ACTS) != 0 or self.gets_out(nd.c) or (self.does(nd.c, mut s) & ACTS) != 0 { return false }
+    }
+    for st in steps {
+        var seen: List<i64> = []
+        // the body may change what a reference leads to
+        if self.has_ref(st.from, mut seen) or self.has_ref(st.to, mut seen) { return false }
+    }
+    let from = self.bare_list(self.nodes[steps[steps.len - 1].call].b)
+    if not self.calls_text(from, "lines") and not self.calls_text(from, "split") and not self.stays_same(self.nodes[steps[steps.len - 1].call].b, nd.c) { return false }
+    let pos = nd.pos as i64
+    self.fuse_before(self.nodes[steps[steps.len - 1].call].b, false)
+    var source = 0
+    var stmts = self.before_steps(pos, steps, Step{}, mut source)
+    self.drop_steps(steps)
+    let k = self.intern("$$n")
+    var then = self.new_let(pos, nd.sym, self.name_node(pos, self.at_step(0)), false)
+    if nd.x != 0 {
+        stmts = self.link(stmts, self.typed_let(pos, k, self.t_i64, self.int_node(pos, 0, self.t_i64), true))
+        self.link(then, self.new_let(pos, nd.x, self.name_node(pos, k), false))
+        self.link(then, self.step_node(pos, k, Op.Add, self.int_node(pos, 1, self.t_i64)))
+    }
+    self.link(then, nd.c)
+    stmts = self.link(stmts, self.loop_over(pos, steps, source, self.through_steps(pos, steps, then)))
+    self.nodes[n].kind = NK.Block
+    self.nodes[n].a = stmts as i32
+    self.nodes[n].c = 0
+    self.lambda_std = self.trusted
+    self.check_block(n)
+    return true
+}

@@ -1244,7 +1244,10 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
         let o = self.insts[e]
         var same = true
         for i in 0..d.ntparams { if self.tylist[o.targs + i] != bind[i] { same = false } }
-        if same { return e }
+        if same {
+            if not self.quiet { self.insts[e].wanted += 1 }
+            return e
+        }
         e = o.next_inst
     }
     // a function that calls itself with ever larger types would never be done
@@ -1252,7 +1255,7 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
         self.err(self.call_pos, "endless-types", "`{self.syms[d.sym]}` is used with ever larger types: `{self.short_name(bind[i])}`", "a generic function may call itself only with the types it was given")
         return d.insts
     } }
-    var inst = FnInst{from: self.cur_inst as i32, at: self.call_pos as i32, decl: di as i32, nparams: d.nparams, next_inst: d.insts}
+    var inst = FnInst{from: self.cur_inst as i32, at: self.call_pos as i32, decl: di as i32, nparams: d.nparams, next_inst: d.insts, wanted: if self.quiet { 0 } else { 1 }}
     let at = self.tylist.len
     for i in 0..d.ntparams { self.tylist.push(bind[i]) }
     inst.targs = at as i32
@@ -2044,7 +2047,10 @@ fn Comp.contract_node(mut self, cond: i64, flag: i64, pos: i64, d: FnDecl) -> i6
     var saved = List<i64>{}
     self.contract_names(c, d, pos == 0, mut saved)
     let first = self.calls.len
+    let chains = self.no_chains
+    self.no_chains = true           // who proves something, or looks whether a contract only looks, knows calls better
     let e = self.check_to(c, self.t_bool, "contract")
+    self.no_chains = chains
     if not self.in_library(self.nodes[cond].pos) {
         if self.calls.len > first { self.sites.push(ParSite{contract: true, pos: self.nodes[cond].pos, first: first as i32, last: self.calls.len as i32}) }
         self.only_reads(e)
@@ -2213,7 +2219,7 @@ fn Comp.lambda(mut self, n: i64, want: i64) -> i64 {
     self.fns.push(d)
     let at = self.tylist.len
     for t in ptys { self.tylist.push(t) }
-    self.insts[id] = FnInst{decl: di as i32, targs: cur.targs, ptys: at as i32, nparams: np as i32, ret: ty.elem}
+    self.insts[id] = FnInst{decl: di as i32, targs: cur.targs, ptys: at as i32, nparams: np as i32, ret: ty.elem, wanted: if self.quiet { 0 } else { 1 }}
     self.fns[di].insts = id as i32
     self.calls.push(id as i32)
     self.fnvals.push(id as i32)
@@ -2703,6 +2709,17 @@ fn Comp.block_value(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     }
     let base = self.locals.len
     let to = self.scope_to
+    if nd.flag == 8 {
+        // the body of a lambda within a chain, see chains.fang: written by the program, and not by the library
+        let was = (self.in_std, self.trusted)
+        self.in_std = false
+        self.trusted = self.lambda_std
+        self.nodes[n].flag = 0
+        self.nodes[n].c = 0
+        let t = self.block_value(n, self.nodes[n], self.resolve(nd.c, false))
+        (self.in_std, self.trusted) = was
+        return t
+    }
     if nd.x > 0 { self.scope_to = nd.x }
     var s = nd.a as i64
     while s != 0 {
@@ -3198,9 +3215,15 @@ fn Comp.check_field(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return t
         }
     }
+    if b.kind == NK.Method and b.ty == 0 { self.linked = nd.a }
     self.in_path = true
     var t = self.check(nd.a, 0)
     self.in_path = false
+    self.linked = 0
+    if self.nodes[nd.a].kind == NK.Call and self.is_list(t) {
+        if nd.sym == self.s_len and self.fuse_len(n, nd.pos) { return self.t_i64 }
+        self.fuse(nd.a)
+    }
     if self.types[t].kind == TyK.Ref {
         self.nodes[n].a = self.deref(nd.a) as i32
         t = self.types[t].elem
@@ -3496,6 +3519,12 @@ fn Comp.has_items(mut self, t: i64) -> bool {
     let name = self.intern("items")
     return self.find_method(t, name, 0) != 0
 }
+// `fn Own.next(mut self) -> ?T`
+fn Comp.has_next(mut self, t: i64) -> bool {
+    let name = self.intern("next")
+    let m = self.find_method(t, name, 0)
+    return m != 0 and self.fns[m].nparams == 1 and self.fns[m].ret != 0 and self.nodes[self.fns[m].ret].kind == NK.TOpt
+}
 // Is `n`, not looked at yet, a text other than a single character? (`s.split(" | ")`)
 fn Comp.long_text(mut self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -3515,9 +3544,12 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let t = self.enum_target(nd.a, exp)
         return self.check_dot(n, nd, t)
     }
+    let linked = self.linked == n
+    self.linked = if b.kind == NK.Method { nd.a as i64 } else { 0 }
     self.in_path = true
     var t = self.check(nd.a, 0)
     self.in_path = false
+    self.linked = 0
     if t == self.t_err {
         var a = nd.b as i64
         while a != 0 {
@@ -3558,6 +3590,8 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         }
     }
     if m != 0 { self.not_private(nd.sym, self.fns[m].pos, nd.pos) }
+    // a method of the program or a field: nothing is a part of what comes before it
+    if b.kind == NK.Method and m != 0 and not self.on_chain(m) { self.fuse(nd.a) }
     if m != 0 and self.is_list(t) and self.elem_of(t) != self.t_u8 and self.files[self.fns[m].file].is_std {
         // building text works on bytes; on other elements it would overwrite them with something else
         let mn = self.syms[nd.sym]
@@ -3631,6 +3665,8 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         return self.t_err
     }
     if m == 0 { self.reach_name(nd.sym, self.fns[di].pos, nd.pos) }
+    let chain = self.on_chain(di)
+    if b.kind == NK.Method and m == 0 and not chain { self.fuse(nd.a) }
     // the receiver was checked as a path prefix; apply the read rules when it is passed by value
     if self.cur_region != 0 and not self.params[self.fns[di].params].mutable and is_path(self.nodes[recv].kind) {
         let ptn = self.nodes[self.params[self.fns[di].params].tnode]
@@ -3659,6 +3695,10 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let nx = self.nodes[n].next
         self.nodes[n] = self.nodes[c]
         self.nodes[n].next = nx
+    }
+    if chain and not linked and t2 != self.t_err {
+        self.nodes[n].ty = t2 as i32
+        self.fuse(n)
     }
     return t2
 }
@@ -3689,6 +3729,21 @@ fn Comp.call_value(mut self, n: i64, callee: i64, args: i64) -> i64 {
         last = vals[k]
     }
     if i != ft.nargs { self.err(pos, "arg-count", "this function takes {ft.nargs} argument(s), got {i}", "") }
+    let known = self.nodes[callee]
+    if known.kind == NK.FnRef and known.flag == 8 {
+        // a step of a chain: no need to go through a value
+        if known.b != 0 {
+            self.check(known.b, 0)
+            first = self.link(first, known.b)
+        }
+        self.calls.push(known.x as i32)
+        self.nodes[n].kind = NK.Call
+        self.nodes[n].flag = 0
+        self.nodes[n].a = 0
+        self.nodes[n].b = first as i32
+        self.nodes[n].x = known.x
+        return ft.elem
+    }
     self.nodes[n].kind = NK.Call
     self.nodes[n].flag = 4
     self.calls.push((0 - self.nodes[callee].ty as i64) as i32)
@@ -5150,7 +5205,7 @@ fn Comp.no_const(mut self, sym: i64, pos: i64) {
 }
 fn Comp.check_let(mut self, n: i64, nd0: Node) {
     var nd = nd0
-    if nd.b != 0 and self.nodes[nd.b].kind == NK.Name and self.syms[self.nodes[nd.b].sym][0] == '$' { self.no_const(nd.sym, nd.pos) }
+    if nd.b != 0 and self.nodes[nd.b].kind == NK.Name and self.syms[self.nodes[nd.b].sym][0] == '$' and not self.syms[self.nodes[nd.b].sym].starts_with("$$") { self.no_const(nd.sym, nd.pos) }
     var want = 0
     if nd.a != 0 {
         want = self.resolve(nd.a, false)
@@ -5193,7 +5248,7 @@ fn Comp.check_let(mut self, n: i64, nd0: Node) {
     let moves = nd.flag == 1 and self.cursor(n, nd.sym, e)
     self.nodes[n].b = (if nd.flag == 1 and not moves { self.own(e) } else { e }) as i32
     let t = self.nodes[e].ty as i64
-    if nd.b != 0 and ek == NK.Name and self.types[t].kind == TyK.Enum and self.syms[nd.sym][0] != '$' and self.syms[self.nodes[nd.b].sym][0] == '$' {
+    if nd.b != 0 and ek == NK.Name and self.types[t].kind == TyK.Enum and self.syms[nd.sym][0] != '$' and self.syms[self.nodes[nd.b].sym][0] == '$' and not self.syms[self.nodes[nd.b].sym].starts_with("$$") {
         // a name in a pattern, see `by_rows`: it takes all there is, and this is not what is meant here
         let ty = self.types[t]
         for i in 0..ty.nfields { if self.fields[ty.fields + i].sym == nd.sym { self.err(nd.pos, "bad-pattern", "`{self.syms[nd.sym]}` is a variant of `{self.type_name(t)}`; as a name it would take every value", "write `.{self.syms[nd.sym]}`") } }
@@ -5523,7 +5578,13 @@ fn Comp.check_for(mut self, n: i64, nd: Node) {
 
 // for x in xs { body }  =>  { let $s = xs[..]; for $i in 0..$s.len { let x = $s[$i]; body } }
 fn Comp.check_forin(mut self, n: i64, nd: Node) {
+    if self.nodes[nd.a].kind == NK.Method { self.linked = nd.a }
     let t0 = self.check(nd.a, 0)
+    self.linked = 0
+    if t0 != self.t_err and self.nodes[nd.a].kind == NK.Call {
+        if self.fuse_for(n, nd) { return }
+        self.fuse(nd.a)
+    }
     if t0 == self.t_err {
         let base = self.locals.len
         self.new_local(nd.sym, self.t_err, false, nd.pos)
@@ -5571,6 +5632,28 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
             return
         }
         self.check_forin(n, self.nodes[n])
+        return
+    }
+    if self.elem_of(t0) == 0 and self.types[t0].kind == TyK.Struct and self.has_next(t0) {
+        // something with a method `next`, for what is too much for a list:  { var $g = nd.a; while let x = $g.next() { body } }
+        let pos = nd.pos as i64
+        let g = self.intern("$g")
+        let k = self.intern("$k")
+        let all = self.new_let(pos, g, nd.a, true)
+        if nd.x != 0 {
+            self.link(all, self.new_let(pos, k, self.int_node(pos, 0, self.t_i64), true))
+            self.put_first(nd.c, self.link(self.new_let(pos, nd.x, self.name_node(pos, k), false), self.step_node(pos, k, Op.Add, self.int_node(pos, 1, self.t_i64))))
+        }
+        let more = self.node(NK.Method, pos, self.name_node(pos, g), 0)
+        self.nodes[more].sym = self.intern("next") as i32
+        let yes = self.node(NK.IfLet, pos, more, nd.c)
+        self.nodes[yes].sym = nd.sym
+        self.nodes[yes].c = self.node(NK.Block, pos, self.node(NK.Break, pos, 0, 0), 0) as i32
+        self.link(all, self.node(NK.While, pos, self.is_true(pos), self.node(NK.Block, pos, yes, 0)))
+        self.nodes[n].kind = NK.Block
+        self.nodes[n].a = all as i32
+        self.nodes[n].c = 0
+        self.check_block(n)
         return
     }
     if self.elem_of(t0) == 0 {
@@ -6064,11 +6147,13 @@ fn Comp.root_fn(mut self, name: str) {
 fn Comp.check_rest(mut self, from: i64) {
     var i = from
     while i < self.insts.len {
-        if not self.insts[i].done { self.check_inst(i) }
+        if not self.insts[i].done and self.insts[i].wanted > 0 { self.check_inst(i) }
         i += 1
         if i == self.insts.len {
             self.settle_later()
             self.later = []
+            // somebody may have wanted one that was passed over
+            for k in from..self.insts.len { if i == self.insts.len and self.insts[k].wanted > 0 and not self.insts[k].done { i = k } }
         }
     }
     self.settle_parts()
