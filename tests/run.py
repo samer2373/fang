@@ -172,7 +172,7 @@ for m in ("--dev", "--release"):
         p = subprocess.Popen([f"{tmp}/side"], stdout=subprocess.PIPE); out = p.stdout.read(); _, st, use = os.wait4(p.pid, 0); p.returncode = st
         if st or out != b"5000153\n" or use.ru_maxrss > 150 << 10: bad.append(f"side by side {m}: {st} {out} {use.ru_maxrss} KB, 80 MB are needed")
 # files read part by part take the same little memory however large they are
-# (not as one text: what this process has needed counts for those it starts, too)
+# (not as one text: what this process has needed counts for those it starts, also in the tests below)
 with open(f"{tmp}/big.csv", "w", encoding="utf-8") as f: f.writelines(f'{i},"name {i}",{i % 7}\n' for i in range(1000000))
 big = f"{tmp}/big.csv".replace(os.sep, "/")
 open(f"{tmp}/reads.fang", "w", encoding="utf-8").write(f"""use "std/fs"
@@ -189,7 +189,8 @@ for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, f"{tmp}/reads.fang", "-o", f"{tmp}/reads"], timeout=120)
     r = subprocess.run([f"{tmp}/reads"], capture_output=True, text=True, timeout=120); kb = 0
     if linux:
-        p = subprocess.Popen([f"{tmp}/reads"], stdout=subprocess.DEVNULL); _, st, use = os.wait4(p.pid, 0); p.returncode = st; kb = use.ru_maxrss
+        # started by a small process: what this one has needed would count for the program
+        kb = int(subprocess.run([sys.executable, "-c", "import os, sys; p = os.posix_spawn(sys.argv[1], sys.argv[1:], os.environ, file_actions=[(os.POSIX_SPAWN_OPEN, 1, '/dev/null', os.O_WRONLY, 0)]); print(os.wait4(p, 0)[2].ru_maxrss)", f"{tmp}/reads"], capture_output=True, text=True, timeout=120).stdout)
     if r.returncode or r.stdout != f"{want}\n" or kb > 20 << 10: bad.append(f"reading in parts {m}: {r.returncode} {r.stdout}{r.stderr} {kb} KB")
 os.remove(big)
 # one test that fails does not keep the others from running, and one that ends the program has not passed
