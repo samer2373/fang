@@ -165,6 +165,23 @@ fn Comp.gives_own(self, seq: Node) -> bool {
     return false
 }
 // The variable whose memory a value looks into, or -1.
+// `match x { .A(v) => v, else => { return } }`, and so `let .A(v) = x else { ... }`: the value of its only arm that has one. 0: something else.
+fn Comp.only_way(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind != NK.Seq or self.nodes[nd.b].kind != NK.Match { return 0 }
+    var one = 0
+    var arm = self.nodes[nd.b].b as i64
+    while arm != 0 {
+        if self.nodes[arm].flag == 1 {
+            if one != 0 { return 0 }
+            one = self.nodes[arm].b
+        }
+        arm = self.nodes[arm].next
+    }
+    if one == 0 or self.nodes[one].kind != NK.Seq { return 0 }
+    let v = self.nodes[one].b as i64
+    return if self.nodes[v].kind == NK.Local and self.locals[self.nodes[v].x].origin != 0 { v } else { 0 }
+}
 fn Comp.origin(self, n: i64) -> i64 {
     var cur = n
     while true {
@@ -182,6 +199,10 @@ fn Comp.origin(self, n: i64) -> i64 {
             .Call => {
                 if nd.flag == 4 or nd.b == 0 or not self.raw(self.fns[self.insts[nd.x].decl]) { return -1 }
                 cur = nd.b
+            }
+            .Seq => {
+                cur = self.only_way(cur)
+                if cur == 0 { return -1 }
             }
             else => { return -1 }
         }
@@ -237,6 +258,10 @@ fn Comp.behind(self, n: i64) -> bool {
             .Call => {
                 if nd.flag == 4 or nd.b == 0 { return false }
                 cur = nd.b
+            }
+            .Seq => {
+                cur = self.only_way(cur)
+                if cur == 0 { return false }
             }
             else => { return false }
         }
@@ -408,6 +433,11 @@ fn Comp.map_of(self, n: i64) -> i64 {
     while true {
         let nd = self.nodes[cur]
         if nd.kind == NK.Local { return self.locals[nd.x].map }
+        if nd.kind == NK.Seq {
+            cur = self.only_way(cur)
+            if cur == 0 { return 0 }
+            continue
+        }
         if nd.kind == NK.Field and self.is_map(self.nodes[nd.a].ty) { return self.nodes[nd.a].ty }
         if nd.kind != NK.Slice and nd.kind != NK.Retype and nd.kind != NK.Wrap and nd.kind != NK.Unwrap { return 0 }
         cur = nd.a

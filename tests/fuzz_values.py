@@ -104,6 +104,7 @@ class G:
         if r.random() < .12: return g.hand_over()
         if r.random() < .08: return g.into_itself()
         if r.random() < .1: return g.filtered()
+        if r.random() < .08: return g.taken_out()
         if k < .22:
             ty = r.choice(list(TY)); e, v = g.ex(ty); m = r.random() < .6; g.n += 1
             g.w(f"{'var' if m else 'let'} v{g.n}: {TY[ty]} = {e}"); g.v.append((f"v{g.n}", ty, m, [v])); return
@@ -233,6 +234,17 @@ class G:
         new = [cp(x) for x in v if f(x)]
         if r.random() < .25: g.n += 1; g.w(f"var v{g.n} = {p[0]}.filter(|x| {how})"); g.v.append((f"v{g.n}", ty, True, [new])); return
         g.w(f"{p[0]} = {p[0]}.filter(|x| {how})"); p[1][p[2]] = new
+    # `let .Many(l) = t else { return }` looks at what is in there, until one of the two changes
+    def taken_out(g):
+        r = g.r; p = g.place("T")
+        if not p or p[1][p[2]][0] == "One":
+            e, v = g.ex(*(("L", 1) if r.random() < .7 else ("B", 1))); how = "Many" if isinstance(v, list) else "Boxed"; g.n += 1
+            g.w(f"var v{g.n}: Tag = Tag.{how}({e})"); g.v.append((f"v{g.n}", "T", True, [(how, v)])); p = g.v[-1]; p = (p[0], p[3], 0)
+        how, v = p[1][p[2]]; g.n += 1; m = r.random() < .3; word = "var" if m else "let"; e = p[0] if r.random() < .9 else f"same({p[0]})"
+        if r.random() < .6: g.w(f"{word} .{how}(v{g.n}) = {e} else {{ return }}")
+        else: g.w(f"{word} v{g.n} = match {e} {{ .{how}(l) => l, else => {{ return }} }}")
+        g.v.append((f"v{g.n}", "L" if how == "Many" else "B", m, [cp(v)]))
+        if r.random() < .5 and any(w[0] == p[0] and w[2] for w in g.v): how2, x = ("One", r.randint(0, 9)); g.w(f"{p[0]} = Tag.One({x})"); p[1][p[2]] = (how2, x)
     def place_value(g, p):
         try: return p[1][p[2]]
         except (KeyError, IndexError): return None
