@@ -21,7 +21,7 @@ def ask(host, path="/", extra="", version="1.1", body=b""):
         return int(out.split()[1]) if out else 0
 WS = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + "A" * 22 + "==\r\n"
 HERE = ["localhost", "LocalHost", "localhost.", "app.localhost", "127.0.0.1", "127.1.2.3", "[::1]", "[::ffff:127.0.0.1]", "[0:0:0:0:0:0:0:1]"]
-AWAY = ["evil.example", "localhost.evil.example", "evil-localhost", "127.0.0.1.evil.example", "127.evil.example", "0.0.0.0", "10.0.0.1", "1127.0.0.1", "[::]", "[::2]", "[fe80::1]", "[::ffff:10.0.0.1]", "", "[", "[]", ":", "evil.example:80:localhost", "evil.example localhost", "shop.example.org.evil.example", "xshop.example.org", "example.org", "org"]
+AWAY = ["evil.example", "localhost.evil.example", "evil-localhost", "127.0.0.1.evil.example", "127.evil.example", "0.0.0.0", "10.0.0.1", "1127.0.0.1", "[::]", "[::2]", "[fe80::1]", "[::ffff:10.0.0.1]", "", "[", "[]", ":", "evil.example:80:localhost", "evil.example localhost", "shop.example.org.evil.example", "xshop.example.org", "example.org", "org", "[::1].evil.example", "[127.0.0.1]evil.example", "localhost:x@evil.example", "[::1]:x"]
 try:
     start()
     for h in HERE + [a for a in AWAY]: ok("as in 1.0", ask(h) == 200, h)
