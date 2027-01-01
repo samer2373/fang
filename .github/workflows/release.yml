@@ -16,13 +16,14 @@ jobs:
     timeout-minutes: 30
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
       - if: runner.os == 'Windows'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with: { python-version: "3.13" }
       - if: runner.os == 'Windows'
         run: |
-          python -m pip install -q ziglang==0.17.1
+          python -m pip install -q --require-hashes -r .github/zig.txt
           d=$(python -c "import ziglang, os; print(os.path.dirname(ziglang.__file__))"); echo "$d" >> "$GITHUB_PATH"
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -36,7 +37,7 @@ jobs:
           cd dist/fang && ./$exe version && printf 'fn main() { print("hello from {platform()}") }\n' | ./$exe run - | grep "hello from ${{ matrix.target }}"
           case "$GITHUB_REF" in refs/tags/v*) [ "$(./$exe version | tr -d '\r')" = "fang ${GITHUB_REF#refs/tags/v}" ] ;; esac
           cd .. && if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip ../fang-${{ matrix.target }}.zip fang > /dev/null; else tar czf ../fang-${{ matrix.target }}.tar.gz fang; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: "fang-${{ matrix.target }}", path: "fang-${{ matrix.target }}.*", if-no-files-found: error }
   publish:
     needs: build
@@ -44,12 +45,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: { contents: write, id-token: write, attestations: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { path: files, merge-multiple: true }
       - run: cd files && sha256sum fang-* | tee SHA256SUMS
       # says in public which commit and which run a file comes from: gh attestation verify FILE -R samer2373/fang
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with: { subject-path: "files/fang-*" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |

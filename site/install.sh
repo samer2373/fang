@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the Fang compiler, one file, into ~/.local/bin (or $FANG_DIR), after comparing its checksum.
 #   curl -fsSL https://samer2373.github.io/fang/install.sh | sh
+# Who built a file, and from which commit, GitHub says: gh attestation verify fang-linux-x64.tar.gz -R samer2373/fang
 # FANG_VERSION=v1.2.0 picks a version. Windows: take the zip from https://github.com/samer2373/fang/releases
 set -eu
 main() {
@@ -16,8 +17,8 @@ main() {
     from=${FANG_FROM:-$from}
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL "$from/fang-$t.tar.gz" -o "$tmp/fang-$t.tar.gz"
-    curl -fsSL "$from/SHA256SUMS" -o "$tmp/sums"
+    curl -fsSL --proto-redir =https "$from/fang-$t.tar.gz" -o "$tmp/fang-$t.tar.gz"
+    curl -fsSL --proto-redir =https "$from/SHA256SUMS" -o "$tmp/sums"
     (cd "$tmp" && grep "  fang-$t.tar.gz\$" sums > one && if command -v sha256sum > /dev/null; then sha256sum -c one > /dev/null; else shasum -a 256 -c one > /dev/null; fi) ||
         { echo "the checksum of fang-$t.tar.gz is wrong; nothing was installed" >&2; exit 1; }
     tar xzf "$tmp/fang-$t.tar.gz" -C "$tmp"
