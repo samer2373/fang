@@ -163,19 +163,29 @@ class Gen:
         for _ in range(n): g.stmt(ind, depth, loop)
         if len(g.out) and g.out[-1].endswith("{"): g.line(ind, "sum += 1")
         del g.scope[keep:]
+    # a branch inside the branch makes something, and a text that the round holds is looked at after it
+    def inside(g, ind, depth, loop, n):
+        r = g.r; i = g.num(); w = g.pick("str", True)
+        if not w or r.random() < .4: return g.body(ind, depth, loop, n)
+        g.line(ind, f"if {i} % 2 == 0 {{")
+        if r.random() < .6: g.line(ind + 1, f"{w} = {g.text()}")
+        g.body(ind + 1, depth + 1, loop, r.randrange(0, 2) + (g.out[-1].endswith("{")))
+        g.line(ind, "}"); g.line(ind, f"sum = (sum * 31 + code({g.pick('str')})) % 1000003")
     # something is made on some ways through the round only, and mostly nothing of this round is looked at after that
     def ways(g, ind, depth, loop):
         r = g.r; i = g.num(); keep = len(g.scope); c = r.randrange(5); many = r.randrange(1, 4)
         if r.random() < .3: g.stmt(ind, depth, loop)
         if r.random() < .6: n = g.new("n"); g.line(ind, f"let {n} = {i} * 3 % 7"); g.scope.append((n, "i", False))
+        # (a text of this round that costs nothing to have)
+        if r.random() < .5: w = g.new("w"); g.line(ind, f"var {w} = {g.pick('str') or g.pick('opt') and '(' + g.pick('opt') + ' ?? \"none\")' or '\"w\"'}"); g.scope.append((w, "str", True))
         if c < 2:
             g.line(ind, f"match {g.num()} % 5 {{")
-            for k in range(many): g.line(ind + 1, f"{k} => {{"); g.body(ind + 2, depth + 1, loop, r.randrange(1, 4)); g.line(ind + 1, "}")
+            for k in range(many): g.line(ind + 1, f"{k} => {{"); g.inside(ind + 2, depth + 1, loop, r.randrange(1, 4)); g.line(ind + 1, "}")
             g.line(ind + 1, "4 => {}"); g.line(ind + 1, f"else => {{ sum += {i} }}"); g.line(ind, "}")
-        elif c == 2 and (v := g.pick("opt")): x = g.new("o"); g.line(ind, f"if let {x} = {v} {{"); g.scope.append((x, "str", False)); g.body(ind + 1, depth + 1, loop, many); g.line(ind, "}"); del g.scope[-1]
+        elif c == 2 and (v := g.pick("opt")): x = g.new("o"); g.line(ind, f"if let {x} = {v} {{"); g.scope.append((x, "str", False)); g.inside(ind + 1, depth + 1, loop, many); g.line(ind, "}"); del g.scope[-1]
         else:
-            g.line(ind, f"if {i} % 3 == 1 {{"); g.body(ind + 1, depth + 1, loop, many)
-            if r.random() < .5: g.line(ind, f"}} else if {i} % 3 == 0 {{"); g.body(ind + 1, depth + 1, loop, r.randrange(1, 3))
+            g.line(ind, f"if {i} % 3 == 1 {{"); g.inside(ind + 1, depth + 1, loop, many)
+            if r.random() < .5: g.line(ind, f"}} else if {i} % 3 == 0 {{"); g.inside(ind + 1, depth + 1, loop, r.randrange(1, 3))
             g.line(ind, "}")
         if r.random() < .4: g.line(ind, f"sum += {i} % 11")
         elif r.random() < .3: g.stmt(ind, depth, loop)
