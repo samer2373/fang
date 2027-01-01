@@ -200,7 +200,7 @@ class G:
         hi = g.some("w", "w", "m", "xs.len", "q.xs.len", "o.xs.len", "w + off", "11", "12", "13", "r.n + w", "q.rows[1].len")
         g.names = [j] + ([other] if other else [])          # (the others begin inside the loop)
         # the same number goes from round to round
-        if r.random() < .22: p = r.choice(g.to); body = [f"{p}[{j} + {g.some('1', '2')}] = {g.some('min', 'max')}({p}[{j}] +% 1, {g.read()})"] + [x for x in body if r.random() < .5 and "return" not in x and "\n" not in x and not x.endswith("{") and x != "}"][:1]
+        if r.random() < .22: p = r.choice(g.to); body = [f"{p}[{j} + {g.some('1', '2')}] = {g.some('min', 'max')}({p}[{j}] +% 1, {g.read()})"] + [f"t = t +% {g.read()}"] * g.some(0, 1)
         if k < .55: loop = [f"for {j} in {g.some('0', '0', '1', 'off', '-1', 'y')}..{hi} {{"] + body + ["}"]
         else:
             n = g.new("n"); pre.append(f"var {n} = 0"); up = k < .85
