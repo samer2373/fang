@@ -588,7 +588,7 @@ changes the largest body (10 MB). All requests that are still on their way in ma
 For https without a proxy in front, see `std/https`.
 
 A server that listens on 127.0.0.1 should say `srv.only_hosts([])`. Any page in the browser of this computer can let its own name lead to 127.0.0.1 and then read all answers of the
-server ("DNS rebinding"). With it only requests for localhost and the addresses of this computer are answered, others get a 421. Behind a proxy that hands the name of the site on, give that name: `srv.only_hosts(["shop.example.org"])`.
+server ("DNS rebinding"). With it only requests for `localhost`, `*.localhost`, `127.x.x.x` and `[::1]` are answered, others get a 421: also those for the address that this computer has in its network, unless you name it. Behind a proxy that hands the name of the site on, give that name: `srv.only_hosts(["shop.example.org"])`.
 The server does not do this by itself, because programs that are asked under other names, from a hosts file for instance, would stop working.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
@@ -862,8 +862,9 @@ check_revocation(false)         // the same, but go on if a list cannot be had: 
 ```
 
 It is not on by itself because the first connection takes longer, the authority sees who asks (though not for which server), and it has to be reachable: with
-`--allow connect=...` name its computer as well, with port 80. The lists come over http and are signed. Fetching takes at most 10 seconds for each connection and 100 MB for each list; one is kept in
-memory for up to a day (256 MB for all), by each program for itself: in a server, connect once before `req.work` or `at_once` make copies of it. Certificates of authorities in between are checked
+`--allow connect=...` name its computer as well, with port 80. The lists come over http and are signed. Where the server sends a valid word of its authority along, that is enough and no list is fetched: it may be some days old, and somebody with a stolen key will send the last good one for as
+long as it counts. Fetching takes at most 10 seconds for each connection and 100 MB for each list; one is kept in
+memory for up to a day (256 MB for all), and longer, but not beyond the end that it names itself, if a new one cannot be had, by each program for itself: in a server, connect once before `req.work` or `at_once` make copies of it. Certificates of authorities in between are checked
 too (on Windows, where the system finds the way to the authority, only as far as the server has sent that way). Where a
 certificate names no list, `check_revocation(true)` refuses it, unless it lives for a week at most. The files of `upki` cannot be read under `--allow connect` alone: add `read`, or `read=/var/cache/upki`.
 
