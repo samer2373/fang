@@ -259,5 +259,18 @@ with tempfile.TemporaryDirectory() as d:
     e = Ed(d, env)
     e.p.stdin.close()
     ok("the editor is gone", e.p.wait(10) == 0)
+# a source that is a pipe or a device, and one that never comes to an end, do not stop the server
+if os.name != "nt":
+    with tempfile.TemporaryDirectory() as d:
+        os.mkfifo(os.path.join(d, "pipe.fang")); os.symlink("/dev/zero", os.path.join(d, "zero.fang")); put(os.path.join(d, "fang.pkgs"), ""); text = 'use "pipe"\nfn main() { print(nope) }\n'; put(os.path.join(d, "a.fang"), text); u = uri(os.path.join(d, "a.fang"))
+        e = Ed(d, dict(os.environ)); e.ask("initialize", processId=1, rootUri=uri(d), capabilities={}); e.tell("textDocument/didOpen", textDocument={"uri": u, "languageId": "fang", "version": 1, "text": text}); ok("a pipe in the project", e.until(u, len), e.marks); e.tell("exit"); e.p.wait(10)
+# the extension on Windows: not the `fang.exe` that lies in the project
+import shutil
+if shutil.which("node"):
+    code = """const M = require('module'), was = M._load; M._load = (r, ...a) => r === 'vscode' ? {} : was(r, ...a);
+const { find } = require(process.argv[1]); const there = p => ['C:\\\\b\\\\fang.exe', 'rel\\\\fang.exe', '.\\\\fang.exe'].includes(p);
+console.log([find('fang', 'win32', { Path: '.;;rel;C:\\\\a;C:\\\\b' }, there), find('fang', 'win32', { PATH: '.' }, there), find('D:\\\\x\\\\fang.exe', 'win32', {}, there), find('fang', 'linux', {}, there)].join('|'));"""
+    r = subprocess.run(["node", "-e", code, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "editors", "vscode", "extension.js")], capture_output=True, text=True)
+    ok("the extension finds fang", r.stdout.strip() == "C:\\b\\fang.exe|C:\\not in PATH\\fang|D:\\x\\fang.exe|fang", r)
 print(f"{good} passed, {bad} failed")
 sys.exit(bad > 0)
