@@ -967,6 +967,11 @@ fn Comp.eat_else(mut self) -> bool {
 fn Comp.map_lit(mut self) -> i64 {
     let pos = self.pos()
     let at = self.p
+    if at > 0 and self.toks[at - 1].sym == P.Try as i32 {
+        self.err(pos, "syntax", "expected an expression, found `\{`", "there are no exceptions: a function that can fail returns a `Result<T, E>`, and `try f()` passes its error on")
+        self.sync()
+        return self.node(NK.Nil, pos, 0, 0)
+    }
     self.p += 1
     self.skip_nl()
     var pairs = 0
@@ -975,7 +980,7 @@ fn Comp.map_lit(mut self) -> i64 {
         let here = self.pos()
         let key = self.expr()
         if not self.at(P.Colon) {
-            self.err(pos, "syntax", "expected an expression, found `\{`", if at > 0 and self.toks[at - 1].sym == P.Try as i32 { "there are no exceptions: a function that can fail returns a `Result<T, E>`, and `try f()` passes its error on" } else { "a map is written `\{\"a\": 1, \"b\": 2\}`; a value with steps before it is a function of its own, or `if`, `match`" })
+            self.err(pos, "syntax", "expected an expression, found `\{`", "a map is written `\{\"a\": 1, \"b\": 2\}`; a value with steps before it is a function of its own, or `if`, `match`")
             self.p = at
             self.sync()
             return self.node(NK.Int, pos, 0, 0)
