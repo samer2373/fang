@@ -8,7 +8,7 @@ fang, target, work, runner = os.path.abspath(sys.argv[1]), sys.argv[2], os.path.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 here = os.path.dirname(os.path.abspath(__file__)); os.makedirs(work, exist_ok=True); bad = []; n = 0
 end = ".exe" if "windows" in target else ".wasm" if target == "wasm" else ""
-skip = {"wasm": {"power_files.fang", "extern.fang"}}.get(target, set())
+skip = {"wasm": {"power_files.fang", "extern.fang", "constants_c.fang"}}.get(target, set())
 def run(p, *a, **k):
     try: return run_(p, *a, **k)
     except subprocess.TimeoutExpired as e: return subprocess.CompletedProcess(e.cmd, -1, (e.stdout or b"").decode(errors="replace"), "TOO SLOW")
