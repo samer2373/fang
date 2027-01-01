@@ -18,6 +18,7 @@ call() { curl -s -b "$1" -c "$1" -X "$2" -H 'Content-Type: application/json' ${4
 want() { case "$2" in *"$1"*) ;; *) echo "FAILED: wanted $1, got $2"; exit 1 ;; esac; }
 start
 want "<title>Tasks" "$(curl -s "$URL/")"
+want "does not answer to this name" "$(curl -s -H "Host: page.example" "$URL/")"
 want "log in first" "$(call ann GET /api/tasks)"
 want "8 to 200" "$(call ann POST /api/signup '{"name":"ann","password":"short"}')"
 want '"user":"ann"' "$(call ann POST /api/signup '{"name":"ann","password":"correct horse"}')"

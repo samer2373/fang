@@ -564,6 +564,7 @@ encrypted ones and a wrong checksum. `fetch` unpacks gzip by itself.
 use "std/http"
 fn main() {
     let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone, "::" with IPv6
+    srv.only_hosts([])                        // and only if it is asked for as localhost or 127.0.0.1, see below
     while true {
         scratch { handle(srv.next()) }        // each request's memory is given back
     }
@@ -583,6 +584,10 @@ Answers: `req.reply(status, type, body)`, `html text json(value) error(status, m
 changes the largest body (10 MB). All requests that are still on their way in may take 256 MB together, or four of the largest bodies; what is too much then gets a 503.
 `srv.limit_unread(bytes)` changes how much of the answers may wait in memory for clients that do not read them (a quarter of the computer's memory; say less in a small container). `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
 For https without a proxy in front, see `std/https`.
+
+A server that listens on 127.0.0.1 should say `srv.only_hosts([])`. Any page in the browser of this computer can let its own name lead to 127.0.0.1 and then read all answers of the
+server ("DNS rebinding"). With it only requests for localhost and the addresses of this computer are answered, others get a 421. Behind a proxy that hands the name of the site on, give that name: `srv.only_hosts(["shop.example.org"])`.
+The server does not do this by itself, because programs that are asked under other names, from a hosts file for instance, would stop working.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
 long computations) belongs in `work`, which runs beside the server while others are served:

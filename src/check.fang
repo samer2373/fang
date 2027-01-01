@@ -3936,7 +3936,7 @@ fn Comp.count_args(self, first: i64) -> i64 {
     return n
 }
 // Methods that the library got after 1.0, as `str.trim`, each between two spaces. It grows with every version that adds one.
-const LATER = " Server.limit_unread "
+const LATER = " Server.limit_unread Server.only_hosts "
 fn Comp.is_later(self, d: FnDecl) -> bool { return LATER.len > 1 and LATER.contains(" {self.syms[d.recv]}.{self.syms[d.sym]} ") }
 // Could a value of type `t` be the first argument of this function?
 fn Comp.fits_first(self, di: i64, t: i64) -> bool {

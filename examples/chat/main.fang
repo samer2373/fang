@@ -77,6 +77,8 @@ fn Chat.message(self, req: Request) {
 fn main() {
     let port = (env("PORT") ?? "8080").parse_int() ?? 8080
     let chat = Chat{srv: must(listen(port)), lines: must(open_store("chat.db")), people: memory_store()}
+    // a page from elsewhere must not read along under a name of its own; behind a proxy the name of the site belongs in here
+    chat.srv.only_hosts([])
     print("open http://127.0.0.1:{chat.srv.port()}")
     while true {
         scratch {

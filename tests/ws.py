@@ -2,9 +2,9 @@
 import os, socket, struct
 KEY = "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nUpgrade: websocket\r\n"
 class WS:
-    def __init__(self, port, path, extra="", first=b""):
+    def __init__(self, port, path, extra="", first=b"", host="x.org:80"):
         self.s = socket.create_connection(("127.0.0.1", port)); self.s.settimeout(20); self.s.setsockopt(6, 1, 1); self.b = b""
-        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: x.org:80\r\nConnection: Upgrade\r\n{KEY}{extra}\r\n".encode() + first)
+        self.s.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\n{KEY}{extra}\r\n".encode() + first)
         while b"\r\n\r\n" not in self.b: self.more()
         self.head, self.b = self.b.split(b"\r\n\r\n", 1)
     def more(self):

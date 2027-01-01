@@ -1,0 +1,20 @@
+// For http_hosts_test.py: a server that answers only to the names it is given.
+use "std/http"
+fn main() {
+    let srv = must(listen(0))
+    if args().len > 1 { srv.only_hosts(args()[1..].to_list()) }
+    print("port {srv.port()}")
+    flush()
+    while true {
+        scratch {
+            let req = srv.next()
+            match "{req.method} {req.path}" {
+                "GET /live" => { req.accept() }
+                "GET /any" => { req.accept_any() }
+                "MESSAGE /live", "CLOSE /live", "CLOSE /any" => {}
+                "GET /again" => { srv.only_hosts(["second.example"]); req.text("yes") }
+                else => { req.text("yes") }
+            }
+        }
+    }
+}
