@@ -1343,6 +1343,7 @@ fn Comp.st(mut self, n: i64) {
             self.loops.truncate(self.loops.len - 1)
             self.loop_marks.pop()
             self.w("k{k}:__attribute__((unused));\n")
+            self.turned_c(nd.b)
         }
         .ForRange => {
             let k = self.fresh()
@@ -1400,6 +1401,7 @@ fn Comp.st(mut self, n: i64) {
             self.loops.truncate(self.loops.len - 1)
             self.loop_marks.pop()
             self.w("k{k}:__attribute__((unused));\n")
+            self.turned_c(nd.c)
         }
         .Break => {
             self.leave_loop_marks()

@@ -1,0 +1,55 @@
+// Arrays whose values move on by a place in each round, as in `s[7] = s[6]; s[6] = s[5]; ...`: hashes do this, and random numbers.
+//
+// The C compiler keeps the values of a small array in registers of their own. If the array is used as a whole after the loop, say added to another one
+// in a loop of eight rounds, clang makes vectors of it there and then goes back to where the values come from: in the loop, too, half of the array becomes a vector,
+// from which each round takes the values out one by one to put them back in other places. SHA-256 took a third longer by that, in C as well. To do without such
+// vectors (-fno-slp-vectorize) makes other programs up to two and a half times slower. So each value goes through an empty piece of assembly once the loop is over: nobody
+// looks back beyond it.
+use "ast"
+
+// The arrays of fixed size, with whole numbers in them, that are turned in the loop body `n`.
+fn Comp.turned(self, n: i64) -> List<i64> {
+    var moves = Map<i64, i64>{}
+    var own = Map<i64, bool>{}
+    self.find_turns(n, mut moves, mut own)
+    var out: List<i64> = []
+    for l, times in moves { if times > 1 and not own.has(l) { out.push(l) } }
+    return out
+}
+fn Comp.find_turns(self, n: i64, mut moves: Map<i64, i64>, mut own: Map<i64, bool>) {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Block => {
+            var s = nd.a as i64
+            while s != 0 {
+                self.find_turns(s, mut moves, mut own)
+                s = self.nodes[s].next
+            }
+        }
+        .Let => { own.set(nd.x, true) }
+        .Assign => {
+            let to = self.nodes[nd.a]
+            let from = self.nodes[nd.b]
+            if nd.op != Op.None or to.kind != NK.Index or from.kind != NK.Index { return }
+            let l = self.nodes[to.a]
+            if l.kind != NK.Local or self.nodes[from.a].kind != NK.Local or self.nodes[from.a].x != l.x or self.locals[l.x].by_ref { return }
+            let i = self.nodes[to.b]
+            let j = self.nodes[from.b]
+            if i.kind != NK.Int or j.kind != NK.Int or i.x == j.x { return }
+            let ty = self.types[l.ty]
+            if ty.kind == TyK.Array and ty.n <= 16 and self.types[ty.elem].kind == TyK.Int { moves.set(l.x, (moves.get(l.x) ?? 0) + 1) }
+        }
+        else => {}
+    }
+}
+fn Comp.turned_c(mut self, n: i64) {
+    for l in self.turned(n) {
+        let ty = self.types[self.locals[l].ty]
+        for i in 0..ty.n {
+            self.w("\{ ")
+            self.cty(ty.elem)
+            self.w(" q=l{l}.a[{i}]; __asm__(\"\" : \"+r\"(q)); l{l}.a[{i}]=q; \} ")
+        }
+        self.w("\n")
+    }
+}
