@@ -218,7 +218,7 @@ fn Comp.args_text(mut self, name: str, t: i64, pos: i64) -> str {
             .Str => { o.add("return text\n") }
             .Bool => { o.add("if text != \"true\" and text != \"false\" \{ why = \"true or false\" \}\nreturn text == \"true\"\n") }
             .Int => { o.add("let v = text.parse_int() else \{\nwhy = \"a whole number\"\nreturn 0\n\}\nif {if ty.bits == 64 and not ty.signed { "v < 0" } else { "v as {tn} as i64 != v" }} \{ why = \"a number that fits in {tn}\" \}\nreturn v as {tn}\n") }
-            .Float => { o.add("let v = text.parse_float() else \{\nwhy = \"a number\"\nreturn 0.0\n\}\nreturn v as {tn}\n") }
+            .Float => { o.add("let v = {if ty.bits == 32 { "__parse_f32(text)" } else { "text.parse_float()" }} else \{\nwhy = \"a number\"\nreturn 0.0\n\}\nreturn v\n") }
             .Opt => { o.add("let v: __type_{ty.elem} = __arg_value(text, mut why)\nreturn v\n") }
             .Enum => {
                 if self.hidden(t) { return self.args_err(pos, t, "it has a private variant") }

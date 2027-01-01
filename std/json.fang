@@ -414,9 +414,16 @@ fn JsonReader__.number(mut self) -> f64 {
     return v
 }
 fn JsonReader__.small(mut self) -> f32 {
-    let v = self.number()
-    if v - v == 0.0 and v as f32 - v as f32 != 0.0 { self.fail("the number is too large for f32") }
-    return v as f32
+    // (between two processes of one program it comes as the bits of an f64, which have all of it)
+    if self.peek() == '#' { return self.number() as f32 }
+    let at = self.__p
+    let v = __parse_f32(self.digits()) ?? 0.0
+    if v - v != 0.0 {
+        self.__p = at
+        let whole = self.number()
+        if whole - whole == 0.0 { self.fail("the number is too large for f32") }
+    }
+    return v
 }
 fn JsonReader__.integer(mut self) -> i64 {
     self.peek()
