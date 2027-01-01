@@ -513,7 +513,8 @@ fn Comp.tests_c(mut self, e: Ends) {
 
 // ---- which loops ----
 
-const FEWEST = 8                // rounds that make up for looking ahead
+const FEWEST = 12               // rounds that make up for looking ahead
+const FEW_PLACES = 32           // an array so short that going along it does not
 // `while i < n`, `while i + k <= n and ..`, `while i >= 0`: what stands first in the condition
 struct Head { l: i64, plus: i64, end: i64, op: Op = .None }
 
@@ -616,10 +617,17 @@ fn Comp.any_more(self, e: Ends) -> bool {
     for i in 1..e.movers.len { if e.movers[i].node != 0 { return true } }
     return false
 }
+// Going along an array of a few places, a loop is over before looking ahead pays: the keys in a node of a tree.
+fn Comp.short_lived(self, r: Root, e: Ends) -> bool {
+    if r.base == 0 or r.on & 1 == 0 { return false }
+    let ty = self.types[self.nodes[r.base].ty]
+    return ty.kind == TyK.Array and ty.n < FEW_PLACES and self.moves(r.n, e, 0).how == 1
+}
 fn Comp.ready(mut self, k: i64, h: Head, mut e: Ends) {
     // only sums: looking back at the end is as good (src/quick.fang)
     var worth = false
     for r in e.roots { if r.base != 0 { worth = true } }
+    for r in e.roots { if self.short_lived(r, e) { worth = false } }
     if not worth {
         self.as_before(e)
         return

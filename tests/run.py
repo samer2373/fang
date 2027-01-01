@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fang's test runner: language tests, compile errors and run-time traps on both backends."""
-import subprocess, sys, os, json, socket, tempfile, time, shutil, concurrent.futures as cf
+import subprocess, sys, os, re, json, socket, tempfile, time, shutil, concurrent.futures as cf
 os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
