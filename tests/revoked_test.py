@@ -81,7 +81,7 @@ def real_ocsp(c, by, state):
     sh("openssl", "ocsp", "-index", f"{d}/index", "-CA", f"{d}/ca", "-rsigner", f"{d}/ca", "-rkey", by.key.file, "-issuer", f"{d}/ca", "-cert", f"{d}/c", "-ndays", "2", "-respout", f"{d}/out"); return open(f"{d}/out", "rb").read()
 def real_crl(by, c, v2):
     d = tempfile.mkdtemp(dir=tmp); open(f"{d}/ca", "w").write(pem(by.der)); open(f"{d}/index", "w").close(); open(f"{d}/n", "w").write("07\n"); open(f"{d}/c", "w").write(pem(c.der))
-    open(f"{d}/conf", "w").write(f"[ca]\ndefault_ca=x\n[x]\ndatabase={d}/index\ncrlnumber={d}/n\ndefault_md=sha256\ndefault_crl_days=5\n[e]\nauthorityKeyIdentifier=keyid\n"); a = ["openssl", "ca", "-config", f"{d}/conf", "-cert", f"{d}/ca", "-keyfile", by.key.file]
+    open(f"{d}/conf", "w").write(f"[ca]\ndefault_ca=x\n[x]\ndatabase={d}/index\ncrlnumber={d}/n\ndefault_md=sha256\ndefault_crl_days=5\n[e]\nauthorityKeyIdentifier=keyid,issuer\n"); a = ["openssl", "ca", "-config", f"{d}/conf", "-cert", f"{d}/ca", "-keyfile", by.key.file]
     sh(*a, "-revoke", f"{d}/c", "-crl_reason", "keyCompromise"); return sh("openssl", "crl", "-outform", "DER", data=sh(*a, "-gencrl", *(["-crlexts", "e"] if v2 else [])))
 # ---- thousands of answers without a network
 def probe(rows, env={}):
