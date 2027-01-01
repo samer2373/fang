@@ -964,6 +964,24 @@ fn Comp.array_lit_c(mut self, nd: Node) {
     }
 }
 
+// The patterns of an arm; is it the one for everything else?
+fn Comp.cases_c(mut self, first: i64) -> bool {
+    var all = false
+    var p = first
+    while p != 0 {
+        let pd = self.nodes[p]
+        if pd.x == -1 and pd.b == 0 {
+            self.w("default: ")
+            all = true
+        } else if pd.b != 0 {
+            self.w("case ")
+            self.ex(pd.b)
+            self.w(": ")
+        } else { self.w("case {pd.x}: ") }
+        p = pd.next
+    }
+    return all
+}
 fn Comp.match_c(mut self, n: i64, nd: Node) {
     let st = self.nodes[nd.a].ty as i64
     let value = nd.ty != self.t_void
@@ -975,10 +993,11 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
     }
     let isstr = self.types[st].kind == TyK.Str
     if not isstr {
-        self.w("switch(")
+        let same = if value { "" } else { self.alike_arms(nd, k) }
+        self.w(if same == "" { "switch(" } else { "i64 u{k}=(i64)" })
         self.ex(nd.a)
         if self.types[st].kind == TyK.Enum and not self.is_scalar(st) { self.w(".tag") }
-        self.w(")\{ ")
+        self.w(if same == "" { ")\{ " } else { "; {same}switch(u{k})\{ " })
     }
     var arm = nd.b as i64
     var has_else = false
@@ -1000,18 +1019,7 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
                 self.w(")\{")
             }
         } else {
-            while p != 0 {
-                let pd = self.nodes[p]
-                if pd.x == -1 and pd.b == 0 {
-                    self.w("default: ")
-                    has_else = true
-                } else if pd.b != 0 {
-                    self.w("case ")
-                    self.ex(pd.b)
-                    self.w(": ")
-                } else { self.w("case {pd.x}: ") }
-                p = pd.next
-            }
+            if self.cases_c(p) { has_else = true }
             self.w("\{ ")
         }
         if ad.flag == 1 {

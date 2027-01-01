@@ -1,0 +1,336 @@
+// A `match` whose arms all do the same kind of thing.
+//
+//     match ants[i].facing {
+//         .East => ants[i].x = (ants[i].x + 1) % SIZE,
+//         .West => ants[i].x = (ants[i].x + SIZE - 1) % SIZE,
+//         .South => ants[i].y = (ants[i].y + 1) % SIZE,
+//         .North => ants[i].y = (ants[i].y + SIZE - 1) % SIZE,
+//     }
+//
+// The arms differ in which field they change and by how much. Each jumps somewhere else, though, and where nobody can guess which arm is next, the processor
+// has begun on the wrong one three times in four; that takes longer than all the work in it. So what differs is looked up, and the work is written once: take
+// the field, add two numbers (1 and 0, or 512 and -1), take the rest, store. C compilers find this themselves where nothing is checked.
+//
+// The checks are made all the same, but their answers are gathered. If one of them fails nothing has been stored yet, and the `match` runs as it is written: it
+// stops where it has to. There are two forms. One has a place in a list or behind a reference that is the same in all arms but for the last field. The other is for
+// variables and their fields, which may be in registers and have no address: each of them gets its own number added, 0 where the arm leaves it alone.
+use "types"
+
+// `to`: the place that each arm gives a number to, of the type `ty`; `cols`: what is looked up, a number for each arm; `fields`: and where the place is in its struct
+struct Alike { k: i64, to: List<i64>, fields: List<str>, ty: i64, cols: List<List<i64>>, opens: List<u8>, shuts: i64 }
+const MOST_ALIKE = 24           // arms
+const TOO_MUCH = 1 << 40
+
+// Is it one place, or one number, in both? Nothing in it can fail but an index.
+fn Comp.twins(self, a: i64, b: i64) -> bool {
+    let x = self.nodes[a]
+    let y = self.nodes[b]
+    if x.kind != y.kind or x.ty != y.ty { return false }
+    return match x.kind {
+        .Local, .Int => x.x == y.x,
+        .Field => x.x == y.x and self.twins(x.a, y.a),
+        .Len, .Deref => self.twins(x.a, y.a),
+        .Index => self.twins(x.a, y.a) and self.twins(x.b, y.b),
+        else => false,
+    }
+}
+fn Comp.all_twins(self, ns: List<i64>) -> bool {
+    for n in ns { if not self.twins(ns[0], n) { return false } }
+    return true
+}
+// Variables, their fields and lengths: to be had without looking at anything
+fn Comp.in_reach(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Local, .Int => true,
+        .Field => self.types[self.nodes[nd.a].ty].kind == TyK.Struct and self.in_reach(nd.a),
+        .Len => self.in_reach(nd.a),
+        else => false,
+    }
+}
+fn Comp.text_of(mut self, n: i64) -> str {
+    let saved = self.out
+    self.out = List<u8>{}
+    self.ex(n)
+    let s = self.out.str()
+    self.out = saved
+    return s
+}
+fn Comp.type_text(mut self, t: i64) -> str {
+    let saved = self.out
+    self.out = List<u8>{}
+    self.cty(t)
+    let s = self.out.str()
+    self.out = saved
+    return s
+}
+// The place `n` in C, or "". Each index on the way opens an `if` that is closed later.
+fn Comp.way_to(mut self, n: i64, mut a: Alike) -> str {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Local => { return self.text_of(n) }
+        .Field => {
+            if self.types[self.nodes[nd.a].ty].kind != TyK.Struct { return "" }
+            let s = self.way_to(nd.a, mut a)
+            return if s == "" { "" } else { "({s}).f{nd.x - self.types[self.nodes[nd.a].ty].fields as i64}" }
+        }
+        .Deref => {
+            let s = self.way_to(nd.a, mut a)
+            return if s == "" { "" } else { "(*({s}))" }
+        }
+        .Index => {
+            let t = self.nodes[nd.a].ty as i64
+            if not self.runs_on(t) or not self.in_reach(nd.b) { return "" }
+            let s = self.way_to(nd.a, mut a)
+            if s == "" { return "" }
+            let k = self.fresh()
+            a.opens.add("i64 i{k}=(i64)({self.text_of(nd.b)}); if((u64)i{k}<(u64)({s}){self.len_field(t)})\{ {self.type_text(nd.ty)} *q{k}=&({s}){self.ptr_field(t)}[i{k}]; ")
+            a.shuts += 1
+            return "(*q{k})"
+        }
+        else => { return "" }
+    }
+    return ""
+}
+// Is the place behind an address?
+fn Comp.far_off(self, n: i64) -> bool {
+    var p = n
+    while self.nodes[p].kind == NK.Field { p = self.nodes[p].a }
+    return self.nodes[p].kind != NK.Local
+}
+// What is looked up: the name of the variable, or the number itself if it is the same in all arms
+fn lookup(xs: List<i64>, mut a: Alike) -> str {
+    var same = true
+    for x in xs { if x != xs[0] { same = false } }
+    if same { return "{xs[0]}ll" }
+    for i, c in a.cols { if c == xs { return "Z{a.k}[j{a.k}].c{i}" } }
+    a.cols.push(xs)
+    return "Z{a.k}[j{a.k}].c{a.cols.len - 1}"
+}
+// The value that the arms give to their places, each `ns[i]` to `a.to[i]`, as one expression in C; "" if they are not alike.
+fn Comp.alike(mut self, ns: List<i64>, mut a: Alike, depth: i64) -> str {
+    if depth > 4 { return "" }
+    // `x + 512 - 1`: what it begins with, and the numbers that follow. Where there are fewer of them zeros do, which change nothing and never fail.
+    var firsts: List<i64> = []
+    var adds: List<List<i64>> = []
+    var most = 0
+    for n0 in ns {
+        var n = n0
+        var nums: List<i64> = []
+        while true {
+            let nd = self.nodes[n]
+            if nd.kind != NK.Bin or nd.op != Op.Add and nd.op != Op.Sub or self.nodes[nd.b].kind != NK.Int or abs(self.nodes[nd.b].x / 2) > TOO_MUCH { break }
+            nums.insert(0, if nd.op == Op.Add { self.nodes[nd.b].x } else { 0 - self.nodes[nd.b].x })
+            n = nd.a
+        }
+        firsts.push(n)
+        adds.push(nums)
+        most = max(most, nums.len)
+    }
+    if most > 3 { return "" }
+    for n in firsts { if self.nodes[n].ty as i64 != a.ty { return "" } }
+    var s = self.alike_first(firsts, mut a, depth)
+    if s == "" { return "" }
+    for j in 0..most {
+        var xs: List<i64> = []
+        for nums in adds { xs.push(if j < nums.len { nums[j] } else { 0 }) }
+        s = "(\{ {self.type_text(a.ty)} r; o|=__builtin_add_overflow({s},{lookup(xs, mut a)},&r); r; \})"
+    }
+    return s
+}
+fn Comp.alike_first(mut self, ns: List<i64>, mut a: Alike, depth: i64) -> str {
+    let x = self.nodes[ns[0]]
+    var own = true
+    for i, n in ns { if not self.twins(n, a.to[i]) { own = false } }
+    if own { return "v{a.k}" }
+    var nums: List<i64> = []
+    for n in ns { if self.nodes[n].kind == NK.Int and abs(self.nodes[n].x / 2) < TOO_MUCH { nums.push(self.nodes[n].x) } }
+    if nums.len == ns.len { return "({self.type_text(a.ty)}){lookup(nums, mut a)}" }
+    if self.in_reach(ns[0]) and self.all_twins(ns) { return self.text_of(ns[0]) }
+    if x.kind != NK.Bin { return "" }
+    var ls: List<i64> = []
+    var rs: List<i64> = []
+    for n in ns {
+        let y = self.nodes[n]
+        if y.kind != NK.Bin or y.op != x.op { return "" }
+        ls.push(y.a)
+        rs.push(y.b)
+    }
+    let checked = x.op == Op.Add or x.op == Op.Sub or x.op == Op.Mul
+    let rest = (x.op == Op.Rem or x.op == Op.Div) and self.nodes[x.b].kind == NK.Int and self.nodes[x.b].x > 0 and self.all_twins(rs)
+    if not checked and not rest and x.op != Op.And and x.op != Op.Or and x.op != Op.Xor { return "" }
+    let l = self.alike(ls, mut a, depth + 1)
+    if l == "" { return "" }
+    let r = self.alike(rs, mut a, depth + 1)
+    if r == "" { return "" }
+    let t = self.type_text(a.ty)
+    return if checked { "(\{ {t} r; o|=__builtin_{over_name(x.op)}_overflow({l},{r},&r); r; \})" } else { "(({t})({l}{op_c(x.op)}{r}))" }
+}
+
+// The statements of an arm, if they are nothing but `place = number`
+fn Comp.only_sets(self, ad: Node) -> ?List<i64> {
+    var out: List<i64> = []
+    if ad.flag == 1 or self.nodes[ad.b].kind != NK.Block { return none }
+    var s = self.nodes[ad.b].a as i64
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind != NK.Assign or nd.flag == 1 or self.types[self.nodes[nd.a].ty].kind != TyK.Int or out.len == 3 { return none }
+        out.push(s)
+        s = nd.next
+    }
+    return out
+}
+// `p += 3`, `p = p - 1`: how much? (`TOO_MUCH`: something else)
+fn Comp.adds_what(self, s: i64) -> i64 {
+    let nd = self.nodes[s]
+    var k = nd.b as i64
+    var op = nd.op
+    if op == Op.None and self.nodes[k].kind == NK.Bin and self.twins(nd.a, self.nodes[k].a) {
+        op = self.nodes[k].op
+        k = self.nodes[k].b
+    }
+    if self.nodes[k].kind != NK.Int or op != Op.Add and op != Op.Sub or abs(self.nodes[k].x / 2) >= TOO_MUCH / 4 { return TOO_MUCH }
+    return if op == Op.Add { self.nodes[k].x } else { 0 - self.nodes[k].x }
+}
+// What goes before the `switch` over `u{k}`; `d{k}` says then that all is done. "" if the arms are not alike.
+fn Comp.alike_arms(mut self, nd: Node, k: i64) -> str {
+    if self.debug or self.quick != 0 { return "" }
+    let saved = self.out
+    self.out = List<u8>{}
+    let any = self.alike_c(nd, k)
+    let s = self.out.str()
+    self.out = saved
+    return if any { s } else { "" }
+}
+fn Comp.alike_c(mut self, nd: Node, k: i64) -> bool {
+    var arms: List<List<i64>> = []
+    var busy = 0
+    var arm = nd.b as i64
+    while arm != 0 {
+        let sets = self.only_sets(self.nodes[arm]) else { return false }
+        if sets.len > 0 { busy += 1 }
+        arms.push(sets)
+        if arms.len > MOST_ALIKE { return false }
+        arm = self.nodes[arm].next
+    }
+    if arms.len < 3 or busy < 3 { return false }
+    var a = Alike{k: k}
+    let does = self.near_c(arms, mut a) ?? self.behind_c(arms, mut a) ?? ""
+    if does == "" or a.cols.len + a.fields.len == 0 or a.cols.len > 4 { return false }
+    // a row for each value between the smallest and the largest that an arm names, and a last one for all others
+    var named = Map<i64, i64>{}
+    var others = -1
+    arm = nd.b
+    var at = 0
+    while arm != 0 {
+        var p = self.nodes[arm].a as i64
+        while p != 0 {
+            let pd = self.nodes[p]
+            if pd.x == -1 and pd.b == 0 { others = at } else {
+                if pd.b != 0 and self.nodes[pd.b].kind != NK.Int { return false }
+                let v = if pd.b != 0 { self.nodes[pd.b].x } else { pd.x }
+                if abs(v / 2) > TOO_MUCH { return false }
+                if not named.has(v) { named[v] = at }
+            }
+            p = pd.next
+        }
+        at += 1
+        arm = self.nodes[arm].next
+    }
+    if named.len == 0 { return false }
+    var low = named.keys[0]
+    var high = low
+    for v in named.keys {
+        low = min(low, v)
+        high = max(high, v)
+    }
+    let span = high - low + 1
+    if span > 128 { return false }
+    let fields = a.fields.len > 0
+    self.w("static const struct \{ i64 {if fields { "f" } else { "" }}")
+    for i in 0..a.cols.len { self.w("{if i > 0 or fields { "," } else { "" }}c{i}") }
+    self.w("; \} Z{k}[{span + 1}]=\{")
+    for v in low..high + 2 {
+        let i = if v > high { others } else { named.get(v) ?? others }
+        if i < 0 and v <= high { return false }
+        self.w("\{")
+        // (what has no arm goes to the `switch`, and is a mistake there)
+        if fields { self.w(if i < 0 { "0" } else { a.fields[i] }) }
+        for j, c in a.cols { self.w("{if j > 0 or fields { "," } else { "" }}{if i < 0 { 0 } else { c[i] }}ll") }
+        self.w("\},")
+    }
+    self.w("\}; b8 d{k}=0; \{ b8 o=0; u64 j{k}=(u64)u{k}-({low}ull); ".replace("-(-", "+("))
+    self.w(if others < 0 { "if(UNLIKELY(j{k}>={span})) \{ o=1; j{k}={span}; \} " } else { "if(j{k}>{span}) j{k}={span}; " })
+    self.w("{a.opens.str()}{does}{"\} ".repeat(a.shuts)}\} if(UNLIKELY(!d{k})) ")
+    return true
+}
+// Variables and their fields: each gets its number added.
+fn Comp.near_c(mut self, arms: List<List<i64>>, mut a: Alike) -> ?str {
+    var places: List<i64> = []
+    var by: List<List<i64>> = []
+    for i, sets in arms {
+        var mine: List<i64> = []
+        for s in sets {
+            let p = self.nodes[s].a as i64
+            let n = self.adds_what(s)
+            if n == TOO_MUCH or not self.in_reach(p) { return none }
+            var at = -1
+            for j, q in places { if self.twins(p, q) { at = j } }
+            if at < 0 {
+                at = places.len
+                places.push(p)
+                by.push([0; arms.len])
+            }
+            // twice the same in one arm
+            if mine.has(at) or places.len > 3 { return none }
+            mine.push(at)
+            by[at][i] = n
+        }
+    }
+    var tests = List<u8>{}
+    var puts = List<u8>{}
+    for j, p in places {
+        let s = self.text_of(p)
+        let t = self.type_text(self.nodes[p].ty)
+        tests.add("{t} r{j}; o|=__builtin_add_overflow({s},{lookup(by[j], mut a)},&r{j}); ")
+        puts.add("{s}=r{j}; ")
+    }
+    return "{tests.str()}if(LIKELY(!o))\{ {puts.str()}d{a.k}=1; \} "
+}
+// One place in a list or behind a reference, the same in all arms or another field of the same struct.
+fn Comp.behind_c(mut self, arms: List<List<i64>>, mut a: Alike) -> ?str {
+    var values: List<i64> = []
+    for sets in arms {
+        if sets.len != 1 { return none }
+        let nd = self.nodes[sets[0]]
+        a.to.push(nd.a)
+        if nd.op == Op.None { values.push(nd.b) } else {
+            // as if it were written `p = p + b`
+            self.nodes.push(Node{kind: NK.Bin, op: nd.op, pos: nd.pos, a: nd.a, b: nd.b, ty: self.nodes[nd.a].ty})
+            values.push(self.nodes.len - 1)
+        }
+    }
+    let first = self.nodes[a.to[0]]
+    a.ty = first.ty
+    for p in a.to { if self.nodes[p].ty as i64 != a.ty or not self.far_off(p) { return none } }
+    let t = self.type_text(a.ty)
+    var place = ""
+    if self.all_twins(a.to) { place = self.way_to(a.to[0], mut a) } else {
+        if first.kind != NK.Field { return none }
+        let whole = self.nodes[first.a].ty as i64
+        let f0 = self.types[whole].fields as i64
+        for p in a.to {
+            let nd = self.nodes[p]
+            if nd.kind != NK.Field or not self.twins(nd.a, first.a) { return none }
+            // (where a field is, only the C compiler knows)
+            a.fields.push("__builtin_offsetof(T{whole},f{nd.x - f0})")
+        }
+        place = self.way_to(first.a, mut a)
+        if place == "" { return none }
+        place = "(*({t}*)((u8*)&{place}+Z{a.k}[j{a.k}].f))"
+    }
+    if place == "" { return none }
+    let value = self.alike(values, mut a, 0)
+    if value == "" { return none }
+    return "{t} *p{a.k}=&{place},v{a.k}=*p{a.k}; {t} r{a.k}={value}; if(LIKELY(!o))\{ *p{a.k}=r{a.k}; d{a.k}=1; \} "
+}
