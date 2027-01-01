@@ -296,6 +296,8 @@ fn __tls_one(s: i64, c: i64, t: i64, head: str, body: str, p: i64, n: i64) -> i6
         data = all[0..all.len - 1]
         if data.len > __MOST { return __refuse_tls(c, t, 22) }
     }
+    // nothing comes in the middle of a message that is sent in parts
+    if kind != 22 and __load(t + 144) > 0 { return __refuse_tls(c, t, 10) }
     if kind == 21 {
         if data.len == 2 and data[1] == 0 and stage == 3 {
             __store(t + 24, __load(t + 24) | 2)

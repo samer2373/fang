@@ -1,0 +1,43 @@
+//! looks inside the standard library
+// What tests/steady_test.py watches: one thing done with a secret, between two calls of `process_id`.
+use "std/tls"
+use "std/crypto"
+
+fn main() {
+    let t = read_stdin()
+    let op = args()[1]
+    let a = t[0..32]
+    let d = t[32..96]
+    let fixed = "r".repeat(32)
+    var table = List<u64>{}
+    if op == "table" { table = __tls_curve(256).table() }
+    // (only the library may ask where something is: the test puts the address of `table` here)
+    let place = if table.len == 0 { 0 } else { 1234567891011 }
+    var rsa = PrivateKey{}
+    if op == "rsa" { rsa = must(read_key(t[96..])) }
+    let small = __tls_curve(256)
+    let large = __tls_curve(384)
+    let spot = small.g
+    let once = __limbs(a, 4)
+    var n = 0
+    process_id()
+    match op {
+        "same" => { if same_secret(a, d[0..32]) { n = 1 } }
+        "x25519" => { n = (__common(KeyPair__{group: 0x1D, secret: a}, fixed) ?? "").len }
+        "p256" => { n = small.times(a, spot).len }
+        "p384" => { n = large.times(t[0..48], large.g).len }
+        "table" => { n = small.quick(once, place).len }
+        "inverse" => { n = small.q.over(once).len }
+        "aes" => { n = __aes_seal(a[0..16], fixed[0..12], "", d).len }
+        "aes open" => { n = (__aes_unseal(a[0..16], fixed[0..12], "", d) ?? "").len }
+        "chacha" => { n = seal(a, fixed[0..12], "", d).len }
+        "chacha open" => { n = (unseal(a, fixed[0..12], "", d) ?? "").len }
+        "hmac" => { n = hmac_sha256(a, d).len }
+        "pbkdf2" => { n = pbkdf2(a, fixed, 5).len }
+        "sha384" => { n = sha384(d).len }
+        "rsa" => { n = __rsa_secret(rsa, "\0{"m".repeat(rsa.numbers[0].len - 1)}").len }
+        else => panic(op)
+    }
+    process_id()
+    print(n)
+}

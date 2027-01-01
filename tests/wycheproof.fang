@@ -1,0 +1,30 @@
+//! looks inside the standard library
+// Answers the questions of tests/wycheproof.py: one in each line, a kind and then texts in hexadecimal digits.
+use "std/tls"
+use "std/crypto"
+
+fn main() {
+    for l in read_stdin().lines() {
+        scratch {
+            let w = l.split(' ')
+            var x = List<str>{}
+            for p in w[1..] { x.push(from_hex(p)!.str()) }
+            let out: ?str = match w[0] {
+                "x25519" => __common(KeyPair__{group: 0x1D, secret: x[0]}, x[1])
+                "p256" => __common(KeyPair__{group: 0x17, secret: x[0]}, x[1])
+                "p384" => __common(KeyPair__{group: 0x18, secret: x[0]}, x[1])
+                "hmac" => hmac_sha256(x[0], x[1]).str()
+                "pbkdf2" => pbkdf2(x[0], x[1], __number(x[2], 0, x[2].len)).str()
+                "chacha" => unseal(x[0], x[1], x[2], x[3])
+                "chacha+" => seal(x[0], x[1], x[2], x[3])
+                "xchacha" => unseal(__sub_key(x[0], x[1]), "\0\0\0\0{x[1][16..24]}", x[2], x[3])
+                "aes" => __aes_unseal(x[0], x[1], x[2], x[3])
+                "aes+" => __aes_seal(x[0], x[1], x[2], x[3])
+                // the curve or the kind of signature, the hash, the key as a certificate has it, the data, the signature
+                "sign" => if __verify(x[2], __number(x[1], 0, 2), __number(x[0], 0, 2), x[3], x[4]) { "\x01" } else { none }
+                else => none
+            }
+            print(if let o = out { hex(o) } else { "none" })
+        }
+    }
+}

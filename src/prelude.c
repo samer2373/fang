@@ -929,6 +929,9 @@ INL u64 rt_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64)
 #endif
 // `b` if `c` is not 0, else `a`, where nobody can guess which: without this clang often makes a jump of it
 INL i64 rt_pick(i64 c, i64 a, i64 b) { return __builtin_unpredictable(c != 0) ? b : a; }
+// The same number, but the C compiler knows nothing about it any more. It sees otherwise that a mask made from a secret is all ones or all zeros, and makes
+// a jump of it, whose way others on the same computer can watch.
+INL u64 rt_blind(u64 x) { __asm__("" : "+r"(x)); return x; }
 // From `p` on, 32 places at a time: where neither `a` is at a place nor `b` at the one `ahead` bytes behind it, nobody needs to look. `a` and `b`
 // are eight times the same byte, what is looked at ends before `end`.
 INL i64 rt_skip(i64 p, i64 end, i64 ahead, i64 a, i64 b) {

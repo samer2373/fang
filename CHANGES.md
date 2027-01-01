@@ -43,6 +43,10 @@ Safer, found by a round of attacks on our own code:
   links lead. Types and constants that grow without end are errors.
 - `fang release` leaves out a README.md or LICENSE that links out of the folder, and does not write through links. VS Code on Windows takes `fang` from PATH, never from the opened folder.
 - `bootstrap/check.sh` shows that the seed of the compiler comes from the source and nothing else.
+- RSA signing in release builds takes no steps that depend on the private key; clang had made a branch out of a mask. A new test watches every step of the optimized code.
+- An encrypted connection works only in the program that opened it. In a copy made by `std/work` it fails with a message, where it used the same keys twice. Long TLS 1.3 connections renew
+  their keys.
+- Certificates with doubled or damaged extensions, or with thousands of names and limits, are refused, as are ECDSA signatures written in more than one way.
 
 Easier to write:
 

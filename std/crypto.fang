@@ -399,13 +399,12 @@ fn __poly(key: str, nonce: str, also: str, text: str) -> str {
         c = g[i] >> 26
         g[i] = g[i] & M
     }
-    let keep = c -% 1
+    let keep = __blind(c -% 1)
     for i in 0..5 { h[i] = (h[i] & keep) | (g[i] & (keep ^ 0xFFFFFFFFFFFFFFFF)) }
     let lo = h[0] | h[1] << 26 | h[2] << 52
     let hi = h[2] >> 12 | h[3] << 14 | h[4] << 40
     let s = lo +% one[2] as u64
-    let more: u64 = if s < lo { 1 } else { 0 }
-    let tag = [s as i64, (hi +% one[3] as u64 +% more) as i64]
+    let tag = [s as i64, (hi +% one[3] as u64 +% (s < lo) as u64) as i64]
     return __keep(__mem(__ptr(tag), 16))
 }
 // ChaCha20-Poly1305 as protocols use it, with a nonce of 12 bytes that must never come twice with the same key: the hidden text and

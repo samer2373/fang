@@ -68,6 +68,24 @@ test "signatures with new keys" {
         }
     }
 }
+test "one way to write a signature" {
+    let k = new_key(256)
+    let s = sign(k, "x")
+    let r = s[4..4 + s[3] as i64]
+    let t = s[6 + r.len..]
+    assert check_signature(k.open, 0x0403, "x", s) and __der(0x30, "{__der(2, r)}{__der(2, t)}") == s
+    // the same numbers with a zero more, and with lengths written longer than they need to be
+    for other in [__der(0x30, "{__der(2, "\0{r}")}{__der(2, t)}"), __der(0x30, "{__der(2, r)}{__der(2, "\0{t}")}"), "\x30\x81{s[1..]}", "{s}\0", __der(0x30, "\x02\x81{__one_byte(r.len)}{r}{__der(2, t)}")] {
+        assert not check_signature(k.open, 0x0403, "x", other)
+    }
+}
+test "public numbers that give nothing away (X25519)" {
+    for u in ["00", "01", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"] {
+        let point = "{b(u)}{"\0".repeat(32 - u.len / 2)}"
+        let mine = __key_pair(0x1D)
+        assert x25519(mine.secret, point) == "\0".repeat(32) and __common(mine, point) == none
+    }
+}
 test "a sealed box" {
     let key = random_bytes(32).str()
     for n in [0, 1, 15, 16, 17, 63, 64, 65, 1000] {
