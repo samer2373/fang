@@ -6455,11 +6455,11 @@ fn Comp.call_io(self, c: i64) -> bool {
 // Output inside a parallel loop would interleave: propagate the I/O effect and reject it.
 fn Comp.io_check(mut self) {
     if self.sites.len == 0 { return }
-    // looking at files leaves nothing behind that another thread could notice
+    // looking at files leaves nothing behind that another thread could notice, and `pbkdf2` writes only to room of its own
     for i in 1..self.insts.len {
         let d = self.fns[self.insts[i].decl]
         if d.ext != 0 { self.insts[i].io = true }       // nobody knows whether it can run twice at once
-        if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link __map_pages __heap_get __heap_put __buf_room __buf_free ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
+        if self.files[d.file].is_std and " __read_all read_file file_info list_dir is_link __map_pages __heap_get __heap_put __buf_room __buf_free __deep_pbkdf2 ".contains(" {self.syms[d.sym]} ") { self.insts[i].io = false }
         // every thread has expressions and tables of its own
         if self.files[d.file].is_std and (self.files[d.file].name.contains("regex") or self.files[d.file].name.contains("std/zip")) { self.insts[i].io = false }
     }
