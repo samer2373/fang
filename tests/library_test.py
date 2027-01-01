@@ -401,7 +401,7 @@ def one_py(a):
 def compiler(plus=False):
     given = os.environ.get("FANG_TEST_CC")
     if given: return given.split()
-    for c in (("clang++", "g++") if plus else ("clang", "gcc")):
+    for c in () if WIN else (("clang++", "g++") if plus else ("clang", "gcc")):
         if shutil.which(c): return [c]
     return [sys.executable, "-m", "ziglang", "c++" if plus else "cc"]
 def one_c(a):

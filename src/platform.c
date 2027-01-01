@@ -257,14 +257,18 @@ static b8 rt_script(const WCHAR *w) {
 }
 // It reads its line in a way of its own, in which `&` in an argument starts another program. Everything between quotes is safe from that but a quote, `%` and the end
 // of the line, and there is no sure way to write these: such a call is refused. The script by its full path, or cmd.exe would look in the current folder first.
+// cmd.exe is started by name and gets all of it between two more quotes: it takes the first and the last one away, and if the system starts it for a script, those are
+// the script's own, and what was quoted is not any more. (/e:ON /v:OFF: as it is by default, whatever the registry says; /d: nothing else first)
 static i64 rt_script_line(WCHAR *o, const WCHAR *exe, char **a) {
   int n = lstrlenW(exe); i64 at = 0; if (n > 32000) return -1;
   for (int i = 0; i < n; i++) if (exe[i] == '%') return -1;
-  o[at++] = '"'; for (int i = 0; i < n; i++) o[at++] = exe[i]; o[at++] = '"'; o[at] = 0;
+  for (const char *s = "cmd.exe /e:ON /v:OFF /d /c \"\""; *s; s++) o[at++] = *s;
+  for (int i = 0; i < n; i++) o[at++] = exe[i]; o[at++] = '"'; o[at] = 0;
   for (i64 i = 1; a[i]; i++) {
     for (const char *s = a[i]; *s; s++) if (*s == '"' || *s == '%' || *s == '\n' || *s == '\r') return -1;
     if ((at = rt_quote(o, at, a[i], 0, 1)) < 0) return -1;
   }
+  o[at++] = '"'; o[at] = 0;
   return at;
 }
 static i64 rt_start_program(i64 argv, i64 files) {
@@ -285,7 +289,8 @@ static i64 rt_start_program(i64 argv, i64 files) {
   if (rt_script(exe)) {
     DWORD k = GetFullPathNameW(exe, 32000, name, 0); if (!k || k >= 32000) return -2;
     while (k && (name[k - 1] == '.' || name[k - 1] == ' ')) name[--k] = 0;
-    lstrcpyW(exe, name); if (rt_script_line(cmd, exe, a) < 0) return -22;
+    if (rt_script_line(cmd, name, a) < 0) return -22;
+    k = GetSystemDirectoryW(exe, 32000); if (!k || k >= 32000) return -2; lstrcatW(exe, L"\\cmd.exe");
   }
   i64 *f = (i64 *)files; HANDLE h[3]; STARTUPINFOEXW si = {0}; PROCESS_INFORMATION pi; si.StartupInfo.cb = sizeof si; si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   HANDLE list[3]; int nl = 0;

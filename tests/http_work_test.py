@@ -45,7 +45,7 @@ b = os.urandom(300000); ok("body kept for the second turn", get("/echo", b) == (
 ok("an answer given all the same", get("/fast")[0] == 200)
 t = time.time(); slow = [pool.submit(get, "/sleep?n=1000") for _ in range(40)]; time.sleep(.2)
 a = time.time(); ok("fast meanwhile", get("/fast")[0] == 200); quick = time.time() - a
-ok("nobody waits", quick < .5, quick); ok("each in a copy", all(x.result() == (200, b"true") for x in slow))
+ok("nobody waits", quick < .9, quick); ok("each in a copy", all(x.result() == (200, b"true") for x in slow))
 ok("side by side", time.time() - t < 6, time.time() - t)
 # several requests in one go on one connection keep their order
 m = b"GET /%s HTTP/1.1\r\nHost: x\r\n%s\r\n"

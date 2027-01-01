@@ -118,8 +118,8 @@ if mode == "--release":
     open(f"{top}/slow.db", "wb").write(b"FANGDB1\n" + struct.pack("<qqq", 0, -5, 0) + struct.pack("<q", 1 << 20) * (1 << 19)); run("slow store", [], STORE, "slow.db", says="is damaged at byte 8")
 if win:
     put("show.bat", "@echo off\r\necho [%1]\r\n")
-    BAT = 'fn main() {\n    for a in ["a b", "x&echo bad", "x|echo bad", "^a", "q\\"&echo bad", "%PATH%", "a\\necho bad"] {\n        for p in ["./show.bat", "./show.bat. ."] {\n            let r = run_capture([p, a], "")\n            print("{r.code} {r.out.trim()}")\n        }\n    }\n}\n'
-    r = run("scripts", [], BAT); want = [f'0 ["{a}"]' for a in ("a b", "x&echo bad", "x|echo bad", "^a") for _ in "12"] + ["-1 "] * 6
+    BAT = 'fn main() {\n    for a in ["a b", "x&echo bad", "x|echo bad", "^a", "q\\"&echo bad", "%PATH%", "a\\necho bad", "", "c:\\\\d e\\\\"] {\n        for p in ["./show.bat", "./show.bat. ."] {\n            let r = run_capture([p, a], "")\n            print("{r.code} {r.out.trim()}")\n        }\n    }\n}\n'
+    r = run("scripts", [], BAT); want = [f'0 ["{a}"]' for a in ("a b", "x&echo bad", "x|echo bad", "^a") for _ in "12"] + ["-1 "] * 6 + ['0 [""]'] * 2 + ['0 ["c:\\d e\\\\"]'] * 2
     ok("scripts", r.stdout.splitlines() == want, r.stdout)
     ENV = 'fn main() {\n    let r = run_capture(["cmd.exe", "/c", "set"], "")\n    print("{r.code} {r.out.contains("hunter2")} {r.out.contains("KEEP_ME=yes")}")\n}\n'
     run("environment of started programs", ["--env", "KEEP_ME"], ENV, says="0 false true", env={"FANG_SECRET": "hunter2", "KEEP_ME": "yes"})
