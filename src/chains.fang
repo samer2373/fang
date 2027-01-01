@@ -533,12 +533,12 @@ fn Comp.fuse(mut self, n: i64) {
     var all = 0
     var steps = if ok { self.steps_of_chain(list, after, false, mut all) } else { [] }
     let few = if steps.len > 0 { self.nodes[steps[steps.len - 1].call].b as i64 } else { self.nodes[list].b as i64 }
-    // `xs = xs.filter(..)`, or `xs` is not needed any more: what stays moves up in the list itself. Nobody looks into it from elsewhere (see `can_take`).
-    // (A server goes on after a request that stopped half way: then what it was lent must be whole.)
+    // `xs = xs.filter(..)`, or `xs` is not needed any more: what stays moves up in the list itself. Nobody looks into it from elsewhere (see `can_take`),
+    // except into a list that was handed in to be changed: whoever called may hold a slice of it, which goes on showing the list as it was.
     let root = self.bare_list(few)
     let owner = self.place_root(root)
     let filters = name == "" and steps.len > 0 and self.changed_before(steps, steps.len) == 0
-    let stays = filters and owner != 0 and self.is_list(self.nodes[root].ty) and (not self.locals[self.nodes[owner].x].by_ref or (all & TRAPS) == 0) and self.can_take(root)
+    let stays = filters and owner != 0 and self.is_list(self.nodes[root].ty) and not self.locals[self.nodes[owner].x].by_ref and self.can_take(root)
     let made = self.listy(elem) and self.changed_before(steps, steps.len) == 0
     // one filter alone is worth it if its list can have all the room it may need, and give back what is left
     if name == "" and (steps.len == 0 or steps.len == 1 and (steps[0].how != "filter" or (all & TAKES) != 0 or self.listy(elem)) and not stays) or made and (name == "find" or name == "first" or name == "last") { steps = [] }
