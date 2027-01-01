@@ -1,0 +1,72 @@
+// A line that begins with `.name` goes on with the value before it.
+use "lines_go_on_part"
+
+enum Color { red, green(i64), Blue }
+struct P { x: i64, list: List<i64> }
+
+fn P.twice(self) -> P { return P{x: self.x * 2, list: self.list} }
+fn pick(n: i64) -> Color {
+    if n > 1 {
+        print("many")
+        // as before: a value, not a method of what `print` gives
+        .green(n)
+    } else {
+        .red
+    }
+}
+fn far(n: i64) -> Shade {
+    if n > 1 {
+        print("far")
+        .dark(n)
+    } else { .light }
+}
+fn name(c: Color) -> i64 {
+    return match c {
+        .red => 1
+        .green(n) => n
+            + 0
+        .Blue => 3
+    }
+}
+
+fn main() {
+    let xs = [5, 2, 8, 1, 9, 4]
+    let s = xs
+        .filter(|x| x % 2 == 0)     // the even ones
+
+        // a comment in between
+        .map(|x| {
+            let y = x * 3
+            return y
+        })
+        .sum()
+    print(s)
+    let p = P{x: 4, list: xs}
+    print(p
+        .twice()
+        .twice()
+        .x)
+    var many = xs
+        .filter(|x| x > 4)
+    many.push(p
+        .list[1])
+    print(many)
+    if xs
+        .len > 3 { print("more than three") }
+    for w in "b a c"
+        .split(" ")
+        .sorted() { write(w) }
+    print("")
+    print("{name(pick(7))} {name(pick(0))} {name(.Blue)}")
+    let all = s > 3
+        and xs.len == 6
+
+        or s == 0
+    let sum = s
+        + xs[0]
+        / 2
+    let none_there = xs.index_of(77)
+        ?? 12
+    print("{all} {sum} {none_there}")
+    print(match far(3) { .dark(n) => n, .light => 0 })
+}

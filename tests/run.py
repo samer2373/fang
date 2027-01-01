@@ -171,7 +171,7 @@ crashed("threads", "crash:3:55: index 2 out of bounds")
 crashed("deep threads", "fang: stack overflow")
 tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')
 # loops that read what the round before stored, texts that grow in place and texts taken apart piece by piece give what version 1.0.0 gave; the last line of `pieces` stops the program
-for name, code in (("text_parts", 0), ("pieces", 101), ("carry", 0), ("chains", 101), ("into", 0), ("stays", 0), ("par_memory", 0), ("let_else_view", 0)):
+for name, code in (("text_parts", 0), ("pieces", 101), ("carry", 0), ("chains", 101), ("into", 0), ("stays", 0), ("par_memory", 0), ("let_else_view", 0), ("lines_go_on", 0)):
     want = open(f"{here}/{name}.out", encoding="utf-8").read()
     for m in ("--dev", "--release"):
         n += 1; subprocess.run([fang, "build", m, f"{here}/{name}.fang", "-o", f"{tmp}/{name}"], timeout=120)

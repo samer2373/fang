@@ -20,7 +20,8 @@ fn main() {
 }
 ```
 
-One statement per line; several on one line need a `;` between them. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
+One statement per line; several on one line need a `;` between them. A line that begins with `.name`, `+`, `/`, `%`, `==`, `!=`, `<=`, `>`, `>=`, `??`, `and` or `or`
+goes on with the one before it; before `-`, `*`, `<` and `|` the sign stands at the end of the line. `and` and `or` stop as soon as the answer is known. `'a'` is a `u8`.
 A constant is numbers, texts, lists, maps, structs and enums put together, without calls of functions (but `min max abs sqrt floor` and `embed`). Without a type, a number in it
 takes the one that is wanted where it is used: `const HALF = 1 / 2` is 0.5 for an `f64` and 0 for an `i64`; `const HALF: f64 = 1 / 2` is always 0.5.
 A table such as `const CRC: [256]u32 = [...]` lies in the program once; reading it, `CRC[i]` or `for x in CRC`, makes nothing.

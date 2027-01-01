@@ -395,6 +395,17 @@ fn Comp.expr(mut self) -> i64 {
     return self.measure(n)
 }
 
+// A line that begins with `+`, `and` and the like goes on with the one before it. Not with `-`, `*`, `<` or `|`, which can begin a value.
+fn Comp.next_op(mut self) {
+    var i = self.p
+    while self.toks[i].kind == TK.Newline { i += 1 }
+    let t = self.toks[i]
+    if t.kind != TK.Punct and t.kind != TK.Ident or t.sym >= P.EndKw as i64 { return }
+    match self.syms_p(t.sym) {
+        .Plus, .Slash, .Percent, .PlusW, .EqEq, .NotEq, .LtEq, .Gt, .GtEq, .And, .Or, .AmpAmp, .QuestQuest => { self.p = i }
+        else => {}
+    }
+}
 fn Comp.bin_expr(mut self, minp: i64) -> i64 {
     var a = 0
     if self.at(P.Not) {
@@ -408,6 +419,7 @@ fn Comp.bin_expr(mut self, minp: i64) -> i64 {
         self.nodes[a].op = Op.Not
     } else { a = self.unary() }
     while true {
+        if self.toks[self.p].kind == TK.Newline { self.next_op() }
         if self.at(P.QuestQuest) {
             // binds tighter than comparison, looser than arithmetic; right associative
             if minp > 5 { return a }
@@ -508,9 +520,52 @@ fn Comp.call_args(mut self) -> i64 {
     return first
 }
 
+// A line that begins with `.name` goes on with the value before it, unless `name` is a variant of an enum, as in the next arm of a `match`:
+// only names in small letters are methods and fields, and few variants are written like that.
+fn Comp.next_line(mut self) {
+    var i = self.p
+    while self.toks[i].kind == TK.Newline { i += 1 }
+    if self.toks[i].kind != TK.Punct or self.toks[i].sym != P.Dot as i32 { return }
+    let t = self.toks[i + 1]
+    if t.kind != TK.Ident or not is_lower(self.syms[t.sym][0]) { return }
+    if not self.small_known { self.small_variants() }
+    if not self.small.has(t.sym) { self.p = i }
+}
+// The names in small letters in all the enums of the program, also in files that come later.
+fn Comp.small_variants(mut self) {
+    self.small_known = true
+    let quiet = self.quiet
+    self.quiet = true
+    let toks = self.toks
+    self.toks = []
+    for f in 0..self.files.len {
+        let file = self.files[f]
+        let text = self.src[file.start..file.start + file.len]
+        if not text.contains("enum") { continue }
+        self.toks.clear()
+        self.lex(file.start, file.start + file.len, true)
+        for i in 2..self.toks.len {
+            if self.toks[i].sym != P.Enum as i32 { continue }
+            var k = i
+            while k < self.toks.len and self.toks[k].sym != P.LBrace as i32 { k += 1 }
+            var depth = 0
+            while k < self.toks.len {
+                let t = self.toks[k]
+                if t.sym == P.LBrace as i32 or t.sym == P.LParen as i32 { depth += 1 } else if t.sym == P.RBrace as i32 or t.sym == P.RParen as i32 {
+                    depth -= 1
+                    if depth == 0 { break }
+                } else if depth == 1 and t.kind == TK.Ident and not self.small.has(t.sym) { self.small.push(t.sym) }
+                k += 1
+            }
+        }
+    }
+    self.toks = toks
+    self.quiet = quiet
+}
 fn Comp.postfix(mut self, e0: i64) -> i64 {
     var e = e0
     while true {
+        if self.toks[self.p].kind == TK.Newline { self.next_line() }
         e = self.measure(e)
         let pos = self.pos()
         if self.at(P.Dot) and self.toks[self.p + 1].kind == TK.Float {
