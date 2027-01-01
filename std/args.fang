@@ -101,7 +101,7 @@ fn __completes(all: List<Arg__>, words: List<str>, from: i64) {
     let before = if words.len > from + 1 { words[words.len - 2] } else { "" }
     for a in all {
         if a.kind == "COMMAND" {
-            if a.name.starts_with(last) { print("{a.name}\t{a.about}") }
+            if before == "" and a.name.starts_with(last) { print("{a.name}\t{a.about}") }
             continue
         }
         if a.name == "rest" or __dashed(a.name) != before or a.kind == "" { continue }
