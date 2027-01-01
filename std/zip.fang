@@ -795,6 +795,15 @@ fn __zip_name(name: str) -> str {
     for part in name.split('/') { if part == ".." { return "`{__zip_shown(name)}` leads out of the archive's folder" } }
     return ""
 }
+// On Windows more than that leads elsewhere or is no file: `a:b`, a name with a dot or a space at its end (which are dropped: `.. ` is `..`), and devices.
+fn __zip_odd(name: str) -> bool {
+    for part in name.split('/') {
+        if part.contains(":") or part != "." and part.ends_with(".") or part.ends_with(" ") { return true }
+        let stem = part[0..part.index('.') ?? part.len].trim().lower()
+        if "con prn aux nul conin$ conout$".split(' ').has(stem) or stem.len == 4 and (stem.starts_with("com") or stem.starts_with("lpt")) and is_digit(stem[3]) { return true }
+    }
+    return false
+}
 // An archive of these files, as text for `write_file`. Err says which name cannot be used.
 fn zip(files: []ZipFile) -> Result<str, str> {
     var b = List<u8>{}
@@ -896,6 +905,7 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
         at = next
         let bad = __zip_name(name)
         if bad != "" { return .Err(bad) }
+        if platform().starts_with("windows") and __zip_odd(name) { return .Err("`{__zip_shown(name)}` is no name for a file on Windows") }
         if flags & 1 != 0 { return .Err("`{__zip_shown(name)}` is encrypted") }
         if how != 0 and how != 8 { return .Err("`{__zip_shown(name)}` is packed in a way that is not known here ({how})") }
         if from < 0 or from > s.len - 30 or packed < 0 or packed > s.len or full < 0 or __get(s, from, 4) != 0x04034b50 { return .Err("the archive is damaged") }
