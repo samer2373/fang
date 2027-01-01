@@ -893,9 +893,10 @@ static i64 rt_sha(i64 to, i64 p, i64 n) {
 #endif
 INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
-INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }
+// the processor makes a NaN with the sign set, clang one without when it works it out beforehand: one and the same for who looks at the bits
+INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r == 0xFFF8000000000000ull ? 0x7FF8000000000000ull : r; }
 INL f64 rt_bits_f64(u64 x) { f64 r; __builtin_memcpy(&r, &x, 8); return r; }
-INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r; }
+INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r == 0xFFC00000u ? 0x7FC00000u : r; }
 INL f32 rt_bits_f32(u32 x) { f32 r; __builtin_memcpy(&r, &x, 4); return r; }
 INL b8 rt_overlap(void *a, i64 an, void *b, i64 bn) { return an > 0 && bn > 0 && (u8 *)a < (u8 *)b + bn && (u8 *)b < (u8 *)a + an; }
 #ifdef FANG_C

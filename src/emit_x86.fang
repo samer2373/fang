@@ -1877,6 +1877,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         .F64Bits => {
             self.gen(nd.a)
             self.rr(0x66, 1, 0x0F7E, 0, RAX)
+            self.one_nan(1, -2251799813685248, 0x7FF8000000000000)
         }
         .BitsF64 => {
             self.gen(nd.a)
@@ -1885,6 +1886,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         .F32Bits => {
             self.gen(nd.a)
             self.rr(0x66, 0, 0x0F7E, 0, RAX)
+            self.one_nan(0, 0xFFC00000, 0x7FC00000)
         }
         .BitsF32 => {
             self.gen(nd.a)
@@ -1893,6 +1895,13 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         else => {}
     }
     self.frame = save
+}
+// The processor makes a NaN with the sign set, the C compiler one without when it works it out beforehand. Who looks at the bits sees one and the same.
+fn Comp.one_nan(mut self, wide: i64, made: i64, want: i64) {
+    self.movi(RCX, made)
+    self.rr(0, wide, 0x3B, RAX, RCX)
+    self.movi(RCX, want)
+    self.rr(0, 1, 0x0F44, RAX, RCX)
 }
 // ---- statements ----
 fn Comp.stmts_x(mut self, first: i64) {
