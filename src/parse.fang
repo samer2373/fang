@@ -1411,7 +1411,7 @@ fn Comp.gives_up(self, e: i64) -> bool {
     let nd = self.nodes[e]
     if nd.kind != NK.Call or self.nodes[nd.a].kind != NK.Name { return false }
     let f = self.nodes[nd.a]
-    return self.sym_local[f.sym] == 0 and self.never(self.sym_fn[self.seen(f.sym, f.pos)])
+    return (self.waking or self.sym_local[f.sym] == 0) and self.never(self.sym_fn[self.seen(f.sym, f.pos)])
 }
 fn Comp.never(self, fn_: i64) -> bool {
     var d = fn_
@@ -2016,6 +2016,11 @@ fn Comp.fn_decl(mut self, ext: i64) {
         let r = self.node(NK.Return, epos, e, 0)
         d.body = self.node(NK.Block, epos, r, 0) as i32
         self.nodes[d.body].x = epos
+    } else if self.toks[self.p].kind == TK.Asleep {
+        let t = self.toks[self.p]
+        d.body = self.node(NK.Block, t.pos, 0, 0) as i32
+        d.asleep = t.x as i32
+        self.p += 1
     } else {
         self.returned = false
         d.body = self.block() as i32
@@ -2184,6 +2189,30 @@ fn Comp.extern_decl(mut self) {
         self.skip_nl()
     }
     self.want(P.RBrace, "to close `extern`")
+}
+// Reads the body of a function of the library that is needed after all. What stands in `toks` is no longer needed by then.
+fn Comp.wake(mut self, di: i64) {
+    let d = self.fns[di]
+    if d.asleep == 0 { return }
+    self.fns[di].asleep = 0
+    let file = self.cur_file
+    let nest = self.nest
+    let ifs = self.ifs
+    self.cur_file = d.file
+    self.nest = 0
+    self.ifs = 0
+    self.toks.clear()
+    self.p = 0
+    self.lazy = false
+    self.waking = true                  // the variables that there are now belong to whoever calls it
+    self.lex(self.nodes[d.body].pos, d.asleep as i64 + 1, true)
+    let b = self.nodes[self.block()]
+    self.nodes[d.body].a = b.a
+    self.nodes[d.body].x = b.x
+    self.waking = false
+    self.cur_file = file
+    self.nest = nest
+    self.ifs = ifs
 }
 fn Comp.parse_file(mut self) {
     self.skip_nl()

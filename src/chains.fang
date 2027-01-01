@@ -83,7 +83,9 @@ fn Comp.does(mut self, body: i64, mut s: Seek) -> i64 {
     s.params.clear()
     while s.todo.len > 0 {
         if (s.does & ACTS) != 0 { break }
-        let d = self.fns[s.todo.pop()!]
+        let di = s.todo.pop()!
+        self.wake(di)
+        let d = self.fns[di]
         s.bound.clear()
         for i in 0..d.nparams { s.bound.push(self.params[d.params + i].sym) }
         self.binders(d.body, false, mut s.bound)
@@ -331,6 +333,7 @@ fn Comp.step_fn(mut self, mut st: Step, looped: bool) -> bool {
     let given = if st.env != 0 { fi.nparams as i64 - 1 } else { fi.nparams as i64 }
     for i in 0..given { s.params.push((self.params[d.params + i].sym as i64, self.tylist[fi.ptys + i] as i64)) }
     if not s.here {
+        self.wake(fi.decl)
         st.does = self.does(d.body, mut s) | TRAPS
         return true
     }

@@ -390,6 +390,7 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
         c.toks.clear()
         c.p = 0
         c.cur_file = k
+        c.lazy = f.is_std and not f.program
         c.lex(f.start, f.start + f.len, true)
         c.parse_file()
     } }

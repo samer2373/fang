@@ -132,12 +132,26 @@ fn Comp.is_name(self, word: i64, was: Tok, next: Tok, k: i64) -> bool {
     if w == P.Test or w == P.Use { return not starts or q == P.LBrack }
     return false
 }
+// Most programs need few functions of the library. The text of the others is stepped over: every one of them ends, and nothing else does, in a line
+// that is just `}`. Here `i` is where the body begins, the result where it ends; 0 if it has to be read, as its last statement may be one like `exit(1)`, which
+// those who call it want to know (see `never`).
+fn body_end(s: str, i: i64, to: i64) -> i64 {
+    let end = (s.find_from("\n}\n", i) ?? -1) + 1
+    if end == 0 or end >= to { return 0 }
+    var k = s[i..end - 1].rfind("\n") ?? 0
+    k += i + 1
+    while k < end and s[k] == ' ' { k += 1 }
+    let word = k
+    while k < end and is_ident(s[k]) { k += 1 }
+    return if k > word and s[k] == '(' { 0 } else { end }
+}
 fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
     let first = self.toks.len
     let s = self.src
     var i = from
     var depth = 0                       // open parentheses, inside which a line may go on; braces inside them start afresh
     var outer = List<i64>{}
+    var in_fn = false                   // for `lazy`: does a function begin at the last line that is not indented?
     // `#!/usr/bin/env -S fang run`: for the shell
     if i + 1 < to and s[i] == '#' and s[i + 1] == '!' { while i < to and s[i] != '\n' { i += 1 } }
     while i < to {
@@ -208,6 +222,7 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
         if is_ident(c) {
             while i < to and is_ident(s[i]) { i += 1 }
             let id = self.intern(s[start..i])
+            if self.lazy and (start == from or s[start - 1] == '\n') { in_fn = s[start..i] == "fn" }
             // every word of the language for now, see `soften`
             self.tok(TK.Ident, start, if id < P.EndKw as i64 * 2 - P.Fn as i64 { id - P.EndKw as i64 + P.Fn as i64 } else { id }, 0)
             continue
@@ -271,6 +286,14 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
         }
         if c == '(' or c == '[' { depth += 1 }
         if (c == ')' or c == ']') and depth > 0 { depth -= 1 }
+        if c == '{' and in_fn and outer.len == 0 and i + 1 < to and s[i + 1] == '\n' {
+            let end = body_end(s, i, to)
+            if end > 0 {
+                self.tok(TK.Asleep, start, 0, end)
+                i = end + 1
+                continue
+            }
+        }
         if c == '{' {
             outer.push(depth)
             depth = 0

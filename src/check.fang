@@ -6028,6 +6028,7 @@ fn Comp.check_inst(mut self, id: i64) {
     } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {
         body = self.gen_body(self.args_text(self.syms[d.sym], if self.syms[d.sym] == "__arg_value" { fi.ret as i64 } else { self.locals[base].ty as i64 }, d.pos))
     } else {
+        self.wake(self.insts[id].decl)
         body = self.clone(d.body)
         self.cur_body = d.body
         self.note_end(id)          // (registers are given out by where variables begin: these must come before all in the body)

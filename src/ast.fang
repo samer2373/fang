@@ -1,5 +1,5 @@
 // Token, node, type and operator kinds, and the compiler state.
-enum TK { Eof, Newline, Ident, Int, Float, Str, Punct, Kw }
+enum TK { Eof, Newline, Ident, Int, Float, Str, Punct, Kw, Asleep }
 
 enum Op {
     None, Add, Sub, Mul, Div, Rem, WAdd, WSub, WMul, And, Or, Xor, Shl, Shr,
@@ -40,6 +40,7 @@ struct FnDecl {
     ext: i32,           // from C: 1 + its place in `externs`
     open: i32,          // how many parameters stand before its `...`, 0 if it has none
     ends_in: i32,       // the function that its last statement calls, if it gives nothing back and has no `return`
+    asleep: i32,        // where the `}` of its body stands, if nobody has read that yet, see `wake`
 }
 struct TypeDecl { sym: i32, pos: i32, is_enum: bool, tparams: i32, ntparams: i32, fields: i32, nfields: i32 }
 // `lit`: 0 not looked at, 1 a plain number, 2 not; `known` is its value when `known_for` was the wanted type (+1)
@@ -121,7 +122,7 @@ struct Comp {
     // see tables.fang; places in the read-only part where a pointer to another place in it belongs
     tables: List<Table>, table_ids: Map<str, i64>, ropts: List<i64>, reads_all: List<u8>,
     src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>, copied: List<Diag>, part_copies: List<PartCopy>, in_text: bool,
-    toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64, returned: bool,
+    toks: List<Tok>, lazy: bool, waking: bool, p: i64, nostruct: bool, cur_file: i64, returned: bool,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
     params: List<Param>, tpsyms: List<i32>,
