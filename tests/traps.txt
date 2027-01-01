@@ -276,3 +276,19 @@ fn block(a: []i64, b: []i64) {
     }
 }
 fn main() { block([1, 2], [3, 4, 5]) }
+### this is no value of its type
+// what C code writes need not be one of the variants
+use "std/c"
+enum Kind { One, Two, Three }
+struct Item { k: Kind, n: i64 }
+extern "c" {
+    fn calloc(n: i64, size: i64) -> i64
+    fn memset(p: i64, c: i32, n: i64) -> i64
+}
+fn main() {
+    let p = calloc(1, 64)
+    memset(p, 9, 16)
+    var c = [Item{k: .One, n: 0}]
+    c_read(p, mut c)
+    print(match c[0].k { .One => 1, .Two => 2, .Three => 3 })
+}

@@ -991,7 +991,12 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
         arm = ad.next
     }
     if not isstr {
-        if not has_else { self.w("default: __builtin_unreachable(); ") }
+        if not has_else {
+            // only what C code returns can be a number that stands for no variant
+            self.w("default: ")
+            self.trap_now_c(nd.pos, "this is no value of its type")
+            self.w("; ")
+        }
         self.w("\} ")
     }
     self.w(if value { "r{k}; \})" } else { "\})" })
