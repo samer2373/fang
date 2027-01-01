@@ -43,7 +43,7 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "args collections json mcp fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing parts compiler"
+const MODULES = "args collections json mcp fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing parts revoked compiler"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -70,6 +70,7 @@ fn module_text(name: str) -> str {
         "fetch" => embed("../std/fetch.fang"),
         "net" => embed("../std/net.fang"),
         "tls" => embed("../std/tls.fang"),
+        "revoked" => embed("../std/revoked.fang"),
         "acme" => embed("../std/acme.fang"),
         "live" => embed("../std/live.fang"),
         "https" => embed("../std/https.fang"),
@@ -170,7 +171,7 @@ fn dir_of(p: str) -> str {
 
 // Modules whose names belong to another one: `use "std/https"` is enough for `Server`.
 fn comes_with(module: str) -> str {
-    return match module { "https" => "http", "acme" => "https http", "tls" => "net", "live" => "fetch http", "draw" => "window", "image" => "draw window", "ui" => "draw window", else => "" }
+    return match module { "https" => "http", "acme" => "https http", "tls" => "net revoked", "live" => "fetch http", "draw" => "window", "image" => "draw window", "ui" => "draw window", else => "" }
 }
 // A file that begins like this may use what is private to the library, if FANG_INSIDE is set, too. Only for the tests of the library: what is
 // in there can break memory and get around `--allow`, so no package may say this for itself.

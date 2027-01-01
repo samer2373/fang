@@ -1,0 +1,760 @@
+// Was a certificate revoked? std/tls asks here in every handshake, once it knows that the certificates are genuine.
+//
+// Always, and without a word to anybody else:
+// - the answer of the authority that the server sends along (OCSP, RFC 6960), if it does. A certificate that demands one (RFC 7633) is good for nothing without it;
+// - what this computer has heard already: lists of all revoked certificates of the public authorities, which `upki` keeps up to date
+//   (https://c2sp.org/upki-revocation). If it is not installed, nothing is missing that anybody would be told about.
+//
+// Only when the program wants it, because it takes time and shows the authority who asks:
+//
+//     check_revocation(true)      // from here on
+//
+// fetches the list of the authority (CRL, RFC 5280) that the certificate names.
+use "std/net"
+use "std/crypto"
+use "std/tls"
+
+// From now on every new encrypted connection fetches the lists that the certificates name, and keeps each in memory for up to a day.
+// `must`: if a list cannot be had, there is no connection. With `false` it goes on then, which somebody on the way can bring about.
+fn check_revocation(must: bool) {
+    if __slot(59) == 0 {
+        let p = __heap_get(24 + __LISTS * __LIST)
+        __zero(p, 24 + __LISTS * __LIST)
+        // only a program that comes by here has the code for these lists in it
+        let f = [__listed]
+        __store(p + 8, p + 16)
+        __store(p + 16, __load(__load(__ptr(f))))
+        __set_slot(59, p)
+    }
+    __store(__slot(59), if must { 2 } else { 1 })
+}
+fn __no_lists(of: str, by: str, at: i64, until: i64) -> str { return "" }
+
+// Looks at all certificates but the last: that is the one of an authority this computer trusts. `staples`: what the server sent for each.
+// "" if nothing speaks against them.
+fn Handshake__.ask_revoked(mut self, certs: List<str>, staples: List<str>) -> str {
+    let mode = if __slot(59) == 0 { 0 } else { __load(__slot(59)) }
+    let at = now()
+    let until = min(__until(__handle(self.c.__id, "connection")), clock_ns() + 10000000000)
+    for i in 0..self.way.len {
+        let of = self.way[i]
+        let last = i + 1 == self.way.len
+        // trusted by itself: nobody else has a say
+        if last and (i > 0 or of.issuer == of.subject or not self.short) { break }
+        let who = if i == 0 { "the certificate" } else { "the certificate of an authority in between" }
+        var known = false
+        if not last {
+            let by = self.way[i + 1]
+            var said = 0
+            for j in 0..min(certs.len, staples.len) { if staples[j] != "" and certs[j] == of.all { said = max(said, __staple_says(staples[j], of, by, at)) } }
+            if said == 2 or i == 0 and __heard_of(of, by) {
+                self.complain(44)
+                return "{who} was revoked"
+            }
+            known = said == 1
+        }
+        if i == 0 and not known and __wants_staple(of) {
+            self.complain(113)
+            return "the certificate demands a fresh word of its authority that it was not revoked, and the server sent none that is valid"
+        }
+        if mode == 0 or known { continue }
+        var why = "the server did not send the certificate of its authority"
+        if not last {
+            let f = [__no_lists]
+            __store(__ptr(f), __load(__slot(59) + 8))
+            why = f[0](of.all, self.way[i + 1].all, at, until)
+        }
+        if why == "revoked" {
+            self.complain(44)
+            return "{who} was revoked"
+        }
+        if why != "" and mode == 2 {
+            self.complain(46)
+            return "nobody can say whether {who} was revoked: {why}"
+        }
+    }
+    return ""
+}
+// The list of features (RFC 7633) has status_request (5) in it.
+fn __wants_staple(c: Certificate__) -> bool {
+    for p in __pieces(c.features, 0, c.features.len) ?? [] { for n in __inside(c.features, p, 0x30) ?? [] { if n.kind == 2 and c.features[n.at..n.to] == "\x05" { return true } } }
+    return false
+}
+
+// ---- the answer that the server sends along ----
+// 0: nothing that counts, 1: it is good, 2: it was revoked.
+fn __staple_says(d: str, of: Certificate__, by: Certificate__, at: i64) -> i64 {
+    var said = 0
+    scratch { said = __ocsp_says(d, of, by, at) ?? 0 }
+    return said
+}
+fn __ocsp_says(d: str, of: Certificate__, by: Certificate__, at: i64) -> ?i64 {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let r = try __inside(d, top[0], 0x30)
+    // 0: there is an answer. Then its kind, of which one is in use, and the answer itself
+    if r.len != 2 or r[0].kind != 10 or d[r[0].at..r[0].to] != "\0" { return none }
+    let e = try __inside(d, r[1], 0xA0)
+    if e.len != 1 { return none }
+    let b = try __inside(d, e[0], 0x30)
+    if b.len != 2 or b[0].kind != 6 or hex(d[b[0].at..b[0].to]) != "2b0601050507300101" or b[1].kind != 4 { return none }
+    let whole = try __pieces(d, b[1].at, b[1].to)
+    if whole.len != 1 { return none }
+    let p = try __inside(d, whole[0], 0x30)
+    if p.len < 3 or p.len > 4 or p[1].kind != 0x30 or p[2].kind != 3 or p[2].to - p[2].at < 2 or d[p[2].at] != 0 { return none }
+    let t = try __inside(d, p[0], 0x30)
+    // the number of the version is left out, if it is the first
+    if t.len < 3 or t.len > 4 or t[1].kind != 0x18 or t[2].kind != 0x30 { return none }
+    try __moment(d[t[1].at..t[1].to], 0x18)
+    if t.len == 4 and not __no_demands(d, t[3], 0xA1) { return none }
+
+    var said = 0
+    for one in try __inside(d, t[2], 0x30) {
+        let s = try __inside(d, one, 0x30)
+        if s.len < 3 or s.len > 5 { return none }
+        let id = try __inside(d, s[0], 0x30)
+        if id.len != 4 or id[1].kind != 4 or id[2].kind != 4 or id[3].kind != 2 { return none }
+        if d[id[3].at..id[3].to] != of.serial { continue }
+        let how = try __inside(d, id[0], 0x30)
+        if how.len == 0 or how[0].kind != 6 { return none }
+        let kind = hex(d[how[0].at..how[0].to])
+        if __named_hash(kind, by.subject) != d[id[1].at..id[1].to] or __named_hash(kind, try __key_bits(by.key)) != d[id[2].at..id[2].to] { continue }
+        if s[2].kind != 0x18 { return none }
+        let from = try __moment(d[s[2].at..s[2].to], 0x18)
+        // without an end an answer counts for a day
+        var end = from + 86400
+        for x in s[3..s.len] {
+            if x.kind == 0xA0 {
+                let n = try __inside(d, x, 0xA0)
+                if n.len != 1 or n[0].kind != 0x18 { return none }
+                end = try __moment(d[n[0].at..n[0].to], 0x18)
+            } else if not __no_demands(d, x, 0xA1) { return none }
+        }
+        if from > at + __SKEW or end < at or end < from { continue }
+        if s[1].kind == 0xA1 { said = 2 } else if s[1].kind == 0x80 { said = max(said, 1) } else if s[1].kind != 0x82 { return none }
+    }
+    if said == 0 { return none }
+
+    // signed by the authority itself, or by somebody whom it has put in charge of just this
+    let signature = d[p[2].at + 1..p[2].to]
+    let signed = d[p[0].from..p[0].to]
+    let how = d[p[1].at..p[1].to]
+    if __speaks(d, t[0], by) and __signed_with(by.key, how, signed, signature) { return said }
+    if p.len < 4 { return none }
+    let more = try __inside(d, p[3], 0xA0)
+    if more.len != 1 { return none }
+    let helpers = try __inside(d, more[0], 0x30)
+    for i in 0..min(helpers.len, 4) {
+        let h = __read_certificate(d[helpers[i].from..helpers[i].to]) else { continue }
+        if not __speaks(d, t[0], h) or not h.for_answers or (h.uses & 0x80) == 0 or h.odd or at < h.from or at > h.until { continue }
+        if __signed_by(h, by, 0, at) and __signed_with(h.key, how, signed, signature) { return said }
+    }
+    return none
+}
+// Clocks are not all the same.
+const __SKEW = 300
+// Is this the one who says that the answer is theirs? By name, or by the hash of the key.
+fn __speaks(d: str, p: DerPiece__, c: Certificate__) -> bool {
+    if p.kind == 0xA1 { return d[p.at..p.to] == c.subject }
+    let x = __inside(d, p, 0xA2) ?? []
+    return x.len == 1 and x[0].kind == 4 and d[x[0].at..x[0].to] == __sha1(__key_bits(c.key) ?? "")
+}
+// Extensions that nobody has to understand.
+fn __no_demands(d: str, p: DerPiece__, kind: i64) -> bool {
+    let list = __inside(d, p, kind) ?? []
+    if list.len != 1 { return false }
+    for e in __inside(d, list[0], 0x30) ?? [] {
+        let x = __inside(d, e, 0x30) ?? []
+        if x.len < 2 or x.len > 3 or x[0].kind != 6 or x[x.len - 1].kind != 4 or x.len == 3 and (x[1].kind != 1 or x[1].to - x[1].at != 1 or d[x[1].at] != 0) { return false }
+    }
+    return true
+}
+// The public key itself, without what kind it is.
+fn __key_bits(key: str) -> ?str {
+    let top = try __pieces(key, 0, key.len)
+    if top.len != 1 { return none }
+    let two = try __inside(key, top[0], 0x30)
+    if two.len != 2 or two[1].kind != 3 or two[1].to == two[1].at { return none }
+    return key[two[1].at + 1..two[1].to]
+}
+fn __named_hash(kind: str, data: str) -> str {
+    return match kind {
+        "2b0e03021a" => __sha1(data)
+        "608648016503040201" => sha256(data).str()
+        "608648016503040202" => sha384(data).str()
+        "608648016503040203" => sha512(data).str()
+        else => "?"
+    }
+}
+// Only to find names and keys that are signed in another way: too weak for anything else.
+fn __sha1(data: str) -> str {
+    var h: [5]u32 = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+    var b = List<u8>{}
+    b.add(data)
+    b.push(128)
+    while b.len % 64 != 56 { b.push(0) }
+    b.add(__eight(data.len * 8))
+    var w = [0 as u32; 80]
+    for block in 0..b.len / 64 {
+        for i in 0..16 { w[i] = __number(b.str(), block * 64 + i * 4, 4) as u32 }
+        for i in 16..80 {
+            let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
+            w[i] = x << 1 | x >> 31
+        }
+        var v = h
+        for i in 0..80 {
+            let f: u32 = if i < 20 { (v[1] & v[2] | (v[1] ^ 0xFFFFFFFF) & v[3]) +% 0x5A827999 } else if i < 40 { (v[1] ^ v[2] ^ v[3]) +% 0x6ED9EBA1 } else if i < 60 { (v[1] & v[2] | v[1] & v[3] | v[2] & v[3]) +% 0x8F1BBCDC } else { (v[1] ^ v[2] ^ v[3]) +% 0xCA62C1D6 }
+            let t = (v[0] << 5 | v[0] >> 27) +% f +% v[4] +% w[i]
+            v = [t, v[0], v[1] << 30 | v[1] >> 2, v[2], v[3]]
+        }
+        for i in 0..5 { h[i] = h[i] +% v[i] }
+    }
+    var out = List<u8>{}
+    for x in h { for i in 0..4 { out.push((x >> (24 - i * 8) as u32 & 255) as u8) } }
+    return out.str()
+}
+
+// ---- what this computer has heard already ----
+// The lists of all public authorities, packed by Mozilla (CRLite) into a few megabytes, in the folder where `upki` keeps them. Each file answers for the
+// certificates that were logged in a certain time (the "stamps" of the logs are in the certificate); all files that do are asked, and one that says
+// "revoked" is enough. What cannot be read counts as not there: whoever could damage these files could take them away as well.
+struct Stamp__ { log: str, time: i64 }
+fn __heard_of(of: Certificate__, by: Certificate__) -> bool {
+    if of.stamps == "" { return false }
+    var said = false
+    scratch {
+        let stamps = __stamps_in(of.stamps) ?? []
+        if stamps.len > 0 {
+            for dir in __heard_places() {
+                let fd = __syscall(2, __cstr("{dir}/index.bin"), 0x80000, 0, 0, 0, 0)
+                if fd < 0 { continue }
+                // a file that is gone was replaced a moment ago, and the index too
+                said = __heard(dir, fd, stamps, of, by) ?? __heard(dir, __syscall(2, __cstr("{dir}/index.bin"), 0x80000, 0, 0, 0, 0), stamps, of, by) ?? false
+                break
+            }
+        }
+    }
+    return said
+}
+fn __heard_places() -> List<str> {
+    var out = List<str>{}
+    let home = __own_env("HOME") ?? ""
+    if platform().starts_with("windows") {
+        let local = __own_env("LocalAppData") ?? __own_env("LOCALAPPDATA") ?? ""
+        if local != "" { out.push("{local}/rustls/upki/cache/revocation") }
+        out.push("{__own_env("ProgramData") ?? __own_env("PROGRAMDATA") ?? "C:/ProgramData"}/rustls/upki/cache/revocation")
+    } else if platform().starts_with("macos") {
+        if home != "" { out.push("{home}/Library/Caches/dev.rustls.upki/revocation") }
+        out.push("/Library/Caches/dev.rustls.upki/revocation")
+    } else {
+        let own = __own_env("XDG_CACHE_HOME") ?? ""
+        if own.starts_with("/") { out.push("{own}/upki/revocation") } else if home != "" { out.push("{home}/.cache/upki/revocation") }
+        out.push("/var/cache/upki/revocation")
+    }
+    return out
+}
+fn __stamps_in(d: str) -> ?List<Stamp__> {
+    var out = List<Stamp__>{}
+    let p = try __pieces(d, 0, d.len)
+    if p.len != 1 or p[0].kind != 4 { return none }
+    let all = d[p[0].at..p[0].to]
+    var at = 0
+    let list = try __next_part(all, mut at, 2)
+    if at != all.len { return none }
+    at = 0
+    while at < list.len and out.len < 16 {
+        let s = try __next_part(list, mut at, 2)
+        if s.len < 41 { return none }
+        if s[0] == 0 { out.push(Stamp__{log: s[1..33], time: __big_at(s, 33)}) }
+    }
+    return out
+}
+// Eight bytes as a number; what is too large for one becomes the largest.
+fn __big_at(s: str, at: i64) -> i64 {
+    var v = 0
+    for i in at..at + 8 { v = v << 8 | s[i] as i64 }
+    return if s[at] >= 128 { 0x7FFFFFFFFFFFFFFF } else { v }
+}
+// Exactly these bytes of a file, which has `size` in all.
+fn __file_part(fd: i64, size: i64, at: i64, n: i64) -> ?str {
+    if at < 0 or n < 0 or n > size or at > size - n { return none }
+    if __syscall(8, fd, at, 0, 0, 0, 0) != at { return none }
+    let b = [0 as u8; n]
+    var got = 0
+    while got < n {
+        let r = __syscall(0, fd, __ptr(b) + got, n - got, 0, 0, 0)
+        if r == -4 { continue }
+        if r <= 0 { return none }
+        got += r
+    }
+    return __str(b)
+}
+// `none`: a file that the index names is not there any more. Closes `fd`.
+fn __heard(dir: str, fd: i64, stamps: List<Stamp__>, of: Certificate__, by: Certificate__) -> ?bool {
+    if fd < 0 { return false }
+    let names = __which_files(fd, stamps) ?? []
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+    let id = sha256(by.key).str()
+    let key = sha256("{id}{of.serial}").str()
+    for name in names {
+        let f = __syscall(2, __cstr("{dir}/{name}"), 0x80000, 0, 0, 0, 0)
+        if f < 0 { return none }
+        var said = false
+        scratch { said = __file_says(f, stamps, id, of.serial, key) ?? false }
+        __syscall(3, f, 0, 0, 0, 0, 0)
+        if said { return true }
+    }
+    return false
+}
+// The files that answer for one of these stamps.
+fn __which_files(fd: i64, stamps: List<Stamp__>) -> ?List<str> {
+    let size = __syscall(8, fd, 0, 2, 0, 0, 0)
+    let head = try __file_part(fd, size, 0, 14)
+    if head[0..8] != "upkiidx1" { return none }
+    let files = __number(head, 8, 2)
+    let logs = __number(head, 10, 4)
+    let begin = 14 + 32 * files
+    let names = try __file_part(fd, size, 14, 32 * files)
+    var seen = [false; files]
+    for s in stamps {
+        // the logs are sorted
+        var low = 0
+        var high = logs
+        while low < high {
+            let mid = (low + high) / 2
+            let e = try __file_part(fd, size, begin + 42 * mid, 42)
+            if e[0..32] == s.log {
+                let n = __number(e, 40, 2)
+                let from = __big_at(e, 32)
+                if from < begin + 42 * logs { return none }
+                let list = try __file_part(fd, size, from, 18 * n)
+                for i in 0..n {
+                    let which = __number(list, i * 18, 2)
+                    if which >= files { return none }
+                    if s.time >= __big_at(list, i * 18 + 2) and s.time <= __big_at(list, i * 18 + 10) { seen[which] = true }
+                }
+                break
+            }
+            if e[0..32] < s.log { low = mid + 1 } else { high = mid }
+        }
+    }
+    var out = List<str>{}
+    // the newest first
+    for k in 0..files {
+        let i = files - 1 - k
+        if not seen[i] { continue }
+        let slot = names[i * 32..i * 32 + 32]
+        let name = slot[0..slot.index(0) ?? 32]
+        for c in name { if not (c >= '0' and c <= '9' or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c == '-' or c == '.' or c == '_') { return none } }
+        if name == "" or name == "." or name == ".." { return none }
+        out.push(name)
+    }
+    return out
+}
+// Is this certificate among the revoked ones of this file? `none` if it does not say. John M. Schanck, "Clubcards for the WebPKI" (2025): each
+// authority has some rows of a table of bits, and its revoked certificates are those for which the sums over a few rows, chosen by a hash,
+// are zero in all columns. The first columns let few others pass, the last one none of those there are.
+fn __file_says(fd: i64, stamps: List<Stamp__>, id: str, serial: str, key: str) -> ?bool {
+    let size = __syscall(8, fd, 0, 2, 0, 0, 0)
+    let head = try __file_part(fd, size, 0, 4)
+    if head[0..2] != "\x04\0" { return none }
+    let logs = __number(head, 2, 2)
+    let covers = try __file_part(fd, size, 4, 48 * logs)
+    var mine = false
+    for i in 0..logs { for s in stamps { if covers[i * 48..i * 48 + 32] == s.log and s.time >= __big_at(covers, i * 48 + 32) and s.time <= __big_at(covers, i * 48 + 40) { mine = true } } }
+    if not mine { return none }
+
+    // where the rows of this authority are
+    var at = 4 + 48 * logs
+    let count = __number(try __file_part(fd, size, at, 4), 0, 4)
+    at += 4
+    if count > size / 52 { return none }
+    var block = ""
+    var exempt = false
+    var part = ""
+    var i = 0
+    for k in 0..count {
+        if part.len - i < 52 and at + part.len < size {
+            at += i
+            part = try __file_part(fd, size, at, min(size - at, 65536))
+            i = 0
+        }
+        if part.len - i < 52 { return none }
+        let this = part[i..i + 32] == id
+        if this { block = part[i + 32..i + 50] }
+        let others = __number(part, i + 50, 2)
+        i += 52
+        for x in 0..others {
+            if i >= part.len or part.len - i < 256 and at + part.len < size {
+                at += i
+                part = try __file_part(fd, size, at, min(size - at, 65536))
+                i = 0
+            }
+            if i >= part.len or i + 1 + part[i] as i64 > part.len { return none }
+            let n = part[i] as i64
+            if this and part[i + 1..i + 1 + n] == serial { exempt = true }
+            i += 1 + n
+        }
+    }
+    at += i
+    if block == "" or block[17] > 1 { return none }
+    let other = block[17] == 1
+    let rows = __number(block, 0, 4)
+    let rank = block[4] as i64
+    if rows == 0 { return other }
+
+    var h = [0 as u64; 4]
+    __copy(__ptr(h), __ptr(key.bytes), 32)
+    h[0] = h[0] | 1
+    let columns = (try __file_part(fd, size, at, 1))[0] as i64
+    at += 1
+    if rank > columns { return none }
+    for c in 0..columns + 1 {
+        let words = __number(try __file_part(fd, size, at, 4), 0, 4)
+        at += 4
+        if c < rank or c == columns {
+            let row = if c < rank { __number(block, 5, 4) + (h[3] % rows as u64) as i64 } else { __number(block, 13, 4) + (h[3] % max(__number(block, 9, 4), 1) as u64) as i64 }
+            // 256 bits from there on; what is beyond the end is zero
+            let from = min(row / 64, words)
+            let n = min(5, words - from)
+            let bits = try __file_part(fd, size, at + from * 8, n * 8)
+            var w: [5]u64 = [0; 5]
+            for j in 0..n { w[j] = __big64(__ptr(bits.bytes) + j * 8) }
+            let by = (row % 64) as u64
+            var sum: u64 = 0
+            for j in 0..4 { sum = sum ^ (w[j] >> by | (if by == 0 { 0 } else { w[j + 1] << 64 - by })) & h[j] }
+            if popcount(sum) % 2 == 1 { return other }
+        }
+        at += words * 8
+    }
+    return if exempt { other } else { not other }
+}
+
+// ---- lists that are fetched ----
+// Words: 0 what was wanted: 1 to go on without a list, 2 not to; 1 and 2 what to call. Then for each list: 0-3 what it is (a hash of its place, and of the name and the key of its authority), 4-6 the list, which was checked,
+// 7 when it was fetched, 8 and 9 from when until when it counts, 10 when it could not be had the last time.
+const __LISTS = 64
+const __LIST = 88
+// One list, and all that are kept. (Let's Encrypt cuts its own so that the largest would have 70 MB after the worst of all accidents.)
+const __LONGEST_LIST = 100000000
+const __ALL_LISTS = 256000000
+
+// "revoked", "" if it is in no list, or else why nobody knows.
+fn __listed(cert: str, authority: str, at: i64, until: i64) -> str {
+    let of = __read_certificate(cert)!
+    let by = __read_certificate(authority)!
+    let must = __load(__slot(59)) == 2
+    var why = "it does not say where its authority lists those"
+    for names in __points_in(of.lists) ?? [] {
+        for url in names[0..min(names.len, 4)] {
+            if not url.starts_with("http://") { continue }
+            let said = __list_says(url, names, of, by, at, until, must, mut why)
+            if said != 0 { return if said == 2 { "revoked" } else { "" } }
+        }
+    }
+    // so short that it need not be revoked, by the rules for public authorities: a week
+    if of.lists == "" and of.until - of.from < 7 * 86400 { return "" }
+    return why
+}
+// The names of every list that the certificate may be in: each alone is enough, as none is only about some reasons.
+fn __points_in(d: str) -> ?List<List<str>> {
+    var out = List<List<str>>{}
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    for p in try __inside(d, top[0], 0x30) {
+        let parts = try __inside(d, p, 0x30)
+        // lists for some reasons only, or from another authority, are not enough
+        if parts.len != 1 or out.len >= 4 { continue }
+        out.push(__full_names(d, parts[0]) ?? [])
+    }
+    return out
+}
+fn __full_names(d: str, p: DerPiece__) -> ?List<str> {
+    var names = List<str>{}
+    let one = try __inside(d, p, 0xA0)
+    if one.len != 1 { return none }
+    for n in try __inside(d, one[0], 0xA0) { if n.kind == 0x86 { names.push(d[n.at..n.to]) } }
+    return names
+}
+// 0: nobody knows, `why` says the reason, 1: it is not in the list, 2: it was revoked.
+fn __list_says(url: str, names: List<str>, of: Certificate__, by: Certificate__, at: i64, until: i64, must: bool, mut why: str) -> i64 {
+    let key = sha256("{url}\0{by.subject}{by.key}").str()
+    let p = __list_place(key, at)
+    let have = __load(p + 48) > 0 and __load(p + 72) >= at
+    let fresh = have and at >= __load(p + 56) and at < __load(p + 56) + 86400
+    if not fresh and (must and not have or at < __load(p + 80) or at >= __load(p + 80) + 60) {
+        var b = [0; 3]
+        let wrong = __fetch_list(url, __ptr(b), until)
+        let text = __buf_text(__ptr(b))
+        why = if wrong == "" { __list_wrong(text, by, at) } else { wrong }
+        let from = if why == "" { __list_head(text)!.from } else { 0 }
+        // somebody on the way may send an old one again
+        if why == "" and not (have and from < __load(p + 64)) {
+            __buf_free(p + 32)
+            __copy(p + 32, __ptr(b), 24)
+            __store(p + 56, at)
+            __store(p + 64, from)
+            __store(p + 72, __list_head(text)!.until)
+            __store(p + 80, 0)
+            __fewer_lists(p)
+        } else {
+            __store(p + 80, at)
+            __buf_free(__ptr(b))
+        }
+    } else if not have { why = "its list could not be had a moment ago" }
+    if __load(p + 48) == 0 or __load(p + 72) < at { return 0 }
+    let d = __buf_text(p + 32)
+    let h = __list_head(d)!
+    if not __in_scope(h.scope, names, of.authority) {
+        why = "the list is about other certificates"
+        return 0
+    }
+    return if __walk_list(d, h.at, h.to, of.serial) == 1 { 2 } else { 1 }
+}
+// The place of this list, or a free one, or that of the one that was fetched longest ago.
+fn __list_place(key: str, at: i64) -> i64 {
+    var best = 0
+    for i in 0..__LISTS {
+        let p = __slot(59) + 24 + i * __LIST
+        if __mem(p, 32) == key { return p }
+        if best == 0 or __load(p + 56) < __load(best + 56) { best = p }
+    }
+    __buf_free(best + 32)
+    __zero(best, __LIST)
+    __copy(best, __ptr(key.bytes), 32)
+    return best
+}
+fn __fewer_lists(but: i64) {
+    while true {
+        var sum = 0
+        var old = 0
+        for i in 0..__LISTS {
+            let p = __slot(59) + 24 + i * __LIST
+            sum += __load(p + 40)
+            if p != but and __load(p + 40) > 0 and (old == 0 or __load(p + 56) < __load(old + 56)) { old = p }
+        }
+        if sum <= __ALL_LISTS or old == 0 { return }
+        __buf_free(old + 32)
+        __zero(old, __LIST)
+    }
+}
+
+struct RevokedList__ { issuer: str, how: str, signed: str, signature: str, from: i64, until: i64, at: i64, to: i64, scope: str }
+// The frame of a list, without a look at its entries: those are d[at..to].
+fn __list_head(d: str) -> ?RevokedList__ {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    let three = try __inside(d, top[0], 0x30)
+    if three.len != 3 or three[2].kind != 3 or three[2].to - three[2].at < 2 or d[three[2].at] != 0 { return none }
+    let f = try __inside(d, three[0], 0x30)
+    let newer = f.len > 0 and f[0].kind == 2
+    if newer and d[f[0].at..f[0].to] != "\x01" { return none }
+    var i = if newer { 1 } else { 0 }
+    // without `until` nobody knows how long it counts
+    if f.len < i + 4 or d[f[i].from..f[i].to] != d[three[1].from..three[1].to] or f[i + 1].kind != 0x30 { return none }
+    var h = RevokedList__{
+        issuer: d[f[i + 1].from..f[i + 1].to], how: d[three[1].at..three[1].to], signed: d[three[0].from..three[0].to], signature: d[three[2].at + 1..three[2].to],
+        from: try __moment(d[f[i + 2].at..f[i + 2].to], f[i + 2].kind), until: try __moment(d[f[i + 3].at..f[i + 3].to], f[i + 3].kind),
+    }
+    i += 4
+    if i < f.len and f[i].kind == 0x30 {
+        h.at = f[i].at
+        h.to = f[i].to
+        i += 1
+    }
+    if i < f.len {
+        if not newer or i + 1 != f.len { return none }
+        let list = try __inside(d, f[i], 0xA0)
+        if list.len != 1 { return none }
+        for e in try __inside(d, list[0], 0x30) {
+            let p = try __inside(d, e, 0x30)
+            if p.len < 2 or p.len > 3 or p[0].kind != 6 or p[p.len - 1].kind != 4 or p.len == 3 and (p[1].kind != 1 or p[1].to - p[1].at != 1) { return none }
+            let what = hex(d[p[0].at..p[0].to])
+            if what == "551d1c" {
+                if h.scope != "" { return none }
+                h.scope = d[p[p.len - 1].at..p[p.len - 1].to]
+            } else if what == "551d1b" or p.len == 3 and d[p[1].at] != 0 { return none }        // (551d1b: only what changed since another list)
+        }
+    }
+    return h
+}
+// What keeps this from being a list of that authority which counts now, or "".
+fn __list_wrong(d: str, by: Certificate__, at: i64) -> str {
+    var out = 0
+    scratch {
+        if let h = __list_head(d) {
+            out = if h.issuer != by.subject { 2 } else if (by.uses & 2) == 0 { 3 } else if h.from > at + __SKEW { 4 } else if h.until < at { 5 } else if not __signed_with(by.key, h.how, h.signed, h.signature) { 6 } else if __walk_list(d, h.at, h.to, "") != 0 { 1 } else { 0 }
+        } else { out = 1 }
+    }
+    return match out {
+        0 => ""
+        1 => "its list cannot be read"
+        2 => "its list comes from another authority"
+        3 => "its authority may not sign lists"
+        4 => "its list is not valid yet, or the clock is wrong"
+        5 => "its list is out of date"
+        else => "its list was not signed by its authority"
+    }
+}
+// Is a certificate with these `names` for its list, of an authority or not, one of those that the list is about?
+fn __in_scope(d: str, names: List<str>, authority: bool) -> bool { return d == "" or (__scope_fits(d, names, authority) ?? false) }
+fn __scope_fits(d: str, names: List<str>, authority: bool) -> ?bool {
+    let top = try __pieces(d, 0, d.len)
+    if top.len != 1 { return none }
+    for p in try __inside(d, top[0], 0x30) {
+        if p.kind == 0xA0 {
+            var same = false
+            for n in try __full_names(d, p) { if names.has(n) { same = true } }
+            if not same { return false }
+            continue
+        }
+        // only servers and people, only authorities; the rest (only some reasons, lists for others, other kinds of certificates) is never of use here
+        if p.to - p.at != 1 { return none }
+        if d[p.at] != 0 and not (p.kind == 0x81 and not authority or p.kind == 0x82 and authority) { return false }
+    }
+    return true
+}
+// Goes through the entries without putting anything into memory: there may be a million. 1 if `serial` is among them, 0 if not, -1 if something cannot be read.
+// With "" it looks at every entry to its end.
+fn __walk_list(d: str, from: i64, to: i64, serial: str) -> i64 {
+    var at = from
+    while at < to {
+        let e = __der_at(d, at, to)
+        if e < 0 or d[at] != 0x30 { return -1 }
+        var i = at + (e >> 40)
+        let end = i + (e & 0xFFFFFFFFFF)
+        let s = __der_at(d, i, end)
+        if s < 0 or d[i] != 2 { return -1 }
+        let n = s & 0xFFFFFFFFFF
+        i += s >> 40
+        if n == 0 { return -1 }
+        if n == serial.len and d[i..i + n] == serial { return 1 }
+        if serial == "" {
+            i += n
+            let t = __der_at(d, i, end)
+            if t < 0 or d[i] != 0x17 and d[i] != 0x18 { return -1 }
+            i += (t >> 40) + (t & 0xFFFFFFFFFF)
+            if i < end {
+                let x = __der_at(d, i, end)
+                if x < 0 or d[i] != 0x30 { return -1 }
+                i += x >> 40
+                if i + (x & 0xFFFFFFFFFF) != end { return -1 }
+                while i < end {
+                    let one = __der_at(d, i, end)
+                    if one < 0 or d[i] != 0x30 { return -1 }
+                    let name = i + (one >> 40)
+                    i = name + (one & 0xFFFFFFFFFF)
+                    let o = __der_at(d, name, i)
+                    if o < 0 or d[name] != 6 { return -1 }
+                    // something that one must understand: then the whole list is of no use (RFC 5280, 5.3)
+                    let next = name + (o >> 40) + (o & 0xFFFFFFFFFF)
+                    if next + 3 > i or d[next] == 1 and d[next + 2] != 0 { return -1 }
+                }
+            }
+        }
+        at = end
+    }
+    return 0
+}
+// The bytes of the head of the piece at `at`, times 2^40, and of its contents; -1 if it does not fit.
+fn __der_at(d: str, at: i64, to: i64) -> i64 {
+    if at + 2 > to or (d[at] & 31) == 31 { return -1 }
+    let n = d[at + 1] as i64
+    if n < 128 { return if at + 2 + n > to { -1 } else { 2 << 40 | n } }
+    let k = n - 128
+    if k == 0 or k > 4 or at + 2 + k > to { return -1 }
+    let size = __number(d, at + 2, k)
+    return if at + 2 + k + size > to { -1 } else { 2 + k << 40 | size }
+}
+
+// Fetches `url` into the buffer `b`. "" if that went well. (Not with std/fetch: whoever uses only std/tls may have names of their own like those in there.)
+fn __fetch_list(url: str, b: i64, until: i64) -> str {
+    for c in url { if c <= 32 or c >= 127 or c == '\\' or c == '@' or c == '#' { return "its list has an address that makes no sense" } }
+    let rest = url.after("http://") ?? ""
+    let slash = rest.index('/') ?? rest.len
+    let place = rest[0..slash]
+    let host = __host_of(place)
+    let proxy = __proxy_for(false, host)
+    var near = (proxy.after("http://") ?? proxy).split('/')[0]
+    if proxy.starts_with("https://") { return "a proxy that is reached over https is not supported" }
+    let at = near.rfind("@") ?? -1
+    let login = if at < 0 { "" } else { "Proxy-Authorization: {__login(near[0..at])}\r\n" }
+    near = near[at + 1..]
+    let c = match connect_in(if proxy == "" { host } else { __host_of(near) }, if proxy == "" { __port_of(place, 80) } else { __port_of(near, 1080) }, max((until - clock_ns()) / 1000000000, 1)) {
+        .Ok(x) => x
+        .Err(why) => return "its list: {why}"
+    }
+    c.__finish(until)
+    // 1.0: then the answer does not come in chunks
+    c.send("GET {if proxy == "" { "" } else { "http://{place}" }}{if slash == rest.len { "/" } else { rest[slash..] }} HTTP/1.0\r\nHost: {place}\r\nUser-Agent: fang\r\nAccept: */*\r\n{login}\r\n")
+    let why = __read_list(c, b)
+    c.close()
+    return if why == "" { "" } else { "its list from {host}: {why}" }
+}
+fn __host_of(place: str) -> str {
+    if place.starts_with("[") { return place[1..place.index(']') ?? 1] }
+    return place[0..place.index(':') ?? place.len]
+}
+fn __port_of(place: str, usual: i64) -> i64 {
+    let rest = place[(place.index(']') ?? -1) + 1..]
+    let colon = rest.index(':') else { return usual }
+    return rest[colon + 1..].parse_int() ?? 0
+}
+fn __read_list(c: Connection, b: i64) -> str {
+    let head = c.read_until("\r\n\r\n", 65536) ?? ""
+    let lines = head.lines()
+    let first = if lines.len == 0 { [""] } else { lines[0].split(' ') }
+    if first.len < 2 or not first[0].starts_with("HTTP/1.") { return if c.failed() != "" { c.failed() } else { "the answer makes no sense" } }
+    if first[1] != "200" { return "the answer was {first[1].parse_int() ?? 0}" }
+    var size = -1
+    for l in lines[1..] {
+        let name = l[0..l.index(':') ?? 0].lower()
+        let value = l[min(name.len + 1, l.len)..].trim()
+        if name == "transfer-encoding" or name == "content-encoding" and value.lower() != "identity" { return "the answer makes no sense" }
+        if name == "content-length" {
+            let n = value.parse_int() ?? -2
+            if n < 0 or size >= 0 and n != size { return "the answer makes no sense" }
+            size = n
+        }
+    }
+    if size > __LONGEST_LIST { return "it is longer than 100 MB" }
+    if size > 0 { __buf_room(b, size) }
+    var more = true
+    while more and (size < 0 or __load(b + 16) < size) {
+        scratch {
+            if let part = c.read_most(if size < 0 { 1 << 20 } else { size - __load(b + 16) }) { __buf_add(b, part) } else { more = false }
+        }
+        if __load(b + 16) > __LONGEST_LIST { return "it is longer than 100 MB" }
+    }
+    if c.failed() != "" { return c.failed() }
+    return if size >= 0 and __load(b + 16) != size { "the answer is not whole" } else { "" }
+}
+
+// ---- also for std/fetch ----
+// The proxy to use for this place, from the usual variables, or "".
+fn __proxy_for(secure: bool, host: str) -> str {
+    let all = if secure { __own_env("https_proxy") ?? __own_env("HTTPS_PROXY") ?? "" } else { __own_env("http_proxy") ?? "" }
+    let proxy = if all != "" { all } else { __own_env("all_proxy") ?? __own_env("ALL_PROXY") ?? "" }
+    for n in (__own_env("no_proxy") ?? __own_env("NO_PROXY") ?? "").split(',') {
+        let x = n.trim()
+        let bare = if x.starts_with(".") { x[1..x.len] } else { x }
+        if x == "*" or bare != "" and (host == bare or host.ends_with(".{bare}")) { return "" }
+    }
+    return proxy
+}
+fn __login(text: str) -> str {
+    var b = List<u8>{}
+    var i = 0
+    while i < text.len {
+        if text[i] == '%' and i + 2 < text.len {
+            if let v = from_hex(text[i + 1..i + 3]) {
+                b.push(v[0])
+                i += 3
+                continue
+            }
+        }
+        b.push(text[i])
+        i += 1
+    }
+    return "Basic {base64(b.str())}"
+}

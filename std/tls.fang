@@ -7,10 +7,11 @@
 //
 // `start_tls(c, host)` turns an open connection into an encrypted one, for protocols that begin in the open, like PostgreSQL.
 // The keys come from X25519, or P-256 and P-384 where a server wants those, the encryption is ChaCha20-Poly1305 or AES-128-GCM; older and weaker ways are refused. Certificates: RSA, and P-256 or P-384. The authorities to
-// trust come from the system, or from the file named in SSL_CERT_FILE. Whether a certificate was revoked is not asked.
+// trust come from the system, or from the file named in SSL_CERT_FILE. Whether a certificate was revoked: see std/revoked.
 use "std/net"
 use "std/crypto"
 use "std/time"
+use "std/revoked"
 
 fn connect_tls(host: str, port: i64) -> Result<Connection, str> {
     let c = try connect(host, port)
@@ -79,6 +80,7 @@ fn __pem_blocks(text: str, what: str) -> List<str> {
 struct Handshake__ {
     c: Connection, host: str, log: List<u8>, input: List<u8>, suite: i64, hidden: bool, hides: bool, may_switch: bool,
     inward: TlsLane__, outward: TlsLane__, wrong: str, records: i64,
+    way: List<Certificate__>, short: bool,            // from the server to the authority that is trusted; `short`: as far as it is known here
 }
 // One direction: the secret its keys come from, the key, the start of the nonces, and how many records there were.
 struct TlsLane__ { secret: str, key: str, iv: str, count: i64 }
@@ -188,7 +190,7 @@ fn Handshake__.run(mut self, roots: List<str>) -> str {
         // somebody in between may have hidden that both can do better
         if s[26..33] == "DOWNGRD" { return "somebody on the way wants us to use an older TLS" }
         if not [0xCCA9, 0xCCA8, 0xC02B, 0xC02F].has(self.suite) { return "a broken first message" }
-        return self.older(roots, chance, s[2..34], a.bound)
+        return self.older(roots, chance, s[2..34], a.bound, a.staples)
     }
     if a.version != 0x0304 { return "the server speaks only an older TLS than 1.2" }
     if a.again or a.group != mine.group or a.echo != session or self.suite != 0x1301 and self.suite != 0x1303 or self.input.len > 0 { return "a broken first message" }
@@ -216,8 +218,9 @@ fn Handshake__.run(mut self, roots: List<str>) -> str {
         m = self.hear(-1) ?? "\0"
     }
     if m[0] != 11 { return "the server did not say who it is" }
-    let certs = __certificate_list(m[1..m.len]) else { return "a certificate that cannot be read" }
-    let wrong = self.look_at(certs, roots)
+    var staples = List<str>{}
+    let certs = __certificate_list(m[1..m.len], mut staples) else { return "a certificate that cannot be read" }
+    let wrong = self.look_at(certs, staples, roots)
     if wrong != "" { return wrong }
     let upto = sha256(self.log.str()).str()
     let v = self.hear(15) else { return self.why("a broken answer") }
@@ -244,10 +247,35 @@ fn Handshake__.run(mut self, roots: List<str>) -> str {
     self.outward = __lane(next_write, self.suite)
     return if self.c.failed() == "" { "" } else { self.c.failed() }
 }
-fn Handshake__.look_at(mut self, certs: List<str>, roots: List<str>) -> str {
-    let wrong = if roots.len > 0 { __check_certificates(certs, self.host, roots, now()) } else { __ask_system(certs, self.host) }
-    if wrong != "" { self.complain(if wrong.contains("not for") { 42 } else { 48 }) }
-    return wrong
+fn Handshake__.look_at(mut self, certs: List<str>, staples: List<str>, roots: List<str>) -> str {
+    self.short = roots.len == 0
+    var way = List<Certificate__>{}
+    let wrong = if roots.len > 0 { __find_way(certs, self.host, roots, now(), mut way) } else { __ask_system(certs, self.host) }
+    if wrong != "" {
+        self.complain(if wrong.contains("not for") { 42 } else { 48 })
+        return wrong
+    }
+    self.way = if self.short { __way_sent(certs, now()) } else { way }
+    return self.ask_revoked(certs, staples)
+}
+// The system has found a way to an authority, but does not tell which: as far as the server has sent it.
+fn __way_sent(certs: List<str>, at: i64) -> List<Certificate__> {
+    var way = List<Certificate__>{}
+    way.push(__read_certificate(certs[0])!)
+    for level in 0..8 {
+        let last = way[way.len - 1]
+        var found = false
+        for d in certs[1..certs.len] {
+            if found or last.issuer == last.subject or not d.contains(last.issuer) { continue }
+            let c = __read_certificate(d) else { continue }
+            if __signed_by(last, c, level, at) {
+                way.push(c)
+                found = true
+            }
+        }
+        if not found { break }
+    }
+    return way
 }
 fn __ask_system(certs: List<str>, host: str) -> str {
     let leaf = __read_certificate(certs[0]) else { return "a certificate that cannot be read" }
@@ -287,11 +315,13 @@ fn Handshake__.hello(self, mine: KeyPair__, chance: str, session: str, cookie: s
     let share = __part(51, __sized(2, "\0{__one_byte(mine.group)}{__sized(2, mine.open)}"))
     // for TLS 1.2: plain points, keys that hang on the whole conversation, and that this is a first time
     let older = "\0\x0b\0\x02\x01\0\0\x17\0\0\xff\x01\0\x01\0"
+    // the word of its authority that the certificate was not revoked
+    let status = "\0\x05\0\x05\x01\0\0\0\0"
     let back = if cookie == "" { "" } else { __part(44, cookie) }
-    return "\x03\x03{chance}{__sized(1, session)}\0\x0c\x13\x03\x13\x01\xcc\xa9\xcc\xa8\xc0\x2b\xc0\x2f\x01\0{__sized(2, "{who}{versions}{groups}{signs}{share}{older}{back}")}"
+    return "\x03\x03{chance}{__sized(1, session)}\0\x0c\x13\x03\x13\x01\xcc\xa9\xcc\xa8\xc0\x2b\xc0\x2f\x01\0{__sized(2, "{who}{versions}{groups}{signs}{share}{older}{status}{back}")}"
 }
 // What a server says first. `version` is 0 if it makes no sense.
-struct FirstAnswer__ { version: i64, suite: i64, echo: str, group: i64, share: str, cookie: str, bound: bool, again: bool }
+struct FirstAnswer__ { version: i64, suite: i64, echo: str, group: i64, share: str, cookie: str, bound: bool, again: bool, staples: bool }
 fn __answer_of(s: str) -> FirstAnswer__ {
     let broken = FirstAnswer__{}
     if s.len < 38 { return broken }
@@ -310,6 +340,7 @@ fn __answer_of(s: str) -> FirstAnswer__ {
         i += 2
         let body = __next_part(extra, mut i, 2) else { return broken }
         if kind == 23 { a.bound = true }
+        if kind == 5 { a.staples = true }
         if kind == 43 and body.len == 2 { a.version = __number(body, 0, 2) }
         if kind == 44 { a.cookie = body }
         if kind == 51 and body.len >= 2 {
@@ -320,7 +351,7 @@ fn __answer_of(s: str) -> FirstAnswer__ {
     return a
 }
 // The rest of the first messages in TLS 1.2.
-fn Handshake__.older(mut self, roots: List<str>, ours: str, theirs: str, bound: bool) -> str {
+fn Handshake__.older(mut self, roots: List<str>, ours: str, theirs: str, bound: bool, stapled: bool) -> str {
     let c = self.hear(11) else { return self.why("a broken answer") }
     var certs = List<str>{}
     var at = 0
@@ -328,10 +359,20 @@ fn Handshake__.older(mut self, roots: List<str>, ours: str, theirs: str, bound: 
     at = 0
     while at < all.len and certs.len < 16 { certs.push(__next_part(all, mut at, 3) ?? "") }
     if certs.len == 0 or at < all.len { return "a certificate that cannot be read" }
-    let wrong = self.look_at(certs, roots)
+    // a server that has said so may send the word of its authority now
+    var half = self.hear(-1) else { return self.why("a broken answer") }
+    var staples = List<str>{}
+    if stapled and half[0] == 22 {
+        at = 2
+        staples.push(__next_part(half, mut at, 3) ?? "")
+        if half.len < 2 or half[1] != 1 or at != half.len { return "a broken answer" }
+        half = self.hear(-1) else { return self.why("a broken answer") }
+    }
+    let wrong = self.look_at(certs, staples, roots)
     if wrong != "" { return wrong }
     // the server's half of the key, signed
-    let k = self.hear(12) else { return self.why("a broken answer") }
+    if half[0] != 12 { return "a broken answer" }
+    let k = half[1..half.len]
     if k.len < 8 or k[0] != 3 { return "a broken answer" }
     let mine = __key_pair(__number(k, 1, 2))
     let e = 4 + k[3] as i64
@@ -604,9 +645,11 @@ struct Certificate__ {
     all: str, signed: str, issuer: str, subject: str, from: i64, until: i64, key: str, how: str, signature: str,
     names: List<str>, addresses: List<str>, authority: bool, depth: i64, may_sign: bool, for_servers: bool, may_serve: bool, for_all: bool, odd: bool,
     only: List<str>, never: List<str>,
+    serial: str, uses: i64, for_answers: bool, lists: str, features: str, stamps: str,            // for std/revoked
 }
 struct DerPiece__ { kind: i64, from: i64, at: i64, to: i64 }
-fn __certificate_list(m: str) -> ?List<str> {
+// `staples`: for each, the word of its authority that came with it, or "".
+fn __certificate_list(m: str, mut staples: List<str>) -> ?List<str> {
     var out = List<str>{}
     var at = 0
     if __next_part(m, mut at, 1) == none { return none }
@@ -614,7 +657,21 @@ fn __certificate_list(m: str) -> ?List<str> {
     at = 0
     while at < all.len {
         out.push(try __next_part(all, mut at, 3))
-        if __next_part(all, mut at, 2) == none or out.len > 16 { return none }
+        let extra = try __next_part(all, mut at, 2)
+        var staple = ""
+        var i = 0
+        while i < extra.len {
+            let status = i + 2 <= extra.len and __number(extra, i, 2) == 5
+            i += 2
+            let body = try __next_part(extra, mut i, 2)
+            if not status { continue }
+            var j = 1
+            if staple != "" or body.len < 5 or body[0] != 1 { return none }
+            staple = try __next_part(body, mut j, 3)
+            if j != body.len { return none }
+        }
+        staples.push(staple)
+        if out.len > 16 { return none }
     }
     return if out.len > 0 { out } else { none }
 }
@@ -663,6 +720,7 @@ fn __read_certificate(d: str) -> ?Certificate__ {
     var c = Certificate__{
         all: d, signed: d[three[0].from..three[0].to], issuer: d[f[3].from..f[3].to], subject: d[f[5].from..f[5].to], from: try __moment(d[dates[0].at..dates[0].to], dates[0].kind),
         until: try __moment(d[dates[1].at..dates[1].to], dates[1].kind), key: d[f[6].from..f[6].to], how: d[three[1].at..three[1].to], signature: d[three[2].at + 1..three[2].to], depth: 100, may_sign: true, for_servers: true, may_serve: true,
+        serial: d[f[1].at..f[1].to], uses: 255,
     }
     var seen = List<str>{}
     for x in f[7..f.len] {
@@ -704,6 +762,7 @@ fn __read_certificate(d: str) -> ?Certificate__ {
                     if inner.len != 1 or inner[0].kind != 3 or inner[0].to - inner[0].at < 2 { return none }
                     c.may_sign = (d[inner[0].at + 1] & 4) != 0
                     c.may_serve = (d[inner[0].at + 1] & 0xA8) != 0
+                    c.uses = d[inner[0].at + 1] as i64
                 }
                 "551d25" => {
                     if inner.len != 1 { return none }
@@ -711,6 +770,7 @@ fn __read_certificate(d: str) -> ?Certificate__ {
                     for u in try __inside(d, inner[0], 0x30) {
                         let use_ = hex(d[u.at..u.to])
                         if use_ == "2b06010505070301" { c.for_servers = true }
+                        if use_ == "2b06010505070309" { c.for_answers = true }
                         // "for anything" is enough for an authority, but not for a server: OpenSSL sees it the same way
                         if use_ == "551d2500" { c.for_all = true }
                     }
@@ -732,6 +792,21 @@ fn __read_certificate(d: str) -> ?Certificate__ {
                 }
                 // under which rules it was issued: every rule is fine here
                 "551d20" => {}
+                // where the list of those that were revoked is, and which logs have seen it
+                "551d1f" => {
+                    c.lists = d[value.at..value.to]
+                    if serious { c.odd = true }
+                }
+                "2b06010401d679020402" => {
+                    c.stamps = d[value.at..value.to]
+                    if serious { c.odd = true }
+                }
+                // what a server with it must do in the handshake: one thing is known here
+                "2b06010505070118" => {
+                    c.features = d[value.at..value.to]
+                    if inner.len != 1 or __inside(d, inner[0], 0x30) == none { return none }
+                    if serious and hex(c.features) != "3003020105" { c.odd = true }
+                }
                 else => { if serious { c.odd = true } }
             }
         }
@@ -792,11 +867,17 @@ fn __is_for(c: Certificate__, host: str) -> bool {
 }
 // "" if the first of these certificates is good for `host`: signed, over the others, by one of the `roots`. Otherwise what is wrong.
 fn __check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) -> str {
+    var way = List<Certificate__>{}
+    return __find_way(certs, host, roots, at, mut way)
+}
+// The same; `way` gets the first and all up to the one in `roots`.
+fn __find_way(certs: List<str>, host: str, roots: List<str>, at: i64, mut way: List<Certificate__>) -> str {
     let leaf = __read_certificate(certs[0]) else { return "a certificate that cannot be read" }
     if not __is_for(leaf, host) { return __not_for(leaf, host) }
     if at < leaf.from { return "the certificate is not valid yet, or the clock is wrong" }
     if at > leaf.until { return "the certificate has expired" }
     if leaf.odd or not leaf.for_servers or not leaf.may_serve { return "the certificate is not for servers" }
+    way.push(leaf)
     for r in roots { if r == certs[0] { return "" } }
     var others = List<Certificate__>{}
     for d in certs[1..certs.len] { if let c = __read_certificate(d) { others.push(c) } }
@@ -809,7 +890,10 @@ fn __check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) 
             let r = __read_certificate(d) else { continue }
             if r.subject != now_at.issuer { continue }
             tries += 1
-            if tries < 30 and __allows(r, leaf) and __signed_by(now_at, r, level, at) { return "" }
+            if tries < 30 and __allows(r, leaf) and __signed_by(now_at, r, level, at) {
+                way.push(r)
+                return ""
+            }
         }
         var found = -1
         for i, c in others {
@@ -822,15 +906,20 @@ fn __check_certificates(certs: List<str>, host: str, roots: List<str>, at: i64) 
         }
         if found < 0 { break }
         now_at = others[found]
+        way.push(now_at)
         others.remove(found)
     }
     return if now_at.issuer == now_at.subject { "the certificate was not issued by an authority this computer trusts, but by the server itself" } else { "the certificate was not issued by an authority this computer trusts" }
 }
 fn __signed_by(c: Certificate__, by: Certificate__, level: i64, at: i64) -> bool {
     if c.issuer != by.subject or not by.authority or not by.may_sign or not (by.for_servers or by.for_all) or by.odd or by.depth < level or at < by.from or at > by.until { return false }
-    let how = __pieces(c.how, 0, c.how.len) ?? []
+    return __signed_with(by.key, c.how, c.signed, c.signature)
+}
+// `way`: how it was signed, as certificates say it.
+fn __signed_with(key: str, way: str, signed: str, signature: str) -> bool {
+    let how = __pieces(way, 0, way.len) ?? []
     if how.len == 0 or how[0].kind != 6 { return false }
-    let scheme = match hex(c.how[how[0].at..how[0].to]) {
+    let scheme = match hex(way[how[0].at..how[0].to]) {
         "2a864886f70d01010b" => 0x0401
         "2a864886f70d01010c" => 0x0501
         "2a864886f70d01010d" => 0x0601
@@ -839,7 +928,7 @@ fn __signed_by(c: Certificate__, by: Certificate__, level: i64, at: i64) -> bool
         "2a8648ce3d040304" => 0x0403 + 0x0200
         else => 0
     }
-    return scheme != 0 and __verify(by.key, if scheme == 0x0203 { 256 } else if scheme == 0x0303 { 384 } else if scheme == 0x0603 { 512 } else { 0 }, scheme, c.signed, c.signature)
+    return scheme != 0 and __verify(key, if scheme == 0x0203 { 256 } else if scheme == 0x0303 { 384 } else if scheme == 0x0603 { 512 } else { 0 }, scheme, signed, signature)
 }
 
 // ---- signatures ----

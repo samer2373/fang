@@ -1,0 +1,17 @@
+use "std/tls"
+// PORT, then "off", "may" or "must", then how often: what becomes of a connection to localhost
+fn main() {
+    let a = args()
+    if a[2] != "off" { check_revocation(a[2] == "must") }
+    for i in 0..a[3].parse_int()! {
+        match connect_tls("localhost", a[1].parse_int()!) {
+            .Err(why) => { print("ERR {why}") }
+            .Ok(c) => {
+                c.limit(5)
+                c.send("GET / HTTP/1.0\r\n\r\n")
+                print(c.read_line() ?? "nothing: {c.failed()}")
+                c.close()
+            }
+        }
+    }
+}
