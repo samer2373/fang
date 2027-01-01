@@ -163,6 +163,23 @@ class Gen:
         for _ in range(n): g.stmt(ind, depth, loop)
         if len(g.out) and g.out[-1].endswith("{"): g.line(ind, "sum += 1")
         del g.scope[keep:]
+    # something is made on some ways through the round only, and mostly nothing of this round is looked at after that
+    def ways(g, ind, depth, loop):
+        r = g.r; i = g.num(); keep = len(g.scope); c = r.randrange(5); many = r.randrange(1, 4)
+        if r.random() < .3: g.stmt(ind, depth, loop)
+        if r.random() < .6: n = g.new("n"); g.line(ind, f"let {n} = {i} * 3 % 7"); g.scope.append((n, "i", False))
+        if c < 2:
+            g.line(ind, f"match {g.num()} % 5 {{")
+            for k in range(many): g.line(ind + 1, f"{k} => {{"); g.body(ind + 2, depth + 1, loop, r.randrange(1, 4)); g.line(ind + 1, "}")
+            g.line(ind + 1, "4 => {}"); g.line(ind + 1, f"else => {{ sum += {i} }}"); g.line(ind, "}")
+        elif c == 2 and (v := g.pick("opt")): x = g.new("o"); g.line(ind, f"if let {x} = {v} {{"); g.scope.append((x, "str", False)); g.body(ind + 1, depth + 1, loop, many); g.line(ind, "}"); del g.scope[-1]
+        else:
+            g.line(ind, f"if {i} % 3 == 1 {{"); g.body(ind + 1, depth + 1, loop, many)
+            if r.random() < .5: g.line(ind, f"}} else if {i} % 3 == 0 {{"); g.body(ind + 1, depth + 1, loop, r.randrange(1, 3))
+            g.line(ind, "}")
+        if r.random() < .4: g.line(ind, f"sum += {i} % 11")
+        elif r.random() < .3: g.stmt(ind, depth, loop)
+        del g.scope[keep:]
     def loop(g, ind, depth):
         r = g.r; c = r.randrange(5); times = r.choice([3, 7, 20, 60] if depth == 1 else [2, 3, 5]); i = g.new("i")
         if c < 2: g.line(ind, f"for {i} in 0..{times} {{"); more = [(i, "i", False)]
@@ -170,7 +187,8 @@ class Gen:
         elif c == 3 and (v := g.pick("Ps")): x = g.new("x"); g.line(ind, f"for {i}, {x} in {v} {{"); more = [(i, "i", False), (x, "P", False)]
         else: g.line(ind, f"var {i} = 0"); g.line(ind, f"while {i} < {times} {{"); g.line(ind + 1, f"{i} += 1"); more = [(i, "i", False)]
         keep = len(g.scope); g.scope += more; n = len(g.out)
-        g.body(ind + 1, depth + 1, True, r.randrange(2, 9))
+        if r.random() < .4: g.ways(ind + 1, depth + 1, True)
+        else: g.body(ind + 1, depth + 1, True, r.randrange(2, 9))
         if len(g.out) == n: g.line(ind + 1, "sum += 1")
         del g.scope[keep:]; g.line(ind, "}")
     def program(g):
