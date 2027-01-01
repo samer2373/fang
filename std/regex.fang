@@ -4,7 +4,9 @@
 //     if let m = mail.find("write to ann@site.com") { print("{m.text} {m.group(1)!} {m.from}") }      // ann@site.com ann 9
 //     mail.replace(text, "$2: $1")
 //
-// One search takes time in proportion to the text, whatever the expression: nobody can stop a server with a clever pattern or text.
+// One search takes time in proportion to the text, whatever the expression. `find_all`, `replace` and `split` are many searches: with an expression
+// that can look far ahead and then match little, like `x*y|x`, each may go to the end of a text made for it, as in Go and Rust. Limit how long
+// a text from strangers may be for such an expression.
 // The price: no backreferences and no lookaround. What is known: `.` (not a line's end), `[a-z] [^a-z]`, `\d \w \s \D \W \S`, `\b \B`, `^ $`, `|`,
 // `( ) (?: ) (?<name> )`, `* + ? {2} {2,} {2,5}`, with `?` behind them for as little as possible, `\n \t \r \xHH \u{HHHH}`, and at the
 // beginning or in `(?i: )` the letters i (upper and lower case alike), s (`.` is really anything), m (`^ $` at every line).
@@ -351,7 +353,11 @@ fn RegexParser__.either(mut self, depth: i64) -> i64 {
     }
     while true {
         var row = List<i64>{}
-        while self.why == "" and self.at < self.s.len and self.s[self.at] != '|' and self.s[self.at] != ')' { row.push(self.repeated(depth)) }
+        while self.why == "" and self.at < self.s.len and self.s[self.at] != '|' and self.s[self.at] != ')' {
+            let n = self.repeated(depth)
+            // (what is nothing would be gone through again for each repetition of what is around it)
+            if self.why == "" and self.nodes[n].part != RegexPart__.Nothing { row.push(n) }
+        }
         ways.push(if row.len == 0 { self.node(RegexNode__{}) } else { self.many(.Row, row) })
         if self.why != "" or not self.eat('|') { break }
     }
