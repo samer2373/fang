@@ -1,0 +1,12 @@
+// Share an amount of cents between people; nobody gets more than one cent more than another.
+fn split(total: i64, people: i64) -> List<i64>
+    requires total >= 0 and total <= 1000000, people >= 1 and people <= 100
+    ensures result.len == people
+    ensures result.sum() == total
+{
+    var out: List<i64> = []
+    for i in 0..people { out.push(total / people) }
+    return out
+}
+
+fn main() { print(split(1000, 3)) }

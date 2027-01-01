@@ -498,7 +498,7 @@ fn HuntStateInternal__.hunt(mut self, k: i64, name: str, at: str) {
         self.show = false
         self.s[2] = trials
         self.s[3] = tried
-        self.say("bug", name, at, "after {tried} inputs: {self.msg}", self.b.str())
+        self.say("bug", name, at, "after {tried} {if tried == 1 { "input" } else { "inputs" }}: {self.msg}", self.b.str())
         return
     }
     if self.s[3] < min(20, self.runs) { self.say("unclear", name, at, "only {self.s[3]} of {self.s[2]} random inputs met `requires`, too few to judge", "") } else {

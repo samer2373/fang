@@ -57,6 +57,7 @@ for r in rep:                                   # every suggested test must comp
         n += 1; p = f"{tmp}/h.fang"; open(p, "w", encoding="utf-8").write(open(f"{here}/hunt_bugs.fang", encoding="utf-8").read() + "\n" + r["test"])
         if subprocess.run([fang, "test", p], capture_output=True, timeout=60).returncode != 101: bad.append(f"suggested test for {r['function']} does not fail:\n{r['test']}")
 tool("grade", ["hunt", "../examples/hunt.fang", "--grade"], 0, "ok ", "planted bugs caught")
+tool("the README's example", ["hunt", "../examples/split.fang"], 1, "after 1 input:", "let people: i64 = 2")
 tool("audit", ["audit", "power.fang"], 0, "main -> helper -> load -> read_file", no=("run other",))
 tool("allow none", ["run", "--allow", "none", "power.fang"], 1, "not-allowed")
 os.environ["FANG_SECRET"] = "hunter2"

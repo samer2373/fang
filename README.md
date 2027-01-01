@@ -2,18 +2,90 @@
 
 # Fang
 
-A small, memory-safe, self-hosted programming language for code that is written by AI and has to be
-trusted by people, with what a web app needs built in. Version 1.1.0. Linux, macOS, Windows and WebAssembly.
+A small, memory-safe programming language for code that is written by AI and has to be trusted by people.
+You write what a function promises; the compiler attacks the promise, in milliseconds. Here somebody, or something, splits a bill:
 
 ```
-./build.sh                                  # one to two minutes; needs clang (Windows: ./build.ps1 and zig)
-./fang run examples/wordcount.fang < README.md  # native code in milliseconds, no LLVM, no linker
-./fang hunt examples/hunt.fang --grade      # let the compiler attack the contracts
-./fang guide                                # the whole language in one page: give it to your agent
-./fang add github.com/someone/package       # packages from git, pinned to a commit
-./fang build -g app.fang                    # for gdb and lldb
-./fang new myapp                            # a web app with accounts, JSON API and storage to start from
+fn split(total: i64, people: i64) -> List<i64>
+    requires total >= 0 and total <= 1000000, people >= 1 and people <= 100
+    ensures result.len == people
+    ensures result.sum() == total
+{
+    var out: List<i64> = []
+    for i in 0..people { out.push(total / people) }
+    return out
+}
 ```
+
+```
+$ fang hunt examples/split.fang
+ BUG  split  examples/split.fang:2:4  after 1 input: examples/split.fang:5:26: postcondition failed: ensures result.sum() == total
+        smallest input that breaks it, as a test to keep:
+
+        test "split" {
+            let total: i64 = 1
+            let people: i64 = 2
+            split(total, people)
+        }
+```
+
+One cent between two people, and the cent is gone. Nobody wrote a test, a generator or a configuration for that. And what may a program touch that
+you did not write yourself?
+
+```
+$ fang audit examples/split.fang
+this program can
+  compute, print, read the clock and use threads
+and nothing else: no other files, programs or network, no foreign code, no system calls of its own
+```
+
+`fang run --allow read=data,connect=api.example.com:443 tool.fang` lets it do that much: the compiler refuses every other kind of access, and the Linux
+kernel every other folder and address (elsewhere whole kinds only: `--allow read,connect`).
+
+Programs run about as fast as C and Rust ([measured, with the cases where Fang loses](#speed)), a debug build takes about 5 ms, and the library has what an app
+needs: web server, TLS, storage, JSON, windows. Linux, macOS, Windows and WebAssembly. It is young: read [the limits](#limits) first.
+
+## Install
+
+```
+curl -fsSL https://samer2373.github.io/fang/install.sh | sh     # Linux and macOS: one file into ~/.local/bin, checksum compared
+```
+
+Windows: the zip from [the releases](https://github.com/samer2373/fang/releases). From the source: `./build.sh`, one to two minutes with clang (Windows: `./build.ps1` with zig).
+
+```
+fang run app.fang               # native code in milliseconds, no LLVM, no linker
+fang hunt app.fang --grade      # attack the contracts, and plant bugs to see whether they would notice
+fang guide                      # the whole language in one page: give it to your agent
+fang new myapp                  # a web app with accounts, JSON API and storage to start from
+fang new --mcp mytools          # tools for an AI agent, as an MCP server
+fang add github.com/someone/package
+```
+
+## The idea
+
+An agent writes code faster than anyone can review it. So Fang moves the review into the compiler:
+
+1. **`fang hunt`** reads the types and contracts of your functions, writes the generators itself, runs
+   thousands of inputs in a locked child process, and returns the *smallest* failing input as a test.
+2. **`fang hunt --grade`** judges the contracts. It plants small bugs in your code and lists the ones your
+   contracts did not notice. 25 altered programs are compiled and attacked in about 0.3 s, which is
+   practical because a compile takes a few milliseconds.
+3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
+   compile time, and lock the process in the kernel as well.
+4. **What failed cannot be overlooked.** A `Result` nobody looks at, an enum field nobody set, a contract that changes something and a call
+   that can never fulfil its contract are errors, and a list is a value everywhere: no other variable changes with it.
+5. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
+6. **`fang profile`** runs the optimized program and says which lines and functions took the time, or with `--memory` the memory (Linux). Its first use on the compiler
+   itself found a function that took half the time of `fang check`; without it the check took 110 ms instead of 182.
+
+Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
+them in one compiler that answers in milliseconds, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
+
+No garbage collector in the background, no lifetimes, no `unsafe`: memory lives in arenas, loops give back what their rounds no longer need when a round begins, `scratch { }` gives back everything
+made inside it, and the compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
+with the wrapped number and C promises nothing. `par for` rejects data races at compile time and gives
+bit-identical results for any number of threads.
 
 ## Building apps
 
@@ -57,80 +129,6 @@ Their pages say how they were measured and where they lose.
 ![Stock and orders](docs/images/stock.png)
 
 ![The voxel world](docs/images/voxel.jpg)
-
-## The idea
-
-An agent writes code faster than anyone can review it. So Fang moves the review into the compiler:
-
-1. **`fang hunt`** reads the types and contracts of your functions, writes the generators itself, runs
-   thousands of inputs in a locked child process, and returns the *smallest* failing input as a test.
-2. **`fang hunt --grade`** judges the contracts. It plants small bugs in your code and lists the ones your
-   contracts did not notice. 25 altered programs are compiled and attacked in about 0.3 s, which is
-   practical because a compile takes a few milliseconds.
-3. **`fang audit` / `--allow`** list what a program can touch, with the call chain, refuse the rest at
-   compile time, and lock the process in the kernel as well.
-4. **What failed cannot be overlooked.** A `Result` nobody looks at, an enum field nobody set, a contract that changes something and a call
-   that can never fulfil its contract are errors, and a list is a value everywhere: no other variable changes with it.
-5. **`fang prove`** removes run-time checks it can prove. `prove x` makes that mandatory.
-6. **`fang profile`** runs the optimized program and says which lines and functions took the time, or with `--memory` the memory (Linux). Its first use on the compiler
-   itself found a function that took half the time of `fang check`; without it the check took 110 ms instead of 182.
-
-Property testing, mutation testing, contracts and sandboxes all existed before. What is unusual is having
-them in one compiler that answers in milliseconds, with nothing to install, configure or write. What changed between versions stands in [CHANGES.md](CHANGES.md).
-
-No garbage collector in the background, no lifetimes, no `unsafe`: memory lives in arenas, loops give back what their rounds no longer need when a round begins, `scratch { }` gives back everything
-made inside it, and the compiler rejects anything that would escape. A sum that does not fit its type stops the program, in optimized builds too, where Rust and Odin by default go on
-with the wrapped number and C promises nothing. `par for` rejects data races at compile time and gives
-bit-identical results for any number of threads.
-
-## Can an AI use a language it has never seen?
-
-A small model (Claude Haiku) got only `fang guide` and task texts. The same model solved the same tasks in
-Rust. 40 hidden tests per program. (`eval/`)
-
-| | built on first try | all hidden tests on first try | all tests at the end |
-|---|---:|---:|---:|
-| Round 1, Fang | 2 of 12 | 2 of 12 | 10 of 12 |
-| Round 1, Rust | 12 of 12 | 12 of 12 | 12 of 12 |
-| *Fang and its guide changed using round 1's failures* | | | |
-| Round 2 (new, unseen tasks), Fang | 11 of 11 | 11 of 11 | 11 of 11 |
-| Round 2, Rust | 11 of 11 | 11 of 11 | 11 of 11 |
-| *Round 3: eight larger programs, two runs per language* | | | |
-| Round 3, Fang | 13 of 16 | 12 of 16 | 15 of 16 |
-| Round 3, Rust | 16 of 16 | 15 of 16 | 15 of 16 |
-| *Round 4: eight new programs of that size, two runs per language* | | | |
-| Round 4, Fang | 16 of 16 | 16 of 16 | 16 of 16 |
-| Round 4, Rust | 16 of 16 | 16 of 16 | 16 of 16 |
-| *Fang 0.3, which refuses more: the programs of rounds 3 and 4 again, one run* | | | |
-| Rounds 3 and 4 again, Fang | 15 of 16 | 15 of 16 | 15 of 16 |
-
-Round 3 has a JSON tool, an order book, a query language, a spreadsheet, regular expressions, a big-number calculator, a template
-engine and a small version control system; the programs have 170 to 570 lines. The tasks were fixed before any model saw them. The model
-ends up equally often with a correct program, in a language it met minutes before. It still writes Rust, which it knows from training,
-better on the first try. So this shows parity in the end, not superiority. All three failed first builds
-were about `mut` with a literal or `{` in a string. Since then `"{"` simply works, texts join with `+`, and the messages say what to do.
-Round 4 (a Lisp, Markdown, a file system shell, poker, a ledger, calendars, a scheduler, text tables) came after that. Both languages got
-everything right at once, so it shows no difference between them; the tasks are others than in round 3, so the rounds do not compare exactly.
-With 0.3 the stricter rules cost no first try: the one failed build was again about `mut`, a rule that is older. The model's calculator has a mistake
-of its own in the end (it calls `x * 0` a division by zero).
-For 0.4.2 two smaller models wrote 80 programs in four rounds of new tasks, all ten of a round before the first was built, after reading the
-guide once. Of these first versions 50 build with 0.4.1 and 62 with 0.4.2; in the last round, whose tasks and programs nobody had seen while the language
-was changed, 10 and 17 of 20. The rounds differ a lot (8 to 19 of 20), the programs were written from the guide of the newer version, their tests are the
-models' own, and no other language was measured next to it: it shows that these changes help, not how Fang compares. What still fails most is `{` in a text.
-
-The same two models then wrote eight new programs each in Fang, Rust and Odin, from exact descriptions, and 480 hidden tests per language and model judged them.
-Fang had its guide, Odin its official tour and library sources, Rust what the models know. **Rust did best**, and Fang did not beat Odin on correctness:
-
-| first versions, of 16 | Fang | Rust | Odin |
-|---|---:|---:|---:|
-| build | 16 | 16 | 15 |
-| pass every hidden test | 14 | 16 | 15 |
-| after the writers' own repairs | 15 | 16 | 16 |
-
-Both misses in Fang are in the calculator, about rules that can be read two ways (is a line of spaces empty, where is the mistake in `f()`); the other writers read them as meant. Sixteen programs are few: a difference of one or two proves nothing.
-
-Round 1 also exposed a memory-corruption bug in the dev backend (an ignored
-struct or optional result was written through a wrong pointer). It is fixed, tested and now fuzzed.
 
 ## Speed
 
@@ -184,6 +182,12 @@ Debug build of the 14 small programs above (median program, best of 5 builds eac
 Blood 552 ms. Most of that is start-up, linking and standard-library work that Fang does not have. The compiler
 compiles itself, 30,600 lines with the library, in about 0.25 s (debug build); nearly all of that is checking. The optimized build of the same program goes through clang and takes about 28 s.
 
+## Can an AI use a language it has never seen?
+
+Yes, about as well as Rust in the end, not better. Small models got only `fang guide` and task texts; hidden tests judged the programs. In the fourth round both languages
+got 16 of 16 programs right at once. In a later comparison of 16 programs each, first versions passed every hidden test in 14 cases for Fang, 16 for Rust and 15 for Odin.
+All rounds, what went wrong, and how little so few programs prove: [docs/EVAL.md](docs/EVAL.md).
+
 ## Platforms
 
 | | how it was tested |
@@ -234,47 +238,8 @@ example app, certificates from Let's Encrypt's test server, crashes during write
 - `tests/compat.py`: the programs of an older version must compile and pass with the new one.
 - `tests/fuzz_syntax.py`: damaged programs; the compiler must answer, not crash. `tests/storm.py`: damaged pictures, archives, JSON, expressions, keys, messages, fonts and stores; before 1.0 it tried 14 million.
 
-Two other AI models, GPT-6 Astra and Claude Fable 5.2, were asked to break Fang after version 0.1. Together with what turned up here
-while fixing, they found memory errors, data races, false proofs, wrong results and crashes. Every one of them was reproduced and fixed, and
-almost all have a regression test.
-
-A second, deeper round found more: seven ways to get a wrong proof or a different result in one of the two backends, a web server that
-could be made to use gigabytes by a slow chunked upload, a store that lost data after a crash in its very first write, and inaccurate
-`pow`. These are fixed too. It also showed a trap in the language itself, below under *Limits* (copies in loops).
-
-A third round, by another Claude after C calls and capturing lambdas were added, found eleven problems, four of them memory errors and some of
-them older. They are fixed, with tests in `tests/third_wave.fang`.
-
-Two more rounds by Claude went after WebSockets, crash handling and the encryption. The last one compared 65,000 results of the
-cryptography with other libraries and altered 500,000 certificates without a difference that matters, but found twelve problems around
-it: `fetch` could be held up for ever or fed until memory ran out, limits on what an authority may sign were ignored if not marked as
-critical, floods of empty messages kept others waiting, a damaged key or a bad certificate file could end the server, and a lying
-PostgreSQL server could crash the client. All are fixed and tested.
-
-The latest round took regular expressions, archives, the editor server, C bindings and certificates. Expressions and archives made to be
-slow could keep a program busy for seconds or minutes, `fang bind` mixed up two C types that differ only in capitals and got large
-unsigned constants wrong, a loop over a list that it also changed could depend on how much memory the list had to spare, and renaming in
-the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
-would point elsewhere. Constants and structs from 935 headers of a Linux system were compared with the C compiler.
-
-Another Claude went for what version 0.2 does to be fast: handing lists over instead of copying them, and loops that
-look for overflow at their end. It found eight mistakes, five of them in the first. A function that gave a list away and returned before
-the variable got a new value left two lists sharing memory. All are fixed; the two fuzzers above would find them again.
-
-The last attacker so far, Claude Fable 5.2, found six more mistakes, most of them silent wrong results, and two of the worst in every version so far: a list read through a
-reference changed when a function changed it under another reference, a second variable with the same name confused the hand-over, and
-`rows[i].push(f(mut rows))` lost the new value in development builds when `f` moved the row. All are fixed, with tests in
-`tests/behind.fang`, and `tests/fuzz_share.py` now makes such programs. Its own first version had a blind spot, which planted bugs showed.
-After that round four Claude agents wrote an app each (a job engine, a booking service, an interpreter with a VM, a container library).
-Their notes decided what was added next: patterns in `if let`, `if let` as a value, text between backticks, and the field name in JSON errors.
-
-None of them saw the next one, which turned up while reading the compiler: `var a = xs.first()!` gave a list that still shared memory with
-`xs`, so `a[0] = 9` changed both; the same with `must(...)` and `xs.insert(i, a)`. The compiler believed a list of names that
-was wrong, and so did the careful compiler that `tests/fuzz_share.py` compares with, which is why the fuzzer was silent. Now a generic
-library function counts as making something new only if it is known to, and the two compilers no longer share that judgement: the changed
-test finds the mistake in 42 of 496 programs of the version before. Tests: `tests/handed_out.fang`, and
-`tests/pairs.py`, which needs no second compiler: every way to get a list out of something, with every place to put it, and then either
-side changes in up to six ways, 78,170 programs in all. The other side must stay as it was.
+Eight times an AI model was asked to break the language: memory errors, data races, false proofs and silent wrong results came out, most of all in the first rounds. Every one was reproduced and
+fixed, and almost all have a regression test. [What they found](docs/ATTACKS.md).
 
 ## Limits
 

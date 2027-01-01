@@ -1,0 +1,46 @@
+# Who tried to break Fang, and what they found
+
+All of them were AI models asked to do it; nobody outside the project has examined it yet.
+
+Two other AI models, GPT-6 Astra and Claude Fable 5.2, were asked to break Fang after version 0.1. Together with what turned up here
+while fixing, they found memory errors, data races, false proofs, wrong results and crashes. Every one of them was reproduced and fixed, and
+almost all have a regression test.
+
+A second, deeper round found more: seven ways to get a wrong proof or a different result in one of the two backends, a web server that
+could be made to use gigabytes by a slow chunked upload, a store that lost data after a crash in its very first write, and inaccurate
+`pow`. These are fixed too. It also showed a trap in the language itself, see *Limits* in the README (copies in loops).
+
+A third round, by another Claude after C calls and capturing lambdas were added, found eleven problems, four of them memory errors and some of
+them older. They are fixed, with tests in `tests/third_wave.fang`.
+
+Two more rounds by Claude went after WebSockets, crash handling and the encryption. The last one compared 65,000 results of the
+cryptography with other libraries and altered 500,000 certificates without a difference that matters, but found twelve problems around
+it: `fetch` could be held up for ever or fed until memory ran out, limits on what an authority may sign were ignored if not marked as
+critical, floods of empty messages kept others waiting, a damaged key or a bad certificate file could end the server, and a lying
+PostgreSQL server could crash the client. All are fixed and tested.
+
+The latest round took regular expressions, archives, the editor server, C bindings and certificates. Expressions and archives made to be
+slow could keep a program busy for seconds or minutes, `fang bind` mixed up two C types that differ only in capitals and got large
+unsigned constants wrong, a loop over a list that it also changed could depend on how much memory the list had to spare, and renaming in
+the editor could change what a program means. Now `fang lsp` compiles the program again under the new name, and refuses if a single name
+would point elsewhere. Constants and structs from 935 headers of a Linux system were compared with the C compiler.
+
+Another Claude went for what version 0.2 does to be fast: handing lists over instead of copying them, and loops that
+look for overflow at their end. It found eight mistakes, five of them in the first. A function that gave a list away and returned before
+the variable got a new value left two lists sharing memory. All are fixed; `tests/fuzz_share.py` and `tests/fuzz_sums.py` would find them again.
+
+The last attacker so far, Claude Fable 5.2, found six more mistakes, most of them silent wrong results, and two of the worst in every version so far: a list read through a
+reference changed when a function changed it under another reference, a second variable with the same name confused the hand-over, and
+`rows[i].push(f(mut rows))` lost the new value in development builds when `f` moved the row. All are fixed, with tests in
+`tests/behind.fang`, and `tests/fuzz_share.py` now makes such programs. Its own first version had a blind spot, which planted bugs showed.
+After that round four Claude agents wrote an app each (a job engine, a booking service, an interpreter with a VM, a container library).
+Their notes decided what was added next: patterns in `if let`, `if let` as a value, text between backticks, and the field name in JSON errors.
+
+None of them saw the next one, which turned up while reading the compiler: `var a = xs.first()!` gave a list that still shared memory with
+`xs`, so `a[0] = 9` changed both; the same with `must(...)` and `xs.insert(i, a)`. The compiler believed a list of names that
+was wrong, and so did the careful compiler that `tests/fuzz_share.py` compares with, which is why the fuzzer was silent. Now a generic
+library function counts as making something new only if it is known to, and the two compilers no longer share that judgement: the changed
+test finds the mistake in 42 of 496 programs of the version before. Tests: `tests/handed_out.fang`, and
+`tests/pairs.py`, which needs no second compiler: every way to get a list out of something, with every place to put it, and then either
+side changes in up to six ways, 78,170 programs in all. The other side must stay as it was.
+
