@@ -787,6 +787,94 @@ INL u64 rt_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64)
 #endif
 // `b` if `c` is not 0, else `a`, where nobody can guess which: without this clang often makes a jump of it
 INL i64 rt_pick(i64 c, i64 a, i64 b) { return __builtin_unpredictable(c != 0) ? b : a; }
+#ifdef FANG_SHA
+// SHA-256 of `n` blocks at `p`, by what the processor has for it; `to` holds the eight numbers. 0: it has nothing.
+typedef u32 rt_v4 __attribute__((vector_size(16))); typedef u32 rt_v4u __attribute__((vector_size(16), aligned(1), may_alias)); typedef u8 rt_v16 __attribute__((vector_size(16)));
+#if (RT_CPU == 0 && defined(__x86_64__)) || RT_CPU == 1
+static const u32 rt_sha_k[64] = {
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+#define RT_SWAB(v) (rt_v4)__builtin_shufflevector((rt_v16)(v), (rt_v16)(v), 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
+#endif
+#if RT_CPU == 0 && defined(__x86_64__)
+typedef int rt_s4 __attribute__((vector_size(16)));
+static b8 rt_sha_asked(void) {
+  u32 a = 0, b, c, d; __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d)); if (a < 7) return 0;
+  a = 1; __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d)); if ((c & (1u << 9 | 1u << 19)) != (1u << 9 | 1u << 19)) return 0;
+  a = 7; c = 0; __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return b >> 29 & 1;
+}
+__attribute__((target("sha,sse4.1,ssse3"), noinline)) static void rt_sha_go(u32 *h, const u8 *p, i64 n) {
+  rt_v4 x = *(rt_v4u *)h, y = *(rt_v4u *)(h + 4), s = __builtin_shufflevector(x, y, 5, 4, 1, 0), t = __builtin_shufflevector(x, y, 7, 6, 3, 2);
+  for (; n > 0; n--, p += 64) {
+    rt_v4 w[4], s0 = s, t0 = t;
+    for (int i = 0; i < 16; i++) {
+      rt_v4 m;
+      if (i < 4) m = RT_SWAB(*(const rt_v4u *)(p + i * 16));
+      else {
+        m = (rt_v4)__builtin_ia32_sha256msg1((rt_s4)w[i & 3], (rt_s4)w[(i + 1) & 3]) + __builtin_shufflevector(w[(i + 2) & 3], w[(i + 3) & 3], 1, 2, 3, 4);
+        m = (rt_v4)__builtin_ia32_sha256msg2((rt_s4)m, (rt_s4)w[(i + 3) & 3]);
+      }
+      w[i & 3] = m; m += *(const rt_v4u *)(rt_sha_k + i * 4);
+      t = (rt_v4)__builtin_ia32_sha256rnds2((rt_s4)t, (rt_s4)s, (rt_s4)m);
+      s = (rt_v4)__builtin_ia32_sha256rnds2((rt_s4)s, (rt_s4)t, (rt_s4)__builtin_shufflevector(m, m, 2, 3, 2, 3));
+    }
+    s += s0; t += t0;
+  }
+  *(rt_v4u *)h = __builtin_shufflevector(s, t, 3, 2, 7, 6); *(rt_v4u *)(h + 4) = __builtin_shufflevector(s, t, 1, 0, 5, 4);
+}
+#elif RT_CPU == 1
+#if RT_LINUX && !RT_FREE
+#include <sys/auxv.h>
+#endif
+static b8 rt_sha_asked(void) {
+#if defined(__APPLE__)
+  return 1;
+#elif defined(_WIN32)
+  return IsProcessorFeaturePresent(30) != 0; // PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+#elif RT_FREE
+  i64 *p = (i64 *)rt_t[0].slot[3]; if (!p) return 0;
+  p += *p + 2; while (*p) p++;
+  for (p++; *p; p += 2) if (*p == 16) return p[1] >> 6 & 1; // AT_HWCAP, HWCAP_SHA2
+  return 0;
+#elif RT_LINUX
+  return getauxval(16) >> 6 & 1;
+#else
+  return 0;
+#endif
+}
+#ifndef RT_SHA_ARM
+#define RT_SHA_ARM(op, d, a, b) __asm__(".arch_extension sha2\n\t" op : "+w"(d) : "w"(a), "w"(b))
+#endif
+__attribute__((noinline)) static void rt_sha_go(u32 *h, const u8 *p, i64 n) {
+  rt_v4 s = *(rt_v4u *)h, t = *(rt_v4u *)(h + 4);
+  for (; n > 0; n--, p += 64) {
+    rt_v4 w[4], s0 = s, t0 = t;
+    for (int i = 0; i < 16; i++) {
+      rt_v4 m = i < 4 ? RT_SWAB(*(const rt_v4u *)(p + i * 16)) : w[i & 3], was = s;
+      if (i >= 4) {
+        RT_SHA_ARM("sha256su0 %0.4s, %1.4s", m, w[(i + 1) & 3], m);
+        RT_SHA_ARM("sha256su1 %0.4s, %1.4s, %2.4s", m, w[(i + 2) & 3], w[(i + 3) & 3]);
+      }
+      w[i & 3] = m; m += *(const rt_v4u *)(rt_sha_k + i * 4);
+      RT_SHA_ARM("sha256h %q0, %q1, %2.4s", s, t, m);
+      RT_SHA_ARM("sha256h2 %q0, %q1, %2.4s", t, was, m);
+    }
+    s += s0; t += t0;
+  }
+  *(rt_v4u *)h = s; *(rt_v4u *)(h + 4) = t;
+}
+#endif
+static i64 rt_sha(i64 to, i64 p, i64 n) {
+#if (RT_CPU == 0 && defined(__x86_64__)) || RT_CPU == 1
+  static i32 known; i32 k = __atomic_load_n(&known, __ATOMIC_RELAXED); // 1: no, 2: yes
+  if (!k) { k = rt_sha_asked() + 1; __atomic_store_n(&known, k, __ATOMIC_RELAXED); }
+  if (k == 2) { rt_sha_go((u32 *)to, (const u8 *)p, n); return 1; }
+#endif
+  return 0;
+}
+#endif
 INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
 INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }

@@ -4,9 +4,9 @@
 // `scratch` escape rules.
 
 enum IN {
-    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Shift, MulHigh, Pick, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
+    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Shift, MulHigh, Pick, Sha, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
 }
-const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __shift __mul_high __pick sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
+const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __shift __mul_high __pick __sha_fast sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
 
 fn Comp.clone(mut self, n: i64) -> i64 {
     if n == 0 { return 0 }
@@ -3797,6 +3797,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
         let nr = self.nodes[nd.b]
         if nr.kind != NK.Int or not [1, 7, 9, 10, 11, 35, 39, 228, 231].has(nr.x) { self.insts[self.cur_inst].asks = true }
     }
+    if k == IN.Sha { self.has_sha = true }
     self.nodes[n].kind = NK.Intrin
     self.nodes[n].x = k as i64
     self.nodes[n].a = nd.b

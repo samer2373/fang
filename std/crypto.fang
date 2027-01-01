@@ -17,50 +17,89 @@ fn __sha_start() -> [8]u32 {
     let h: [8]u32 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
     return h
 }
-fn __sha_block(mut h: [8]u32, w: [mut]u32) {
-    let k = __K
-    for i in 16..64 {
-        let a = w[i - 15]
-        let b = w[i - 2]
-        w[i] = w[i - 16] +% (__rr(a, 7) ^ __rr(a, 18) ^ (a >> 3)) +% w[i - 7] +% (__rr(b, 17) ^ __rr(b, 19) ^ (b >> 10))
+// Two numbers of 32 bits whose bytes are the other way round
+fn __turn32(x: u64) -> u64 {
+    let y = (x & 0x00FF00FF00FF00FF) << 8 | (x >> 8 & 0x00FF00FF00FF00FF)
+    return (y & 0x0000FFFF0000FFFF) << 16 | (y >> 16 & 0x0000FFFF0000FFFF)
+}
+// One round. The eight numbers do not move on: the next round takes them in another order.
+fn __sha_round(a: u32, b: u32, c: u32, mut d: u32, e: u32, f: u32, g: u32, mut h: u32, w: u32) {
+    let t = h +% (__rr(e, 6) ^ __rr(e, 11) ^ __rr(e, 25)) +% (g ^ (e & (f ^ g))) +% w
+    d = d +% t
+    h = t +% (__rr(a, 2) ^ __rr(a, 13) ^ __rr(a, 22)) +% ((a & b) | (c & (a | b)))
+}
+// Takes in `n` blocks of 64 bytes that begin at `p`.
+fn __sha_blocks(to: [mut]u32, p: i64, n: i64) {
+    if to.len != 8 or n <= 0 or __sha_fast(__ptr(to), p, n) != 0 { return }
+    var w: [64]u32 = [0; 64]
+    var a = to[0]
+    var b = to[1]
+    var c = to[2]
+    var d = to[3]
+    var e = to[4]
+    var f = to[5]
+    var g = to[6]
+    var h = to[7]
+    for at in 0..n {
+        for i in 0..8 {
+            let two = __turn32(__load(p + at * 64 + i * 8) as u64)
+            w[i * 2] = (two & 0xFFFFFFFF) as u32
+            w[i * 2 + 1] = (two >> 32) as u32
+        }
+        for i in 16..64 {
+            let x = w[i - 15]
+            let y = w[i - 2]
+            w[i] = w[i - 16] +% (__rr(x, 7) ^ __rr(x, 18) ^ (x >> 3)) +% w[i - 7] +% (__rr(y, 17) ^ __rr(y, 19) ^ (y >> 10))
+        }
+        for j in 0..8 {
+            let i = j * 8
+            __sha_round(a, b, c, mut d, e, f, g, mut h, __K[i] +% w[i])
+            __sha_round(h, a, b, mut c, d, e, f, mut g, __K[i + 1] +% w[i + 1])
+            __sha_round(g, h, a, mut b, c, d, e, mut f, __K[i + 2] +% w[i + 2])
+            __sha_round(f, g, h, mut a, b, c, d, mut e, __K[i + 3] +% w[i + 3])
+            __sha_round(e, f, g, mut h, a, b, c, mut d, __K[i + 4] +% w[i + 4])
+            __sha_round(d, e, f, mut g, h, a, b, mut c, __K[i + 5] +% w[i + 5])
+            __sha_round(c, d, e, mut f, g, h, a, mut b, __K[i + 6] +% w[i + 6])
+            __sha_round(b, c, d, mut e, f, g, h, mut a, __K[i + 7] +% w[i + 7])
+        }
+        a = a +% to[0]
+        to[0] = a
+        b = b +% to[1]
+        to[1] = b
+        c = c +% to[2]
+        to[2] = c
+        d = d +% to[3]
+        to[3] = d
+        e = e +% to[4]
+        to[4] = e
+        f = f +% to[5]
+        to[5] = f
+        g = g +% to[6]
+        to[6] = g
+        h = h +% to[7]
+        to[7] = h
     }
-    var s = h
-    for i in 0..64 {
-        let t1 = s[7] +% (__rr(s[4], 6) ^ __rr(s[4], 11) ^ __rr(s[4], 25)) +% ((s[4] & s[5]) ^ ((s[4] ^ 0xFFFFFFFF) & s[6])) +% k[i] +% w[i]
-        let t2 = (__rr(s[0], 2) ^ __rr(s[0], 13) ^ __rr(s[0], 22)) +% ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]))
-        s[7] = s[6]
-        s[6] = s[5]
-        s[5] = s[4]
-        s[4] = s[3] +% t1
-        s[3] = s[2]
-        s[2] = s[1]
-        s[1] = s[0]
-        s[0] = t1 +% t2
-    }
-    for i in 0..8 { h[i] = h[i] +% s[i] }
 }
 // Continues from `h0`, which has already absorbed `before` bytes.
 fn __sha(h0: [8]u32, before: i64, data: str) -> [8]u32 {
-    var h = h0
+    var out = h0
     scratch {
-        var w = [0 as u32; 64]
-        let total = data.len + 9
-        let blocks = (total + 63) / 64
+        var h = [0 as u32; 8]
+        for i in 0..8 { h[i] = h0[i] }
+        let full = data.len / 64
+        __sha_blocks(mut h, __ptr(data.bytes), full)
+        // the last one or two blocks: the rest, a one bit, zeros and the length
+        var tail = [0 as u8; 128]
+        let rest = data.len - full * 64
+        for i in 0..rest { tail[i] = data[full * 64 + i] }
+        tail[rest] = 0x80
+        let more = if rest < 56 { 1 } else { 2 }
         let bits = (before + data.len) * 8
-        for b in 0..blocks {
-            for i in 0..16 {
-                var v: u32 = 0
-                for j in 0..4 {
-                    let p = b * 64 + i * 4 + j
-                    let c = if p < data.len { data[p] } else if p == data.len { 0x80 } else if p >= blocks * 64 - 8 { ((bits >> ((blocks * 64 - 1 - p) * 8)) & 255) as u8 } else { 0 }
-                    v = v << 8 | c as u32
-                }
-                w[i] = v
-            }
-            __sha_block(mut h, mut w)
-        }
+        for i in 0..8 { tail[more * 64 - 1 - i] = ((bits >> (i * 8)) & 255) as u8 }
+        __sha_blocks(mut h, __ptr(tail), more)
+        for i in 0..8 { out[i] = h[i] }
     }
-    return h
+    return out
 }
 fn __words(h: [8]u32) -> List<u8> {
     var out = List<u8>{}
@@ -71,14 +110,17 @@ fn __words(h: [8]u32) -> List<u8> {
 fn sha256(data: str) -> List<u8> { return __words(__sha(__sha_start(), 0, data)) }
 
 fn __pad(key: str, with: u8) -> [8]u32 {
-    var b = List<u8>{}
-    if key.len > 64 { b.append(sha256(key)) } else { b.add(key) }
-    while b.len < 64 { b.push(0) }
-    var h = __sha_start()
-    var w = [0 as u32; 64]
-    for i in 0..16 { for j in 0..4 { w[i] = w[i] << 8 | (b[i * 4 + j] ^ with) as u32 } }
-    __sha_block(mut h, mut w)
-    return h
+    var out = __sha_start()
+    scratch {
+        var b = [with; 64]
+        let k = if key.len > 64 { sha256(key).str() } else { key }
+        for i in 0..k.len { b[i] = k[i] ^ with }
+        var h = [0 as u32; 8]
+        for i in 0..8 { h[i] = out[i] }
+        __sha_blocks(mut h, __ptr(b), 1)
+        for i in 0..8 { out[i] = h[i] }
+    }
+    return out
 }
 fn hmac_sha256(key: str, data: str) -> List<u8> {
     let inner = __words(__sha(__pad(key, 0x36), 64, data))
@@ -89,18 +131,21 @@ fn pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
     let b = __pad(password, 0x5c)
     let first = __sha(b, 64, __words(__sha(a, 64, "{salt}\0\0\0\x01")).str())
     var out = first
-    var u = first
-    var w = [0 as u32; 64]
-    for r in 1..rounds {
-        for side in 0..2 {
-            for i in 0..8 { w[i] = u[i] }
-            w[8] = 0x80000000
-            for i in 9..15 { w[i] = 0 }
-            w[15] = 768
-            u = if side == 0 { a } else { b }
-            __sha_block(mut u, mut w)
+    scratch {
+        var u = [0 as u32; 8]
+        for i in 0..8 { u[i] = first[i] }
+        // the 32 bytes of the step before, a one bit, zeros and the length: 96 bytes
+        var w = [0 as u8; 64]
+        w[32] = 0x80
+        w[62] = 3
+        for r in 1..rounds {
+            for side in 0..2 {
+                for i in 0..4 { __store(__ptr(w) + i * 8, __turn32(u[i * 2] as u64 | u[i * 2 + 1] as u64 << 32) as i64) }
+                for i in 0..8 { u[i] = if side == 0 { a[i] } else { b[i] } }
+                __sha_blocks(mut u, __ptr(w), 1)
+            }
+            for i in 0..8 { out[i] = out[i] ^ u[i] }
         }
-        for i in 0..8 { out[i] = out[i] ^ u[i] }
     }
     return __words(out)
 }

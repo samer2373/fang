@@ -996,6 +996,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Ctz => { name = "rt_ctz" }
         .MulHigh => { name = "rt_mul_high" }
         .Pick => { name = "rt_pick" }
+        .Sha => { name = "rt_sha" }
         .Clz => { name = "rt_clz" }
         .F64Bits => { name = "rt_f64_bits" }
         .BitsF64 => { name = "rt_bits_f64" }
@@ -1761,6 +1762,7 @@ fn Comp.extern_c(mut self, i: i64) {
 
 fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_par { self.w("#define FANG_PAR 1\n") }
+    if self.has_sha { self.w("#define FANG_SHA 1\n") }
     if self.notes_for_trace { self.w("#define FANG_TRACE 1\n") }
     if self.uses_c() { self.w("#define FANG_C 1\n") }
     if self.profile != "" { self.w("#define FANG_PROFILE \"{self.profile.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n{if self.by_memory { "#define FANG_PROFILE_MEMORY 1\n" } else { "" }}") }
