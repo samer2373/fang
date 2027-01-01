@@ -119,17 +119,19 @@ fn __env_only(names: str) {
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
 // `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window, 64 = may connect to others.
 // (4, may start programs, and 32, may call C: there is no lock then, for it would hold for the started programs as well.)
-fn __lock(may: i64) {
+// `only`: lines such as `read=docs`, `write=out` or `connect=example.com:443`: of what is allowed, no more than this.
+fn __lock(may: i64, only: str) {
     // on Linux a window needs a secret from a file: the lock lets it read, the compiler has made sure the program itself does not
     let allow = if (may & 16) != 0 { may | 1 } else { may }
     let cpu = __host()
-    if (allow & 65) == 64 {
+    if (allow & 64) != 0 and ((allow & 1) == 0 or only.contains("read=")) {
         // std/net looks up names with these, and cannot open them any more afterwards; std/tls trusts those in the third
         var three = [__settings("/etc/hosts"), __settings("/etc/resolv.conf"), ""]
         let own = __own_env("SSL_CERT_FILE") ?? ""
         for p in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"] { if three[2].len == 0 { three[2] = __settings(if own != "" { own } else { p }) } }
         __set_slot(30, __ptr(three))
     }
+    __fence(only)
     var p = List<i64>{}
     let yes = 0x7FFF0000
     p.push(__bpf(0x20, 0, 0, 4))                       // architecture
@@ -180,6 +182,55 @@ fn __lock(may: i64) {
         eprint("fang: this kernel cannot enforce --allow")
         exit(3)
     }
+}
+// Files outside of some folders, and ports, are refused by the kernel (Landlock, since Linux 5.13) whatever way leads there: `..`, links, names that another
+// program changes meanwhile. Names of computers mean nothing to the kernel: std/net looks at those, see `__may_reach`.
+fn __fence(only: str) {
+    var files = 0
+    var ports = only.contains("connect=")
+    for l in only.lines() {
+        files = files | (if l.starts_with("read=") { 0xC } else if l.starts_with("write=") { 0x7FF2 } else { 0 })
+        if l.starts_with("connect=") and l.ends_with("=0") { ports = false }
+    }
+    let version = __syscall(444, 0, 0, 1, 0, 0, 0)
+    if version < 2 { files = files & 0x5FFF }
+    if version < 3 { files = files & 0x3FFF }           // (emptying a file without opening it: the other lock refuses that)
+    if version < 4 { ports = false }
+    if files == 0 and not ports { return }
+    let rules = [files, if ports { 2 } else { 0 }]
+    let set = if version < 1 { -38 } else { __syscall(444, __ptr(rules), if version < 4 { 8 } else { 16 }, 0, 0, 0, 0) }
+    for l in only.lines() {
+        if set < 0 { break }
+        if l.starts_with("connect=") {
+            if ports { __syscall(445, set, 2, __ptr([2, l[(l.rfind("=") ?? 0) + 1..].parse_int() ?? 0]), 0, 0, 0) }
+            continue
+        }
+        let path = l[l.index('=')! + 1..]
+        let folder = __syscall(2, __cstr(path), 0x290000, 0, 0, 0, 0)            // O_PATH, O_DIRECTORY, O_CLOEXEC
+        let fd = if folder == -20 { __syscall(2, __cstr(path), 0x280000, 0, 0, 0, 0) } else { folder }
+        if fd < 0 {
+            eprint("fang: --allow {l}: there is no such file or folder{if l.starts_with("write=") { "; make it first, or name the folder it will be in" } else { "" }}")
+            exit(3)
+        }
+        let may = files & (if l.starts_with("read=") { 0xC } else { 0x7FF2 }) & (if folder < 0 { 0x4006 } else { 0x7FFF })
+        if __syscall(445, set, 1, __ptr([may, fd]), 0, 0, 0) != 0 {
+            eprint("fang: this kernel cannot enforce --allow {l}")
+            exit(3)
+        }
+        __syscall(3, fd, 0, 0, 0, 0, 0)
+    }
+    __syscall(157, 38, 1, 0, 0, 0, 0)
+    if set < 0 or __syscall(446, set, 0, 0, 0, 0, 0) != 0 {
+        if files == 0 { return }
+        eprint("fang: this kernel cannot hold a program to some files (that needs Linux 5.13 with Landlock): use --allow without `=`")
+        exit(3)
+    }
+    __syscall(3, set, 0, 0, 0, 0, 0)
+}
+// Which computers the program may connect to, as lines `connect=NAME=PORT` (0: any port). On every system.
+fn __only_hosts(only: str) {
+    var kept = [only]
+    __set_slot(7, __ptr(kept))
 }
 fn __settings(path: str) -> str {
     let fd = __syscall(2, __cstr(path), 0x80000, 0, 0, 0, 0)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fang's test runner: language tests, compile errors and run-time traps on both backends."""
-import subprocess, sys, os, json, tempfile, time, shutil, concurrent.futures as cf
+import subprocess, sys, os, json, socket, tempfile, time, shutil, concurrent.futures as cf
 os.environ["FANG_INSIDE"] = "1"        # tls.fang, net.fang and regex_probe.fang look inside the library
 fang = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./fang")
 here = os.path.dirname(os.path.abspath(__file__))
@@ -73,6 +73,23 @@ tool("allow write only", ["run", "--allow", "write", "power_files.fang"], 1, "no
 tool("allow files", ["run", "--allow", "read,write", "power_files.fang"], 0, "files fine 4950")
 tool("allow files release", ["run", "--release", "--allow", "read,write", "power_files.fang"], 0, "files fine 4950")
 if os.path.exists("/bin/true"): tool("allow run", ["run", "--allow", "run", "power_run.fang"], 0, "started 0 text"); tool("allow run only", ["run", "--allow", "read", "power_run.fang"], 1, "not-allowed")
+# one folder, one computer
+part = f"{tmp}/part"; l = socket.create_server(("127.0.0.1", 0)); port = l.getsockname()[1]
+for m in ("--dev", "--release"):
+    shutil.rmtree(part, ignore_errors=True); os.makedirs(f"{part}/in"); os.makedirs(f"{part}/out"); os.symlink("../secret", f"{part}/in/link")
+    for f, t in (("in/a", "A"), ("secret", "S"), ("one", "1")): open(f"{part}/{f}", "w").write(t)
+    n += 1; r = subprocess.run([fang, "run", m, "--allow", f"read={part}/in,read={part}/one,write={part}/out,connect=LOCALHOST:{port}", "power_part.fang", part, str(port)], capture_output=True, text=True, cwd=here)
+    if r.stdout.replace(str(port), "PORT") != open(f"{here}/power_part.out").read() or r.returncode: bad.append(f"power_part {m}: {r.stdout}{r.stderr}")
+# the kernel keeps the port even if the library has forgotten it, and a program outside of everything starts and computes
+n += 1; r = subprocess.run([fang, "run", "--allow", "read,connect=127.0.0.1:1", "-"], input='//! looks inside the standard library\nuse "std/net"\nfn main() {{ print(match __race("127.0.0.1", {}, ["\\x7f\\0\\0\\x01"], clock_ns() + 2000000000) {{ .Ok(c) => "yes", .Err(e) => e }}) }}'.format(port), capture_output=True, text=True, env={**os.environ, "FANG_INSIDE": "1"})
+if "not permitted" not in r.stdout: bad.append(f"kernel lock of a port: {r.stdout}{r.stderr}")
+for what, want in ((f"read={part}/nix", "there is no such file"), ("write=/nix/x,read", "make it first")): tool(f"allow {what}", ["run", "--allow", what + ",read=.,write=.,net,connect", "power_files.fang"], 3, want)
+for what, want in (("run,read=.", "kept by the Linux kernel"), ("net=80", "only read=DIR"), ("read=", "only read=DIR"), ("connect=a:x", "is not a port"), ("connect=a:65536", "is not a port"), ("read=`", "only read=DIR")): tool(f"allow {what}", ["run", "--allow", what, "power.fang"], 2, want)
+tool("allow part elsewhere", ["build", "--target", "windows-x64", "--allow", "read=.", "power.fang", "-o", f"{tmp}/w"], 2, "there are only read and write")
+n += 1; r = subprocess.run([fang, "run", "-", "x", "y"], input='fn main() { print("{args().len} {read_stdin().len}") }', capture_output=True, text=True)
+if r.stdout != "3 0\n": bad.append(f"run -: {r.stdout}{r.stderr}")
+n += 1; r = subprocess.run([fang, "check", "-"], input='fn main() { print(x) }', capture_output=True, text=True)
+if r.returncode != 1 or "-:1:19" not in r.stdout + r.stderr: bad.append(f"check -: {r.stdout}{r.stderr}")
 tool("server not allowed", ["run", "--allow", "read,write,run", "http_server.fang"], 1, "not-allowed", "use the network")
 tool("audit server", ["audit", "http_server.fang"], 0, "accept network connections", "read files", no=("run other",))
 tool("no lock", ["run", "power.fang"], 0, "locked false")
@@ -250,6 +267,8 @@ tool("copies warning", ["check", "--json", f"{tmp}/w.fang"], 0, '"warning":true,
 open(f"{tmp}/w2.fang", "w", encoding="utf-8").write("fn main() {\n    var m = Map<i64, List<i64>>{}\n    for i in 0..9 {\n        var l = m.get(i % 2) ?? []\n        l.push(i)\n        m.set(i % 2, l)\n    }\n    print(m)\n}\n")
 tool("copies out of a map", ["check", "--json", f"{tmp}/w2.fang"], 0, '"code":"copies","at":', "out of the map to put it back", "w2.fang:6:")
 open(f"{tmp}/w3.fang", "w", encoding="utf-8").write("struct Work { dist: [mut]i64 }\nfn far(xs: List<i64>, mut w: Work) -> i64 {\n    w.dist[0] = 7\n    return xs[0]\n}\nfn main() {\n    let xs = [1, 2, 3]\n    var w = Work{dist: [0; 3]}\n    print(far(xs, mut w) + xs[1])\n}\n")
+open(f"{tmp}/w4.fang", "w").write("fn main() {\n    let xs = [\"a=1\", \"b\"]\n    let ys = [\"b\"]\n    for l in xs { if not ys.has(l[0..l.index('=') ?? 0]) { print(l) } }\n}\n")
+tool("a character is not a change", ["copies", f"{tmp}/w4.fang"], 0, "0 place(s) copy")
 tool("copies for a kept slice", ["check", "--json", f"{tmp}/w3.fang"], 0, '"code":"copies","at":', "copies all of `xs`", "gets a `Work`", "w3.fang:9:")
 if sys.platform == "linux":
     # the compiler once copied its whole state at every `if` of its own source and took all the memory there was

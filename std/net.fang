@@ -32,6 +32,7 @@ fn connect(host: str, port: i64) -> Result<Connection, str> { return connect_in(
 // Gives up after `seconds`.
 fn connect_in(host: str, port: i64, seconds: i64) -> Result<Connection, str> {
     if port < 1 or port > 65535 { return .Err("{port} is not a port") }
+    if not __may_reach(host, port) { return .Err("`--allow` does not let this program connect to {host}:{port}") }
     let until = clock_ns() + min(max(seconds, 1), 1 << 30) * 1000000000
     let fd = try __race(host, port, try __find(host, (until - clock_ns()) / 1000000), until)
     let one = [1]
@@ -41,6 +42,21 @@ fn connect_in(host: str, port: i64, seconds: i64) -> Result<Connection, str> {
     __store(c, fd)
     __store(c + 32, 30000)
     return .Ok(Connection{__id: __handle_new(c)})
+}
+// `--allow connect=example.com:443`: is it one of these? (`port` -1: just its address.) Asking for the address of a name tells others that name, so that counts, too.
+fn __may_reach(host: str, port: i64) -> bool {
+    if __slot(7) == 0 { return true }
+    let name = (if host.ends_with(".") { host[0..host.len - 1] } else { host }).lower()
+    let plain = __ip_bytes(name)
+    for l in __mem(__load(__slot(7)), __load(__slot(7) + 8)).lines() {
+        if not l.starts_with("connect=") { continue }
+        let at = l.rfind("=")!
+        let of = l[8..at]
+        let its = l[at + 1..]
+        if its != "0" and port >= 0 and its != "{port}" { continue }
+        if of == name or of.starts_with("*.") and name.ends_with(of[1..]) and plain == "" or plain != "" and __ip_bytes(of) == plain { return true }
+    }
+    return false
 }
 // The first of these addresses that answers. One that is silent does not hold up the others: after a quarter of a second the next is tried too.
 fn __race(host: str, port: i64, places: List<str>, until: i64) -> Result<i64, str> {
@@ -302,6 +318,7 @@ fn __take_away(c: i64, n: i64) {
 // What a name stands for: addresses of 4 or 16 bytes.
 fn __find(host: str, ms: i64) -> Result<List<str>, str> {
     var out = List<str>{}
+    if not __may_reach(host, -1) { return .Err("`--allow` does not let this program look for {host}") }
     let plain = __ip_bytes(host)
     if plain != "" {
         out.push(plain)

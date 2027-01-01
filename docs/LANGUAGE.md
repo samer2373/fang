@@ -426,6 +426,13 @@ the call chain that proves it. `fang run --allow none FILE` refuses to compile a
 also locks the process in the kernel. `--allow read,write,run,net,connect,window,c` (`net`: be a server, `connect`: call others, `c`: call C libraries) loosens it. Works with `build` too. The check
 is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
 
+`read=DIR`, `write=DIR` and `connect=HOST:PORT` allow less: `--allow read=docs,read=/etc/hosts,write=out,connect=api.example.com:443,connect=*.example.org`. Folders and files are kept by the Linux kernel
+(5.13 and later; elsewhere this is an error), whatever way leads there, `..` and links included; a relative path counts from where the program is started, and has to be there. That a file exists and how big it is stays visible.
+Computers are compared by name when the program connects or looks up an address, on every system; Linux keeps the ports as well. Not together with `run`, `window` or `c`.
+
+`fang run -` takes the program from standard input. So an agent can try out what it has just written, held to ten seconds, 200 MB and one folder:
+`timeout 10 env FANG_MEMORY=200 fang run --allow read=data --env none - < script.fang`. `check`, `audit` and `build -o FILE` take `-`, too.
+
 Passwords are often in environment variables. `--env none` refuses a program that looks at them, `--env HOME,LANG` lets it see these two: the others are wiped from its memory before `main` starts,
 also where C code, started programs or `/proc/self/environ` would look. It works with `run` and `build`, with and without `--allow`; without it `--allow` warns. What is given on the command line or as
 standard input is always visible to the program.

@@ -1612,6 +1612,7 @@ fn Comp.alters(mut self, n: i64, x: i64, depth: i64) -> bool {
 // Could a function that is given the argument `a` change what the value `x` looks at?
 fn Comp.can_touch(mut self, a: i64, x: i64) -> bool {
     let t = self.nodes[a].ty as i64
+    if self.nodes[a].kind == NK.Int { return false }        // (its flag says that it was written as `'c'`)
     if x == 0 { return self.nodes[a].flag == 1 or self.has_ptr(t, 1) }          // anything at all
     // a list written out right here, with nothing inside that points elsewhere
     if self.nodes[a].kind == NK.ArrayLit and not self.may_write(self.types[t].elem, self.nodes[x].ty) { return false }

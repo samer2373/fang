@@ -34,6 +34,8 @@ tool("allow no window", ["check", "--allow", "read", "window.fang"], 1, "not-all
 os.environ["FANG_SECRET"] = "hunter2"
 tool("env wiped", ["run", "--env", "LANG", "power_env.fang"], 0, "- ")
 tool("env none", ["run", "--env", "none", "power_env.fang"], 1, "not-allowed")
+n += 1; r = subprocess.run([fang, "run", "--allow", "connect=localhost", "-"], input='use "std/net"\nfn main() { print(match connect("example.com", 80) { .Ok(c) => "yes", .Err(e) => e }) }', capture_output=True, text=True, encoding="utf-8")
+if "does not let this program connect to example.com:80" not in r.stdout: bad.append(f"one computer: {r.stdout}{r.stderr}")
 del os.environ["FANG_SECRET"]
 tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "2999997", *(["locked true"] if linux else ["no second lock"]))
 open(f"{t}/f.fang", "w", newline="", encoding="utf-8").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1

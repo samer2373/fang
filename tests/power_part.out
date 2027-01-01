@@ -1,0 +1,9 @@
+in A 2 file 1
+out - - - true true
+write true true true true
+no false false false false false false false
+yes
+`--allow` does not let this program connect to 127.0.0.1:PORT
+`--allow` does not let this program connect to localhost:1
+`--allow` does not let this program connect to example.com:80
+Err(`--allow` does not let this program look for secret.example.com)

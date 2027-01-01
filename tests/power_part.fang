@@ -1,0 +1,16 @@
+// Files and computers outside of what `--allow read=...,write=...,connect=...` names.
+use "std/fs"
+use "std/net"
+fn main() {
+    let a = args()
+    let dir = a[1]
+    let port = a[2].parse_int()!
+    print("in {read_file("{dir}/in/a") ?? "-"} {(list_dir("{dir}/in") ?? []).len} file {read_file("{dir}/one") ?? "-"}")
+    print("out {read_file("{dir}/secret") ?? "-"} {read_file("{dir}/in/../secret") ?? "-"} {read_file("{dir}/in/link") ?? "-"} {read_file("/etc/passwd") == none} {list_dir("/etc") == none}")
+    print("write {write_file("{dir}/out/b", "b")} {make_dir("{dir}/out/d")} {move_file("{dir}/out/b", "{dir}/out/d/c")} {remove_file("{dir}/out/d/c")}")
+    print("no {write_file("{dir}/new", "b")} {write_file("{dir}/one", "")} {write_file("{dir}/in/a", "")} {move_file("{dir}/out/d", "{dir}/d")} {remove_file("{dir}/in/a")} {make_dir("{dir}/in/d")} {append_file("{dir}/secret", "x")}")
+    var n = [""; 4]
+    for i in 0..4 { n[i] = match connect(["localhost", "127.0.0.1", "localhost", "example.com"][i], [port, port, 1, 80][i]) { .Ok(c) => "yes", .Err(e) => e } }
+    for x in n { print(x) }
+    print(lookup("secret.example.com"))
+}
