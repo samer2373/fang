@@ -116,7 +116,7 @@ struct Comp {
     // (function type, type of what it took along) of each; loops that use a function value while they write
     lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
     // see tables.fang; places in the read-only part where a pointer to another place in it belongs
-    tables: List<Table>, table_ids: Map<str, i64>, ropts: List<i64>,
+    tables: List<Table>, table_ids: Map<str, i64>, ropts: List<i64>, reads_all: List<u8>,
     src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>, copied: List<Diag>, part_copies: List<PartCopy>, in_text: bool,
     toks: List<Tok>, p: i64, nostruct: bool, cur_file: i64, returned: bool,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,

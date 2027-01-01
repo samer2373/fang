@@ -20,15 +20,19 @@ fn Comp.make_tables(mut self) {
     for i in 1..n {
         let body = self.insts[i].body as i64
         if body == 0 or not self.has_lit(body) { continue }
-        // the variables that may be changed or kept: each of them may make others so that it was taken from
-        var kept = Map<i64, bool>{}
-        var before = -1
-        while kept.len() != before {
-            before = kept.len()
-            self.find_kept(body, KEPT, false, mut kept)
-        }
+        var kept = self.kept_in(body)
         self.find_kept(body, KEPT, true, mut kept)
     }
+}
+// The variables that may be changed or kept: each of them may make others so that it was taken from.
+fn Comp.kept_in(mut self, body: i64) -> Map<i64, bool> {
+    var kept = Map<i64, bool>{}
+    var before = -1
+    while kept.len() != before {
+        before = kept.len()
+        self.find_kept(body, KEPT, false, mut kept)
+    }
+    return kept
 }
 fn Comp.has_lit(self, first: i64) -> bool {
     var n = first
@@ -41,10 +45,10 @@ fn Comp.has_lit(self, first: i64) -> bool {
     }
     return false
 }
-// Can whoever has a value of this type change what it points to, or what that points to?
+// Is there a way from a value of this type to memory that others have as well? Texts never change. A slice that may only be read counts, too:
+// the library and C can ask where it lies, and write there.
 fn Comp.changeable(mut self, t: i64) -> bool {
-    if t == 0 or t == self.t_void { return false }
-    return self.listy(t) or self.has_ptr(t, 1) or self.types[t].kind == TyK.Slice and self.changeable(self.types[t].elem)
+    return t != 0 and t != self.t_void and (self.types[t].kind == TyK.Slice or self.listy(t) or self.has_ptr(t, 1))
 }
 // What happens to the child `k` (0 to 3 for a, b, c, d) of `nd`, to which `how` happens?
 fn Comp.child_how(mut self, nd: Node, k: i64, how: i64) -> i64 {
@@ -62,15 +66,28 @@ fn Comp.child_how(mut self, nd: Node, k: i64, how: i64) -> i64 {
     }
     return KEPT
 }
-// May the arguments of this call, other than those that are `mut`, lie in read-only memory? The function must have no way to keep them.
+// May the arguments of this call, other than those that are `mut`, lie in read-only memory? Only if the function does nothing but read them.
 fn Comp.reads_args(mut self, nd: Node) -> bool {
     if nd.flag == 4 or self.changeable(nd.ty) { return false }
-    let f = self.insts[nd.x]
-    if self.fns[f.decl].ext != 0 { return false }
-    for j in 0..f.nparams {
-        let v = self.locals[f.first_local + j]
-        if v.by_ref or v.mutable or self.types[v.ty].kind == TyK.Fn or self.has_ptr(v.ty, 1) { return false }
+    while self.reads_all.len <= nd.x { self.reads_all.push(0) }
+    if self.reads_all[nd.x] == 0 {
+        self.reads_all[nd.x] = 2           // also the answer for one that calls itself
+        if self.just_reads(nd.x) { self.reads_all[nd.x] = 1 }
     }
+    return self.reads_all[nd.x] == 1
+}
+fn Comp.just_reads(mut self, i: i64) -> bool {
+    let f = self.insts[i]
+    if self.fns[f.decl].ext != 0 or f.body == 0 { return false }
+    var some = false
+    for l in f.first_local as i64..f.first_local as i64 + f.nparams {
+        let v = self.locals[l]
+        if v.by_ref or v.mutable or self.types[v.ty].kind == TyK.Fn or self.has_ptr(v.ty, 1) { return false }
+        if self.changeable(v.ty) { some = true }
+    }
+    if not some { return true }
+    let kept = self.kept_in(f.body)
+    for l in f.first_local as i64..f.first_local as i64 + f.nparams { if kept.has(l) and self.changeable(self.locals[l].ty) { return false } }
     return true
 }
 // The `[...]` that `n` is, or is a list of; 0 if it is something else
@@ -177,11 +194,9 @@ fn Comp.put_fixed(mut self, n: i64, mut b: List<u8>) -> bool {
     if lit == 0 { return false }
     let inside = self.fixed_text(lit) else { return false }
     if ty.kind == TyK.Array { b.add("\{\{{inside}\}\}") } else {
-        // (nobody asks what happens to the elements of a slice)
-        if not self.is_list(nd.ty) and self.changeable(ty.elem) { return false }
+        if not self.is_list(nd.ty) { return false }
         let t = self.table_of(lit, inside)
-        let some = "\{(void*)Y{t},{self.tables[t].n}\}"
-        b.add(if self.is_list(nd.ty) { "\{{some},{self.tables[t].n}\}" } else { some })
+        b.add("\{\{(void*)Y{t},{self.tables[t].n}\},{self.tables[t].n}\}")
     }
     return true
 }
@@ -306,7 +321,7 @@ fn Comp.fixed_ro(mut self, n: i64, to: i64, mut b: List<u8>, mut links: List<i64
     links.push(to)
     links.push(self.table_ro(t) + 24)
     put_bytes(mut b, to + 8, self.tables[t].n, 8)
-    if self.is_list(nd.ty) { put_bytes(mut b, to + 16, self.tables[t].n, 8) }
+    put_bytes(mut b, to + 16, self.tables[t].n, 8)
 }
 fn put_bytes(mut b: List<u8>, at: i64, v: i64, n: i64) { for k in 0..n { b[at + k] = ((v >> (k * 8)) & 255) as u8 } }
 // The bits of a literal as an f32, rounded once. `as f32` rounds what `parse_float` has rounded already, which is wrong if that lies exactly in the
