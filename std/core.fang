@@ -965,11 +965,12 @@ fn __read_all(fd: i64, size: i64) -> ?str {
 // The next line of standard input without its line break; `none` at the end.
 fn read_line() -> ?str {
     var b = List<u8>{}
-    flush()
     while true {
         // slot 12 = buffer, 13 = position, 14 = end
         if __slot(12) == 0 { __set_slot(12, __syscall(9, 0, 65536, 3, 0x22, -1, 0)) }
         if __slot(13) >= __slot(14) {
+            // whoever is asked should see the question; what is there already needs none
+            flush()
             let r = __syscall(0, 0, __slot(12), 65536, 0, 0, 0)
             if r == -4 { continue }
             if r <= 0 {
@@ -997,7 +998,6 @@ fn read_bytes(n: i64) -> ?str {
     if n <= 0 { return "" }
     let out = [0 as u8; n]
     var have = 0
-    flush()
     while have < n {
         let left = __slot(14) - __slot(13)
         if left > 0 {
@@ -1007,6 +1007,7 @@ fn read_bytes(n: i64) -> ?str {
             have += k
             continue
         }
+        flush()
         let r = __syscall(0, 0, __ptr(out) + have, n - have, 0, 0, 0)
         if r == -4 { continue }
         if r <= 0 { return none }
@@ -1018,9 +1019,20 @@ fn read_bytes(n: i64) -> ?str {
 fn input_waiting() -> bool {
     if __slot(14) > __slot(13) { return true }
     let polls = [1 << 32]
-    return __syscall(7, __ptr(polls), 1, 0, 0, 0, 0) > 0
+    let yes = __syscall(7, __ptr(polls), 1, 0, 0, 0, 0) > 0
+    // whoever is waited for should see what was printed
+    if not yes { flush() }
+    return yes
 }
-fn read_stdin() -> str { return __read_fd(0) ?? "" }
+// All the rest of standard input, also behind lines read with `read_line`.
+fn read_stdin() -> str {
+    flush()
+    let left = __slot(14) - __slot(13)
+    if left <= 0 { return __read_fd(0) ?? "" }
+    let first = __own_text(__mem(__slot(12) + __slot(13), left))
+    __set_slot(13, __slot(14))
+    return first + (__read_fd(0) ?? "")
+}
 // Also allowed inside `par for`.
 fn read_file(path: str) -> ?str {
     var fd = 0
