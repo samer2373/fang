@@ -106,11 +106,18 @@ fn __lit_str(mut b: List<u8>, s: str) {
 fn __env_only(names: str) {
     let sp = __slot(3)
     var p = sp + 16 + __load(sp) * 8
+    let windows = __host() >> 4 == 2
     while __load(p) != 0 {
         let e = __from_cstr(__load(p))
         var keep = false
         // (the first three are how a program hears from the one before it that it goes on for)
         for n in "FANG_LISTEN,FANG_MCP,FANG_NAME,{names}".split(',') { if n.len > 0 and e.starts_with("{n}=") { keep = true } }
+        if windows and not keep {
+            // The system has a list of its own there, which started programs get. Without these no program starts and no network works.
+            var needed = false
+            for n in "path,pathext,systemroot,systemdrive,windir,comspec,temp,tmp".split(',') { if e.lower().starts_with("{n}=") { needed = true } }
+            if not needed { __syscall(1008, __load(p), 1, 0, 0, 0, 0) }
+        }
         // the text itself, not only the way to it: `/proc/self/environ` shows the same memory
         if not keep { __zero(__load(p), e.len) }
         p += 8
@@ -153,15 +160,29 @@ fn __lock(may: i64, only: str) {
     p.push(__bpf(0x45, 0, 1, 0x10000))
     p.push(__bpf(0x06, 0, 0, yes))
     p.push(__bpf(0x06, 0, 0, 0x50001))
-    if (allow & 3) != 0 { __permit(mut p, [4, 5, 8, 79]) }
+    if (allow & 3) != 0 { __permit(mut p, [4, 5, 8, 79, 89]) }
     if (allow & 1) != 0 { __permit(mut p, [217]) }
-    if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 89, 91, 285]) }
-    if (allow & 8) != 0 { __permit(mut p, [41, 44, 48, 49, 50, 51, 52, 54, 232, 233, 288, 291]) }
-    if (allow & 64) != 0 { __permit(mut p, [41, 42, 44, 48, 54, 55]) }
-    if (allow & 88) == 16 {                            // a window: a socket, but only to this machine
-        p.push(__bpf(0x15, 0, 4, __nr(41)))
+    if (allow & 2) != 0 { __permit(mut p, [18, 73, 74, 75, 77, 82, 83, 84, 87, 91, 285]) }
+    if (allow & 8) != 0 { __permit(mut p, [48, 49, 50, 51, 52, 54, 232, 233, 288, 291]) }
+    if (allow & 64) != 0 { __permit(mut p, [42, 48, 54, 55]) }
+    // sockets: to this machine (1) for a window, IPv4 (2) and IPv6 (10) for the network, and none of the many other kinds that a kernel has
+    let kinds = if (allow & 88) == 16 { [1] } else if (allow & 88) == 0 { [] } else if (allow & 16) != 0 { [1, 2, 10] } else { [2, 10] }
+    if kinds.len > 0 {
+        p.push(__bpf(0x15, 0, kinds.len * 2 + 2, __nr(41)))
         p.push(__bpf(0x20, 0, 0, 16))
-        p.push(__bpf(0x15, 0, 1, 1))
+        for k in kinds {
+            p.push(__bpf(0x15, 0, 1, k))
+            p.push(__bpf(0x06, 0, 0, yes))
+        }
+        p.push(__bpf(0x06, 0, 0, 0x50001))
+    }
+    if (allow & 72) != 0 {
+        // sending, only to whom the socket is connected: an address given here would reach others without `connect`
+        p.push(__bpf(0x15, 0, 6, __nr(44)))
+        p.push(__bpf(0x20, 0, 0, 48))
+        p.push(__bpf(0x15, 0, 3, 0))
+        p.push(__bpf(0x20, 0, 0, 52))
+        p.push(__bpf(0x15, 0, 1, 0))
         p.push(__bpf(0x06, 0, 0, yes))
         p.push(__bpf(0x06, 0, 0, 0x50001))
     }
@@ -196,8 +217,9 @@ fn __fence(only: str) {
     if version < 2 { files = files & 0x5FFF }
     if version < 3 { files = files & 0x3FFF }           // (emptying a file without opening it: the other lock refuses that)
     if version < 4 { ports = false }
-    if files == 0 and not ports { return }
-    let rules = [files, if ports { 2 } else { 0 }]
+    // (1, starting programs, is refused anyway. But whoever is held by any rule at all cannot look into programs that are not: the variables that
+    // `--env` wipes would still be in `/proc/PARENT/environ`.)
+    let rules = [files | 1, if ports { 2 } else { 0 }]
     let set = if version < 1 { -38 } else { __syscall(444, __ptr(rules), if version < 4 { 8 } else { 16 }, 0, 0, 0, 0) }
     for l in only.lines() {
         if set < 0 { break }

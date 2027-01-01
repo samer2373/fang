@@ -1,5 +1,6 @@
 // The Fang compiler driver.
 use "std/compiler"
+use "std/fs"
 use "std/growing"
 use "tools"
 use "ship"
@@ -510,7 +511,7 @@ fn audit(mut c: Comp, json: bool) {
             "run" => "run other programs (which are not limited by this audit)",
             "net" => "accept network connections",
             "connect" => "connect to other computers",
-            "window" => "show a window and see what is typed and clicked in it",
+            "window" => "show a window, see what is typed and clicked in it, and read and change the clipboard",
             "c" => "run C code (which can do anything, and is not limited by this audit)",
             "args" => "see its command line",
             "env" => "see environment variables",
@@ -525,7 +526,8 @@ fn audit(mut c: Comp, json: bool) {
 }
 
 // `envs`: the environment variables that the program may see, "none", or "" if nothing was said about them
-fn refuse(mut c: Comp, allow: i64, envs: str) {
+// `fence`: see `only_this`
+fn refuse(mut c: Comp, allow: i64, envs: str, fence: str) {
     c.cur_inst = 0
     for p in c.powers() {
         if p.name != "env" { continue }
@@ -533,6 +535,14 @@ fn refuse(mut c: Comp, allow: i64, envs: str) {
         if envs == "" and allow >= 0 { c.warns.push(Diag{code: "env", msg: "`--allow` leaves environment variables visible, and they may hold passwords: {p.chain}", pos: p.pos, fix: "add `--env none`, or name what the program may see: `--env HOME,LANG`", warn: true}) }
     }
     if allow < 0 { return }
+    if fence.contains("read=") {
+        // the kernel keeps what the program reads when it runs; this was read by the compiler
+        for i, p in c.embeds {
+            var fine = false
+            for l in fence.lines() { if l.starts_with("read=") and lies_in(p, l[5..]) { fine = true } }
+            if not fine { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`, which is outside of what it may read", "remove it, or allow it: `read={p}`") }
+        }
+    }
     if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
         let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else if p.name == "connect" { 64 } else { 0 }
@@ -540,6 +550,22 @@ fn refuse(mut c: Comp, allow: i64, envs: str) {
     }
 }
 
+// Is this file that folder or file, or in it? Not if a link leads on from there, for who knows where to.
+fn lies_in(file: str, folder: str) -> bool {
+    if climbs_from_link(file) or climbs_from_link(folder) { return false }
+    let a = full_path(file)
+    let b = full_path(folder)
+    if a == b { return true }
+    let top = if b == "/" { b } else { b + "/" }
+    if not a.starts_with(top) { return false }
+    for i in top.len..a.len { if a[i] == '/' and is_link(a[0..i]) { return false } }
+    return not is_link(a)
+}
+// `link/..` is the folder above the one where the link leads, not the one that the link is in, as `full_path` has it.
+fn climbs_from_link(path: str) -> bool {
+    for i in 1..path.len { if path[i..].starts_with("/..") and is_link(path[0..i]) { return true } }
+    return false
+}
 // `read=DIR`, `connect=HOST:PORT` as `__lock` wants it.
 fn only_this(what: str, of: str) -> str {
     if what != "read" and what != "write" and what != "connect" or of.len == 0 or of.contains("`") or of.contains("\n") {
@@ -652,7 +678,10 @@ fn main() {
             patch = argv[i]
         } else if a == "--allow" and i + 1 < argv.len {
             i += 1
+            // (the last one counts, as a whole)
             allow = 0
+            only_some.clear()
+            all_of.clear()
             for entry in argv[i].split(',') {
                 let cut = entry.index('=')
                 let w = entry[0..cut ?? entry.len]
@@ -751,6 +780,14 @@ fn main() {
         eprint("--env works with run, build and check, not with test")
         exit(2)
     }
+    // tests report to the compiler through a file, which no lock would let them do
+    if allow >= 0 and cmd == "test" {
+        if fence != "" {
+            eprint("--allow {fence.lines()[0]} works with run, build and check, not with test: use --allow {fence[0..fence.index('=') ?? 0]}")
+            exit(2)
+        }
+        if not quiet { eprint("note: with test, --allow is checked while compiling and there is no second lock in the kernel") }
+    }
     if (allow >= 0 or envs != "") and c.sym_fn[c.intern("main")] != 0 {
         let only_env = if envs != "" { "    __env_only(\"{if envs == "none" { "" } else { envs }}\")\n" } else { "" }
         c = front_open(file, "", "fn __main() \{\n{only_env}{if allow >= 0 and target.starts_with("linux") and (allow & 36) == 0 { "    __lock({allow}, `{fence}`)\n" } else { "" }}{if fence.contains("connect=") { "    __only_hosts(`{fence}`)\n" } else { "" }}    main()\n\}\n", typed)
@@ -769,7 +806,7 @@ fn main() {
     c.no_chains = env("FANG_CHAINS") == "off"
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
-    if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs) }
+    if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs, fence) }
     let t2 = clock_ns()
     if c.diags.len == 0 and c.uses_c() {
         // C code needs the C compiler and the system's C library
