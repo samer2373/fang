@@ -1,5 +1,37 @@
 // Files and folders. `read_file`, `write_file`, `append_file` and `remove_file` need no `use`.
 
+use "std/parts"
+
+// The lines of a file, one after the other, however large it is: `for line in open_lines(path)!`. `none` if it cannot be read. Without the line breaks,
+// as with `lines()`. It is closed at its end; whoever leaves before that calls `close`.
+struct FileLines { __p: &mut Parts__ }
+fn open_lines(path: str) -> ?FileLines {
+    let p = __parts_open(path) else { return none }
+    return FileLines{__p: p}
+}
+fn FileLines.next(self) -> ?str {
+    let p = self.__p
+    var seen = p.at
+    while true {
+        let text = p.text
+        let i = text.index_from('\n', seen) ?? text.len
+        if i == text.len and not p.whole {
+            seen = i - p.at
+            __parts_more(p)
+            continue
+        }
+        let a = p.at
+        // (behind a failure nobody knows how the last line goes on)
+        if a >= text.len or i == text.len and p.code != 0 { return none }
+        p.at = min(i + 1, text.len)
+        return text[a..if i < text.len and i > a and text[i - 1] == '\r' { i - 1 } else { i }]
+    }
+    return none
+}
+// What went wrong if it could not be read to its end.
+fn FileLines.error(self) -> ?str { return if self.__p.code == 0 { none } else { "the file could not be read to its end (error {-self.__p.code})" } }
+fn FileLines.close(self) { __parts_end(self.__p) }
+
 // `modified` is in seconds since 1970, `modified_ms` in thousandths.
 struct FileInfo { size: i64, modified: i64, is_dir: bool, modified_ms: i64 }
 

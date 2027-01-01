@@ -1,0 +1,52 @@
+// A file that is read part by part, for `open_lines` of std/fs and `csv_reader` of std/csv.
+//
+// `text` is the part that is at hand, `at` where its rest begins that nobody has used yet. Every part is a text of its own and is never written to again:
+// what is taken out of it can be a view. Whoever keeps none of it lets a loop give the memory back.
+struct Parts__ { fd: i64, text: str, at: i64, whole: bool, code: i64 }
+
+const __PART = 131072
+
+fn __parts_open(path: str) -> ?&mut Parts__ {
+    var fd = 0
+    scratch { fd = __syscall(2, __cstr(path), 0x80000, 0, 0, 0, 0) }
+    if fd < 0 { return none }
+    let p = new Parts__{fd: fd}
+    // a folder can be opened as well, but not read
+    __parts_more(p)
+    return if p.code != 0 { none } else { p }
+}
+// Gets more behind the rest: as much again as there is, or one part. `whole`: this was all.
+fn __parts_more(p: &mut Parts__) {
+    if p.whole { return }
+    let rest = p.text.len - p.at
+    let size = max(rest * 2, __PART)
+    let b = [0 as u8; size]
+    __copy(__ptr(b), __ptr(p.text.bytes) + p.at, rest)
+    var n = rest
+    while n < size {
+        let r = __syscall(0, p.fd, __ptr(b) + n, size - n, 0, 0, 0)
+        if r == -4 { continue }
+        if r < 0 { p.code = r }
+        if r <= 0 {
+            p.whole = true
+            __parts_close(p)
+            break
+        }
+        n += r
+        // what comes from a pipe is passed on as it comes
+        if n - rest < size - n { break }
+    }
+    p.text = __str(b[0..n])
+    p.at = 0
+}
+fn __parts_close(p: &mut Parts__) {
+    if p.fd >= 0 { __syscall(3, p.fd, 0, 0, 0, 0, 0) }
+    p.fd = -1
+}
+// Nothing comes after this.
+fn __parts_end(p: &mut Parts__) {
+    __parts_close(p)
+    p.whole = true
+    p.text = ""
+    p.at = 0
+}

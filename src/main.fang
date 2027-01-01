@@ -34,7 +34,7 @@ const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
 const WEB = embed("web.html")
 const HUNT = embed("../std/hunt.fang")
-const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing compiler"
+const MODULES = "args collections json fs regex zip time random crypto csv store http https acme fetch live net tls c window draw image ui postgres work growing parts compiler"
 fn module_text(name: str) -> str {
     return match name {
         "c" => embed("../std/c.fang"),
@@ -44,6 +44,7 @@ fn module_text(name: str) -> str {
         "zip" => embed("../std/zip.fang"),
         "work" => embed("../std/work.fang"),
         "growing" => embed("../std/growing.fang"),
+        "parts" => embed("../std/parts.fang"),
         "postgres" => embed("../std/postgres.fang"),
         "image" => embed("../std/image.fang"),
         "time" => embed("../std/time.fang"),

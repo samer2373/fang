@@ -261,7 +261,7 @@ fn Comp.can_keep(mut self, t: i64) -> bool {
                 let file = self.files[self.file_of(ty.decl)]
                 if (file.is_std or file.module) and self.has_ptr(t, 0) and not self.is_tuple(t) {
                     let nm = self.syms[self.tdecls[ty.decl].sym]
-                    if not [ "Result", "Deque", "Sorted", "Entry", "Json", "Growing", "CsvRow", "Output" ].has(nm) { ok = false }
+                    if not [ "Result", "Deque", "Sorted", "Entry", "Json", "Growing", "CsvRow", "Output", "FileLines", "CsvReader", "Parts__", "Reading__" ].has(nm) { ok = false }
                 }
                 for i in 0..ty.nfields {
                     let f = self.fields[ty.fields + i]

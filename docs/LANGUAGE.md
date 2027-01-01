@@ -218,6 +218,18 @@ struct Button { label: str, click: fn(i64) -> i64 }     // functions can be fiel
 A function value cannot be stored in something that outlives the `scratch` block it was made in.
 Arguments and the fields of a literal run left to right, as written. In `xs[f()]` the index runs first, then `xs` is read.
 
+`for x in e` also goes over a value of a struct of yours that has a method `next` which gives an optional: until that is `none`. (If it has `items()`, that is used.)
+
+```
+struct Countdown { n: i64 }
+fn Countdown.next(mut self) -> ?i64 {
+    if self.n == 0 { return none }
+    self.n -= 1
+    return self.n + 1
+}
+for n in Countdown{n: 3} { print(n) }   // 3 2 1; works on a copy, a variable stays as it is
+```
+
 ## Lists, maps and input
 
 ```
@@ -444,13 +456,15 @@ Always there:
 
 - `table(rows)` puts rows of text (`List<List<str>>`) into straight columns, numbers to the right.
 - `print write eprint panic exit args flush clock_ns` (`print` ends the line, `write` does not; `args()[0]` is the program itself); `must(result)` unwraps or stops with the error, whatever its type. `"{e}"` of an enum is the name of its variant.
-- `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str`, `read_line() -> ?str`.
+- `read_file(path) -> ?str`, `write_file(path, text) -> bool`, `append_file`, `remove_file`, `read_stdin() -> str` (all that is left), `read_line() -> ?str`. What was printed is
+  shown before a program waits for input. Large files: `open_lines` of std/fs and `csv_reader` of std/csv.
 - `env(name) -> ?str`; `set_env(name, value)` for this program and those it starts from then on.
 - characters: `is_digit(s[i]) is_alpha is_alnum is_space is_upper is_lower`, for ASCII
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
-- `sort sort_by reverse swap copy sum map filter hash`; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional
+- `sort sort_by reverse swap copy sum map filter hash`; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional.
+  A chain like `xs.filter(..).map(..).sum()` runs as one loop, without lists in between, if nobody can notice: where more than one step prints or the like, each step is finished before the next one begins
 
 **List** `push pop last first get(i) insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
 `pop last first get index_of` give an optional. `has index_of join`, and `str` for bytes, also work on slices, and `xs[a..b].to_list()` makes a list of its own of a slice. A `List<u8>` builds text: `add(str) add_char(code) str()`.
@@ -748,11 +762,22 @@ cannot use the network or start programs; then `f` runs in the program itself, o
   form, also without the time; `parse_date_as(text, "DD.MM.YYYY")` and `d.format("D MMM YYYY, hh:mm")` any other: `YYYY MMM MM M DD D hh mm ss`, and the rest stands for itself
 - fs: `exists is_link make_dir remove_dir replace_file` (old or new content, never half), `full_path(path)`;
   `file_info(path)` gives `size`, `modified` (seconds since 1970), `modified_ms` and `is_dir`, or `none`; `list_dir(path)` the bare names in a folder, sorted;
-  `walk(path)` the paths of all files below it; and
+  `walk(path)` the paths of all files below it;
+  `for line in open_lines(path)! { ... }` reads a file of any size line by line and needs memory for a small part of it only (see below); and
   `data_dir("myapp")`, the folder where a program keeps what belongs to its user, on each system where it should be
 - growing: `Growing{}` is text that only grows, `g.add(text)`; `g.str()` is what it holds so far, without the copy that `str()` of a `List<u8>` makes
 - csv: `parse_csv(text)`, `read_csv(text)` (a `Result`: refuses a text that was cut off within quotes), `csv_row(fields)`, which ends the line, too.
-  `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages (a `Result<List<CsvRow>, str>`); `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out
+  `csv_rows(text, ';')` gives rows with `line` and `fields`, for messages (a `Result<List<CsvRow>, str>`); `csv_between(text)` guesses what stands between the fields; `csv_line(fields, ';')`. Empty lines are left out;
+  `csv_reader(path)` reads a file of any size row by row, also where a field in quotes goes over several lines
+
+```
+let rows = csv_reader("sales.csv")!           // none if there is no such file; `.between(';')` for another character between the fields
+var total = 0.0
+for row in rows { total += row[3].parse_float() ?? must(Result<f64, str>.Err("line {rows.line()}: no number")) }
+if let e = rows.error() { eprint(e) }         // it ended early: a quote that is never closed, or a disk that failed
+```
+
+Both `open_lines` and `csv_reader` close the file at its end; whoever leaves the loop before that calls `close()`. `next()` gives one line or row, for a header: `let names = rows.next() ?? []`.
 
 ### std/net
 

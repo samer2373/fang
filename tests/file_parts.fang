@@ -1,0 +1,111 @@
+// Files read part by part: `open_lines` and `csv_reader` give what `lines()` and `parse_csv` give for the whole text, wherever a part (128 KB) ends.
+use "std/fs"
+use "std/csv"
+use "std/random"
+
+fn place() -> str { return "{env("TMPDIR") ?? "/tmp"}/fang-parts-{random_token(8)}" }
+fn same_lines(text: str) {
+    let path = place()
+    assert write_file(path, text)
+    let want = text.lines()
+    var n = 0
+    let f = open_lines(path)!
+    for l in f {
+        assert l == want[n]
+        n += 1
+    }
+    assert n == want.len and f.error() == none and f.next() == none
+    assert remove_file(path)
+}
+fn same_rows(text: str) {
+    let path = place()
+    assert write_file(path, text)
+    let want = must(csv_rows(text, ','))
+    var n = 0
+    let r = csv_reader(path)!
+    for row in r {
+        assert row == want[n].fields and r.line() == want[n].line
+        n += 1
+    }
+    assert n == want.len and r.error() == none and r.next() == none
+    assert remove_file(path)
+}
+test "small files" {
+    for t in ["", "\n", "a", "a\n", "a\r\nb\r\n\r\n", "a\r", "a\n\nb", "\r\n", "\r", "a\r\r\n", "\n\n\n"] { same_lines(t) }
+    for t in ["", "\n", "a", "a,b\n", "a,\r\n\r\n,b", "\"a\nb\",\"c\"\"d\"\r\n1", "\"\"", "\n\n\"\"\n", "a\r\nb\r", ",", "\xEF\xBB\xBFa,b\n"] { same_rows(t) }
+}
+test "a part ends at every place of a line break, a quote and a field" {
+    for k in 0..24 {
+        let front = "x".repeat(131072 - 12 + k)
+        same_lines("{front}\r\nab\n\r\nlast")
+        same_rows("{front},1\r\n\"a\r\n\"\"b\"\"\",,\"c\"\r\n\r\n2,3")
+        same_rows("{front}\n\"\"\"\",\"\"\n\r\n\n4\r\n")
+    }
+}
+test "lines and fields longer than a part" {
+    let long = "abc\"\",\n".repeat(70000)
+    same_rows("1,\"{long}\",2\r\n3,4\n")
+    same_lines("{"y".repeat(500000)}\nz\n{"w".repeat(140000)}")
+}
+test "what was read stays when the reader goes on" {
+    let path = place()
+    var b = List<u8>{}
+    for i in 0..60000 { b.add("{i},\"q{i}\"\n") }
+    assert write_file(path, b.str())
+    var kept: List<str> = []
+    for i, l in open_lines(path)! { if i % 1000 == 7 { kept.push(l) } }
+    var rows: List<List<str>> = []
+    for i, r in csv_reader(path)! { if i % 1000 == 7 { rows.push(r) } }
+    assert kept.len == 60 and rows.len == 60
+    for i in 0..60 { assert kept[i] == "{i * 1000 + 7},\"q{i * 1000 + 7}\"" and rows[i] == ["{i * 1000 + 7}", "q{i * 1000 + 7}"] }
+    assert remove_file(path)
+}
+test "what cannot be read" {
+    assert open_lines("/no/such/file") == none and csv_reader("/no/such/file") == none
+    let path = place()
+    assert make_dir(path) and open_lines(path) == none and csv_reader(path) == none and remove_dir(path)
+    assert write_file(path, "a,b\n\nc,\"d\ne,f\n")
+    let r = csv_reader(path)!
+    assert r.next()! == ["a", "b"] and r.next() == none and r.error()! == "line 3: a quote is opened here and never closed" and r.next() == none
+    assert remove_file(path)
+}
+test "leaving early, and other characters between the fields" {
+    let path = place()
+    assert write_file(path, "a;b,c\nd;e\nf;g\n")
+    let r = csv_reader(path)!.between(';')
+    for row in r {
+        assert row == ["a", "b,c"]
+        break
+    }
+    assert r.next()! == ["d", "e"]
+    r.close()
+    assert r.next() == none and r.error() == none
+    let f = open_lines(path)!
+    assert f.next()! == "a;b,c"
+    f.close()
+    assert f.next() == none
+    assert remove_file(path)
+}
+struct Count { at: i64, to: i64 }
+fn Count.next(mut self) -> ?i64 {
+    if self.at == self.to { return none }
+    self.at += 1
+    return self.at - 1
+}
+test "for over something with `next`" {
+    var got: List<i64> = []
+    for x in Count{at: 3, to: 7} {
+        if x == 4 { continue }
+        got.push(x)
+    }
+    for i, x in Count{at: 5, to: 9} {
+        if i == 2 { break }
+        got.push(i * 100 + x)
+    }
+    assert got == [3, 5, 6, 5, 106]
+    let c = Count{at: 0, to: 2}
+    var n = 0
+    for x in c { n += 1 }
+    for x in c { n += 1 }
+    assert n == 4
+}

@@ -1,0 +1,9 @@
+// Files read in parts under the kernel's lock: `fang run --allow read power_parts.fang`
+use "std/fs"
+use "std/csv"
+fn main() {
+    var n = 0
+    for l in open_lines("hunt_bugs.json")! { n += 1 }
+    for r in csv_reader("hunt_bugs.json")! { n += 1 }
+    print("parts fine {n > 2}")
+}
