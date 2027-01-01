@@ -538,8 +538,8 @@ mail.replace_with(text, |m| m.text.upper())
 must(regex("\\s*,\\s*")).split("a , b,c")
 ```
 
-One search (`has`, `find`) takes time in proportion to the text, whatever the expression, so expressions and texts of strangers are safe there. `find_all`, `replace` and `split` search again
-after each match: with an expression like `a(.*z)?` that can add up to the square of the length, so keep a limit on the length of texts of strangers there, about 10 KB. The price: no
+Searching takes time in proportion to the text, whatever the expression, also with `find_all`, `replace` and `split`, so expressions and texts of strangers are safe there. Only a loop
+of your own around `find_from` is many searches: with an expression like `a(.*z)?` each may go to the end of the text, so take `find_all`. The price: no
 backreferences and no lookaround. In a string of Fang a `\` is written `\\` and a `{` is written `\{`: `"\\d\{4}"`. Known are `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) (?<name> )`,
 `* + ? {2} {2,} {2,5}` (with `?` behind them: as little as possible) and the letters `(?i)`, `(?s)`, `(?m)` at the beginning or as `(?i: )`.
 Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `$` is the very end of the text, also if a line break stands before it.
