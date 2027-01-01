@@ -30,8 +30,8 @@ fn Comp.cty(mut self, t: i64) {
             self.cty(ty.elem)
             self.w("*")
         }
-        .Opt => { if self.is_scalar(t) { self.cty(ty.elem) } else { self.tname(t) } }
-        .Enum => { if self.is_scalar(t) { self.w("i32") } else { self.tname(t) } }
+        .Opt => { if not self.is_scalar(t) { self.tname(t) } else if self.types[ty.elem].kind == TyK.Bool { self.w("u8") } else { self.cty(ty.elem) } }
+        .Enum => { if self.is_scalar(t) { self.w(if ty.bits == 32 { "i32" } else { "u{ty.bits}" }) } else { self.tname(t) } }
         else => { self.tname(t) }
     }
 }
@@ -49,7 +49,11 @@ fn Comp.emit_type(mut self, t: i64) {
         .Struct => {
             for i in 0..ty.nfields { self.emit_type(self.fields[ty.fields + i].ty) }
             self.w("struct T{t} \{ ")
-            for i in 0..ty.nfields {
+            var order: List<i64> = []
+            for i in 0..ty.nfields { order.push(self.fields[ty.fields + i].off as i64 << 32 | i) }
+            order.view_mut().sort()
+            for o in order {
+                let i = o & 0xFFFFFFFF
                 let name = self.syms[self.fields[ty.fields + i].sym]
                 if self.debug and not name.starts_with("$") and not is_digit(name[0]) {
                     // a second name for the same place, for debuggers
@@ -75,7 +79,7 @@ fn Comp.emit_type(mut self, t: i64) {
         .Opt => {
             if self.is_scalar(t) { return }
             self.emit_type(ty.elem)
-            self.w("struct T{t} \{ b8 has; ")
+            self.w(if self.niche(ty.elem).kind != 0 { "struct T{t} \{ " } else { "struct T{t} \{ b8 has; " })
             self.cty(ty.elem)
             self.w(" v; \};\n")
         }
@@ -85,19 +89,26 @@ fn Comp.emit_type(mut self, t: i64) {
                 let f = self.fields[ty.fields + i]
                 for j in 0..f.nptys { self.emit_type(self.tylist[f.ptys + j * 2]) }
             }
-            self.w("struct T{t} \{ i64 tag; union \{ ")
+            // where the number leaves a gap each variant begins with it too, so that what it holds can use the gap
+            let gap = ty.tag < ty.align
+            let tag = if ty.tag == 8 { "i64" } else { "u{ty.tag * 8}" }
+            self.w(if gap { "struct T{t} \{ union \{ {tag} tag; union \{ " } else { "struct T{t} \{ {tag} tag; union \{ " })
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
                 if f.nptys > 0 {
-                    self.w("struct \{ ")
-                    for j in 0..f.nptys {
-                        self.cty(self.tylist[f.ptys + j * 2])
-                        self.w(" f{j}; ")
+                    self.w(if gap { "struct \{ {tag} n; " } else { "struct \{ " })
+                    for al in [1, 2, 4, 8] {
+                        for j in 0..f.nptys {
+                            let pt = self.tylist[f.ptys + j * 2] as i64
+                            if max(self.types[pt].align, 1) != al { continue }
+                            self.cty(pt)
+                            self.w(" f{j}; ")
+                        }
                     }
                     self.w("\} v{i}; ")
                 }
             }
-            self.w("\} u; \};\n")
+            self.w(if gap { "\} u; \}; \};\n" } else { "\} u; \};\n" })
         }
         .Fn => {
             self.w("typedef void *T{t};\n")      // points to the function's address, which what a lambda took along follows
@@ -656,7 +667,9 @@ fn Comp.ex_in(mut self, n: i64) {
         }
         .Ctor => {
             if self.is_scalar(nd.ty) {
-                self.w("((i32){nd.x})")
+                self.w("((")
+                self.cty(nd.ty)
+                self.w("){nd.x})")
                 return
             }
             let k = self.fresh()
@@ -709,7 +722,9 @@ fn Comp.ex_in(mut self, n: i64) {
                 self.ex(nd.a)
                 self.w("; if(UNLIKELY((u64)x{k}>={w.nfields}ull))")
                 self.trap_c(nd.pos, "number is not a valid enum value")
-                self.w("; (i32)x{k}; \})")
+                self.w("; (")
+                self.cty(nd.ty)
+                self.w(")x{k}; \})")
                 return
             }
             self.w("((")
@@ -729,20 +744,11 @@ fn Comp.ex_in(mut self, n: i64) {
             self.cty(e)
             self.w(" *p{k}=rt_new(sizeof(v{k})+!sizeof(v{k})); *p{k}=v{k}; p{k}; \})")
         }
-        .Wrap => {
-            if self.is_scalar(nd.ty) {
-                self.ex(nd.a)
-                return
-            }
-            self.w("((T{nd.ty})\{1,")
-            self.ex(nd.a)
-            self.w("\})")
-        }
+        .Wrap => { self.wrap_c(nd) }
         .Has => {
-            let s = self.is_scalar(self.nodes[nd.a].ty)
             self.w("((")
             self.ex(nd.a)
-            self.w(if s { ")!=0)" } else { ").has!=0)" })
+            self.w("){self.there_c(self.nodes[nd.a].ty)}!=0)")
         }
         .Unwrap => {
             let k = self.fresh()
@@ -751,9 +757,11 @@ fn Comp.ex_in(mut self, n: i64) {
             self.cty(ot)
             self.w(" o{k}=")
             self.ex(nd.a)
-            self.w(if self.is_scalar(ot) { "; if(UNLIKELY(!o{k}))" } else { "; if(UNLIKELY(!o{k}.has))" })
+            self.w("; if(UNLIKELY(!o{k}{self.there_c(ot)}))")
             self.trap_c(nd.pos, "unwrapped `none`")
-            self.w(if self.is_scalar(ot) { "; o{k}; \})" } else { "; o{k}.v; \})" })
+            self.w("; ")
+            self.inner_c(ot, "o{k}")
+            self.w("; \})")
         }
         .OrElse => {
             let k = self.fresh()
@@ -762,7 +770,9 @@ fn Comp.ex_in(mut self, n: i64) {
             self.cty(ot)
             self.w(" o{k}=")
             self.ex(nd.a)
-            if self.is_scalar(ot) { self.w("; o{k}?o{k}:") } else if nd.ty == ot { self.w("; o{k}.has?o{k}:") } else { self.w("; o{k}.has?o{k}.v:") }
+            self.w("; o{k}{self.there_c(ot)}?")
+            if nd.ty == ot { self.w("o{k}") } else { self.inner_c(ot, "o{k}") }
+            self.w(":")
             self.ex(nd.b)
             self.w("; \})")
         }
@@ -779,14 +789,14 @@ fn Comp.ex_in(mut self, n: i64) {
                 self.w("return e{k}; \} o{k}.u.v0.f0; \})")
                 return
             }
-            let sc = self.is_scalar(ot)
-            self.w(if sc { "; if(!o{k})\{ " } else { "; if(!o{k}.has)\{ " })
+            self.w("; if(!o{k}{self.there_c(ot)})\{ ")
             self.leave_marks()
             self.w("return ")
             self.w("(")
             self.cty(self.cur_ret)
             self.w(if self.is_scalar(self.cur_ret) { ")0; \} " } else { ")\{0\}; \} " })
-            self.w(if sc { "o{k}; \})" } else { "o{k}.v; \})" })
+            self.inner_c(ot, "o{k}")
+            self.w("; \})")
         }
         .IfExpr => {
             self.w("(")
@@ -810,6 +820,64 @@ fn Comp.ex_in(mut self, n: i64) {
         .Intrin => { self.intrin_c(nd) }
         else => { self.w("/*?{nd.kind as i64}*/0") }
     }
+}
+
+// Where in an optional of type `t` something is 0 for `none` and nothing else, as it is written in C: see `Comp.niche`.
+fn Comp.there_c(mut self, t: i64) -> str {
+    if self.is_scalar(t) { return "" }
+    let e = self.types[t].elem as i64
+    return if self.niche(e).kind == 0 { ".has" } else { ".v{self.niche_c(e)}" }
+}
+fn Comp.niche_c(self, t: i64) -> str {
+    let ty = self.types[t]
+    return match ty.kind {
+        .Str, .Slice => ".p",
+        .Struct => ".f{ty.spare - 1}{self.niche_c(self.fields[ty.fields + ty.spare - 1].ty)}",
+        else => "",
+    }
+}
+// What the optional `o`, which is not `none`, holds
+fn Comp.inner_c(mut self, t: i64, o: str) {
+    let e = self.types[t].elem as i64
+    if self.is_scalar(t) {
+        if not self.counts(t) {
+            self.w(o)
+            return
+        }
+        self.w("((")
+        self.cty(e)
+        self.w(")({o}-1))")
+        return
+    }
+    self.w("{o}.v")
+}
+fn Comp.wrap_c(mut self, nd: Node) {
+    let e = self.types[nd.ty].elem as i64
+    if self.is_scalar(nd.ty) {
+        if not self.counts(nd.ty) {
+            self.ex(nd.a)
+            return
+        }
+        self.w("((")
+        self.cty(nd.ty)
+        self.w(")(")
+        self.ex(nd.a)
+        self.w("+1))")
+        return
+    }
+    let kind = self.niche(e).kind
+    // (a text in quotes points to something)
+    if kind == 0 or kind == NEVER_NULL or self.nodes[nd.a].kind == NK.Str {
+        self.w(if kind == 0 { "((T{nd.ty})\{1," } else { "((T{nd.ty})\{" })
+        self.ex(nd.a)
+        self.w("\})")
+        return
+    }
+    let k = self.fresh()
+    let at = self.niche_c(e)
+    self.w("(\{ T{nd.ty} w{k}=\{")
+    self.ex(nd.a)
+    self.w("\}; if(!w{k}.v{at}) w{k}.v{at}=(void*)rt_empty; w{k}; \})")
 }
 
 fn Comp.array_lit_c(mut self, nd: Node) {
@@ -1123,10 +1191,11 @@ fn Comp.st(mut self, n: i64) {
                 self.cty(ot)
                 self.w(" o{k}=")
                 self.ex(nd.b)
-                self.w(if self.is_scalar(ot) { "; if(!o{k})" } else { "; if(!o{k}.has)" })
+                self.w("; if(!o{k}{self.there_c(ot)})")
                 self.st(nd.c)
                 self.decl_c(nd.x)
-                self.w(if self.is_scalar(ot) { "o{k};\n" } else { "o{k}.v;\n" })
+                self.inner_c(ot, "o{k}")
+                self.w(";\n")
                 return
             }
             self.decl_c(nd.x)
@@ -1160,10 +1229,10 @@ fn Comp.st(mut self, n: i64) {
             self.cty(ot)
             self.w(" o{k}=")
             self.ex(nd.a)
-            self.w(if self.is_scalar(ot) { "; if(o{k})\{ " } else { "; if(o{k}.has)\{ " })
+            self.w("; if(o{k}{self.there_c(ot)})\{ ")
             self.decl_c(nd.x)
-            self.w(if self.is_scalar(ot) { "o{k}; " } else { "o{k}.v; " })
-            self.w("(void)l{nd.x}; ")
+            self.inner_c(ot, "o{k}")
+            self.w("; (void)l{nd.x}; ")
             self.st(nd.b)
             self.w("\} ")
             if nd.c != 0 {
@@ -1737,7 +1806,7 @@ fn Comp.extern_c(mut self, i: i64) {
         if j > 0 { self.w(",") }
         // `none` is NULL
         let one = ty.kind == TyK.Opt and self.is_scalar(l.ty)
-        if ty.kind == TyK.Opt { self.w("{if one { "l{n}" } else { "l{n}.has" }}?") }
+        if ty.kind == TyK.Opt { self.w("l{n}{self.there_c(l.ty)}?") }
         let value = if ty.kind == TyK.Opt and not one { "l{n}.v" } else { "l{n}" }
         if ty.kind == TyK.Str or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str {
             self.w("rt_to_c({value},")
@@ -1751,9 +1820,11 @@ fn Comp.extern_c(mut self, i: i64) {
     // the copies are given back, but not before the answer, which may point into one, has been copied behind them
     if copies and not text { self.w("rt_mark_put(m); ") }
     if rk == TyK.Str { self.w("return rt_from_c(r);") } else if text {
-        self.w("return (")
+        self.w("return r?(")
         self.cty(f.ret)
-        self.w(")\{r!=0,rt_from_c(r)\};")
+        self.w(")\{rt_from_c(r)\}:(")
+        self.cty(f.ret)
+        self.w(")\{0\};")
     } else if f.ret != self.t_void { self.w("return r;") }
     self.w(" \}\n")
 }

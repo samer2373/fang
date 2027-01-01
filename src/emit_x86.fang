@@ -440,6 +440,39 @@ fn Comp.scaled(mut self, m: AM, es: i64) -> AM {
     return AM{base: m.base, idx: RAX, scale: 1, disp: m.disp}
 }
 
+// ---- optionals, see `Comp.niche` ----
+// A number of `size` bytes as an operand: with its prefixes and the opcode that is `op` for one byte and `op + 1` for more
+fn Comp.sized_op(mut self, op: i64, reg: i64, m: AM, size: i64) { self.rm(if size == 2 { 0x66 } else { 0 }, if size == 8 { 1 } else { 0 }, if size == 1 { op } else { op + 1 }, reg, m, size == 1) }
+// op: 7 cmp
+fn Comp.by_small(mut self, op: i64, m: AM, size: i64, v: i64) {
+    self.rm(if size == 2 { 0x66 } else { 0 }, if size == 8 { 1 } else { 0 }, if size == 1 { 0x80 } else { 0x83 }, op, m, false)
+    self.b(v)
+}
+fn Comp.set_small(mut self, m: AM, size: i64, v: i64) {
+    self.movi(RCX, v)
+    self.sized_op(0x88, RCX, m, size)
+}
+// Where the value of an optional of type `t` begins
+fn Comp.inner_at(self, t: i64) -> i64 { return if self.niche(self.types[t].elem).kind != 0 { 0 } else { self.types[t].align as i64 } }
+// Compares what tells `none`, at `m`, with 0.
+fn Comp.ask_there(mut self, t: i64, m: AM) {
+    let n = self.niche(self.types[t].elem)
+    self.by_small(7, m.plus(n.off), if n.kind == 0 { 1 } else { 8 }, 0)
+}
+// The value in the optional at `m`, which is not `none`, into rax or xmm0
+fn Comp.inner_x(mut self, t: i64, m: AM) { self.load_ty(self.types[t].elem, 0, m.plus(self.inner_at(t))) }
+// and into the frame
+fn Comp.inner_into(mut self, t: i64, m: AM, off: i64) {
+    self.copy_mem(mem(RBP, off), m.plus(self.inner_at(t)), self.types[self.types[t].elem].size)
+}
+// An optional that is a number, in rax: to its value
+fn Comp.less_one(mut self, t: i64) { if self.counts(t) { self.alu_i(5, RAX, 1) } }
+// The number of the variant of the enum at `m`, into rax
+fn Comp.load_tag(mut self, t: i64, m: AM) {
+    let w = self.types[t].tag
+    if w == 8 { self.load(RAX, m) } else if w == 4 { self.rm(0, 0, 0x8B, RAX, m, false) } else { self.rm(0, 0, if w == 2 { 0x0FB7 } else { 0x0FB6 }, RAX, m, false) }
+}
+
 // ---- scalar expressions: result in rax or xmm0 ----
 // Second operand usable directly in an instruction: 0 no, 1 imm32, 2 register, 3 memory
 fn Comp.leaf(self, n: i64) -> i64 {
@@ -815,7 +848,11 @@ fn Comp.gen(mut self, n: i64) {
             self.load(RAX, m.plus(8))
             self.frame = save
         }
-        .Retype, .Wrap => { self.gen(nd.a) }
+        .Retype => { self.gen(nd.a) }
+        .Wrap => {
+            self.gen(nd.a)
+            if self.counts(nd.ty) { self.alu_i(0, RAX, 1) }
+        }
         .Bin => {
             if nd.op == Op.LAnd or nd.op == Op.LOr or (is_cmp(nd.op) and self.types[self.nodes[nd.a].ty].kind != TyK.Str) {
                 self.gen_bool(n)
@@ -865,13 +902,16 @@ fn Comp.gen(mut self, n: i64) {
             self.frame = save
         }
         .Has => {
-            if self.is_scalar(self.nodes[nd.a].ty) { self.gen(nd.a) } else {
+            let ot = self.nodes[nd.a].ty as i64
+            if self.is_scalar(ot) {
+                self.gen(nd.a)
+                self.rr(0, 1, 0x85, RAX, RAX)
+            } else {
                 let save = self.frame
                 let m = self.mode(nd.a)
-                self.rm(0, 0, 0x0FB6, RAX, m, false)
+                self.ask_there(ot, m)
                 self.frame = save
             }
-            self.rr(0, 1, 0x85, RAX, RAX)
             self.rr(0, 0, 0x0F95, 0, RAX)
             self.rr(0, 0, 0x0FB6, RAX, RAX)
         }
@@ -881,14 +921,14 @@ fn Comp.gen(mut self, n: i64) {
                 self.gen(nd.a)
                 self.rr(0, 1, 0x85, RAX, RAX)
                 self.trap_if(CC_E, nd.pos, "unwrapped `none`")
+                self.less_one(ot)
                 return
             }
             let save = self.frame
             let m = self.mode(nd.a)
-            self.rm(0, 0, 0x80, 7, m, false)
-            self.b(0)
+            self.ask_there(ot, m)
             self.trap_if(CC_E, nd.pos, "unwrapped `none`")
-            self.load_ty(nd.ty, 0, m.plus(8))
+            self.inner_x(ot, m)
             self.frame = save
         }
         .OrElse => {
@@ -897,6 +937,16 @@ fn Comp.gen(mut self, n: i64) {
             if self.is_scalar(ot) {
                 self.gen(nd.a)
                 self.rr(0, 1, 0x85, RAX, RAX)
+                if nd.ty as i64 != ot and self.counts(ot) {
+                    let e = self.label()
+                    self.jcc(CC_E, l)
+                    self.less_one(ot)
+                    self.jmp(e)
+                    self.bind(l)
+                    self.gen(nd.b)
+                    self.bind(e)
+                    return
+                }
                 self.jcc(CC_NE, l)
                 self.gen(nd.b)
                 self.bind(l)
@@ -905,10 +955,9 @@ fn Comp.gen(mut self, n: i64) {
             let save = self.frame
             let e = self.label()
             let m = self.mode(nd.a)
-            self.rm(0, 0, 0x80, 7, m, false)
-            self.b(0)
+            self.ask_there(ot, m)
             self.jcc(CC_E, l)
-            self.load_ty(nd.ty, 0, m.plus(8))
+            self.inner_x(ot, m)
             self.jmp(e)
             self.bind(l)
             self.gen(nd.b)
@@ -1285,16 +1334,14 @@ fn Comp.gen_try(mut self, nd: Node, off: i64, scalar: bool) {
     if ty.kind == TyK.Enum {
         let t = self.slot(ty.size)
         self.into(nd.a, t)
-        self.rm(0, 1, 0x83, 7, mem(RBP, t), false)
-        self.b(0)
+        self.by_small(7, mem(RBP, t), ty.tag, 0)
         self.jcc(CC_E, ok)
         // rebuild Err(e) in the caller's result
         let rt = self.types[self.cur_ret]
         let ef = self.fields[ty.fields + 1]
         let rf = self.fields[rt.fields + 1]
         self.load(RAX, mem(RBP, self.retslot))
-        self.movi(RCX, 1)
-        self.store(mem(RAX, 0), RCX)
+        self.set_small(mem(RAX, 0), rt.tag, 1)
         self.copy_mem(mem(RAX, self.tylist[rf.ptys + 1]), mem(RBP, t + self.tylist[ef.ptys + 1]), self.types[self.tylist[ef.ptys]].size)
         self.leave_x(0)
         self.jmp(self.retlabel)
@@ -1309,22 +1356,22 @@ fn Comp.gen_try(mut self, nd: Node, off: i64, scalar: bool) {
         self.jcc(CC_NE, ok)
         self.ret_none()
         self.bind(ok)
+        self.less_one(ot)
         return
     }
     let t = self.slot(ty.size)
     self.into(nd.a, t)
-    self.rm(0, 0, 0x80, 7, mem(RBP, t), false)
-    self.b(0)
+    self.ask_there(ot, mem(RBP, t))
     self.jcc(CC_NE, ok)
     self.ret_none()
     self.bind(ok)
-    if scalar { self.load_ty(nd.ty, 0, mem(RBP, t + 8)) } else { self.copy_mem(mem(RBP, off), mem(RBP, t + 8), self.types[nd.ty].size) }
+    if scalar { self.inner_x(ot, mem(RBP, t)) } else { self.inner_into(ot, mem(RBP, t), off) }
 }
 fn Comp.ret_none(mut self) {
     if self.is_scalar(self.cur_ret) { self.movi(RAX, 0) } else {
+        let n = self.niche(self.types[self.cur_ret].elem)
         self.load(RAX, mem(RBP, self.retslot))
-        self.movi(RCX, 0)
-        self.store(mem(RAX, 0), RCX)
+        self.set_small(mem(RAX, n.off), if n.kind == 0 { 1 } else { 8 }, 0)
     }
     self.leave_x(0)
     self.jmp(self.retlabel)
@@ -1342,7 +1389,7 @@ fn Comp.gen_match(mut self, nd: Node, off: i64) {
     } else {
         if self.is_scalar(st) { self.gen(nd.a) } else {
             let m = self.mode(nd.a)
-            self.load(RAX, m)
+            self.load_tag(st, m)
         }
         // keep the tag in a frame slot: arm patterns are plain compares against rax
     }
@@ -1439,20 +1486,27 @@ fn Comp.into(mut self, n: i64, off: i64) {
                 i += 1
                 a = self.nodes[a].next
             }
-            self.rm(0, 1, 0xC7, 0, mem(RBP, off), false)
-            self.d32(nd.x)
+            self.set_small(mem(RBP, off), ty.tag, nd.x)
         }
         .Wrap => {
-            self.put(nd.a, off + 8)
-            self.rm(0, 1, 0xC7, 0, mem(RBP, off), false)
-            self.d32(1)
+            self.put(nd.a, off + self.inner_at(nd.ty))
+            let n = self.niche(ty.elem)
+            if n.kind == 0 { self.set_small(mem(RBP, off), 1, 1) }
+            if n.kind == NULL_EMPTY and self.nodes[nd.a].kind != NK.Str {
+                let full = self.label()
+                self.by_small(7, mem(RBP, off + n.off), 8, 0)
+                self.jcc(CC_NE, full)
+                self.load(RAX, self.str_ro(""))
+                self.store(mem(RBP, off + n.off), RAX)
+                self.bind(full)
+            }
         }
         .Unwrap => {
+            let ot = self.nodes[nd.a].ty as i64
             let m = self.mode(nd.a)
-            self.rm(0, 0, 0x80, 7, m, false)
-            self.b(0)
+            self.ask_there(ot, m)
             self.trap_if(CC_E, nd.pos, "unwrapped `none`")
-            self.copy_mem(mem(RBP, off), m.plus(8), ty.size)
+            self.inner_into(ot, m, off)
         }
         .OrElse => {
             let ot = self.nodes[nd.a].ty as i64
@@ -1460,10 +1514,9 @@ fn Comp.into(mut self, n: i64, off: i64) {
             self.into(nd.a, t)
             let l = self.label()
             let e = self.label()
-            self.rm(0, 0, 0x80, 7, mem(RBP, t), false)
-            self.b(0)
+            self.ask_there(ot, mem(RBP, t))
             self.jcc(CC_E, l)
-            self.copy_mem(mem(RBP, off), mem(RBP, if nd.ty == ot { t } else { t + 8 }), ty.size)
+            if nd.ty == ot { self.copy_mem(mem(RBP, off), mem(RBP, t), ty.size) } else { self.inner_into(ot, mem(RBP, t), off) }
             self.jmp(e)
             self.bind(l)
             self.into(nd.b, off)
@@ -1905,6 +1958,7 @@ fn Comp.st_x(mut self, n: i64) {
                     self.jcc(CC_NE, ok)
                     self.st_x(nd.c)
                     self.bind(ok)
+                    self.less_one(ot)
                     self.init_local(nd.x)
                 } else {
                     let m = self.mode(nd.b)
@@ -1914,15 +1968,14 @@ fn Comp.st_x(mut self, n: i64) {
                         self.copy_mem(mem(RBP, t), m, self.types[ot].size)
                         mm = mem(RBP, t)
                     }
-                    self.rm(0, 0, 0x80, 7, mm, false)
-                    self.b(0)
+                    self.ask_there(ot, mm)
                     self.jcc(CC_NE, ok)
                     self.st_x(nd.c)
                     self.bind(ok)
                     if self.is_scalar(l.ty) {
-                        self.load_ty(l.ty, 0, mm.plus(8))
+                        self.inner_x(ot, mm)
                         self.init_local(nd.x)
-                    } else { self.copy_mem(mem(RBP, l.off), mm.plus(8), self.types[l.ty].size) }
+                    } else { self.inner_into(ot, mm, l.off) }
                 }
                 self.frame = save
                 return
@@ -1963,16 +2016,16 @@ fn Comp.st_x(mut self, n: i64) {
                 self.gen(nd.a)
                 self.rr(0, 1, 0x85, RAX, RAX)
                 self.jcc(CC_E, els)
+                self.less_one(ot)
                 self.init_local(nd.x)
             } else {
                 let m = self.mode(nd.a)
-                self.rm(0, 0, 0x80, 7, m, false)
-                self.b(0)
+                self.ask_there(ot, m)
                 self.jcc(CC_E, els)
                 if self.is_scalar(l.ty) {
-                    self.load_ty(l.ty, 0, m.plus(8))
+                    self.inner_x(ot, m)
                     self.init_local(nd.x)
-                } else { self.copy_mem(mem(RBP, l.off), m.plus(8), self.types[l.ty].size) }
+                } else { self.inner_into(ot, m, l.off) }
             }
             self.st_x(nd.b)
             if nd.c != 0 {

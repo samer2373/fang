@@ -17,3 +17,9 @@ const char *maybe(int y) { return y ? "yes" : 0; }
 void say(const char *s) { printf("C says %s\n", s); }
 void move(V2 *v, float d) { v->x += d; }
 double apply(double (*f)(double), double x) { return f(x)+f(x+1); }
+typedef struct { _Bool a; long b; char c; double d; short e; } Gaps; typedef enum { ONE, TWO, THREE } Count; typedef struct { char a; Count k; long n; } Counted;
+Gaps gaps(Gaps g) { return (Gaps){!g.a, g.b+1, g.c+1, g.d*2, g.e+1}; }
+void *gaps_at(void) { static Gaps g[2] = {{1,2,3,4.5,5},{0,-2,-3,-4.5,-5}}; return g; }
+long gaps_sum(Gaps *g, long n) { long s=0; for (long i=0;i<n;i++) s+=g[i].a*1000+g[i].b*100+g[i].c*10+g[i].e; return s; }
+int after(Count c) { return c+1; }
+void *counted_at(void) { static Counted c={7,THREE,9}; return &c; }

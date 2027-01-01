@@ -1013,6 +1013,7 @@ that is in an `i64`: `c_text(p)`, `c_bytes(p, n)`, `c_read(p, mut list)`, `c_wri
 the declaration matches the C function: a wrong one can do anything. `fang audit` shows every use, and `--allow` refuses them without `c`.
 Such programs always go through clang or zig, and do not work for `web` and `wasm`. Extra options for the C compiler: `FANG_CFLAGS`.
 `examples/sqlite` is a complete binding.
+In such a program structs of numbers lie in memory as in C, field after field, and an enum without values is an `int`. Everywhere else the compiler chooses the order that takes the least room.
 
 ## Building an app
 

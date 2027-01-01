@@ -24,7 +24,9 @@ struct Node { kind: NK = .Nil, op: Op = .None, pos: i32, a: i32, b: i32, c: i32,
 struct Tok { kind: TK = .Eof, pos: i32, sym: i32, x: i64 }
 
 // Types are interned: equal ids mean equal types.
-struct Ty { kind: TyK = .Err, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, done: bool }
+// `bits`: also of an enum that is a plain number, and 0 for one that holds values; `tag`: how many bytes the number of its variant takes then;
+// `spare`: see `best_spare`
+struct Ty { kind: TyK = .Err, elem: i32, bits: i32, signed: bool, mutable: bool, n: i64, decl: i32, args: i32, nargs: i32, fields: i32, nfields: i32, size: i32, align: i32, tag: i32, spare: i32, done: bool }
 
 // `init`: the function that makes its value where a struct is built without it
 struct FieldT { init: i32, pos: i32, sym: i32, ty: i32, off: i32, node: i32, ptys: i32, nptys: i32 }
