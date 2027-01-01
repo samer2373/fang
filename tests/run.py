@@ -172,7 +172,8 @@ for m in ("--dev", "--release"):
         p = subprocess.Popen([f"{tmp}/side"], stdout=subprocess.PIPE); out = p.stdout.read(); _, st, use = os.wait4(p.pid, 0); p.returncode = st
         if st or out != b"5000153\n" or use.ru_maxrss > 150 << 10: bad.append(f"side by side {m}: {st} {out} {use.ru_maxrss} KB, 80 MB are needed")
 # files read part by part take the same little memory however large they are
-open(f"{tmp}/big.csv", "w", encoding="utf-8").write("".join(f'{i},"name {i}",{i % 7}\n' for i in range(1000000)))
+# (not as one text: what this process has needed counts for those it starts, too)
+with open(f"{tmp}/big.csv", "w", encoding="utf-8") as f: f.writelines(f'{i},"name {i}",{i % 7}\n' for i in range(1000000))
 big = f"{tmp}/big.csv".replace(os.sep, "/")
 open(f"{tmp}/reads.fang", "w", encoding="utf-8").write(f"""use "std/fs"
 use "std/csv"
