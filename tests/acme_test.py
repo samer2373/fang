@@ -11,12 +11,12 @@ def ok(what, cond, info=""):
     global done
     if not cond: print(open(f"{tmp}/pebble").read()[-2500:], open(f"{tmp}/said").read()[-1500:]); print("FAILED", what, info, flush=True); sys.exit(1)
     done += 1
-def port():
-    with socket.create_server(("127.0.0.1", 0)) as s: return s.getsockname()[1]
+def ports(n):       # all held at once, or the same one may come twice
+    l = [socket.create_server(("127.0.0.1", 0)) for _ in range(n)]; r = [s.getsockname()[1] for s in l]; [s.close() for s in l]; return r
 exe = f"{tmp}/server"; subprocess.run([fang, "build", mode, "--quiet", f"{here}/acme_server.fang", "-o", exe], check=True)
 parts = dict(p.split("\n", 1) for p in open(f"{here}/certs.txt").read().split("### ")[1:])
 for n in ("ok-server", "roots"): open(f"{tmp}/{n}", "w").write(parts[n])
-acme, manage, names, control, web, off = (port() for _ in range(6))
+acme, manage, names, control, web, off = ports(6)
 json.dump({"pebble": {"listenAddress": f"127.0.0.1:{acme}", "managementListenAddress": f"127.0.0.1:{manage}", "certificate": f"{tmp}/ok-server", "privateKey": f"{tmp}/ok-server", "httpPort": off, "tlsPort": web, "externalAccountBindingRequired": False}}, open(f"{tmp}/config", "w"))
 def bg(a, to, **more): p = subprocess.Popen(a, stdout=open(f"{tmp}/{to}", "a"), stderr=subprocess.STDOUT, env=os.environ | more); running.append(p); return p
 bg([dns, "-defaultIPv4", "127.0.0.1", "-defaultIPv6", "", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-dnsserver", f"127.0.0.1:{names}", "-management", f"127.0.0.1:{control}"], "dns")
