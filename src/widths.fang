@@ -192,18 +192,37 @@ fn Comp.given(self, l: i64, n: i64, mut ws: Widths) {
     if not ws.given.has(l) { ws.given.set(l, Values{}) }
     if n == 0 { ws.given[l].open = true } else { ws.given[l].gives.push(n) }
 }
+fn Comp.need_widths(self, mut p: Prover) {
+    if p.widths.inst == p.inst { return }
+    p.widths = Widths{inst: p.inst}
+    var within: List<i64> = []
+    self.find_given(self.insts[p.inst].body, mut within, 1, mut p.widths)
+}
 // Can `nd`, a sum, difference or product of type `t`, leave its type?
 fn Comp.never_over(mut self, mut p: Prover, nd: Node, t: i64) -> bool {
     if self.types[t].kind != TyK.Int or nd.op != Op.Add and nd.op != Op.Sub and nd.op != Op.Mul { return false }
-    if p.widths.inst != p.inst {
-        p.widths = Widths{inst: p.inst}
-        var within: List<i64> = []
-        self.find_given(self.insts[p.inst].body, mut within, 1, mut p.widths)
-    }
+    self.need_widths(mut p)
     let all = self.type_wide(t)
     p.widths.work = 0
     let a = self.width(nd.a, mut p.widths, 0)
     let b = self.width(nd.b, mut p.widths, 0)
     if let r = op_wide(nd.op, a, b) { return r.fits(all) }
     return false
+}
+// A sum that may leave its type, but one side is never less than 0 and at most half of what the type holds, as in `sums[i] += weight * row[i] as u32`: then the highest
+// bits of the other side and of the result tell whether it did, and a loop of vectors needs one instruction for that instead of three. See `quiet_c`.
+// 1: it is the right side, 2: the left one.
+fn Comp.note_half(mut self, mut p: Prover, n: i64, nd: Node, t: i64) {
+    if self.types[t].kind != TyK.Int or nd.op != Op.Add and nd.op != Op.Sub { return }
+    self.need_widths(mut p)
+    let half = MOST64 >> (65 - self.types[t].bits)
+    p.widths.work = 0
+    let b = self.width(nd.b, mut p.widths, 0)
+    if b.lo == 0 and b.hi <= half {
+        self.half[n] = 1
+        return
+    }
+    if nd.op == Op.Sub { return }
+    let a = self.width(nd.a, mut p.widths, 0)
+    if a.lo == 0 and a.hi <= half { self.half[n] = 2 }
 }

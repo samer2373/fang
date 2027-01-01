@@ -147,6 +147,8 @@ struct Comp {
     asking: List<i64>,
     // loops that may read files: in a browser only the first thread has them
     par_reads: List<i32>,
+    // sums of which one side is small, see `note_half` in src/widths.fang
+    half: Map<i64, i64>,
     // statistics
     checks_total: i64, checks_proven: i64, contracts_total: i64, contracts_proven: i64, bin_checks: i64,
     // interned ids used by name
