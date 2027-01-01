@@ -1,5 +1,42 @@
 # Changes that may concern your programs
 
+## 1.2.0
+
+Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same, but for two results that were wrong or never had a meaning:
+
+- A decimal of type `f32` (written in a program, from JSON, or an option) was rounded twice, and could end up beside the nearest value.
+- The order that `sort_by` or a key with several parts gives to data with NaN in it may be another one. `sort` and `sort_by_key` with one number put NaN where they did.
+
+For more kinds of programs:
+
+- `fang release app.fang` packs a program for Linux, macOS and Windows, with checksums, and with `--url` a script that installs it.
+- Programs that use `std/args` offer commands, options and values to the Tab key: `prog --completions bash` (or `zsh`, `fish`).
+- `fang new --mcp` and `std/mcp`: servers with tools for AI agents. `--allow read=DIR`, `write=DIR` and `connect=HOST:PORT` hold any program to a folder, a file or a computer, and
+  `--env` takes environment variables away. `fang run -` reads the program from the input.
+- `open_lines(path)` and `csv_reader(path)` read files of any size in little memory; `for` goes over everything that has a `next` method.
+- Ready-made compilers for five systems, and a script that installs them.
+
+Easier to write:
+
+- A line that begins with `.name`, `+`, `and` and the like goes on with the one before it.
+- `xs[a..b].fill(x)` and `xs[a..b].copy_from(ys)`.
+- More errors say what a name from another language is called here.
+
+Faster and smaller:
+
+- Chains such as `xs.filter(..).map(..).sum()` run as one loop without lists in between, up to 7 times faster. `xs = xs.filter(..)` works in the list itself.
+- Floats with many digits are printed and read 60 to 80 times faster, also in JSON; the text and the value of every `f64` are the same as before.
+- Sorting is several times faster for texts, for `sort_by_key` with numbers and for lists with many equal values. Numbers that are nearly in order take about a tenth longer.
+- SHA-256 uses the processor's own instructions where it has them (8 times faster); HMAC, PBKDF2 and passwords gain too.
+- `find`, `contains`, `split` and `replace` are 2 to 3.5 times faster on long texts where matches are rare.
+- A constant table lies in the program once; reading `TABLE[i]` no longer makes it again.
+- Values take less room: the compiler puts the fields of structs, tuples and enums in an order that wastes little, and `?str`, `?List<T>`, `?Map<K, V>`, `?fn` and `?bool` need no flag.
+  What C sees keeps C's order.
+- Memory comes back after recursion, and after each round of a `par for` that only leaves numbers behind.
+- `let .A(x) = value else { ... }` and `t = Tree{kids: [t]}` no longer copy.
+- `read_line` is twice as fast on large input. `read_stdin` after it no longer loses what was read ahead.
+- Small programs build a third faster with `fang run`: functions of the library are only read when they are needed.
+
 ## 1.1.0
 
 Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same. It is about speed. We looked in the machine code for why other languages were ahead
