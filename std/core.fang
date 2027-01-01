@@ -79,7 +79,16 @@ fn List<T>.append(mut self, xs: []T) {
     let ys = xs
     let need = self.len + ys.len
     if need > self.items.len { self.items = __grow(self.items, if self.items.len == 0 { need } else { max(need, __more(self.items)) }, ys[0]) }
-    for i in 0..ys.len { when T is Lists { self.push(__dup(ys[i])) } else { self.push(ys[i]) } }
+    when T is Lists { for i in 0..ys.len { self.push(__dup(ys[i])) } } else {
+        let from = __ptr(ys[0..0])
+        let to = __ptr(self.items[self.len..])
+        let n = __ptr(ys[ys.len..]) - from
+        // (a slice may still look at what was cut off from this very list)
+        if from + n <= to or to + n <= from {
+            __copy(to, from, n)
+            self.len = need
+        } else { for i in 0..ys.len { self.push(ys[i]) } }
+    }
 }
 fn List<T>.truncate(mut self, n: i64) { if n >= 0 and n < self.len { self.len = n } }
 

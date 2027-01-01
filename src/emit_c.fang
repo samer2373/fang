@@ -598,7 +598,7 @@ fn Comp.ex_in(mut self, n: i64) {
         }
         .Local => { self.local_c(nd.x) }
         .FnRef => { self.w(if nd.ty == self.t_i64 { "(i64)K{nd.x}" } else { "(void*)&C{nd.x}" }) }
-        .Bin => { self.bin_c(n, nd) }
+        .Bin => { if not self.together_c(n) { self.bin_c(n, nd) } }
         .Un => {
             if nd.op == Op.Not { self.w("(!") } else {
                 self.w("((")
@@ -1255,12 +1255,14 @@ fn Comp.st(mut self, n: i64) {
             let k = self.fresh()
             self.loops.push(k)
             self.loop_marks.push(self.marks.len)
-            var q = Quick{}
+            let ends = self.ends_of_while(k, nd)
+            if ends.on { self.w("\{ {ends.pre}") }
+            var q = Quick{deep: ends.on}
             let l = self.counted(nd.a, nd.b, mut q)
             if l >= 0 {
                 self.w("\{ b8 g{k}=0; i64 a{k}=l{l},e{k}=".replace("=l{l}", if self.locals[l].by_ref { "=*l{l}" } else { "=l{l}" }))
                 self.ex(self.nodes[nd.a].b)
-                self.w("; u64 n{k}=(u64)e{k}-(u64)a{k}+1; if(a{k}<e{k}&&n{k}>=16&&a{k}>-(1ll<<62)&&e{k}<(1ll<<62)")
+                self.w("; u64 n{k}=(u64)e{k}-(u64)a{k}+1; if(a{k}<e{k}&&n{k}>=16&&a{k}>-(1ll<<62)&&e{k}<(1ll<<62){if ends.on { "&&s{k}" } else { "" }}")
                 let saved = self.out
                 self.out = List<u8>{}
                 self.w("while(")
@@ -1269,13 +1271,22 @@ fn Comp.st(mut self, n: i64) {
                 let head = self.out.str()
                 self.out = saved
                 self.quick_c(k, nd.b, q, head)
+                self.as_before(ends)
                 self.w("if(!g{k})")
+            } else if ends.on {
+                self.w("if(s{k}) while(")
+                self.ex(nd.a)
+                self.w(")")
+                self.st(nd.b)
+                self.as_before(ends)
+                self.w("else ")
             }
             self.w("while(")
             self.ex(nd.a)
             self.w(")")
             self.st(nd.b)
             if l >= 0 { self.w("\}\n") }
+            if ends.on { self.w("\}\n") }
             self.loops.truncate(self.loops.len - 1)
             self.loop_marks.pop()
             self.w("k{k}:__attribute__((unused));\n")
@@ -1292,8 +1303,10 @@ fn Comp.st(mut self, n: i64) {
             self.ex(nd.b)
             self.w("; ")
             let lt = self.types[self.locals[nd.x].ty]
-            var q = Quick{}
-            let few = self.nodes[nd.a].kind == NK.Int and self.nodes[nd.b].kind == NK.Int and self.nodes[nd.b].x -% self.nodes[nd.a].x < 16 and (self.nodes[nd.b].x -% self.nodes[nd.a].x >= 0 or self.nodes[nd.b].x < self.nodes[nd.a].x)
+            let carry = self.carried(nd.x, nd.c)
+            let few = self.few(nd)
+            let ends = if few { Ends{} } else { self.ends_of_for(k, nd, carry == none) }
+            var q = Quick{deep: ends.on}
             let quick = not few and (lt.signed or lt.bits < 64) and self.plan(nd.c, mut q)
             let saved = self.out
             self.out = List<u8>{}
@@ -1302,7 +1315,7 @@ fn Comp.st(mut self, n: i64) {
             self.w("a{k};l{nd.x}<e{k};l{nd.x}++)")
             let head = self.out.str()
             self.out = saved
-            let carry = self.carried(nd.x, nd.c)
+            self.w(ends.pre)
             if let c = carry {
                 self.carry = c
                 self.carry.k = k
@@ -1311,9 +1324,16 @@ fn Comp.st(mut self, n: i64) {
                 self.w("if(y{k})\{ ")
             }
             if quick {
-                self.w("b8 g{k}=0; u64 n{k}=(u64)e{k}-(u64)a{k}; if(a{k}<e{k}&&n{k}>=16&&n{k}<(1ull<<62)")
+                self.w("b8 g{k}=0; u64 n{k}=(u64)e{k}-(u64)a{k}; if(a{k}<e{k}&&n{k}>=16&&n{k}<(1ull<<62){if ends.on { "&&s{k}" } else { "" }}")
                 self.quick_c(k, nd.c, q, head)
+                self.as_before(ends)
                 self.w("if(!g{k})")
+            } else if ends.on {
+                self.w("if(s{k}) ")
+                self.w(head)
+                self.round_c(nd.c)
+                self.as_before(ends)
+                self.w("else ")
             }
             self.w(head)
             self.round_c(nd.c)

@@ -1,0 +1,750 @@
+// Checks that a loop would make in every round, made once before it.
+//
+//     for j in k..n { a[i * n + j] -= f * a[k * n + j] }
+//
+// An index that goes up or down evenly is largest and smallest at the ends of the loop. If it fits there it fits everywhere, and so does every number on the
+// way to it. A loop with such indices is written twice: if the ends fit, one runs that looks at nothing any more, which the C compiler can turn into vector
+// instructions. If not, the loop runs as it is written, and stops where it has to, after everything that came before.
+//
+// What goes up evenly are the variable of the loop, others that get `+= c` or `-= c` once in each round, and the variables of small loops inside with a fixed
+// number of rounds. Each of them has a smallest and a largest value, and an index is worked out for every choice of these: what is a sum of multiples of them
+// has its largest and smallest values there. (Nothing is lost if a choice never happens: then the loop runs as it is written.)
+//
+// This is written as C twice from the same nodes. For the first time the checks are marked as proven, and lists that stay the same are kept in
+// variables of their own, because the C compiler cannot know that storing a number leaves them alone; `as_before` puts everything back.
+use "types"
+
+// from..: what the variable `l` is when the loop begins, in C; `by`: the node with what is added in each round, 0 for a loop inside, which runs `lo`..=`hi`
+struct Mover { l: i64, by: i64, down: bool, node: i64, past: bool, lo: i64, hi: i64 }
+// An index `n` into `base`, or a number that has to fit its type (`base` is 0). `on`: movers it depends on, `past`: those that have already made their step
+struct Root { n: i64, base: i64, on: i64, past: i64 }
+struct Held { path: i64, l: i64, at: i64 }
+struct Undo { n: i64, x: i64, flag: i32, a: i32 }
+struct Ends { on: bool, hold: bool = true, size: i64, calls: bool, skips: bool, deep: bool, depth: i64, stepped: Map<i64, i64>, lets: Map<i64, i64>, inner: Map<i64, bool>, touched: List<i64>, movers: List<Mover>, roots: List<Root>, held: List<Held>, undo: List<Undo>, pre: str }
+// how an expression moves with the movers in `on`: 0 not at all, 1 evenly, 2 always in the same direction, -1 nobody knows
+struct Moves { how: i64, on: i64, past: i64 }
+
+const MOST_ROOTS = 16
+const AT_REST = Moves{how: 0}
+const WILD = Moves{how: -1}
+
+// Numbers, and structs of nothing but these: storing one changes no list
+fn Comp.only_numbers(self, t: i64, depth: i64) -> bool {
+    let ty = self.types[t]
+    if ty.kind == TyK.Int or ty.kind == TyK.Float or ty.kind == TyK.Bool or ty.kind == TyK.Void { return true }
+    if ty.kind == TyK.Array { return self.only_numbers(ty.elem, depth + 1) }
+    if ty.kind != TyK.Struct or depth > 4 { return false }
+    for i in 0..ty.nfields { if not self.only_numbers(self.fields[ty.fields + i].ty, depth + 1) { return false } }
+    return true
+}
+// Is the function so small that what it does is not most of the work?
+fn Comp.little(self, n: i64, mut size: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        size += 1
+        if size > 60 or nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor or nd.kind == NK.Print or nd.kind == NK.Scratch or nd.kind == NK.Match { return false }
+        if not self.little(nd.a, mut size) or not self.little(nd.b, mut size) or not self.little(nd.c, mut size) { return false }
+        s = nd.next
+    }
+    return true
+}
+// Goes through the body once: what does it change? False if there is something in it that nothing can be said about.
+fn Comp.look_over(self, n: i64, mut e: Ends) -> bool {
+    if n == 0 { return true }
+    let nd = self.nodes[n]
+    e.size += 1
+    if e.size > 200 { return false }
+    match nd.kind {
+        .Int, .Float, .Bool, .Str, .None, .Local, .Break, .Table => { return true }
+        .Continue => {
+            e.skips = true
+            return true
+        }
+        .Field, .Len, .Cast, .Retype, .Deref, .Un, .Unwrap, .Has, .Wrap, .ExprStmt, .Return => { return self.look_over(nd.a, mut e) }
+        .Bin, .Index, .OrElse => { return self.look_over(nd.a, mut e) and self.look_over(nd.b, mut e) }
+        .Slice, .IfExpr => { return self.look_over(nd.a, mut e) and self.look_over(nd.b, mut e) and self.look_over(nd.c, mut e) }
+        .If => { return nd.flag == 0 and self.look_over(nd.a, mut e) and self.look_over(nd.b, mut e) and self.look_over(nd.c, mut e) }
+        .Assert => { return nd.flag < 2 and self.look_over(nd.a, mut e) }
+        .Block => { return self.look_all(nd.a, mut e) }
+        .StructLit => {
+            var f = nd.b as i64
+            while f != 0 {
+                if not self.look_over(self.nodes[f].a, mut e) { return false }
+                f = self.nodes[f].next
+            }
+            return true
+        }
+        .Intrin => {
+            let k = nd.x as IN
+            if k != IN.Sqrt and k != IN.Floor and k != IN.Popcount and k != IN.Ctz and k != IN.Clz and k != IN.MulHigh and k != IN.F64Bits and k != IN.BitsF64 and k != IN.F32Bits and k != IN.BitsF32 { return false }
+            return self.look_all(nd.a, mut e)
+        }
+        .Call => {
+            if nd.flag == 4 { return false }
+            let f = self.insts[nd.x]
+            var size = 0
+            if f.body == 0 or self.fns[f.decl].ext != 0 or not self.little(f.body, mut size) { return false }
+            var a = nd.b as i64
+            while a != 0 {
+                let x = self.nodes[a]
+                if x.flag == 1 and is_path(x.kind) { e.touched.push(a) }
+                if not self.only_numbers(x.ty, 0) and (x.flag == 1 or self.types[x.ty].kind != TyK.Slice or self.types[x.ty].mutable and not self.only_numbers(self.types[x.ty].elem, 0)) { e.deep = true }
+                if not self.look_over(a, mut e) { return false }
+                a = x.next
+            }
+            return true
+        }
+        .Let => {
+            if nd.c != 0 { return false }
+            e.inner.set(nd.x, true)
+            e.lets.set(nd.x, nd.b)
+            return self.look_over(nd.b, mut e)
+        }
+        .Assign => {
+            let to = self.nodes[nd.a]
+            e.touched.push(nd.a)
+            if to.kind != NK.Local and not self.only_numbers(to.ty, 0) { e.deep = true }
+            // a step: anything else given to the same variable spoils it
+            let step = to.kind == NK.Local and e.depth == 0 and not e.stepped.has(to.x) and (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag != 1 and self.types[to.ty].kind == TyK.Int
+            if to.kind == NK.Local { e.stepped.set(to.x, if step { n } else { 0 }) }
+            return self.look_over(nd.b, mut e) and self.look_over(nd.a, mut e)
+        }
+        .ForRange => {
+            let a = self.nodes[nd.a]
+            let b = self.nodes[nd.b]
+            if not self.few(nd) or b.x <= a.x or e.depth > 1 { return false }
+            e.inner.set(nd.x, true)
+            e.movers.push(Mover{l: nd.x, lo: a.x, hi: b.x - 1})
+            e.depth += 1
+            let ok = self.look_over(nd.c, mut e)
+            e.depth -= 1
+            return ok
+        }
+        else => { return false }
+    }
+    return false
+}
+fn Comp.look_all(self, first: i64, mut e: Ends) -> bool {
+    var s = first
+    while s != 0 {
+        if not self.look_over(s, mut e) { return false }
+        s = self.nodes[s].next
+    }
+    return true
+}
+// `for k in 0..9`: so few rounds, and always as many, that the C compiler writes them one after the other
+fn Comp.few(self, nd: Node) -> bool {
+    let a = self.nodes[nd.a]
+    let b = self.nodes[nd.b]
+    return a.kind == NK.Int and b.kind == NK.Int and (b.x < a.x or b.x -% a.x >= 0 and b.x -% a.x < 16)
+}
+// Is the place `n`, and how long the list there is, the same in all rounds?
+fn Comp.stays(self, n: i64, e: Ends) -> bool {
+    for t in e.touched {
+        // something that `n` lies in, or is reached through, gets a new value
+        var p = n
+        while true {
+            if self.place_like(t, p) { return false }
+            let k = self.nodes[p].kind
+            if k != NK.Field and k != NK.Len and k != NK.Retype and k != NK.Index { break }
+            p = self.nodes[p].a
+        }
+        // something inside `n` does: what a list holds lies elsewhere
+        p = t
+        while true {
+            if self.place_like(n, p) { return false }
+            let nd = self.nodes[p]
+            if nd.kind != NK.Field and nd.kind != NK.Len and nd.kind != NK.Retype and (nd.kind != NK.Index or self.types[self.nodes[nd.a].ty].kind != TyK.Array) { break }
+            p = nd.a
+        }
+    }
+    return true
+}
+fn Comp.place_like(self, a: i64, b: i64) -> bool {
+    let x = self.nodes[a]
+    let y = self.nodes[b]
+    if x.kind == NK.Retype { return self.place_like(x.a, b) }
+    if y.kind == NK.Retype { return self.place_like(a, y.a) }
+    if x.kind != y.kind { return false }
+    if x.kind == NK.Local { return x.x == y.x }
+    if x.kind == NK.Field { return x.x == y.x and self.place_like(x.a, y.a) }
+    if x.kind == NK.Len { return self.place_like(x.a, y.a) }
+    // two elements may be the same one
+    return x.kind == NK.Index and self.place_like(x.a, y.a)
+}
+fn Comp.has_ends(self, t: i64) -> bool { return self.runs_on(t) or self.types[t].kind == TyK.Str }
+// A place that is there before the loop and the same in all rounds
+fn Comp.unmoved(self, n: i64, e: Ends) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Local => not e.inner.has(nd.x) and self.stays(n, e),
+        .Retype => self.unmoved(nd.a, e),
+        .Field => self.types[self.nodes[nd.a].ty].kind == TyK.Struct and self.unmoved(nd.a, e) and self.stays(n, e),
+        .Len => self.has_ends(self.nodes[nd.a].ty) and self.unmoved(nd.a, e),
+        .Index => not e.deep and e.hold and self.has_ends(self.nodes[nd.a].ty) and self.unmoved(nd.a, e) and self.moves(nd.b, e, 0).how == 0,
+        else => false,
+    }
+}
+fn join(a: Moves, b: Moves, how: i64) -> Moves { return Moves{how: how, on: a.on | b.on, past: a.past | b.past} }
+fn Comp.moves(self, n: i64, e: Ends, depth: i64) -> Moves {
+    let nd = self.nodes[n]
+    if self.types[nd.ty].kind != TyK.Int or depth > 12 { return WILD }
+    match nd.kind {
+        .Int => { return if nd.x > -(1 << 40) and nd.x < 1 << 40 { AT_REST } else { WILD } }
+        .Local => {
+            for i in 0..e.movers.len { if e.movers[i].l == nd.x { return Moves{how: 1, on: 1 << i, past: if e.movers[i].past { 1 << i } else { 0 }} } }
+            if e.stepped.has(nd.x) { return WILD }
+            if let init = e.lets.get(nd.x) { return if self.nodes[init].ty == nd.ty { self.moves(init, e, depth + 1) } else { WILD } }
+            return if self.unmoved(n, e) { AT_REST } else { WILD }
+        }
+        .Len => { return if self.still_path(nd.a, e) { AT_REST } else { WILD } }
+        .Field => { return if self.still_path(nd.a, e) and self.stays(n, e) { AT_REST } else { WILD } }
+        .Cast => { return self.moves(nd.a, e, depth + 1) }
+        .Bin => {
+            let a = self.moves(nd.a, e, depth + 1)
+            if a.how < 0 { return a }
+            let b = self.moves(nd.b, e, depth + 1)
+            if b.how < 0 { return b }
+            let k = self.nodes[nd.b]
+            return match nd.op {
+                .Add, .Sub, .WAdd, .WSub => if a.how + b.how < 3 { join(a, b, max(a.how, b.how)) } else { WILD },
+                .Mul, .WMul => if a.how == 0 or b.how == 0 { join(a, b, a.how + b.how) } else { WILD },
+                .Div => if k.kind == NK.Int and k.x > 0 { Moves{how: if a.how == 0 { 0 } else { 2 }, on: a.on, past: a.past} } else { WILD },
+                .Shr => if k.kind == NK.Int and k.x >= 0 and k.x < self.types[nd.ty].bits as i64 { Moves{how: if a.how == 0 { 0 } else { 2 }, on: a.on, past: a.past} } else { WILD },
+                .Shl => if k.kind == NK.Int and k.x >= 0 and k.x < min(self.types[nd.ty].bits as i64, 32) { a } else { WILD },
+                .Rem => if a.how == 0 and k.kind == NK.Int and k.x > 0 { a } else { WILD },
+                .And => if a.how == 0 and k.kind == NK.Int and k.x >= 0 { a } else { WILD },
+                else => WILD,
+            }
+        }
+        else => { return WILD }
+    }
+    return WILD
+}
+// (an element of a list would have to be looked at with a check of its own: only lists inside lists are)
+fn Comp.still_path(self, n: i64, e: Ends) -> bool {
+    var p = n
+    while self.nodes[p].kind == NK.Field or self.nodes[p].kind == NK.Retype { p = self.nodes[p].a }
+    return self.nodes[p].kind == NK.Local and self.unmoved(n, e)
+}
+
+fn Comp.remember(self, n: i64, mut e: Ends) {
+    let nd = self.nodes[n]
+    e.undo.push(Undo{n: n, x: nd.x, flag: nd.flag, a: nd.a})
+}
+// The checks in `n`, which are made before the loop now
+fn Comp.unchecked(mut self, n: i64, mut e: Ends) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Cast {
+        self.unchecked(nd.a, mut e)
+        return
+    }
+    if nd.kind != NK.Bin { return }
+    if self.can_wrap(nd.ty, nd.op) and nd.flag != 3 {
+        self.remember(n, mut e)
+        self.nodes[n].flag = 3
+    }
+    self.unchecked(nd.a, mut e)
+    self.unchecked(nd.b, mut e)
+}
+fn Comp.any_check(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Cast { return self.any_check(nd.a) }
+    return nd.kind == NK.Bin and (self.can_wrap(nd.ty, nd.op) and nd.flag != 3 or self.any_check(nd.a) or self.any_check(nd.b))
+}
+fn Comp.root(mut self, r: Root, mut e: Ends) {
+    for q in e.roots { if q.on == r.on and q.past == r.past and self.same_expr(q.n, r.n) and (r.base == 0 or q.base != 0 and self.place_like(q.base, r.base) and self.same_expr(q.base, r.base)) { return } }
+    e.roots.push(r)
+}
+// The variable that holds the list `path` in the quick loop; 0 if it may just as well stay where it is
+fn Comp.held(mut self, path: i64, mut e: Ends) -> i64 {
+    var p = path
+    while self.nodes[p].kind == NK.Retype { p = self.nodes[p].a }
+    let nd = self.nodes[p]
+    if nd.kind == NK.Local and not self.locals[nd.x].by_ref { return 0 }
+    for h in e.held { if self.same_row(h.path, p) { return h.l } }
+    // lists on the way first
+    var q = p
+    while q != 0 and self.nodes[q].kind == NK.Field { q = self.nodes[q].a }
+    let at = if q != 0 and self.nodes[q].kind == NK.Index { q } else { 0 }
+    if at != 0 { self.held(self.nodes[at].a, mut e) }
+    self.locals.push(LocalV{ty: nd.ty})
+    e.held.push(Held{path: p, l: self.locals.len - 1, at: at})
+    return self.locals.len - 1
+}
+// Goes through the body again, in the order in which it runs, and takes out the checks that can be made before.
+fn Comp.take_out(mut self, n: i64, mut e: Ends) {
+    if n == 0 { return }
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Int, .Float, .Bool, .Str, .None, .Local => {}
+        .Block, .Intrin => { self.take_all(nd.a, mut e) }
+        .Call => { self.take_all(nd.b, mut e) }
+        .StructLit => {
+            var f = nd.b as i64
+            while f != 0 {
+                self.take_out(self.nodes[f].a, mut e)
+                f = self.nodes[f].next
+            }
+        }
+        .Index => { self.take_index(n, nd, mut e) }
+        .Bin, .Cast => {
+            if self.any_check(n) and e.roots.len < MOST_ROOTS {
+                let m = self.moves(n, e, 0)
+                if m.how >= 0 and popcount(m.on as u64) < 4 {
+                    self.root(Root{n: n, base: 0, on: m.on, past: m.past}, mut e)
+                    self.unchecked(n, mut e)
+                    return
+                }
+            }
+            self.take_out(nd.a, mut e)
+            self.take_out(nd.b, mut e)
+        }
+        .Assign => {
+            self.take_out(nd.b, mut e)
+            self.take_out(nd.a, mut e)
+            for i in 0..e.movers.len { if e.movers[i].node == n { e.movers[i].past = true } }
+        }
+        .ForRange => { self.take_out(nd.c, mut e) }
+        .Let => { self.take_out(nd.b, mut e) }
+        .If, .IfExpr, .Slice, .OrElse => {
+            self.take_out(nd.a, mut e)
+            self.take_out(nd.b, mut e)
+            self.take_out(nd.c, mut e)
+        }
+        .Field, .Len, .Retype, .Deref, .Un, .Unwrap, .Has, .Wrap, .ExprStmt, .Return, .Assert => { self.take_out(nd.a, mut e) }
+        else => {}
+    }
+}
+fn Comp.take_all(mut self, first: i64, mut e: Ends) {
+    var s = first
+    while s != 0 {
+        self.take_out(s, mut e)
+        s = self.nodes[s].next
+    }
+}
+fn Comp.take_index(mut self, n: i64, nd: Node, mut e: Ends) {
+    let bt = self.nodes[nd.a].ty as i64
+    let array = self.types[bt].kind == TyK.Array
+    let fixed = array or self.has_ends(bt) and self.unmoved(nd.a, e)
+    if not fixed {
+        self.take_out(nd.a, mut e)
+        self.take_out(nd.b, mut e)
+        return
+    }
+    if array { self.take_out(nd.a, mut e) }
+    var done = nd.x == 1 and not self.any_check(nd.b)
+    if not done and e.roots.len < MOST_ROOTS {
+        let m = self.moves(nd.b, e, 0)
+        if m.how >= 0 and popcount(m.on as u64) < 4 {
+            self.root(Root{n: nd.b, base: if nd.x == 1 { 0 } else { nd.a as i64 }, on: m.on, past: m.past}, mut e)
+            self.remember(n, mut e)
+            self.nodes[n].x = 1
+            self.unchecked(nd.b, mut e)
+            done = true
+        }
+    }
+    if not done { self.take_out(nd.b, mut e) }
+    if array or not e.hold { return }
+    let l = self.held(nd.a, mut e)
+    if l == 0 { return }
+    self.remember(n, mut e)
+    let at = self.node(NK.Local, nd.pos, 0, 0)
+    self.nodes[at].ty = self.locals[l].ty
+    self.nodes[at].x = l
+    self.nodes[n].a = at as i32
+}
+fn Comp.as_before(mut self, e: Ends) {
+    var i = e.undo.len - 1
+    while i >= 0 {
+        let u = e.undo[i]
+        self.nodes[u.n].x = u.x
+        self.nodes[u.n].flag = u.flag
+        self.nodes[u.n].a = u.a
+        i -= 1
+    }
+}
+
+// ---- the C before the loop ----
+
+// The value of `n` as an i64. `o` is set if it, or a number on the way to it, does not fit.
+fn Comp.value_c(mut self, n: i64, e: Ends) {
+    let nd = self.nodes[n]
+    let ty = self.types[nd.ty]
+    // what a place holds fits its type, but not every u64 is an i64
+    let big = ty.bits == 64 and not ty.signed
+    let narrow = ty.bits < 64 and (nd.kind == NK.Bin or nd.kind == NK.Cast)
+    if big or narrow { self.w("rt_within(") }
+    match nd.kind {
+        .Int => { self.w("{nd.x}ll") }
+        .Cast => { self.value_c(nd.a, e) }
+        .Local => {
+            var as_it_is = true
+            for i in 0..e.movers.len { if e.movers[i].l == nd.x {
+                self.w("J{i}")
+                as_it_is = false
+            } }
+            if as_it_is { if let init = e.lets.get(nd.x) { self.value_c(init, e) } else {
+                self.w("(i64)")
+                self.local_c(nd.x)
+            } }
+        }
+        .Bin => {
+            let k = self.nodes[nd.b].x
+            match nd.op {
+                .Div => { self.pair_c(nd, "", "/{k}ll)", e) }
+                .Rem => { self.pair_c(nd, "", "%{k}ll)", e) }
+                .And => { self.pair_c(nd, "", "&{k}ll)", e) }
+                .Shr => { self.pair_c(nd, "", ">>{k})", e) }
+                .Shl => { self.pair_c(nd, "rt_times", ",{1 << k}ll,&o)", e) }
+                else => {
+                    self.w(if nd.op == Op.Add or nd.op == Op.WAdd { "rt_sum(" } else if nd.op == Op.Sub or nd.op == Op.WSub { "rt_minus(" } else { "rt_times(" })
+                    self.value_c(nd.a, e)
+                    self.w(",")
+                    self.value_c(nd.b, e)
+                    self.w(",&o)")
+                }
+            }
+        }
+        else => {
+            self.w("(i64)")
+            self.ex(n)
+        }
+    }
+    if big { self.w(",0,9223372036854775807ll,&o)") } else if narrow {
+        let most = if ty.signed { (1 << (ty.bits - 1)) - 1 } else { (1 << ty.bits) - 1 }
+        self.w(",{if ty.signed { -1 - most } else { 0 }}ll,{most}ll,&o)")
+    }
+}
+fn Comp.pair_c(mut self, nd: Node, before: str, after: str, e: Ends) {
+    self.w("{before}(")
+    self.value_c(nd.a, e)
+    self.w(after)
+}
+// A list on the way to another is looked at in the variable that holds it
+fn Comp.path_c(mut self, h: Held, e: Ends) {
+    if h.at == 0 {
+        self.w("l{h.l}=")
+        self.ex(h.path)
+        self.w("; ")
+        return
+    }
+    let nd = self.nodes[h.at]
+    let t = self.nodes[nd.a].ty as i64
+    var from = nd.a as i64
+    while self.nodes[from].kind == NK.Retype { from = self.nodes[from].a }
+    var base = ""
+    for q in e.held { if self.same_row(q.path, from) { base = "l{q.l}" } }
+    if base == "" { base = "l{self.nodes[from].x}" }
+    self.w("\{ i64 i=")
+    self.value_c(nd.b, e)
+    self.w("; if((u64)i<(u64){base}{self.len_field(t)}) l{h.l}={base}{self.ptr_field(t)}[i]")
+    var steps: List<i64> = []
+    var p = h.path
+    while p != h.at {
+        steps.push(p)
+        p = self.nodes[p].a
+    }
+    while let s = steps.pop() { self.w(".f{self.nodes[s].x - self.types[self.nodes[self.nodes[s].a].ty].fields as i64}") }
+    self.w("; else o=1; \} ")
+}
+fn Comp.holder(self, path: i64, e: Ends) -> i64 {
+    var p = path
+    while self.nodes[p].kind == NK.Retype { p = self.nodes[p].a }
+    for h in e.held { if self.same_row(h.path, p) { return h.l } }
+    return 0
+}
+// `x + 1` needs no look of its own where `x` and `x + 2` get one.
+fn Comp.amid(self, r: Root, e: Ends) -> bool {
+    if r.base == 0 { return false }
+    let at = self.plus_fixed(r.n)
+    var less = false
+    var more = false
+    for q in e.roots {
+        if q.base == 0 or q.on != r.on or q.past != r.past or not self.same_expr(q.base, r.base) { continue }
+        let b = self.plus_fixed(q.n)
+        if not self.same_expr(at.n, b.n) { continue }
+        if b.by < at.by { less = true }
+        if b.by > at.by { more = true }
+    }
+    return less and more
+}
+// `x + 3` as `x` and 3
+struct Beyond { n: i64, by: i64 }
+fn Comp.plus_fixed(self, n: i64) -> Beyond {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Bin and nd.ty == self.t_i64 and (nd.op == Op.Add or nd.op == Op.Sub) and self.nodes[nd.b].kind == NK.Int and abs(self.nodes[nd.b].x) < 1 << 40 { return Beyond{n: nd.a, by: if nd.op == Op.Add { self.nodes[nd.b].x } else { 0 - self.nodes[nd.b].x }} }
+    return Beyond{n: n}
+}
+// Everything that has to hold; `o` is set if something does not.
+fn Comp.tests_c(mut self, e: Ends) {
+    var done: List<i64> = []
+    for r in e.roots {
+        let key = r.on << 32 | r.past
+        if done.has(key) { continue }
+        done.push(key)
+        var way = 0
+        while true {
+            // one choice of ends
+            self.w("\{ ")
+            for i in 0..e.movers.len { if r.on >> i & 1 != 0 { self.w("i64 J{i}={if way >> i & 1 == 0 { "u" } else if r.past >> i & 1 != 0 { "w" } else { "v" }}{i}; ") } }
+            for q in e.roots { if q.on << 32 | q.past == key and not self.amid(q, e) {
+                self.w(if q.base == 0 { "(void)" } else { "rt_inside(" })
+                self.value_c(q.n, e)
+                if q.base == 0 { self.w("; ") } else {
+                    let l = self.holder(q.base, e)
+                    let t = if l != 0 { self.locals[l].ty as i64 } else { self.nodes[q.base].ty as i64 }
+                    self.w(",")
+                    if self.types[t].kind == TyK.Array { self.w("{self.types[t].n}") } else {
+                        if l != 0 { self.w("l{l}") } else { self.ex(q.base) }
+                        self.w(self.len_field(t))
+                    }
+                    self.w(",&o); ")
+                }
+            } }
+            self.w("\} ")
+            // the next one, leaving out the bits that are not in `on`
+            way = way - r.on & r.on
+            if way == 0 { break }
+        }
+    }
+}
+
+// ---- which loops ----
+
+const FEWEST = 12               // rounds that make up for looking ahead
+const FEW_PLACES = 32           // an array so short that going along it does not
+// `while i < n`, `while i + k <= n and ..`, `while i >= 0`: what stands first in the condition
+struct Head { l: i64, plus: i64, end: i64, op: Op = .None }
+
+// The variable `l` gets one step in each round and nothing else: where?
+fn Comp.step_of(self, l: i64, e: Ends) -> i64 {
+    let n = e.stepped.get(l) ?? 0
+    if n == 0 or e.inner.has(l) or self.types[self.locals[l].ty].bits == 64 and not self.types[self.locals[l].ty].signed { return 0 }
+    var times = 0
+    for t in e.touched { if self.path_root(t) == l { times += 1 } }
+    return if times == 1 { n } else { 0 }
+}
+fn Comp.add_movers(mut self, mut e: Ends) {
+    for l, n in e.stepped {
+        if self.step_of(l, e) == 0 or e.movers.len > 7 { continue }
+        var there = false
+        for m in e.movers { if m.l == l { there = true } }
+        let nd = self.nodes[n]
+        if not there and self.moves(nd.b, e, 0).how == 0 { e.movers.push(Mover{l: l, by: nd.b, down: nd.op == Op.Sub, node: n}) }
+    }
+}
+// The step itself cannot fail either if the value after the last one fits
+fn Comp.free_steps(mut self, mut e: Ends) {
+    for m in e.movers {
+        if m.node == 0 or self.nodes[m.node].flag == 3 { continue }
+        self.remember(m.node, mut e)
+        self.nodes[m.node].flag = 3
+    }
+}
+// `first..before` (or ..=`before`, as `op` says) are the C names of the limits. Writes what goes before the loop: a variable `s{k}` that says whether the quick one may run.
+fn Comp.before_c(mut self, k: i64, h: Head, mut e: Ends) {
+    let saved = self.out
+    self.out = List<u8>{}
+    self.w("b8 s{k}=0; ")
+    for q in e.held {
+        self.cty(self.locals[q.l].ty)
+        self.w(" l{q.l}=\{0\}; ")
+    }
+    self.w("\{ b8 o=0; i64 u0=")
+    if h.l == 0 { self.w("(i64)a{k},t=(i64)e{k}-1; ") } else {
+        self.w("(i64)")
+        self.local_c(h.l)
+        self.w(",t=")
+        if h.plus != 0 { self.w("rt_minus(") }
+        self.value_c(h.end, e)
+        if h.plus != 0 {
+            self.w(",")
+            self.value_c(h.plus, e)
+            self.w(",&o)")
+        }
+        self.w(if h.op == Op.Lt { "; t=rt_minus(t,1,&o); " } else if h.op == Op.Gt { "; t=rt_sum(t,1,&o); " } else { "; " })
+    }
+    let first = e.movers[0]
+    let down = first.down
+    let steady = first.by == 0 or self.nodes[first.by].kind == NK.Int
+    let by = if first.by == 0 { 1 } else if steady { self.nodes[first.by].x } else { 0 }
+    if not steady {
+        self.w("i64 c=")
+        self.value_c(first.by, e)
+        self.w("; o|=c<=0||c>1ll<<40; ")
+    }
+    // from the first value to the last possible one
+    self.w("if(!o&&u0>-(1ll<<62)&&u0<1ll<<62&&t>-(1ll<<62)&&t<1ll<<62&&{if down { "u0-t" } else { "t-u0" }}>={if steady { "{by * (FEWEST - 1)}" } else { "{FEWEST - 1}*c" }})\{ ")
+    let more = self.any_more(e)
+    if steady or more { self.w("i64 n={if by == 1 { if down { "u0-t" } else { "t-u0" } } else { "({if down { "u0-t" } else { "t-u0" }})/{if steady { "{by}" } else { "c" }}" }}; ") }
+    let sign = if down { "-" } else { "+" }
+    if steady { self.w(if by == 1 { "i64 v0=t,w0=t{sign}1; " } else { "i64 v0=u0{sign}n*{by},w0=v0{sign}{by}; " }) } else { self.w("i64 v0=t,w0=t{sign}c; ") }
+    for i in 0..e.movers.len {
+        let m = e.movers[i]
+        if m.node == 0 {
+            if i > 0 { self.w("i64 u{i}={m.lo},v{i}={m.hi},w{i}={m.hi}; ") }
+            continue
+        }
+        if i > 0 {
+            let add = if m.down { "rt_minus" } else { "rt_sum" }
+            self.w("i64 c{i}=")
+            self.value_c(m.by, e)
+            self.w(",u{i}=(i64)")
+            self.local_c(m.l)
+            self.w(",v{i}={add}(u{i},rt_times(n,c{i},&o),&o),w{i}={add}(v{i},c{i},&o); ")
+        }
+        let ty = self.types[self.locals[m.l].ty]
+        if ty.bits < 64 { self.w("rt_within(w{i},{if ty.signed { -(1 << (ty.bits - 1)) } else { 0 }}ll,{if ty.signed { (1 << (ty.bits - 1)) - 1 } else { (1 << ty.bits) - 1 }}ll,&o); ") }
+    }
+    if h.plus != 0 {
+        // the sum in the condition is worked out once more than the body
+        let ty = self.types[self.nodes[h.plus].ty]
+        for at in ["u0", "w0"] {
+            self.w("rt_within(rt_sum({at},")
+            self.value_c(h.plus, e)
+            self.w(",&o),{if ty.bits == 64 { "-9223372036854775807ll-1,9223372036854775807" } else if ty.signed { "{-(1 << (ty.bits - 1))}ll,{(1 << (ty.bits - 1)) - 1}" } else { "0,{(1 << ty.bits) - 1}" }}ll,&o); ")
+        }
+    }
+    for q in e.held { self.path_c(q, e) }
+    self.tests_c(e)
+    self.w("s{k}=!o; \} \}\n")
+    e.pre = self.out.str()
+    self.out = saved
+}
+fn Comp.any_more(self, e: Ends) -> bool {
+    for i in 1..e.movers.len { if e.movers[i].node != 0 { return true } }
+    return false
+}
+// Going along an array of a few places, a loop is over before looking ahead pays: the keys in a node of a tree.
+fn Comp.short_lived(self, r: Root, e: Ends) -> bool {
+    if r.base == 0 or r.on & 1 == 0 { return false }
+    let ty = self.types[self.nodes[r.base].ty]
+    return ty.kind == TyK.Array and ty.n < FEW_PLACES and self.moves(r.n, e, 0).how == 1
+}
+fn Comp.ready(mut self, k: i64, h: Head, mut e: Ends) {
+    // only sums: looking back at the end is as good (src/quick.fang)
+    var worth = false
+    for r in e.roots { if r.base != 0 { worth = true } }
+    for r in e.roots { if self.short_lived(r, e) { worth = false } }
+    if not worth {
+        self.as_before(e)
+        return
+    }
+    self.free_steps(mut e)
+    self.before_c(k, h, mut e)
+    e.on = true
+}
+// For the loop `n`, `for i in a..e`. If the answer is `on` the nodes are those of the quick loop, until `as_before`.
+fn Comp.ends_of_for(mut self, k: i64, nd: Node, hold: bool) -> Ends {
+    var e = Ends{hold: hold}
+    let t = self.types[self.locals[nd.x].ty]
+    if self.debug or self.quick != 0 or t.bits == 64 and not t.signed or not self.look_over(nd.c, mut e) or e.stepped.has(nd.x) { return Ends{} }
+    for p in e.touched { if self.path_root(p) == nd.x { return Ends{} } }
+    e.movers.insert(0, Mover{l: nd.x})
+    self.add_movers(mut e)
+    self.take_out(nd.c, mut e)
+    self.ready(k, Head{}, mut e)
+    return e
+}
+fn Comp.head_of(self, cond: i64) -> ?Head {
+    var c = cond
+    while self.nodes[c].kind == NK.Bin and self.nodes[c].op == Op.LAnd { c = self.nodes[c].a }
+    let nd = self.nodes[c]
+    if nd.kind != NK.Bin or nd.op != Op.Lt and nd.op != Op.Le and nd.op != Op.Gt and nd.op != Op.Ge { return none }
+    let a = self.nodes[nd.a]
+    if self.types[a.ty].kind != TyK.Int { return none }
+    if a.kind == NK.Local { return Head{l: a.x, end: nd.b, op: nd.op} }
+    if a.kind != NK.Bin or a.op != Op.Add { return none }
+    if self.nodes[a.a].kind == NK.Local { return Head{l: self.nodes[a.a].x, plus: a.b, end: nd.b, op: nd.op} }
+    return none
+}
+fn Comp.ends_of_while(mut self, k: i64, nd: Node) -> Ends {
+    var e = Ends{}
+    if self.debug or self.quick != 0 { return e }
+    var h = self.head_of(nd.a) else { return e }
+    if not self.look_over(nd.b, mut e) or not self.look_over(nd.a, mut e) { return Ends{} }
+    var at = self.step_of(h.l, e)
+    if at == 0 and h.plus != 0 and self.nodes[h.plus].kind == NK.Local {
+        // `i + n < len`, where it is `n` that moves
+        let l = self.nodes[h.plus].x
+        at = self.step_of(l, e)
+        h = Head{l: l, plus: self.nodes[self.nodes[self.first_of(nd.a)].a].a, end: h.end, op: h.op}
+    }
+    if at == 0 { return Ends{} }
+    let st = self.nodes[at]
+    let up = h.op == Op.Lt or h.op == Op.Le
+    let by = self.nodes[st.b]
+    if up != (st.op == Op.Add) or by.kind == NK.Int and (by.x <= 0 or by.x > 1 << 30) { return Ends{} }
+    e.movers.insert(0, Mover{l: h.l, by: st.b, down: not up, node: at})
+    if self.moves(st.b, e, 0).how != 0 or self.moves(h.end, e, 0).how != 0 or h.plus != 0 and self.moves(h.plus, e, 0).how != 0 { return Ends{} }
+    // how many rounds there are is known only if each of them makes the step
+    var s = self.nodes[nd.b].a as i64
+    while s != 0 and s != at { s = self.nodes[s].next }
+    if s == at and not e.skips { self.add_movers(mut e) }
+    // what else the condition asks is asked only as long as the first part holds
+    self.take_rest(nd.a, mut e)
+    self.take_out(nd.b, mut e)
+    if e.roots.len > 0 {
+        self.unchecked(self.nodes[self.first_of(nd.a)].a, mut e)
+        self.unchecked(self.nodes[self.first_of(nd.a)].b, mut e)
+    }
+    self.ready(k, h, mut e)
+    return e
+}
+fn Comp.first_of(self, cond: i64) -> i64 {
+    var c = cond
+    while self.nodes[c].kind == NK.Bin and self.nodes[c].op == Op.LAnd { c = self.nodes[c].a }
+    return c
+}
+fn Comp.take_rest(mut self, cond: i64, mut e: Ends) {
+    let nd = self.nodes[cond]
+    if nd.kind != NK.Bin or nd.op != Op.LAnd { return }
+    self.take_rest(nd.a, mut e)
+    self.take_out(nd.b, mut e)
+}
+
+// ---- neighbours ----
+//
+//     s[i] as u32 | s[i + 1] as u32 << 8 | s[i + 2] as u32 << 16 | s[i + 3] as u32 << 24
+//
+// Where a sum or the like looks at several places of a list, one look at the first and the last of them is enough, and without checks in between the C compiler
+// makes one step of reading four bytes. If that look fails, all is done as it is written.
+
+// How many checks of indices are in `n`, which has nothing in it that happens only sometimes, or changes something? Far below zero if it has.
+fn Comp.looks_in(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Int, .Float, .Bool, .Local => 0,
+        .Field, .Len, .Cast, .Retype, .Deref, .Un => self.looks_in(nd.a),
+        .Bin => if nd.op == Op.LAnd or nd.op == Op.LOr or nd.op == Op.Div or nd.op == Op.Rem { -1000 } else { self.looks_in(nd.a) + self.looks_in(nd.b) },
+        .Index => (if nd.x == 1 or self.types[self.nodes[nd.a].ty].kind == TyK.Array { 0 } else { 1 }) + self.looks_in(nd.a) + self.looks_in(nd.b),
+        else => -1000,
+    }
+}
+// Writes `n`, if it is like that.
+fn Comp.together_c(mut self, n: i64) -> bool {
+    if self.debug or self.quick != 0 or self.carry.on or self.together { return false }
+    if self.looks_in(n) < 3 { return false }
+    var e = Ends{hold: false}
+    self.take_out(n, mut e)
+    // those that are saved: all but the first and the last
+    var saved = 0
+    for r in e.roots { if self.amid(r, e) { saved += 1 } }
+    if saved == 0 {
+        self.as_before(e)
+        return false
+    }
+    self.w("(\{ b8 o=0; ")
+    self.tests_c(e)
+    self.together = true
+    self.w("LIKELY(!o)?")
+    self.ex(n)
+    self.as_before(e)
+    self.w(":")
+    self.ex(n)
+    self.together = false
+    self.w("; \})")
+    return true
+}

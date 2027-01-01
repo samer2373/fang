@@ -12,7 +12,7 @@ struct Lin { t: i64, c: i64 }
 
 struct Reach { lo: i64, hi: i64 }
 
-struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: List<i64>, stamp: List<i64>, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, only: bool, loose: Map<i64, i64> }
+struct Prover { facts: List<Fact>, terms: Map<i64, i64>, tkey: List<i64>, dist: List<i64>, stamp: List<i64>, now: i64, queue: List<i64>, spec: i64, cand: List<Fact>, tracking: bool, failed: bool, won: List<i64>, steps: List<i64>, trial: bool, only: bool, loose: Map<i64, i64>, inst: i64, widths: Widths }
 
 const INF = 4611686018427387904
 const LEN_MAX = 140737488355328
@@ -803,7 +803,7 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
                     if not p.trial { self.nodes[n].flag = 1 }
                 }
             }
-            if p.spec == 0 and not p.trial and self.in_range(mut p, nd, nd.ty) { self.nodes[n].flag = 3 }
+            if p.spec == 0 and not p.trial and (self.in_range(mut p, nd, nd.ty) or self.never_over(mut p, nd, nd.ty)) { self.nodes[n].flag = 3 }
         }
         .IfExpr => {
             self.pv(mut p, nd.a)
@@ -1040,7 +1040,7 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
         .Assign => {
             self.pv(mut p, nd.b)
             self.pv(mut p, nd.a)
-            if p.spec == 0 and not p.trial and nd.flag == 0 and self.nodes[nd.a].kind == NK.Local and self.in_range(mut p, nd, self.nodes[nd.a].ty) { self.nodes[n].flag = 3 }
+            if p.spec == 0 and not p.trial and nd.flag == 0 and self.nodes[nd.a].kind == NK.Local and (self.in_range(mut p, nd, self.nodes[nd.a].ty) or self.never_over(mut p, nd, self.nodes[nd.a].ty)) { self.nodes[n].flag = 3 }
             let r = if self.via_element(nd.a) { -1 } else { self.path_root(nd.a) }
             if r < 0 { return }
             let lhs = self.nodes[nd.a]
@@ -1278,6 +1278,7 @@ fn Comp.walk_proof(mut self, mut p: Prover, i: i64) {
     p.term(0)
     p.won.clear()
     p.steps.clear()
+    p.inst = i
     self.pv_stmt(mut p, self.insts[i].body)
 }
 // A step `x += c` that might wrap gets an overflow check, so that what was known about x stays true.

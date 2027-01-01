@@ -1,0 +1,209 @@
+// How large can a number be, going by nothing but how it was made?
+//
+//     let t = x * b[j] as u64 + out[i + j] as u64 + carry        // x: u64 = a[i] as u64
+//     carry = t >> 32
+//
+// A number that comes from a smaller type stays as small as it was, and a sum of few small ones cannot leave its type: (2^32 - 1)^2 + 2 * (2^32 - 1) is the
+// largest u64. The proofs in src/prove.fang look at how numbers compare to each other, up to 2^62; here it is only about sizes, up to the last bit.
+//
+// A variable can be what any of its assignments gives it. If it asks for itself on the way, it can be all that its type holds: `t >> 32` is small all the same.
+// What is added to it in loops with a fixed number of rounds counts that often.
+use "types"
+
+// lo <= x <= hi, and lo <= 0
+struct Wide { lo: i64, hi: u64 }
+// `gives`: all nodes with a value for the variable, `adds`: (node, rounds) of what is added to it; `open`: who knows what else happens to it
+struct Values { gives: List<i64>, adds: List<i64>, open: bool }
+struct Widths { inst: i64 = -1, given: Map<i64, Values>, known: Map<i64, Wide>, asked: List<i64>, work: i64 }
+
+const MOST64 = 18446744073709551615 as u64
+
+fn Comp.type_wide(self, t: i64) -> Wide {
+    let ty = self.types[t]
+    if ty.kind != TyK.Int { return Wide{lo: -9223372036854775807 - 1, hi: MOST64} }
+    if not ty.signed { return Wide{lo: 0, hi: MOST64 >> (64 - ty.bits)} }
+    return Wide{lo: (-9223372036854775807 - 1) >> (64 - ty.bits), hi: MOST64 >> (65 - ty.bits)}
+}
+fn Wide.fits(self, t: Wide) -> bool { return self.lo >= t.lo and self.hi <= t.hi }
+fn Wide.hull(self, b: Wide) -> Wide { return Wide{lo: min(self.lo, b.lo), hi: max(self.hi, b.hi)} }
+// how far below zero
+fn Wide.under(self) -> u64 { return 0 as u64 -% self.lo as u64 }
+// -a..=b, if that can be written down
+fn wide(under: u64, hi: u64) -> ?Wide {
+    if under > 9223372036854775808 { return none }
+    return Wide{lo: (0 as u64 -% under) as i64, hi: hi}
+}
+fn plus64(a: u64, b: u64) -> ?u64 { return if a > MOST64 - b { none } else { a + b } }
+fn times64(a: u64, b: u64) -> ?u64 { return if b != 0 and a > MOST64 / b { none } else { a * b } }
+fn wide_sum(a: Wide, b: Wide) -> ?Wide { return wide(try plus64(a.under(), b.under()), try plus64(a.hi, b.hi)) }
+fn wide_less(a: Wide, b: Wide) -> ?Wide { return wide(try plus64(a.under(), b.hi), try plus64(a.hi, b.under())) }
+fn wide_times(a: Wide, b: Wide) -> ?Wide {
+    let under = max(try times64(a.under(), b.hi), try times64(a.hi, b.under()))
+    return wide(under, max(try times64(a.hi, b.hi), try times64(a.under(), b.under())))
+}
+
+// What `a op b` is before it is fitted into its type, if that can be said
+fn op_wide(op: Op, a: Wide, b: Wide) -> ?Wide {
+    return match op {
+        .Add, .WAdd => wide_sum(a, b),
+        .Sub, .WSub => wide_less(a, b),
+        .Mul, .WMul => wide_times(a, b),
+        else => none,
+    }
+}
+fn Comp.width(self, n: i64, mut ws: Widths, depth: i64) -> Wide {
+    let nd = self.nodes[n]
+    let all = self.type_wide(nd.ty)
+    ws.work += 1
+    if depth > 10 or ws.work > 300 or self.types[nd.ty].kind != TyK.Int { return all }
+    var r = all
+    match nd.kind {
+        .Int => { return if nd.x >= 0 or not self.types[nd.ty].signed { Wide{lo: 0, hi: nd.x as u64} } else { Wide{lo: nd.x, hi: 0} } }
+        .Cast => { if self.types[self.nodes[nd.a].ty].kind == TyK.Int { r = self.width(nd.a, mut ws, depth + 1) } }
+        .Local => { r = self.local_width(nd.x, mut ws, depth + 1) }
+        .IfExpr => { r = self.width(nd.b, mut ws, depth + 1).hull(self.width(nd.c, mut ws, depth + 1)) }
+        .Index => {
+            var at = nd.a as i64
+            while self.nodes[at].kind == NK.Retype { at = self.nodes[at].a }
+            if self.nodes[at].kind == NK.ArrayLit and self.nodes[at].x <= 64 { r = self.table_width(self.nodes[at].a) ?? all }
+        }
+        .Bin => {
+            let k = self.nodes[nd.b]
+            let a = self.width(nd.a, mut ws, depth + 1)
+            let b = self.width(nd.b, mut ws, depth + 1)
+            let fixed = k.kind == NK.Int and k.x > 0
+            match nd.op {
+                .Shr => { if fixed and k.x < self.types[nd.ty].bits as i64 { r = Wide{lo: a.lo >> k.x, hi: a.hi >> k.x} } }
+                .Shl => { if fixed and k.x < self.types[nd.ty].bits as i64 { r = wide_times(a, Wide{lo: 0, hi: 1 as u64 << k.x}) ?? all } }
+                .Div => { if fixed { r = Wide{lo: a.lo / k.x, hi: a.hi / k.x as u64} } }
+                .Rem => { if fixed { r = Wide{lo: max(a.lo, 1 - k.x), hi: min(a.hi, k.x as u64 - 1)} } }
+                .And => { if a.lo == 0 or b.lo == 0 { r = Wide{lo: 0, hi: if a.lo < 0 { b.hi } else if b.lo < 0 { a.hi } else { min(a.hi, b.hi) }} } }
+                // no bit above the highest one of both
+                .Or, .Xor => { if a.lo == 0 and b.lo == 0 { r = Wide{lo: 0, hi: if a.hi | b.hi == 0 { 0 } else { MOST64 >> clz(a.hi | b.hi) }} } }
+                else => { r = op_wide(nd.op, a, b) ?? all }
+            }
+        }
+        else => {}
+    }
+    // it stops, or is cut off, if it does not fit
+    return if r.fits(all) { r } else { all }
+}
+// A table of constants
+fn Comp.table_width(self, first: i64) -> ?Wide {
+    var r = Wide{lo: 0, hi: 0}
+    var n = first
+    while n != 0 {
+        let v = try self.fixed_int(n)
+        let unsigned = self.types[self.nodes[n].ty].kind == TyK.Int and not self.types[self.nodes[n].ty].signed
+        r = r.hull(if v >= 0 or unsigned { Wide{lo: 0, hi: v as u64} } else { Wide{lo: v, hi: 0} })
+        n = self.nodes[n].next
+    }
+    return r
+}
+fn Comp.local_width(self, l: i64, mut ws: Widths, depth: i64) -> Wide {
+    let all = self.type_wide(self.locals[l].ty)
+    if let w = ws.known.get(l) { return w }
+    if self.locals[l].is_param or self.locals[l].by_ref or ws.asked.has(l) { return all }
+    let g = ws.given.get(l) ?? Values{open: true}
+    if g.open or g.gives.len == 0 or g.gives.len > 8 or g.adds.len > 16 { return all }
+    ws.asked.push(l)
+    let r = self.added_up(g, mut ws, depth) ?? all
+    ws.asked.pop()
+    let w = if r.fits(all) { r } else { all }
+    // what was found while another one was being asked for may be wider than need be
+    if ws.asked.len == 0 and ws.work < 300 { ws.known.set(l, w) }
+    return w
+}
+fn Comp.added_up(self, g: Values, mut ws: Widths, depth: i64) -> ?Wide {
+    var r = self.width(g.gives[0], mut ws, depth)
+    for i in 1..g.gives.len { r = r.hull(self.width(g.gives[i], mut ws, depth)) }
+    for i in 0..g.adds.len / 2 {
+        let nd = self.nodes[g.adds[i * 2]]
+        let w = try wide_times(self.width(nd.b, mut ws, depth), Wide{lo: 0, hi: g.adds[i * 2 + 1] as u64})
+        r = try (if nd.op == Op.Add { wide_sum(r, w) } else { wide_less(r, w) })
+    }
+    return r
+}
+
+// Goes through a function: who gives values to which variable? `within`: the variables that begin anew in each round of the loops around, except for loops with a
+// fixed number of rounds, which run `rounds` times together.
+fn Comp.find_given(self, first: i64, mut within: List<i64>, rounds: i64, mut ws: Widths) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        match nd.kind {
+            .Let, .IfLet => {
+                if self.types[self.locals[nd.x].ty].kind == TyK.Int {
+                    self.given(nd.x, if nd.kind == NK.IfLet or nd.c != 0 { 0 } else { nd.b as i64 }, mut ws)
+                    within.push(nd.x)
+                    within.push(rounds)
+                }
+            }
+            .Assign => {
+                let to = self.nodes[nd.a]
+                if to.kind == NK.Local and self.types[to.ty].kind == TyK.Int {
+                    var at = within.len - 2
+                    while at >= 0 and within[at] != to.x { at -= 2 }
+                    if nd.op == Op.None { self.given(to.x, nd.b, mut ws) } else if (nd.op == Op.Add or nd.op == Op.Sub) and nd.flag != 1 and at >= 0 {
+                        if not ws.given.has(to.x) { ws.given.set(to.x, Values{}) }
+                        ws.given[to.x].adds.push(n)
+                        ws.given[to.x].adds.push(rounds / within[at + 1])
+                    } else { self.given(to.x, 0, mut ws) }
+                }
+            }
+            .Call => {
+                var a = nd.b as i64
+                while a != 0 {
+                    if self.nodes[a].flag == 1 {
+                        let l = self.path_root(a)
+                        if l >= 0 { self.given(l, 0, mut ws) }
+                    }
+                    a = self.nodes[a].next
+                }
+            }
+            .ForRange => {
+                if self.few(nd) and rounds < 1 << 20 {
+                    self.given(nd.x, nd.a, mut ws)
+                    self.given(nd.x, nd.b, mut ws)
+                    self.find_given(nd.c, mut within, rounds * max(self.nodes[nd.b].x - self.nodes[nd.a].x, 1), mut ws)
+                    n = nd.next
+                    continue
+                }
+                self.given(nd.x, 0, mut ws)
+            }
+            else => {}
+        }
+        let loop = nd.kind == NK.While or nd.kind == NK.ForRange or nd.kind == NK.ForIn or nd.kind == NK.ParFor or nd.kind == NK.Lambda
+        if loop {
+            var none_yet: List<i64> = []
+            self.find_given(nd.a, mut none_yet, 1, mut ws)
+            self.find_given(nd.b, mut none_yet, 1, mut ws)
+            self.find_given(nd.c, mut none_yet, 1, mut ws)
+            if nd.kind == NK.ParFor or nd.kind == NK.Lambda { self.find_given(nd.d, mut none_yet, 1, mut ws) }
+        } else {
+            self.find_given(nd.a, mut within, rounds, mut ws)
+            self.find_given(nd.b, mut within, rounds, mut ws)
+            self.find_given(nd.c, mut within, rounds, mut ws)
+        }
+        n = nd.next
+    }
+}
+fn Comp.given(self, l: i64, n: i64, mut ws: Widths) {
+    if not ws.given.has(l) { ws.given.set(l, Values{}) }
+    if n == 0 { ws.given[l].open = true } else { ws.given[l].gives.push(n) }
+}
+// Can `nd`, a sum, difference or product of type `t`, leave its type?
+fn Comp.never_over(mut self, mut p: Prover, nd: Node, t: i64) -> bool {
+    if self.types[t].kind != TyK.Int or nd.op != Op.Add and nd.op != Op.Sub and nd.op != Op.Mul { return false }
+    if p.widths.inst != p.inst {
+        p.widths = Widths{inst: p.inst}
+        var within: List<i64> = []
+        self.find_given(self.insts[p.inst].body, mut within, 1, mut p.widths)
+    }
+    let all = self.type_wide(t)
+    p.widths.work = 0
+    let a = self.width(nd.a, mut p.widths, 0)
+    let b = self.width(nd.b, mut p.widths, 0)
+    if let r = op_wide(nd.op, a, b) { return r.fits(all) }
+    return false
+}

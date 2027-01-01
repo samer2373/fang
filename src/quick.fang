@@ -8,7 +8,7 @@
 // No proof about indices rests on a step noted here: those are checked at once (flag 2).
 
 // What the quick version of a loop does. `mode` says how a node is checked: its number in `notes` + 1.
-struct Quick { mode: Map<i64, i64>, notes: List<Quiet>, sums: List<i64>, writes: Map<i64, i64>, reads: Map<i64, i64>, inner: Map<i64, bool>, bad: Map<i64, bool>, loaded: Map<i64, bool>, stores: bool, size: i64, step: i64 }
+struct Quick { mode: Map<i64, i64>, notes: List<Quiet>, sums: List<i64>, writes: Map<i64, i64>, reads: Map<i64, i64>, inner: Map<i64, bool>, bad: Map<i64, bool>, loaded: Map<i64, bool>, stores: bool, size: i64, step: i64, deep: bool, inside: bool }
 // how: 1 a mistake sets a bit, 2 the size of both factors is noted, 3 a total whose steps are small, 4 one whose steps are noted, 5 nothing to check
 struct Quiet { node: i64, how: i64, total: i64, most: i64 }
 
@@ -22,6 +22,7 @@ fn Comp.plain(self, n: i64, mut q: Quick) -> bool {
     if q.size > 150 { return false }
     match nd.kind {
         .Int, .Float, .Bool => { return true }
+        .Table => { return q.deep }
         .Local => {
             q.reads.set(nd.x, 1)
             return true
@@ -41,6 +42,15 @@ fn Comp.plain(self, n: i64, mut q: Quick) -> bool {
             }
             return true
         }
+        .ForRange => {
+            // a loop with few rounds, if the indices in it were looked at before (src/ends.fang): what it adds up is no total of this loop
+            if not q.deep or q.inside or not self.few(nd) { return false }
+            q.inner.set(nd.x, true)
+            q.inside = true
+            let ok = self.plain(nd.c, mut q)
+            q.inside = false
+            return ok
+        }
         .Let => {
             if nd.c != 0 { return false }
             q.inner.set(nd.x, true)
@@ -54,7 +64,7 @@ fn Comp.plain(self, n: i64, mut q: Quick) -> bool {
             if to.kind == NK.Local {
                 q.writes.set(to.x, (q.writes.get(to.x) ?? 0) + 1)
                 let adds = (nd.op == Op.Add or nd.op == Op.Sub and ty.signed) and nd.flag < 2 and ty.kind == TyK.Int and (ty.signed or ty.bits < 64)
-                if not adds { q.bad.set(to.x, true) }
+                if not adds or q.inside { q.bad.set(to.x, true) }
                 return self.plain(nd.b, mut q)
             }
             q.stores = true
