@@ -442,13 +442,17 @@ is about what the code could do: a program that uses `Store` needs `write` even 
 
 `read=DIR`, `write=DIR` and `connect=HOST:PORT` allow less: `--allow read=docs,read=/etc/hosts,write=out,connect=api.example.com:443,connect=*.example.org`. Folders and files are kept by the Linux kernel
 (5.13 and later; elsewhere this is an error), whatever way leads there, `..` and links included; a relative path counts from where the program is started, and has to be there. That a file exists and how big it is stays visible.
-Computers are compared by name when the program connects or looks up an address, on every system; Linux keeps the ports as well. Not together with `run`, `window` or `c`.
+A file that the program takes in with `embed` has to be in one of the `read` folders as well, and not behind a link there. If `--allow` is given twice, the last one counts.
+Computers are compared by name when the program connects or looks up an address, on every system; Linux keeps the ports as well. Not together with `run`, `window` or `c`, and not for `fang test`, where
+`--allow` is checked while compiling only.
 
 `fang run -` takes the program from standard input. So an agent can try out what it has just written, held to ten seconds, 200 MB and one folder:
 `timeout 10 env FANG_MEMORY=200 fang run --allow read=data --env none - < script.fang`. `check`, `audit` and `build -o FILE` take `-`, too.
 
 Passwords are often in environment variables. `--env none` refuses a program that looks at them, `--env HOME,LANG` lets it see these two: the others are wiped from its memory before `main` starts,
-also where C code, started programs or `/proc/self/environ` would look. It works with `run` and `build`, with and without `--allow`; without it `--allow` warns. What is given on the command line or as
+also where C code, started programs or `/proc/self/environ` would look. It works with `run` and `build`, with and without `--allow`; without it `--allow` warns.
+They are still in the memory of the program that started this one: with `--allow` Linux (5.13 and later, with Landlock) keeps a program that may read files from looking there, without it nothing does.
+On Windows, programs that are started still see `PATH`, `TEMP` and what the system itself needs. What is given on the command line or as
 standard input is always visible to the program.
 
 ## Text
@@ -471,6 +475,7 @@ Always there:
 - characters: `is_digit(s[i]) is_alpha is_alnum is_space is_upper is_lower`, for ASCII
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
+  But on Windows `.bat` and `.cmd` files are read by one: an argument with `"`, `%` or a line break in it cannot be passed to them safely, and the program is not started (-1).
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
 - `sort sort_by reverse swap copy sum map filter hash`; `xs[a..b].fill(x)` and `xs[a..b].copy_from(ys)`, of the same length, also inside one list; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional.
   A chain like `xs.filter(..).map(..).sum()` runs as one loop, without lists in between, if nobody can notice: where more than one step prints or the like, each step is finished before the next one begins
@@ -550,7 +555,7 @@ for f in must(unzip(read_file("a.zip")!, 100_000_000)) { print("{f.name} {f.data
 let sum = crc32(text, 0)                              // the second argument: the sum of what came before; adler32(text, 1)
 ```
 
-The limits are there because a small file can unpack to an enormous one. `unzip` refuses archives with names that lead out of their folder (`../x`, `/x`),
+The limits are there because a small file can unpack to an enormous one. `unzip` refuses archives with names that lead out of their folder (`../x`, `/x`; on Windows also `a:b`, `nul`, `x.`),
 encrypted ones and a wrong checksum. `fetch` unpacks gzip by itself.
 
 ### std/http

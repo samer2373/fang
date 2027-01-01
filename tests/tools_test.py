@@ -137,6 +137,7 @@ fn main() { print(hoard(6000).len + busy(300000000) % 2) }
     part = {r[2]: float(r[1][:-1]) for r in (x.split() for x in out.stderr.replace("\x1b", " ").splitlines()) if len(r) == 3 and r[1].endswith("%")}
     if out.returncode or part.get("hoard", 0) < 80 or "busy" in part: bad.append(f"profile --memory: exit {out.returncode}\n{out.stdout}{out.stderr}")
 scripts = [
+    ("what a program may do", [sys.executable, f"{here}/permit_test.py", fang, "--release"], " 0 failed"),
     ("web server", [sys.executable, f"{here}/http_test.py", fang, "--release"], "ok"),
     ("work beside the server", [sys.executable, f"{here}/http_work_test.py", fang, "--release"], "checks passed"),
     ("connections out", [sys.executable, f"{here}/net_test.py", fang, "--release"], "all fine"),
