@@ -31,6 +31,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#undef far // names of ours, and empty words in there
+#undef near
 BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
 #else
 #ifdef __APPLE__
