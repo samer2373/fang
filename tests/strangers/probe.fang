@@ -1,0 +1,258 @@
+//! looks inside the standard library
+use "std/json"
+use "std/csv"
+use "std/regex"
+use "std/image"
+use "std/zip"
+use "std/time"
+use "std/args"
+use "std/random"
+use "std/fs"
+use "std/c"
+
+// For tests/fuzz_strangers.py: changes the files of a folder at random and gives them to whatever reads such data, for so many seconds. Every text lies against
+// a page that nobody may touch, in front of it or behind it: whoever reads a byte too many is stopped by the system. A failed check stops the program, too.
+// Usage: probe FOLDER SECONDS SEED [KIND]. The text at work is in FOLDER.last, unless the folder is read only.
+struct Start { kind: str, text: str }
+struct Node { v: i64 = 0, name: str = "", on: bool = false, gone: ?str, many: List<f64> = [], kids: Map<str, Node> = Map<str, Node>{}, mode: Mode = .One, deep: Json = .Null }
+enum Mode { One, Two(i64, str), More(List<Mode>) }
+struct Small { a: u8 = 0, b: ?f32, c: (i64, str) = (1, ""), d: Map<i32, [2]bool> = Map<i32, [2]bool>{} }
+struct Options { n: i64, name: str, on: bool, x: ?f64, tag: List<str>, rest: List<str> }
+
+extern "c" {
+    fn mmap(at: i64, n: i64, how: i32, flags: i32, file: i32, from: i64) -> i64
+    fn mprotect(at: i64, n: i64, how: i32) -> i32
+}
+fn room(size: i64) -> i64 {
+    let p = mmap(0, size + 8192, 3, 0x22, -1, 0)
+    assert p > 0 and mprotect(p, 4096, 0) == 0 and mprotect(p + 4096 + size, 4096, 0) == 0
+    return p + 4096
+}
+const ROOM = 1 << 16
+// The same text, at the very beginning or end of the room
+fn at_edge(s: str, at: i64, front: bool) -> str {
+    let t = s[..min(s.len, ROOM)]
+    let p = if front { at } else { at + ROOM - t.len }
+    c_write(p, t.bytes)
+    return ZipBits__{p: p, len: t.len}.text()
+}
+fn change(s: str, other: str, mut r: Rng) -> str {
+    var b = List<u8>{}
+    b.add(s)
+    for _k in 0..r.range(0, 7) {
+        if b.len == 0 { break }
+        let at = r.range(0, b.len)
+        let n = min(if r.chance(0.8) { r.range(1, 9) } else { r.range(1, b.len + 1) }, b.len - at)
+        match r.range(0, 10) {
+            0, 1 => { b[at] = b[at] ^ (1 as u8 << r.range(0, 8) as u8) }
+            2 => { b[at] = [0 as u8, 1, 127, 128, 255, '"', '\\', '\n', '0', '9', '{', '[', '(', '*', ',', '-'][r.range(0, 16)] }
+            3 => { b = (b[..at].to_list().str() + b[at + n..].to_list().str()).bytes.to_list() }
+            4 => {
+                let again = b[at..at + n].to_list().str()
+                b = (b[..at].to_list().str() + again.repeat(r.range(1, if b.len < 4000 { 40 } else { 2 })) + b[at..].to_list().str()).bytes.to_list()
+            }
+            5 => { b.truncate(at) }
+            6 => {
+                let i = r.range(0, other.len + 1)
+                b = (b[..at].to_list().str() + other[i..]).bytes.to_list()
+            }
+            7 => { for i in at..at + min(n, 4) { b[i] = if r.chance(0.5) { 255 } else { 0 } } }
+            8 => { for i in at..at + n { b[i] = r.range(0, 256) as u8 } }
+            else => {
+                // a number somewhat larger or smaller
+                b[at] = (b[at] as i64 + r.range(-3, 4) & 255) as u8
+            }
+        }
+    }
+    return b.str()
+}
+// A PNG with changes has the wrong sums; most of its reader is behind that check.
+fn png_sums(s: str) -> str {
+    var b = List<u8>{}
+    var at = 8
+    if s.len < 8 { return s }
+    b.add(s[..8])
+    while at + 12 <= s.len {
+        let n = __be4(s, at)
+        if n > s.len - at - 12 { break }
+        b.add(s[at..at + 8 + n])
+        let sum = crc32(s[at + 4..at + 8 + n], 0)
+        for i in 0..4 { b.push((sum >> (24 - i * 8) & 255) as u8) }
+        at += 12 + n
+    }
+    b.add(s[at..])
+    return b.str()
+}
+fn naive(s: str, p: str, back: bool) -> i64 {
+    var found = -1
+    for i in 0..s.len - p.len + 1 {
+        var same = true
+        for k in 0..p.len { if s[i + k] != p[k] {
+            same = false
+            break
+        } }
+        if same {
+            found = i
+            if not back { return i }
+        }
+    }
+    return found
+}
+fn texts(s: str, mut r: Rng) {
+    let n = s.len
+    let a = r.range(0, n + 1)
+    let p = s[a..min(n, a + r.range(0, 40))]
+    assert (s.find(p) ?? -1) == naive(s, p, false) and (s.rfind(p) ?? -1) == naive(s, p, true)
+    if p.len > 0 {
+        let q = p[..p.len - 1] + "~"
+        assert (s.find(q) ?? -1) == naive(s, q, false) and (s.rfind(q) ?? -1) == naive(s, q, true)
+        assert s.split(p).join(p) == s and s.replace(p, p) == s
+    }
+    // few letters, parts that come again: the steady search against the plain one
+    var few = List<u8>{}
+    let letters = r.range(1, 4)
+    for _i in 0..r.range(0, 60) { few.push('a' + r.range(0, letters) as u8) }
+    let f = few.str().repeat(r.range(1, 4))
+    let g = f[min(r.range(0, 9), f.len)..][..min(r.range(0, 30), max(f.len - 9, 0))]
+    for back in [false, true] { assert (__find_steady(f, g, back) ?? -1) == naive(f, g, back) }
+    let c = if n > 0 { s[r.range(0, n)] } else { 0 }
+    assert s.split(c).len == s.bytes.count(|x| x == c) + 1
+    let _l = s.lines()
+    assert s.chars().len <= n and s.upper().len == n and s.trim().len <= n
+    let _w = s.__width() + table([[s, "1"], ["x", s]]).len
+    assert hash(s) == hash(s + "") and crc32(s, 0) == crc32(s[a..], crc32(s[..a], 0)) and adler32(s, 1) == adler32(s[a..], adler32(s[..a], 1))
+    // sorting, where the texts end at the edge; many begin alike
+    var all = List<str>{}
+    for i in 0..r.range(0, 300) { all.push(s[n - min(n, if i % 3 == 0 { i } else { r.range(0, 20) })..]) }
+    var by_key = all.view().to_list()
+    by_key.sort_by_key(|x| x)
+    all.sort()
+    for i in 1..all.len { assert not __str_less(all[i], all[i - 1]) and by_key[i] == all[i] }
+    for t in all[..min(all.len, 20)] {
+        if let v = t.parse_int() { assert "{v}".parse_int() == v }
+        if let v = t.parse_float() { assert v != v or "{v}".parse_float() == v }
+    }
+}
+fn numbers(mut r: Rng) {
+    // around the middle between two numbers, where all digits count
+    let v = bits_f64(r.next() & 0x7FEFFFFFFFFFFFFF)
+    let t = "{v:.250}"
+    assert t.parse_float()! == v or v < 1e-230
+    assert "{v}".parse_float()! == v
+    let single = bits_f32((r.next() & 0x7F7FFFFF) as u32)
+    assert __parse_f32("{single}")! == single
+    var b = List<u8>{}
+    b.__add_fixed(v, r.range(0, 30))
+}
+fn read(kind: str, s: str, mut r: Rng) {
+    texts(s, mut r)
+    match kind {
+        "json" => {
+            if let j = from_json<Json>(s) {
+                let t = to_json(j)
+                assert to_json(from_json<Json>(t)!) == t and to_json(from_json<Json>(pretty_json(t))!) == t
+            }
+            match read_json<Node>(s) {
+                .Ok(n) => { assert to_json(from_json<Node>(to_json(n))!) == to_json(n) }
+                .Err(e) => { assert e.len < 1000 }
+            }
+            let _a = read_json<Small>(s)
+            let _b = read_json<List<Small>>(s)
+            let _c = pretty_json(s)
+        }
+        "csv" => {
+            let rows = parse_csv(s)
+            var b = List<u8>{}
+            for row in rows { b.add(csv_row(row)) }
+            if not b.str().starts_with("\xEF\xBB\xBF") { assert "{parse_csv(b.str())}" == "{rows}" }
+            let _a = csv_rows(s, csv_between(s))
+        }
+        "re" => { if let x = regex(s).or_none() {
+            let t = "ab2024-12 \u{e9}z\nyyy  a_b"
+            for m in x.find_all(t) { assert t[m.from..m.to] == m.text }
+            let _a = x.replace(s, "$1$y$0")
+            let _b = x.split(s[..min(s.len, 30)])
+        } }
+        "date" => {
+            if let d = parse_date(s) { assert date_of(d.seconds()) == d }
+            for f in ["DD.MMM.YYYY h:mm", "D.M.YYYY", "YYYYMMDDhhmmss"] { if f != "DD.MMM.YYYY h:mm" { if let d = parse_date_as(s, f) { assert parse_date_as(d.format(f), f) == d } } }
+        }
+        "tz" => { if s.len >= 44 { if let z = __zone_parts(s) {
+            for at in [0, -5000000000, 1700000000, 4000000000, 1 << 40, r.range(-(1 << 33), 1 << 33)] { let _o = z.offset(at) }
+        } } }
+        "png", "jpg" => {
+            let t = if kind == "png" and r.chance(0.9) { png_sums(s) } else { s }
+            if let n = image_size(t) { assert n.width > 0 and n.height > 0 and n.width * n.height > 0 }
+            match read_image(t, 200000) {
+                .Ok(c) => {
+                    assert c.width * c.height == c.pixels.len
+                    if c.pixels.len < 5000 {
+                        let _a = c.resized(7, 5)
+                        let _b = c.jpeg(r.range(1, 101))
+                    }
+                }
+                .Err(e) => {}
+            }
+        }
+        "gz" => { let _a = gunzip(s, 100000) }
+        "zlib" => {
+            let _a = unzlib(s, 100000)
+            if s.len > 2 { let _b = inflate(s[2..], 100000) }
+            assert must(inflate(deflate(s), s.len)) == s and must(gunzip(gzip(s), s.len)) == s
+        }
+        "zip" => { match unzip(s, 100000) {
+            .Ok(files) => {
+                var n = 0
+                for f in files { n += f.data.len }
+                assert n <= 100000
+            }
+            .Err(e) => { assert e.len < 70000 }
+        } }
+        else => {}
+    }
+    var words = List<str>{}
+    for w in s[..min(s.len, 200)].split(' ') { words.push(w) }
+    for w in ["--n", "--x=1e5", "--tag", "-", "--no-on"] { if r.chance(0.3) { words.insert(r.range(0, words.len + 1), w) } }
+    let _o = parse_args(Options{n: 1, name: "a"}, words)
+}
+fn Result<T, E>.or_none(self) -> ?T {
+    return match self {
+        .Ok(v) => v,
+        .Err(e) => none,
+    }
+}
+fn main() {
+    let folder = args()[1]
+    let only = args().get(4) ?? ""
+    var all = List<Start>{}
+    for name in sorted(list_dir(folder)!) {
+        let kind = name[name.index('.')! + 1..]
+        if kind != "fang" and (only == "" or kind == only) { all.push(Start{kind: kind, text: read_file("{folder}/{name}")!}) }
+    }
+    var r = rng(args()[3].parse_int()!)
+    let place = room(ROOM)
+    let end = clock_ns() + args()[2].parse_int()! * 1000000000
+    var n = 0
+    var longest = 0
+    var what = ""
+    while clock_ns() < end {
+        scratch {
+            let a = all[r.range(0, all.len)]
+            var b = all[r.range(0, all.len)]
+            for _i in 0..20 { if b.kind != a.kind { b = all[r.range(0, all.len)] } }
+            let s = at_edge(change(a.text, b.text, mut r), place, r.chance(0.3))
+            let _w = write_file("{env("TMPDIR") ?? "/tmp"}/last-{args()[3]}.{a.kind}", s)
+            let t = clock_ns()
+            read(a.kind, s, mut r)
+            numbers(mut r)
+            let took = clock_ns() - t
+            if took > longest {
+                longest = took
+                // (the machine may be busy with something else)
+                if took > 2000000000 { print("slow: {took / 1000000} ms for {a.kind}: {to_json(s)}") }
+            }
+        }
+        n += 1
+    }
+    print("{n} texts, the slowest {longest / 1000000} ms")
+}
