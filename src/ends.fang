@@ -455,6 +455,28 @@ fn Comp.holder(self, path: i64, e: Ends) -> i64 {
     for h in e.held { if self.same_row(h.path, p) { return h.l } }
     return 0
 }
+// `x + 1` needs no look of its own where `x` and `x + 2` get one.
+fn Comp.amid(self, r: Root, e: Ends) -> bool {
+    if r.base == 0 { return false }
+    let at = self.plus_fixed(r.n)
+    var less = false
+    var more = false
+    for q in e.roots {
+        if q.base == 0 or q.on != r.on or q.past != r.past or not self.same_expr(q.base, r.base) { continue }
+        let b = self.plus_fixed(q.n)
+        if not self.same_expr(at.n, b.n) { continue }
+        if b.by < at.by { less = true }
+        if b.by > at.by { more = true }
+    }
+    return less and more
+}
+// `x + 3` as `x` and 3
+struct Beyond { n: i64, by: i64 }
+fn Comp.plus_fixed(self, n: i64) -> Beyond {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Bin and nd.ty == self.t_i64 and (nd.op == Op.Add or nd.op == Op.Sub) and self.nodes[nd.b].kind == NK.Int and abs(self.nodes[nd.b].x) < 1 << 40 { return Beyond{n: nd.a, by: if nd.op == Op.Add { self.nodes[nd.b].x } else { 0 - self.nodes[nd.b].x }} }
+    return Beyond{n: n}
+}
 // Everything that has to hold; `o` is set if something does not.
 fn Comp.tests_c(mut self, e: Ends) {
     var done: List<i64> = []
@@ -467,7 +489,7 @@ fn Comp.tests_c(mut self, e: Ends) {
             // one choice of ends
             self.w("\{ ")
             for i in 0..e.movers.len { if r.on >> i & 1 != 0 { self.w("i64 J{i}={if way >> i & 1 == 0 { "u" } else if r.past >> i & 1 != 0 { "w" } else { "v" }}{i}; ") } }
-            for q in e.roots { if q.on << 32 | q.past == key {
+            for q in e.roots { if q.on << 32 | q.past == key and not self.amid(q, e) {
                 self.w(if q.base == 0 { "(void)" } else { "rt_inside(" })
                 self.value_c(q.n, e)
                 if q.base == 0 { self.w("; ") } else {
@@ -575,6 +597,15 @@ fn Comp.before_c(mut self, k: i64, h: Head, mut e: Ends) {
         let ty = self.types[self.locals[m.l].ty]
         if ty.bits < 64 { self.w("rt_within(w{i},{if ty.signed { -(1 << (ty.bits - 1)) } else { 0 }}ll,{if ty.signed { (1 << (ty.bits - 1)) - 1 } else { (1 << ty.bits) - 1 }}ll,&o); ") }
     }
+    if h.plus != 0 {
+        // the sum in the condition is worked out once more than the body
+        let ty = self.types[self.nodes[h.plus].ty]
+        for at in ["u0", "w0"] {
+            self.w("rt_within(rt_sum({at},")
+            self.value_c(h.plus, e)
+            self.w(",&o),{if ty.bits == 64 { "-9223372036854775807ll-1,9223372036854775807" } else if ty.signed { "{-(1 << (ty.bits - 1))}ll,{(1 << (ty.bits - 1)) - 1}" } else { "0,{(1 << ty.bits) - 1}" }}ll,&o); ")
+        }
+    }
     for q in e.held { self.path_c(q, e) }
     self.tests_c(e)
     self.w("s{k}=!o; \} \}\n")
@@ -586,7 +617,10 @@ fn Comp.any_more(self, e: Ends) -> bool {
     return false
 }
 fn Comp.ready(mut self, k: i64, h: Head, mut e: Ends) {
-    if e.roots.len == 0 {
+    // only sums: looking back at the end is as good (src/quick.fang)
+    var worth = false
+    for r in e.roots { if r.base != 0 { worth = true } }
+    if not worth {
         self.as_before(e)
         return
     }
@@ -644,6 +678,10 @@ fn Comp.ends_of_while(mut self, k: i64, nd: Node) -> Ends {
     // what else the condition asks is asked only as long as the first part holds
     self.take_rest(nd.a, mut e)
     self.take_out(nd.b, mut e)
+    if e.roots.len > 0 {
+        self.unchecked(self.nodes[self.first_of(nd.a)].a, mut e)
+        self.unchecked(self.nodes[self.first_of(nd.a)].b, mut e)
+    }
     self.ready(k, h, mut e)
     return e
 }
@@ -657,4 +695,48 @@ fn Comp.take_rest(mut self, cond: i64, mut e: Ends) {
     if nd.kind != NK.Bin or nd.op != Op.LAnd { return }
     self.take_rest(nd.a, mut e)
     self.take_out(nd.b, mut e)
+}
+
+// ---- neighbours ----
+//
+//     s[i] as u32 | s[i + 1] as u32 << 8 | s[i + 2] as u32 << 16 | s[i + 3] as u32 << 24
+//
+// Where a sum or the like looks at several places of a list, one look at the first and the last of them is enough, and without checks in between the C compiler
+// makes one step of reading four bytes. If that look fails, all is done as it is written.
+
+// How many checks of indices are in `n`, which has nothing in it that happens only sometimes, or changes something? Far below zero if it has.
+fn Comp.looks_in(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Int, .Float, .Bool, .Local => 0,
+        .Field, .Len, .Cast, .Retype, .Deref, .Un => self.looks_in(nd.a),
+        .Bin => if nd.op == Op.LAnd or nd.op == Op.LOr or nd.op == Op.Div or nd.op == Op.Rem { -1000 } else { self.looks_in(nd.a) + self.looks_in(nd.b) },
+        .Index => (if nd.x == 1 or self.types[self.nodes[nd.a].ty].kind == TyK.Array { 0 } else { 1 }) + self.looks_in(nd.a) + self.looks_in(nd.b),
+        else => -1000,
+    }
+}
+// Writes `n`, if it is like that.
+fn Comp.together_c(mut self, n: i64) -> bool {
+    if self.debug or self.quick != 0 or self.carry.on or self.together { return false }
+    if self.looks_in(n) < 3 { return false }
+    var e = Ends{hold: false}
+    self.take_out(n, mut e)
+    // those that are saved: all but the first and the last
+    var saved = 0
+    for r in e.roots { if self.amid(r, e) { saved += 1 } }
+    if saved == 0 {
+        self.as_before(e)
+        return false
+    }
+    self.w("(\{ b8 o=0; ")
+    self.tests_c(e)
+    self.together = true
+    self.w("LIKELY(!o)?")
+    self.ex(n)
+    self.as_before(e)
+    self.w(":")
+    self.ex(n)
+    self.together = false
+    self.w("; \})")
+    return true
 }

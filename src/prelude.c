@@ -119,6 +119,7 @@ typedef struct { void *p; i64 n; } anyslice;
 #define NOIDIOM __attribute__((no_builtin("memcpy", "memset", "memmove", "memcmp")))
 typedef long long v32 __attribute__((vector_size(32), aligned(1), may_alias));
 typedef u64 u64u __attribute__((aligned(1), may_alias));
+typedef u32 u32u __attribute__((aligned(1), may_alias));
 typedef i64 i64u __attribute__((aligned(1), may_alias));
 #if RT_FREE
 NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restrict s, rt_size n) {
@@ -126,9 +127,20 @@ NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restric
 #ifdef __x86_64__
   if (n >= 2048) { __asm__ volatile("rep movsb" : "+D"(a), "+S"(b), "+c"(n)::"memory"); return d; }
 #endif
-  while (n >= 32) { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; n -= 32; }
-  while (n >= 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
-  while (n) { *a++ = *b++; n--; __asm__ volatile("" ::: "memory"); }
+  // The end is not copied byte by byte but in one piece, which may have bytes in common with what came before. It is read first: `memmove` calls this
+  // where `d` lies before `s` and they overlap.
+  if (n >= 8) {
+    u8 *z = a + n - 8; u64 last = *(const u64u *)(b + n - 8);
+    while (n >= 32) { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; n -= 32; }
+    while (n > 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
+    *(u64u *)z = last;
+  } else if (n >= 4) {
+    u32 x = *(const u32u *)b, y = *(const u32u *)(b + n - 4);
+    *(u32u *)a = x; *(u32u *)(a + n - 4) = y;
+  } else if (n) {
+    u8 x = b[0], y = b[n >> 1], z = b[n - 1];
+    a[0] = x; a[n >> 1] = y; a[n - 1] = z;
+  }
   return d;
 }
 NOIDIOM __attribute__((used)) void *memset(void *d, int c, rt_size n) {

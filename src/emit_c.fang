@@ -598,7 +598,7 @@ fn Comp.ex_in(mut self, n: i64) {
         }
         .Local => { self.local_c(nd.x) }
         .FnRef => { self.w(if nd.ty == self.t_i64 { "(i64)K{nd.x}" } else { "(void*)&C{nd.x}" }) }
-        .Bin => { self.bin_c(n, nd) }
+        .Bin => { if not self.together_c(n) { self.bin_c(n, nd) } }
         .Un => {
             if nd.op == Op.Not { self.w("(!") } else {
                 self.w("((")
