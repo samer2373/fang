@@ -22,7 +22,11 @@ fn read_image(data: str, most: i64) -> Result<Canvas, str> {
 fn image_size(data: str) -> ?ImageSize {
     if data.starts_with("\x89PNG\r\n\x1a\n") {
         if data.len < 24 or data[12..16] != "IHDR" { return none }
-        return ImageSize{width: __be4(data, 16), height: __be4(data, 20)}
+        let w = __be4(data, 16)
+        let h = __be4(data, 20)
+        // (no PNG has such a size, and width * height shall fit into a number)
+        if w == 0 or h == 0 or w >= 1 << 31 or h >= 1 << 31 { return none }
+        return ImageSize{width: w, height: h}
     }
     if not data.starts_with("\xff\xd8") { return none }
     var j = JpegReader__{s: data}
