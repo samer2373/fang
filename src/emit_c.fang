@@ -1850,14 +1850,34 @@ fn Comp.find_sized(mut self, usual: List<bool>) {
     var calls: List<i64> = []
     for i in 1..self.insts.len { if usual[i] and self.insts[i].done { self.calls_under(self.insts[i].body, mut calls) } }
     for c in calls { if c > 0 { times[c] += 1 } }
+    // `own`: the nodes of those that may be; `whole`: with what is written into them in turn, -1 as long as nobody has asked
+    var own = [0; self.insts.len]
     for i in 1..self.insts.len {
         let f = self.insts[i]
         if not usual[i] or not f.done or times[i] == 0 or times[i] > 6 or self.fns[f.decl].ext != 0 or self.files[self.fns[f.decl].file].is_std { continue }
         var size = 0
-        self.sized[i] = self.few_nodes(f.body, i, mut size) and size * times[i] <= MOST_SIZED and self.runs_by_param(f.body, f.body)
+        if self.few_nodes(f.body, i, mut size) and size * times[i] <= MOST_SIZED and self.runs_by_param(f.body, f.body) { own[i] = size }
     }
+    var whole = [-1; self.insts.len]
+    for i in 1..self.insts.len { self.sized[i] = own[i] > 0 and self.whole_size(i, own, times, mut whole) * times[i] <= MOST_SIZED }
 }
 const MOST_SIZED = 900          // nodes, of all copies together
+// One of these may call the next in several places, and that one a third: each copy has copies in it, six times six times six of the last. So a function counts
+// with all that is written into it, and is called like any other where that is too much. (One that is reached again from itself counts as too much.)
+fn Comp.whole_size(self, i: i64, own: List<i64>, times: List<i64>, mut whole: List<i64>) -> i64 {
+    if whole[i] >= 0 { return whole[i] }
+    whole[i] = MOST_SIZED + 1
+    var calls: List<i64> = []
+    self.calls_under(self.insts[i].body, mut calls)
+    var size = own[i]
+    for c in calls {
+        if c <= 0 or own[c] == 0 or size > MOST_SIZED { continue }
+        let inside = self.whole_size(c, own, times, mut whole)
+        if inside * times[c] <= MOST_SIZED { size += inside }
+    }
+    whole[i] = size
+    return size
+}
 fn Comp.runs_by_param(self, n: i64, body: i64) -> bool {
     var s = n
     while s != 0 {

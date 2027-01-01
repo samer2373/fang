@@ -1,0 +1,61 @@
+// Short functions with a loop over a parameter are written into the places that call them (`find_sized` in src/emit_c.fang). Here each is called six times by
+// the next one: written into each other all the way down, the first would be there 7776 times, and a release build took minutes.
+fn f0(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] *% 3 +% k }
+}
+fn f1(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] +% 1 }
+    f0(xs, n, k + 0)
+    f0(xs, n, k + 1)
+    f0(xs, n, k + 2)
+    f0(xs, n, k + 3)
+    f0(xs, n, k + 4)
+    f0(xs, n, k + 5)
+}
+fn f2(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] +% 2 }
+    f1(xs, n, k + 0)
+    f1(xs, n, k + 1)
+    f1(xs, n, k + 2)
+    f1(xs, n, k + 3)
+    f1(xs, n, k + 4)
+    f1(xs, n, k + 5)
+}
+fn f3(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] +% 3 }
+    f2(xs, n, k + 0)
+    f2(xs, n, k + 1)
+    f2(xs, n, k + 2)
+    f2(xs, n, k + 3)
+    f2(xs, n, k + 4)
+    f2(xs, n, k + 5)
+}
+fn f4(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] +% 4 }
+    f3(xs, n, k + 0)
+    f3(xs, n, k + 1)
+    f3(xs, n, k + 2)
+    f3(xs, n, k + 3)
+    f3(xs, n, k + 4)
+    f3(xs, n, k + 5)
+}
+fn f5(xs: [mut]i64, n: i64, k: i64) {
+    for j in 0..n { xs[j] = xs[j] +% 5 }
+    f4(xs, n, k + 0)
+    f4(xs, n, k + 1)
+    f4(xs, n, k + 2)
+    f4(xs, n, k + 3)
+    f4(xs, n, k + 4)
+    f4(xs, n, k + 5)
+}
+fn all(n: i64) -> i64 {
+    var xs = [1; 16]
+    f5(xs.view_mut(), n, 1)
+    var s = 0
+    for x in xs { s = s +% x }
+    return s
+}
+test "each of them six times in the next" {
+    assert all(16) == 3425107576421775264
+    assert all(3) == -5122399852455152005
+}
