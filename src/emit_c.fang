@@ -575,7 +575,7 @@ fn Comp.ex_in(mut self, n: i64) {
             }
         }
         .Float => {
-            if self.types[nd.ty].bits == 32 { self.w("((f32){self.strs[nd.x]})") } else { self.w(self.strs[nd.x]) }
+            if self.types[nd.ty].bits == 32 { self.w("({float_c(self.strs[nd.x], 32)})") } else { self.w(self.strs[nd.x]) }
         }
         .Str => { self.str_lit_c(self.strs[nd.x]) }
         .Bool => { self.w(if nd.x == 1 { "((b8)1)" } else { "((b8)0)" }) }
@@ -673,6 +673,7 @@ fn Comp.ex_in(mut self, n: i64) {
             self.w("s{k}; \})")
         }
         .ArrayLit => { self.array_lit_c(nd) }
+        .Table => { self.table_c(nd) }
         .ArrayRep => {
             let ty = self.types[nd.ty]
             let k = self.fresh()
@@ -825,6 +826,12 @@ fn Comp.array_lit_c(mut self, nd: Node) {
         self.w("(\{ ")
         self.cty(ty.elem)
         self.w(" *p{k}=(void*)F{self.rt[1]}({nd.x}*(i64)sizeof(*p{k})); ")
+    }
+    if nd.c > 0 {
+        self.w("__builtin_memcpy(p{k},Y{nd.c - 1},sizeof(Y{nd.c - 1})); (")
+        self.cty(nd.ty)
+        self.w(")\{p{k},{nd.x}\}; \})")
+        return
     }
     var a = nd.a as i64
     var i = 0
@@ -1807,6 +1814,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         }
         self.level = 0
     }
+    self.tables_c()
     self.values_c()
     self.glue_c(glue)
     let head = self.out

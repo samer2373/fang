@@ -60,6 +60,17 @@ test "trees" {
     assert to_json(u) == to_json(t)
 }
 struct Small { price: f32, qty: List<f32> }
+test "an f32 is rounded once" {
+    // by way of an f64 these end up beside the nearest one
+    let a: f32 = 7.038531e-26
+    let b: f32 = -7.038531e-26
+    assert f32_bits(a) == 363742205 and f32_bits(b) == 363742205 + 2147483648 and "{a}" == "7.038531e-26"
+    assert f32_bits(from_json<f32>("7.038531e-26")!) == 363742205 and to_json(a) == "7.038531e-26"
+    // exactly in the middle between two, and next to it
+    for p in [("16777217", 16777216.0), ("16777217.000000000000000000000001", 16777218.0), ("16777219", 16777220.0), ("16777218.999999999999999999999999", 16777218.0), ("3.4028235677973367e38", -1.0), ("3.40282356779733661637e38", f32.max as f64), ("7.006492321624085e-46", 0.0), ("7.006492321624086e-46", 1.401298464324817e-45)] {
+        assert (from_json<f32>(p.0) ?? -1.0) as f64 == p.1
+    }
+}
 test "f32 and broken text" {
     assert to_json(Small{price: 0.1, qty: [2.5, 0.3]}) == "\{\"price\":0.1,\"qty\":[2.5,0.3]\}"
     assert from_json<Small>("\{\"price\":1e39,\"qty\":[]\}") == none and from_json<f64>("1e999") == none and from_json<Json>("[-1e999]") == none
