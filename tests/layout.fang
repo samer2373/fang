@@ -1,0 +1,103 @@
+// Where values lie in memory is the compiler's business: fields in another order, optionals without a flag and narrow enums must not show.
+// Random types: tests/fuzz_layout.py
+struct Mixed { a: bool, b: i64, c: u8, d: ?i32, e: bool, f: ?i64, g: u16 }
+struct Plain { name: str, xs: List<i64>, m: Map<str, i64>, o: ?str }
+struct Turned { f: fn(i64) -> i64, name: str }
+enum Few { A, B, C }
+enum Value { Null, Flag(bool), Num(f64), Text(str), Small(u8, i32, u16) }
+enum Tree { Leaf, Two(&Tree, u8, &Tree) }
+struct Holds { k: Few, v: Value, t: ?Few }
+struct W<T> { o: ?T }
+
+fn said(k: i64, mut log: List<i64>) -> i64 { log.push(k); return k }
+fn some<T>(x: T) -> ?T { return x }
+fn no<T>(x: T) -> ?T { return none }
+fn way<T>(x: ?T) -> ?T { let y = try x; return y }
+fn first(xs: []Plain) -> ?Plain { for x in xs { return x }; return none }
+fn sum(t: Tree) -> i64 { match t { .Leaf => 1, .Two(a, n, b) => sum(a) + n as i64 + sum(b) } }
+
+test "fields in any order" {
+    let m = Mixed{a: true, b: -5, c: 200, d: 7, e: false, f: none, g: 60000}
+    assert "{m}" == "Mixed\{a: true, b: -5, c: 200, d: 7, e: false, f: none, g: 60000\}"
+    var xs = [m; 5]
+    xs[3].e = true
+    xs[3].c = 1
+    xs[3].d = none
+    xs[3].f = 9
+    assert xs[2] == m and xs[4] == m and xs[3] != m
+    assert xs[3] == Mixed{g: 60000, f: 9, e: true, d: none, c: 1, b: -5, a: true}
+    var log: List<i64> = []
+    let n = Mixed{g: said(1, mut log) as u16, a: said(2, mut log) == 2, b: said(3, mut log), d: said(4, mut log) as i32, f: said(5, mut log), e: true, c: 0}
+    assert log == [1, 2, 3, 4, 5] and n.g == 1 and n.b == 3 and n.d == 4 and n.f == 5
+}
+test "empty is not none" {
+    let z = Plain{}                 // nothing but zeros
+    assert some(z.name) != none and some(z.name)!.len == 0 and way(some(z.name)) == "" and some("") == some(z.name) and "{some(z.name)}" == ""
+    assert some(z.xs) != none and some(z.xs)!.len == 0 and way(some(z.xs)) != none
+    assert some(z.m) != none and some(z) == z and first([z]) != none and first([]) == none
+    assert z.o == none and some(z.o) != none and no(z.o) == none and W<?str>{o: none} != W<?str>{o: z.o}
+    let s: ?[]i64 = z.xs[..]
+    assert s != none and s!.len == 0
+    // it goes on as any other
+    var xs = some(z.xs)!
+    xs.push(4)
+    var t = some(z.name)!
+    t = t + "a"
+    var m = some(z.m)!
+    m["k"] = 2
+    assert xs == [4] and t == "a" and m["k"] == 2
+    var held: List<?str> = [none; 3]
+    held[1] = z.name
+    for i in 0..40 { held.push(if i % 2 == 0 { none } else { z.name }) }
+    assert held.count(|x| x == none) == 22 and held[1] == ""
+    if let x = held[0] { assert x == "never" }
+    let y = held[1] else { panic("it is there") }
+    assert y.len == 0
+}
+test "small things that may be missing" {
+    var b: List<?bool> = [none; 4]
+    b[1] = false
+    b[2] = true
+    assert "{b}" == "[none, false, true, none]" and (b[1] ?? true) == false and (b[0] ?? true) and b[2]! and not b[1]!
+    var f: List<?Few> = [none; 4]
+    f[1] = .A
+    f[2] = .C
+    assert "{f}" == "[none, A, C, none]" and (f[1] ?? .B) == .A and (f[3] ?? .B) == .B and f[2]! as i64 == 2
+    assert way(f[1]) == .A and way(f[0]) == none and some(f[0]) != none
+    let fs: List<?fn(i64) -> i64> = [none, |x| x + 1]
+    assert fs[1]!(2) == 3 and fs[0] == none
+    let t = some(Turned{f: |x| x * 2, name: ""})
+    assert t!.f(4) == 8 and no(t!) == none
+}
+test "enums that hold something" {
+    let vs: List<Value> = [.Null, .Flag(true), .Num(2.5), .Text(""), .Small(255, -7, 65535)]
+    assert "{vs}" == "[Null, Flag(true), Num(2.5), Text(), Small(255, -7, 65535)]"
+    for v in vs { assert some(v) != none and some(v)! == v and (no(v) ?? v) == v and way(some(v)) == v }
+    let h = Holds{k: .C, v: .Small(1, 2, 3), t: .A}
+    assert some(h)! == h and (some(h) ?? Holds{k: .A, v: .Null, t: none}) == h and no(h) == none and "{some(h)}" == "{h}"
+    var m: Map<Value, i64> = {}
+    for i, v in vs { m[v] = i }
+    for i, v in vs { assert m.get(v) == i }
+    let leaf = new Tree.Leaf
+    assert sum(Tree.Two(leaf, 250, new Tree.Two(leaf, 3, leaf))) == 256 and sum(some(Tree.Two(leaf, 5, leaf))!) == 7
+}
+enum E255 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254 }
+enum H255 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254(u8) }
+enum E256 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255 }
+enum H256 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255(u8) }
+enum E257 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255, V256 }
+enum H257 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67, V68, V69, V70, V71, V72, V73, V74, V75, V76, V77, V78, V79, V80, V81, V82, V83, V84, V85, V86, V87, V88, V89, V90, V91, V92, V93, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119, V120, V121, V122, V123, V124, V125, V126, V127, V128, V129, V130, V131, V132, V133, V134, V135, V136, V137, V138, V139, V140, V141, V142, V143, V144, V145, V146, V147, V148, V149, V150, V151, V152, V153, V154, V155, V156, V157, V158, V159, V160, V161, V162, V163, V164, V165, V166, V167, V168, V169, V170, V171, V172, V173, V174, V175, V176, V177, V178, V179, V180, V181, V182, V183, V184, V185, V186, V187, V188, V189, V190, V191, V192, V193, V194, V195, V196, V197, V198, V199, V200, V201, V202, V203, V204, V205, V206, V207, V208, V209, V210, V211, V212, V213, V214, V215, V216, V217, V218, V219, V220, V221, V222, V223, V224, V225, V226, V227, V228, V229, V230, V231, V232, V233, V234, V235, V236, V237, V238, V239, V240, V241, V242, V243, V244, V245, V246, V247, V248, V249, V250, V251, V252, V253, V254, V255, V256(u8) }
+test "as many variants as a byte can tell apart" {
+    let a255 = [some(E255.V254), some(E255.V0), no(E255.V0)]
+    assert a255[0]! == .V254 and a255[0]! as i64 == 254 and a255[1] == .V0 and a255[2] == none and 254 as E255 == .V254
+    let h255 = [some(H255.V254(9)), some(H255.V0), no(H255.V0)]
+    assert "{h255}" == "[V254(9), V0, none]" and h255[0]! == .V254(9) and h255[1]! == .V0
+    let a256 = [some(E256.V255), some(E256.V0), no(E256.V0)]
+    assert a256[0]! == .V255 and a256[0]! as i64 == 255 and a256[1] == .V0 and a256[2] == none and 255 as E256 == .V255
+    let h256 = [some(H256.V255(9)), some(H256.V0), no(H256.V0)]
+    assert "{h256}" == "[V255(9), V0, none]" and h256[0]! == .V255(9) and h256[1]! == .V0
+    let a257 = [some(E257.V256), some(E257.V0), no(E257.V0)]
+    assert a257[0]! == .V256 and a257[0]! as i64 == 256 and a257[1] == .V0 and a257[2] == none and 256 as E257 == .V256
+    let h257 = [some(H257.V256(9)), some(H257.V0), no(H257.V0)]
+    assert "{h257}" == "[V256(9), V0, none]" and h257[0]! == .V256(9) and h257[1]! == .V0
+}
