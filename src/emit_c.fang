@@ -2083,9 +2083,13 @@ fn Comp.uses_c(self) -> bool {
     for i in 1..self.insts.len { if self.fns[self.insts[i].decl].ext != 0 { return true } }
     return false
 }
+// (a path that begins with a name gets `./` in front: a folder called `@x` or `-x` would be an option for the C compiler)
 fn Comp.extern_path(self, x: Extern) -> str {
-    return if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir.starts_with("/") or x.dir.starts_with(".") { "" } else { "./" }}{x.dir}{x.name}" } else { x.name }
+    if not x.name.contains("/") and not x.name.ends_with(".c") or rooted(x.name) { return x.name }
+    return "{if rooted(x.dir) or x.dir.starts_with(".") { "" } else { "./" }}{x.dir}{x.name}"
 }
+// `/x`, `C:/x`
+fn rooted(path: str) -> bool { return path.starts_with("/") or path.len > 2 and is_alpha(path[0]) and path[1] == ':' and (path[2] == '/' or path[2] == '\\') }
 // What the C functions in use come from. A name with a `/` or an ending in `.c` is a file next to the Fang source.
 fn Comp.used_c(self) -> List<str> {
     var out = List<str>{}

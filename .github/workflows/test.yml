@@ -17,7 +17,8 @@ jobs:
           done
       - run: ./build.sh
       - run: sudo apt-get install -y -qq python3-pil
-      - run: python3 tests/run.py ./fang
+      - if: ${{ !cancelled() }}
+        run: python3 tests/run.py ./fang
   native:
     strategy:
       fail-fast: false
@@ -32,11 +33,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
       - run: ./build.sh
-      - run: python3 tests/platform_test.py ./fang ${{ matrix.target }} /tmp/fang-work
-      - run: python3 tests/tools_test.py ./fang
-      - run: python3 tests/packages_test.py ./fang
-      - run: python3 tests/mcp_test.py ./fang
-      - run: python3 tests/library_test.py ./fang native
+      - if: ${{ !cancelled() }}
+        run: python3 tests/platform_test.py ./fang ${{ matrix.target }} /tmp/fang-work
+      - if: ${{ !cancelled() }}
+        run: python3 tests/tools_test.py ./fang
+      - if: ${{ !cancelled() }}
+        run: python3 tests/packages_test.py ./fang
+      - if: ${{ !cancelled() }}
+        run: python3 tests/mcp_test.py ./fang
+      - if: ${{ !cancelled() }}
+        run: python3 tests/library_test.py ./fang native
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -52,11 +58,16 @@ jobs:
           mkdir -p /d/tmp /c/tmp
       - shell: pwsh
         run: ./build.ps1
-      - run: python tests/platform_test.py fang.exe windows-x64 C:/fang-work
-      - run: python tests/tools_test.py fang.exe
-      - run: python tests/packages_test.py fang.exe
-      - run: python tests/mcp_test.py fang.exe
-      - run: python tests/library_test.py fang.exe
+      - if: ${{ !cancelled() }}
+        run: python tests/platform_test.py fang.exe windows-x64 C:/fang-work
+      - if: ${{ !cancelled() }}
+        run: python tests/tools_test.py fang.exe
+      - if: ${{ !cancelled() }}
+        run: python tests/packages_test.py fang.exe
+      - if: ${{ !cancelled() }}
+        run: python tests/mcp_test.py fang.exe
+      - if: ${{ !cancelled() }}
+        run: python tests/library_test.py fang.exe
   wasm:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -67,9 +78,12 @@ jobs:
         with: { node-version: 24 }
       - run: python3 -m venv /tmp/z && /tmp/z/bin/pip install -q --require-hashes -r .github/zig.txt && echo $(dirname $(/tmp/z/bin/python -c "import ziglang; print(ziglang.__file__)")) >> "$GITHUB_PATH"
       - run: ./build.sh
-      - run: python3 tests/platform_test.py ./fang wasm /tmp/fang-work node --no-warnings tests/wasi.mjs
-      - run: python3 tests/web_par_test.py ./fang $(which google-chrome)
-      - run: python3 tests/library_test.py ./fang wasm
+      - if: ${{ !cancelled() }}
+        run: python3 tests/platform_test.py ./fang wasm /tmp/fang-work node --no-warnings tests/wasi.mjs
+      - if: ${{ !cancelled() }}
+        run: python3 tests/web_par_test.py ./fang $(which google-chrome)
+      - if: ${{ !cancelled() }}
+        run: python3 tests/library_test.py ./fang wasm
   # the C file that everything begins with can be made again from the source, by a compiler that is older than it
   seed:
     runs-on: ubuntu-24.04
@@ -90,4 +104,5 @@ jobs:
           if ! git rev-parse -q --verify refs/tags/v1.0.0; then echo "there is no 1.0 yet"; exit 0; fi
           git worktree add /tmp/first v1.0.0 && (cd /tmp/first && ./build.sh)
           python3 tests/compat.py ./fang /tmp/first/fang v1.0.0
-      - run: python3 tests/long_test.py ./fang 3
+      - if: ${{ !cancelled() }}
+        run: python3 tests/long_test.py ./fang 3
