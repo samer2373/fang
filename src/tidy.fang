@@ -121,6 +121,7 @@ fn Comp.tidy_loops(mut self) {
     if self.no_tidy or self.uses_c() { return }
     self.find_makers()
     let n = self.insts.len
+    self.find_rings()
     for i in 1..n {
         let f = self.insts[i]
         if f.done and f.body != 0 and not self.files[self.fns[f.decl].file].is_std {
@@ -163,6 +164,7 @@ fn Comp.frees_all(mut self, inst: i64) -> bool {
 }
 // Does it call itself, other than as the last thing it does?
 fn Comp.comes_back(mut self, inst: i64) -> bool {
+    if inst >= self.rings.len or self.rings[inst] == 0 { return false }
     let f = self.insts[inst]
     var seen = [false; self.makes.len]
     var todo: List<i64> = []
@@ -172,11 +174,53 @@ fn Comp.comes_back(mut self, inst: i64) -> bool {
     while todo.len > 0 {
         let i = todo.pop()!
         if i == inst { return true }
-        if i >= seen.len or seen[i] { continue }
+        if i >= seen.len or seen[i] or self.rings[i] != self.rings[inst] { continue }
         seen[i] = true
         self.calls_in(self.insts[i].body, false, mut todo)
     }
     return false
+}
+// Functions that call each other in a circle get the same number, all others 0. (Tarjan, Depth-first search and linear graph algorithms, 1972.)
+struct Rings { calls: List<List<i64>>, order: List<i64>, low: List<i64>, stack: List<i64>, count: i64 }
+fn Comp.find_rings(mut self) {
+    let n = self.insts.len
+    self.whole_calls = true
+    self.rings = [0; n]
+    var r = Rings{calls: [[]; n], order: [0; n], low: [0; n]}
+    for i in 1..n { self.calls_in(self.insts[i].body, false, mut r.calls[i]) }
+    // (its own stack of where it is: a chain of calls may be long)
+    for first in 1..n {
+        if r.order[first] != 0 { continue }
+        var path = [(first, 0)]
+        while path.len > 0 {
+            let (i, k) = path[path.len - 1]
+            if k == 0 {
+                r.count += 1
+                r.order[i] = r.count
+                r.low[i] = r.count
+                r.stack.push(i)
+            }
+            if k < r.calls[i].len {
+                path[path.len - 1] = (i, k + 1)
+                let c = r.calls[i][k]
+                if r.order[c] == 0 { path.push((c, 0)) } else if r.low[c] > 0 {
+                    r.low[i] = min(r.low[i], r.order[c])
+                    if c == i { self.rings[i] = i }
+                }
+                continue
+            }
+            path.pop()
+            if path.len > 0 { r.low[path[path.len - 1].0] = min(r.low[path[path.len - 1].0], r.low[i]) }
+            if r.low[i] != r.order[i] { continue }
+            let alone = r.stack[r.stack.len - 1] == i
+            while true {
+                let c = r.stack.pop()!
+                r.low[c] = 0                // done with
+                if not alone { self.rings[c] = i }
+                if c == i { break }
+            }
+        }
+    }
 }
 // `last`: the function is at its end after `first`, and calls that nothing comes after do not count
 fn Comp.calls_in(self, first: i64, last: bool, mut calls: List<i64>) {
