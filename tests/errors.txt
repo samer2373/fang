@@ -2278,3 +2278,23 @@ fn main() {
 fn main() {
     try { print(1) }
 }
+### unknown-method: works in the list itself
+fn main() {
+    var xs = [1, 2]
+    xs.retain(|x| x > 1)
+}
+### unknown-method: this is a list already
+fn main() {
+    let m = {"a": 1}
+    print(m.keys.to_list())
+}
+### unknown-method: m[k, start]
+fn main() {
+    var m = {"a": 1}
+    m.entry("a")
+}
+### syntax: 0xFFFFFFFF
+fn main() {
+    let u: u32 = 1
+    print(~u)
+}

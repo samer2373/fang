@@ -2519,6 +2519,23 @@ fn reverse<T>(xs: [mut]T) {
         j -= 1
     }
 }
+// Every element becomes `x`.
+fn fill<T>(xs: [mut]T, x: T) {
+    for i in 0..xs.len { when T is Lists { xs[i] = __dup(x) } else { xs[i] = x } }
+}
+// The elements of `ys`, as many as there are in `xs`. Both may be parts of one list, also parts that overlap.
+fn copy_from<T>(xs: [mut]T, ys: []T) {
+    if xs.len != ys.len { panic("copy_from: {ys.len} elements do not fit in the place of {xs.len}") }
+    if __ptr(xs) <= __ptr(ys) {
+        for i in 0..xs.len { when T is Lists { xs[i] = __dup(ys[i]) } else { xs[i] = ys[i] } }
+    } else {
+        var i = xs.len
+        while i > 0 {
+            i -= 1
+            when T is Lists { xs[i] = __dup(ys[i]) } else { xs[i] = ys[i] }
+        }
+    }
+}
 fn copy<T>(xs: []T) -> [mut]T {
     if xs.len == 0 { return [] }
     let out = [xs[0]; xs.len]

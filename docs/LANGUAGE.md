@@ -472,7 +472,7 @@ Always there:
 - `is_terminal()`: does `print` go to a terminal?
 - `run_process(argv) -> i64` (exit code); `run_capture(argv, input) -> Output` with `code`, `out` and `err`. No shell is involved.
 - `min max abs clamp(x, lo, hi) sqrt floor ceil round sin cos tan atan atan2 exp ln log2 log10 pow popcount clz ctz PI TAU E`
-- `sort sort_by reverse swap copy sum map filter hash`; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional.
+- `sort sort_by reverse swap copy sum map filter hash`; `xs[a..b].fill(x)` and `xs[a..b].copy_from(ys)`, of the same length, also inside one list; `filter_map(|x| ...) partition(|x| ...) sorted() sort_by_key(|x| ...) zip(ys)`; `any(|x| ...) all(|x| ...) count(|x| ...) find(|x| ...) fold(start, |total, x| ...) largest() smallest()`: the last two and `find` give an optional.
   A chain like `xs.filter(..).map(..).sum()` runs as one loop, without lists in between, if nobody can notice: where more than one step prints or the like, each step is finished before the next one begins
 
 **List** `push pop last first get(i) insert(at, x) remove(at) index_of has join(sep) append(slice) truncate clear view view_mut len`.
