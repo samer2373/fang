@@ -1461,12 +1461,12 @@ fn __keep_end(mut m: Moved__) {
     __give_back(m.mark + n, m.base)
     __set_slot(47, ends)
     if m.gen {
-        m.limit = if m.base == 0 { 0 } else { m.long * 4 + max(m.base, max(m.walked * 4, n * 3)) }
+        m.limit = if m.base == 0 { 0 } else { m.long * 4 + max(m.base, max(m.walked * 4, n * 2)) }
         __keep_old(mut m, n, m.mark + n)
         return
     }
     // (a list that grows on takes three times its size at first; a long text loses its room here, and takes four times its size until it has some again)
-    m.limit = if m.base == 0 { n } else { n * 3 + m.long * 4 + max(m.base, m.walked * 2) }
+    m.limit = if m.base == 0 { n } else { n * 2 + m.long * 4 + max(m.base, m.walked * 2) }
 }
 // Was the list at `p` gone through before, as part of something else? And is it not too deep in others?
 fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {

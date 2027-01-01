@@ -102,6 +102,19 @@ fn __lit_str(mut b: List<u8>, s: str) {
 }
 
 // ---- processes ----
+// Wipes every environment variable but the `names` (with commas between them), before the program starts.
+fn __env_only(names: str) {
+    let sp = __slot(3)
+    var p = sp + 16 + __load(sp) * 8
+    while __load(p) != 0 {
+        let e = __from_cstr(__load(p))
+        var keep = false
+        for n in names.split(',') { if n.len > 0 and e.starts_with("{n}=") { keep = true } }
+        // the text itself, not only the way to it: `/proc/self/environ` shows the same memory
+        if not keep { __zero(__load(p), e.len) }
+        p += 8
+    }
+}
 // The kernel refuses everything but computing and printing from here on, for this process and its threads.
 // `allow`: 1 = may read files, 2 = may write files, 8 = may use the network, 16 = may show a window, 64 = may connect to others.
 // (4, may start programs, and 32, may call C: there is no lock then, for it would hold for the started programs as well.)

@@ -138,6 +138,8 @@ fn Comp.lex(mut self, from: i64, to: i64, nl: bool) {
     var i = from
     var depth = 0                       // open parentheses, inside which a line may go on; braces inside them start afresh
     var outer = List<i64>{}
+    // `#!/usr/bin/env -S fang run`: for the shell
+    if i + 1 < to and s[i] == '#' and s[i + 1] == '!' { while i < to and s[i] != '\n' { i += 1 } }
     while i < to {
         let c = s[i]
         if c == ' ' or c == '\t' or c == '\r' {

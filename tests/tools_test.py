@@ -31,6 +31,10 @@ tool("allow none", ["run", "--allow", "none", "power.fang"], 1, "not-allowed")
 for e in ("sheet", "voxel", "sql", "search"): tool(f"example {e}", ["test", f"../examples/{e}/main.fang"], 0, "ok")
 tool("allow window", ["check", "--allow", "window", "window.fang"], 0, "ok")  # what opening one needs is part of it
 tool("allow no window", ["check", "--allow", "read", "window.fang"], 1, "not-allowed", "--allow window")
+os.environ["FANG_SECRET"] = "hunter2"
+tool("env wiped", ["run", "--env", "LANG", "power_env.fang"], 0, "- ")
+tool("env none", ["run", "--env", "none", "power_env.fang"], 1, "not-allowed")
+del os.environ["FANG_SECRET"]
 tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "2999997", *(["locked true"] if linux else ["no second lock"]))
 open(f"{t}/f.fang", "w", newline="", encoding="utf-8").write('fn main() {\nif true {\nprint("x")\n}\n}\n'); tool("fmt", ["fmt", f"{t}/f.fang"], 0); n += 1
 if open(f"{t}/f.fang", encoding="utf-8").read() != 'fn main() {\n    if true {\n        print("x")\n    }\n}\n': bad.append("fmt did not format")

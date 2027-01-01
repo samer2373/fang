@@ -283,7 +283,8 @@ fn usage() {
     print("  fang emit-c FILE         print the generated C\n")
     print("  --release / --dev        choose the backend for run, build and test")
     print("  --locked                 refuse packages that are not in fang.pkgs, or not exactly the version it names")
-    print("  --allow none|read,write,run,net,connect,window   refuse, at compile time and in the kernel, anything else")
+    print("  --allow none|read,write,run,net,connect,window,c refuse, at compile time and in the kernel, anything else")
+    print("  --env none|NAME,NAME     wipe every other environment variable before the program starts")
     print("  --grade                  with hunt: plant bugs and see whether the contracts notice")
     print("  --only NAME, --runs N    with hunt: one function, inputs per function; with test: only tests whose name contains NAME")
     print("  --json                   machine-readable errors and results")
@@ -514,8 +515,15 @@ fn audit(mut c: Comp, json: bool) {
     print("\e[1mand nothing else\e[0m: no other files, programs or network, no {if native { "other " } else { "" }}foreign code, no system calls of its own")
 }
 
-fn refuse(mut c: Comp, allow: i64) {
+// `envs`: the environment variables that the program may see, "none", or "" if nothing was said about them
+fn refuse(mut c: Comp, allow: i64, envs: str) {
     c.cur_inst = 0
+    for p in c.powers() {
+        if p.name != "env" { continue }
+        if envs == "none" { c.err(p.pos, "not-allowed", "the program can see environment variables: {p.chain}", "remove the call, or name what it may see: `--env HOME,LANG`") }
+        if envs == "" and allow >= 0 { c.warns.push(Diag{code: "env", msg: "`--allow` leaves environment variables visible, and they may hold passwords: {p.chain}", pos: p.pos, fix: "add `--env none`, or name what the program may see: `--env HOME,LANG`", warn: true}) }
+    }
+    if allow < 0 { return }
     if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
         let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else if p.name == "connect" { 64 } else { 0 }
@@ -535,6 +543,18 @@ fn main() {
     if argv.len == 2 and argv[1] == "guide" {
         write_out(GUIDE)
         exit(0)
+    }
+    // `fang help`, `fang --help`, and `--help` behind any command, but not what belongs to a program that is run
+    if argv.len >= 2 {
+        var asked = argv[1] == "help" or argv[1] == "--help" or argv[1] == "-h"
+        for a in argv[2..] {
+            if not a.starts_with("-") { break }
+            if a == "--help" or a == "-h" { asked = true }
+        }
+        if asked {
+            usage()
+            exit(0)
+        }
     }
     if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
     if argv.len >= 2 and argv[1] == "bind" { bind_header(argv[2..]) }
@@ -572,6 +592,7 @@ fn main() {
     var target = own
     var asked = false
     var allow = -1        // -1 = no limits; else 1 read + 2 write + 4 run + 8 network + 16 window + 32 C + 64 connections out
+    var envs = ""
     var i = 2
     while i < argv.len {
         let a = argv[i]
@@ -611,6 +632,17 @@ fn main() {
                         eprint("--allow takes none, or a list of read,write,run,net,connect,window,c")
                         exit(2)
                     }
+                }
+            }
+        } else if a == "--env" and i + 1 < argv.len {
+            i += 1
+            envs = argv[i]
+            for w in envs.split(',') {
+                var fine = w.len > 0
+                for b in w { if not is_ident(b) { fine = false } }
+                if not fine {
+                    eprint("--env takes none, or the names of environment variables with commas between them")
+                    exit(2)
                 }
             }
         } else if a == "-g" {
@@ -654,8 +686,8 @@ fn main() {
             eprint("fang profile works on Linux only (x64 and arm64) so far")
             exit(2)
         }
-        if allow >= 0 or debug {
-            eprint("fang profile cannot be used together with {if debug { "-g" } else { "--allow" }}")
+        if allow >= 0 or envs != "" or debug {
+            eprint("fang profile cannot be used together with {if debug { "-g" } else if allow >= 0 { "--allow" } else { "--env" }}")
             exit(2)
         }
         release = true
@@ -664,11 +696,16 @@ fn main() {
     let t0 = clock_ns()
     if cmd == "hunt" { hunt(file, only, runs, patch, quiet, json, grade, argv[0]) }
     var c = front(file, "", "")
-    if allow >= 0 and c.sym_fn[c.intern("main")] != 0 {
-        c = front(file, "", "fn __main() \{\n{if target.starts_with("linux") and (allow & 36) == 0 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
-        if not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
-        if (allow & 32) != 0 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
-        if (allow & 4) != 0 and target.starts_with("linux") and not quiet { eprint("note: with `run`, --allow is checked while compiling and there is no second lock in the kernel: it would hold for the programs that are started, too") }
+    if envs != "" and cmd == "test" {
+        eprint("--env works with run, build and check, not with test")
+        exit(2)
+    }
+    if (allow >= 0 or envs != "") and c.sym_fn[c.intern("main")] != 0 {
+        let only_env = if envs != "" { "    __env_only(\"{if envs == "none" { "" } else { envs }}\")\n" } else { "" }
+        c = front(file, "", "fn __main() \{\n{only_env}{if allow >= 0 and target.starts_with("linux") and (allow & 36) == 0 { "    __lock({allow})\n" } else { "" }}    main()\n\}\n")
+        if allow >= 0 and not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
+        if allow >= 0 and (allow & 32) != 0 and not quiet { eprint("note: C code is not limited: with it, --allow is checked in the Fang part only and there is no second lock") }
+        if allow >= 0 and (allow & 4) != 0 and target.starts_with("linux") and not quiet { eprint("note: with `run`, --allow is checked while compiling and there is no second lock in the kernel: it would hold for the programs that are started, too") }
         c.entry = "__main"
     }
     if locked { check_locked(pkg_root(file), c.units[..]) }
@@ -680,7 +717,7 @@ fn main() {
     c.no_tidy = env("FANG_TIDY") == "off"
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
-    if c.diags.len == 0 and allow >= 0 { refuse(mut c, allow) }
+    if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs) }
     let t2 = clock_ns()
     if c.diags.len == 0 and c.uses_c() {
         // C code needs the C compiler and the system's C library

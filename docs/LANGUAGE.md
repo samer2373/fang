@@ -426,6 +426,10 @@ the call chain that proves it. `fang run --allow none FILE` refuses to compile a
 also locks the process in the kernel. `--allow read,write,run,net,connect,window,c` (`net`: be a server, `connect`: call others, `c`: call C libraries) loosens it. Works with `build` too. The check
 is about what the code could do: a program that uses `Store` needs `write` even if it only calls `memory_store()`.
 
+Passwords are often in environment variables. `--env none` refuses a program that looks at them, `--env HOME,LANG` lets it see these two: the others are wiped from its memory before `main` starts,
+also where C code, started programs or `/proc/self/environ` would look. It works with `run` and `build`, with and without `--allow`; without it `--allow` warns. What is given on the command line or as
+standard input is always visible to the program.
+
 ## Text
 
 `"{expr}"` interpolates; `{x:8}` puts it right in 8 characters, `{x:<8}` left, `{n:02}` fills with zeros, `{x:<{w}}` as wide as the number `w` says, `{x:.3}` prints 3 decimals, `{n:x}` and `{n:02X}` hexadecimal, `{n:b}` binary, `{c:c}` the character with this number (a `u8` is a byte of a text and is written as it is), `{n:,}` `{x:,.2}` `{n:12,}` 1,234,567. In a text `\n \t \r \0 \e \\ \" \{`, a byte `\xFF` and

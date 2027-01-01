@@ -408,7 +408,7 @@ fn Comp.powers(mut self) -> List<Power> {
             }
         }
         // what a window needs to open (on Linux a secret from a file) is part of `window`, as `__lock` lets it be
-        for j in 0..if lib and nm == "open_window" { 0 } else { f.ncalls } {
+        for j in 0..if lib and (nm == "open_window" or nm == "__lock") { 0 } else { f.ncalls } {
             let c = self.calls[f.first_call + j] as i64
             if c < 0 { continue }
             if not seen[c] {

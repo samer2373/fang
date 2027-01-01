@@ -59,6 +59,14 @@ for r in rep:                                   # every suggested test must comp
 tool("grade", ["hunt", "../examples/hunt.fang", "--grade"], 0, "ok ", "planted bugs caught")
 tool("audit", ["audit", "power.fang"], 0, "main -> helper -> load -> read_file", no=("run other",))
 tool("allow none", ["run", "--allow", "none", "power.fang"], 1, "not-allowed")
+os.environ["FANG_SECRET"] = "hunter2"
+tool("env open", ["run", "--allow", "read", "power_env.fang"], 0, "hunter2 true true", "warning", "main -> env")
+tool("env named", ["run", "--allow", "read", "--env", "HOME", "power_env.fang"], 0, "- true false", no=("warning",))
+tool("env named release", ["run", "--release", "--env", "HOME,LANG", "power_env.fang"], 0, "- true false")
+tool("env none", ["run", "--env", "none", "power_env.fang"], 1, "not-allowed", "main -> env")
+tool("env wrong", ["run", "--env", "A=b", "power_env.fang"], 2, "--env takes none")
+del os.environ["FANG_SECRET"]
+for a in (["help"], ["--help"], ["run", "--help"], ["build", "-h"]): tool(f"help {a}", a, 0, "fang run   FILE")
 tool("allow read", ["run", "--allow", "read", "power.fang"], 0, "locked true 2999997")
 tool("allow read release", ["run", "--release", "--allow", "read", "power.fang"], 0, "locked true 2999997")
 tool("allow write only", ["run", "--allow", "write", "power_files.fang"], 1, "not-allowed")

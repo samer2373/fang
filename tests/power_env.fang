@@ -1,0 +1,3 @@
+#!/usr/bin/env -S fang run
+fn secret() -> str { return env("FANG_SECRET") ?? "-" }
+fn main() { print("{secret()} {env("HOME") != none} {(read_file("/proc/self/environ") ?? "").contains("hunter2")}") }
