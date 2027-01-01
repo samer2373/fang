@@ -25,6 +25,7 @@ struct Ends { on: bool, hold: bool = true, size: i64, calls: bool, skips: bool, 
 struct Moves { how: i64, on: i64, past: i64 }
 
 const MOST_ROOTS = 16
+const MOST_LOOPS = 16           // small loops inside: each mover is a bit in `on`, and two of these sets are one number in `tests_c`
 const AT_REST = Moves{how: 0}
 const WILD = Moves{how: -1}
 
@@ -88,7 +89,11 @@ fn Comp.look_over(self, n: i64, mut e: Ends) -> bool {
             var a = nd.b as i64
             while a != 0 {
                 let x = self.nodes[a]
-                if x.flag == 1 and is_path(x.kind) { e.touched.push(a) }
+                if x.flag == 1 and is_path(x.kind) {
+                    e.touched.push(a)
+                    // whatever it was before, nobody knows what it is now
+                    if x.kind == NK.Local { e.stepped.set(x.x, 0) }
+                }
                 if not self.only_numbers(x.ty, 0) and (x.flag == 1 or self.types[x.ty].kind != TyK.Slice or self.types[x.ty].mutable and not self.only_numbers(self.types[x.ty].elem, 0)) { e.deep = true }
                 if not self.look_over(a, mut e) { return false }
                 a = x.next
@@ -113,7 +118,7 @@ fn Comp.look_over(self, n: i64, mut e: Ends) -> bool {
         .ForRange => {
             let a = self.nodes[nd.a]
             let b = self.nodes[nd.b]
-            if not self.few(nd) or b.x <= a.x or e.depth > 1 { return false }
+            if not self.few(nd) or b.x <= a.x or e.depth > 1 or e.movers.len == MOST_LOOPS { return false }
             e.inner.set(nd.x, true)
             e.movers.push(Mover{l: nd.x, lo: a.x, hi: b.x - 1})
             e.depth += 1
