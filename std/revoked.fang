@@ -539,14 +539,26 @@ fn __fewer_lists(but: i64) {
     }
 }
 
+// As `__pieces`, but `none` if there are more than any list has beside its entries. Nobody knows yet who made it: 100 MB of the smallest pieces
+// would take 1.5 GB to note down.
+fn __few_pieces(d: str, from: i64, to: i64) -> ?List<DerPiece__> {
+    var at = from
+    for _n in 0..100 {
+        if at >= to { return __pieces(d, from, to) }
+        let e = __der_at(d, at, to)
+        if e < 0 { return none }
+        at += (e >> 40) + (e & 0xFFFFFFFFFF)
+    }
+    return none
+}
 struct RevokedList__ { issuer: str, how: str, signed: str, signature: str, from: i64, until: i64, at: i64, to: i64, scope: str }
 // The frame of a list, without a look at its entries: those are d[at..to].
 fn __list_head(d: str) -> ?RevokedList__ {
-    let top = try __pieces(d, 0, d.len)
-    if top.len != 1 { return none }
-    let three = try __inside(d, top[0], 0x30)
-    if three.len != 3 or three[2].kind != 3 or three[2].to - three[2].at < 2 or d[three[2].at] != 0 { return none }
-    let f = try __inside(d, three[0], 0x30)
+    let top = try __few_pieces(d, 0, d.len)
+    if top.len != 1 or top[0].kind != 0x30 { return none }
+    let three = try __few_pieces(d, top[0].at, top[0].to)
+    if three.len != 3 or three[0].kind != 0x30 or three[1].kind != 0x30 or three[2].kind != 3 or three[2].to - three[2].at < 2 or d[three[2].at] != 0 { return none }
+    let f = try __few_pieces(d, three[0].at, three[0].to)
     let newer = f.len > 0 and f[0].kind == 2
     if newer and d[f[0].at..f[0].to] != "\x01" { return none }
     var i = if newer { 1 } else { 0 }
@@ -564,10 +576,12 @@ fn __list_head(d: str) -> ?RevokedList__ {
     }
     if i < f.len {
         if not newer or i + 1 != f.len { return none }
-        let list = try __inside(d, f[i], 0xA0)
-        if list.len != 1 { return none }
-        for e in try __inside(d, list[0], 0x30) {
-            let p = try __inside(d, e, 0x30)
+        if f[i].kind != 0xA0 { return none }
+        let list = try __few_pieces(d, f[i].at, f[i].to)
+        if list.len != 1 or list[0].kind != 0x30 { return none }
+        for e in try __few_pieces(d, list[0].at, list[0].to) {
+            if e.kind != 0x30 { return none }
+            let p = try __few_pieces(d, e.at, e.to)
             if p.len < 2 or p.len > 3 or p[0].kind != 6 or p[p.len - 1].kind != 4 or p.len == 3 and (p[1].kind != 1 or p[1].to - p[1].at != 1) { return none }
             let what = hex(d[p[0].at..p[0].to])
             if what == "551d1c" {
