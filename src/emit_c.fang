@@ -1185,9 +1185,28 @@ fn Comp.rare_c(mut self, nd: Node) {
     while n != 0 {
         let l = self.nodes[n].x
         self.w("l{l}=c{l}; ")
+        self.scalar_c("l{l}", self.locals[l].ty, 0)
         n = self.nodes[n].next
     }
     self.w("\}\n")
+}
+// To copy a list means to copy two or three numbers that lie side by side, and clang does it with a vector. Then it keeps them in one between the copies, too, and
+// that is the loop itself: in each round they are taken out of it to compare an index with a length (see src/turns.fang, and there for the empty assembly).
+fn Comp.scalar_c(mut self, path: str, t: i64, depth: i64) {
+    let ty = self.types[t]
+    if ty.kind == TyK.Str or ty.kind == TyK.Slice {
+        self.w("__asm__(\"\" : \"+r\"({path}.p), \"+r\"({path}.n)); ")
+    } else if ty.kind == TyK.Ref or ty.kind == TyK.Int and ty.bits >= 32 {
+        self.w("__asm__(\"\" : \"+r\"({path})); ")
+    } else if ty.kind == TyK.Struct and depth < 3 and ty.nfields <= 8 {
+        for i in 0..ty.nfields { self.scalar_c("{path}.f{i}", self.fields[ty.fields + i].ty, depth + 1) }
+    } else if t == self.t_moved {
+        // what the loop asks in each round
+        for i in 0..ty.nfields {
+            let nm = self.syms[self.fields[ty.fields + i].sym]
+            if nm == "mark" or nm == "limit" { self.scalar_c("{path}.f{i}", self.t_i64, depth + 1) }
+        }
+    }
 }
 // Before `break` or `continue`: end the outermost `scratch` that was opened inside this loop.
 fn Comp.leave_loop_marks(mut self) { self.leave_from(self.loop_marks[self.loop_marks.len - 1]) }
