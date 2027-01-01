@@ -93,6 +93,15 @@ bad = {b"GARBAGE\r\n\r\n": 400, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n": 
   b"POST /echo HTTP/1.1\r\nContent-Length: -5\r\n" + H + b"\r\n": 400, b"POST /echo HTTP/1.1\r\nContent-Length: +5\r\n" + H + b"\r\nhello": 400, b"POST /echo HTTP/1.1\r\nContent-Length: 99999999999\r\n" + H + b"\r\n": 413,
   b"POST /echo HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n" + H + b"\r\n": 501, b"POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n" + H + b"\r\nzz\r\n": 400, b"POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n" + H + b"\r\n3\r\nabcde\r\n": 400,
   b"POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n" + H + b"\r\nfffffffff\r\n": 413, b"GET / HTTP/1.1\r\nX: " + b"a" * 70000 + b"\r\n\r\n": 431, b"GET / HTTP/1.1\r\nX: a\x00b\r\n" + H + b"\r\n": 400}
+# what somebody else on the way may read in another way than we do: a line feed or NUL in a length, a chunk's extension, a trailer or the address
+post = b"POST /echo HTTP/1.1\r\n" + H; chunks = post + b"Transfer-Encoding: chunked\r\n\r\n"
+for c in (b"\x0b", b"\0", b"\n", b"\r", b"\x7f"):
+    for l in (b"Transfer-Encoding: %cchunked", b"Transfer-Encoding: chunked%c"): bad[post + l.replace(b"%c", c) + b"\r\n\r\n3\r\nabc\r\n0\r\n\r\n"] = 400
+    for l in (b"Content-Length: %c3", b"Content-Length: 3%c"): bad[post + l.replace(b"%c", c) + b"\r\n\r\nabc"] = 400
+    bad[chunks + b"3;a" + c + b"b\r\nabc\r\n0\r\n\r\n"] = bad[chunks + b"3\r\nabc\r\n0;" + c + b"\r\n\r\n"] = bad[chunks + b"0\r\nA: b" + c + b"GET /x HTTP/1.1\r\n\r\n"] = bad[b"GET /a" + c + b"b HTTP/1.1\r\n" + H + b"\r\n"] = 400
+for l in (b"A : b", b" A: b", b"no colon", b": b"): bad[chunks + b"0\r\n" + l + b"\r\n\r\n"] = 400
+out = raw(chunks + b"3;a=\"b c\";d\t\r\nabc\r\n0;x\r\nA: b\tc\r\nD:\r\n\r\n"); ok("extensions and trailers", out.startswith(b"HTTP/1.1 200") and out.endswith(b"\r\n\r\nabc"), out)
+out = raw(b"CONNECT a.b:443 HTTP/1.1\r\nHost: a.b:443\r\n\r\nGET /inner HTTP/1.1\r\nHost: x\r\n\r\n"); ok("nothing after CONNECT", out.startswith(b"HTTP/1.1 404") and b"Connection: close" in out and b"inner" not in out, out)
 for q, code in bad.items():
     out = raw(q); ok("refuse", out.startswith(b"HTTP/1.1 %d" % code) or (code in (413, 431) and b"RESET" in out), (q[:90], code, out[:200]))
 # random junk and random edits of a good request; then the server must still be well
