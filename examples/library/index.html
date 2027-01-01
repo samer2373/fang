@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A Fang library in a page</title>
+<p>Word: <input id="word" value="informashun"> Nearest: <b id="out"></b></p>
+<script type="module">
+  // fang build --lib --target wasm fast.fang -o fast, and then any web server: python3 -m http.server
+  import { nearest, distance, FangError, smooth } from './fast.js';
+  const words = ['information', 'formation', 'house', 'mouse', 'weather', 'whether'];
+  const word = document.getElementById('word'), out = document.getElementById('out');
+  const show = () => { const w = words[nearest(word.value, words.join('\n'))]; out.textContent = `${w}, ${distance(word.value, w)} steps away`; };
+  word.oninput = show; show();
+  try { smooth(new Float64Array(3), 2); } catch (e) { console.log(e instanceof FangError, e.message); }
+</script>
