@@ -979,6 +979,10 @@ fang build --target web app.fang              # app.html: one page that runs the
 Targets: `linux-x64 linux-arm64 linux-riscv64 macos-arm64 macos-x64 windows-x64 windows-arm64 freebsd-x64 wasm web`. Building for a
 system other than your own needs [zig](https://ziglang.org/download) in PATH, which brings every C library. `platform()` says where a
 program runs: `"linux-x64"`, `"windows-x64"`, `"wasm"` and so on. `fang test --target NAME FILE -o OUT` builds the tests to run there.
+
+`fang release app.fang` builds for Linux, macOS and Windows at once and packs each into `dist/`, with `README.md`, `LICENSE` and what `--with FILE` names, and
+a `SHA256SUMS`; the same source gives the same files. `--url https://...` says where you will put them, and adds an `install.sh` for that address which checks
+the sums: people install with `curl -fsSL https://.../install.sh | sh`. `--target NAME`, as often as needed, picks the systems.
 The language and `std/` are the same everywhere, except:
 
 - The millisecond compile is for Linux on x86-64. Elsewhere `run` and `test` go through clang or zig,

@@ -1,0 +1,160 @@
+// `fang release`: one program for every system, packed, with checksums and a script that installs it.
+use "std/fs"
+use "std/zip"
+use "std/crypto"
+use "pkg"
+
+const SHIP_TO = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
+
+// `tool` of `src/tool.fang`; a file called `main.fang` has the name of its folder.
+fn ship_name(file: str) -> str {
+    let parts = file.replace("\\", "/").split("/")
+    let last = parts[parts.len - 1]
+    let stem = if last.ends_with(".fang") { last[..last.len - 5] } else { last }
+    var k = parts.len - 2
+    while stem == "main" and k >= 0 {
+        if parts[k] != "src" and parts[k] != "." and parts[k] != ".." and parts[k] != "" { return parts[k] }
+        k -= 1
+    }
+    return stem
+}
+// An address goes into a script, so it has nothing in it that a shell reads in its own way.
+fn plain_url(s: str) -> bool {
+    return s.starts_with("https://") and s.chars().all(|c| is_alnum_code(c))
+}
+fn is_alnum_code(c: i64) -> bool { return c < 128 and (is_alnum(c as u8) or "/:.-_~%".bytes.has(c as u8)) }
+
+fn octal(mut b: List<u8>, n: i64, digits: i64) {
+    for i in 0..digits { b.push('0' + ((n >> ((digits - 1 - i) * 3)) & 7) as u8) }
+    b.push(0)
+}
+// A tar archive, the same bytes each time: no dates, no names of users.
+fn tar(files: []ZipFile, runs: str) -> str {
+    var out: List<u8> = []
+    for f in files {
+        let from = out.len
+        out.add(f.name)
+        while out.len < from + 100 { out.push(0) }
+        octal(mut out, if f.name == runs { 493 } else { 420 }, 7)
+        octal(mut out, 0, 7)
+        octal(mut out, 0, 7)
+        octal(mut out, f.data.len, 11)
+        octal(mut out, 0, 11)
+        let sum_at = out.len
+        out.add("        0")
+        while out.len < from + 257 { out.push(0) }
+        out.add("ustar")
+        out.push(0)
+        out.add("00")
+        while out.len < from + 512 { out.push(0) }
+        var sum = 0
+        for c in out[from..] { sum += c as i64 }
+        var digits: List<u8> = []
+        octal(mut digits, sum, 6)
+        for i, c in digits { out[sum_at + i] = c }
+        out.add(f.data)
+        while out.len % 512 != 0 { out.push(0) }
+    }
+    for i in 0..1024 { out.push(0) }
+    return out.str()
+}
+const INSTALL = `#!/bin/sh
+# Installs @N@ into ~/.local/bin (or $INSTALL_DIR), after comparing its checksum:  curl -fsSL @U@/install.sh | sh
+set -eu
+main() {
+    case "$(uname -s)-$(uname -m)" in
+@C@        *) echo "there is no @N@ for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
+    esac
+    dir=${INSTALL_DIR:-$HOME/.local/bin}
+    from=${INSTALL_FROM:-@U@}
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL "$from/@N@-$t.tar.gz" -o "$tmp/@N@-$t.tar.gz"
+    curl -fsSL "$from/SHA256SUMS" -o "$tmp/sums"
+    (cd "$tmp" && grep "  @N@-$t.tar.gz\$" sums > one && if command -v sha256sum > /dev/null; then sha256sum -c one > /dev/null; else shasum -a 256 -c one > /dev/null; fi) ||
+        { echo "the checksum of @N@-$t.tar.gz is wrong; nothing was installed" >&2; exit 1; }
+    tar xzf "$tmp/@N@-$t.tar.gz" -C "$tmp"
+    mkdir -p "$dir"
+    mv "$tmp/@N@/@N@" "$dir/.@N@.new" && mv "$dir/.@N@.new" "$dir/@N@"
+    echo "installed $dir/@N@"
+    case ":$PATH:" in *":$dir:"*) ;; *) echo "add it to your PATH: export PATH=\"$dir:\$PATH\"" ;; esac
+}
+main
+`
+const SYSTEMS = {"linux-x64": "Linux-x86_64", "linux-arm64": "Linux-aarch64 | Linux-arm64", "linux-riscv64": "Linux-riscv64", "macos-arm64": "Darwin-arm64", "macos-x64": "Darwin-x86_64", "freebsd-x64": "FreeBSD-amd64"}
+
+// fang release FILE [--target NAME ...] [-o DIR] [--name NAME] [--with FILE ...] [--url ADDRESS] and what `fang build` takes
+fn ship(fang: str, words: []str) {
+    var file = ""
+    var name = ""
+    var dir = "dist"
+    var url = ""
+    var targets: List<str> = []
+    var extra: List<str> = []
+    var pass: List<str> = []
+    var i = 0
+    while i < words.len {
+        let w = words[i]
+        i += 1
+        if w == "-o" or w == "--name" or w == "--url" or w == "--target" or w == "--with" or w == "--allow" or w == "--env" {
+            if i >= words.len { give_up("`{w}` needs something behind it") }
+            let v = words[i]
+            i += 1
+            match w {
+                "-o" => { dir = v }
+                "--name" => { name = v }
+                "--url" => { url = if v.ends_with("/") { v[..v.len - 1] } else { v } }
+                "--target" => { targets.push(v) }
+                "--with" => { extra.push(v) }
+                else => { pass.append([w, v]) }
+            }
+        } else if w.starts_with("-") { pass.push(w) } else if file == "" { file = w } else { give_up("one program at a time: `{file}` or `{w}`") }
+    }
+    if file == "" { give_up("which program? `fang release FILE.fang`") }
+    if name == "" { name = ship_name(full_path(file)) }
+    if not pkg_name_ok(name) { give_up("`{name}` is no name for a program: letters, digits, `-` and `_`, 60 at most; choose one with `--name`") }
+    if url != "" and not plain_url(url) { give_up("`--url` takes the address that the files will have, beginning with https://") }
+    if targets.len == 0 { targets = SHIP_TO }
+    for f in ["README.md", "LICENSE"] { if exists(f) and not extra.has(f) { extra.push(f) } }
+    var more: List<ZipFile> = []
+    for f in extra {
+        let text = read_file(f) else {
+            give_up("cannot read {f}")
+            return
+        }
+        let path = f.replace("\\", "/").split("/")
+        more.push(ZipFile{name: "{name}/{path[path.len - 1]}", data: text})
+    }
+    if not exists(dir) and not make_dir(dir) { give_up("cannot make the folder {dir}") }
+    var sums = ""
+    var cases = ""
+    for t in targets {
+        let windows = t.starts_with("windows")
+        let exe = if windows { "{name}.exe" } else { name }
+        let at = "{dir}/.{exe}"
+        var argv = [fang, "build", "--release", "--generic", "--target", t, "--quiet", file, "-o", at]
+        argv.append(pass)
+        if run_process(argv) != 0 {
+            remove_file(at)
+            give_up("{file} was not built for {t}; nothing more was done")
+        }
+        let data = read_file(at) ?? ""
+        remove_file(at)
+        var files = [ZipFile{name: "{name}/{exe}", data: data}]
+        files.append(more)
+        let out = "{name}-{t}{if windows { ".zip" } else { ".tar.gz" }}"
+        let packed = if windows { must(zip(files)) } else { gzip(tar(files, "{name}/{exe}")) }
+        if not write_file("{dir}/{out}", packed) { give_up("cannot write {dir}/{out}") }
+        sums += "{hex(sha256(packed))}  {out}\n"
+        if let s = SYSTEMS.get(t) { cases += "        {s}) t={t} ;;\n" }
+        print("{dir}/{out}  {packed.len / 1024} KB, unpacked {data.len / 1024} KB")
+    }
+    if not write_file("{dir}/SHA256SUMS", sums) { give_up("cannot write {dir}/SHA256SUMS") }
+    print("{dir}/SHA256SUMS")
+    if url != "" and cases != "" {
+        let script = INSTALL.replace("@N@", name).replace("@U@", url).replace("@C@", cases)
+        if not write_file("{dir}/install.sh", script) { give_up("cannot write {dir}/install.sh") }
+        print("{dir}/install.sh\n\nPut these files at {url}. People then install {name} with\n    curl -fsSL {url}/install.sh | sh")
+    }
+    exit(0)
+}

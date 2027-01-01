@@ -358,6 +358,23 @@ open(f"{tmp}/deepc.fang", "w", encoding="utf-8").write('fn depth(s: str, mut at:
 open(f"{tmp}/tail.fang", "w", encoding="utf-8").write('fn go(n: i64, s: str) -> i64 {\n    if n == 0 { return s.len }\n    return go(n - 1, "{n % 1000}")\n}\nfn see(n: i64, s: str) {\n    if n % 1000000 == 0 { print("at {n} {s}") }\n    if n > 0 { see(n - 1, "{n % 1000}") }\n}\nfn a(n: i64, s: str) -> bool { return if n == 0 { s.len == 1 } else { b(n - 1, "{n % 10}") } }\nfn b(n: i64, s: str) -> bool { return if n == 0 { s.len == 2 } else { a(n - 1, "{n % 10}") } }\nfn main() {\n    print(go(3000000, ""))\n    see(1000000, "")\n    print(a(1000000, ""))\n}\n')
 tool("last calls", ["run", "--release", f"{tmp}/tail.fang"], 0, "1\nat 1000000 \nat 0 1\ntrue\n")
 for m in ("--dev", "--release"): tool(f"deep calls {m}", ["run", m, f"{tmp}/deepc.fang"], 0, "300000\n")
+# packed for others, and installed from there; what was changed on the way is refused
+if linux:
+    own = "linux-x64" if platform.machine() == "x86_64" else "linux-arm64"; n += 1; rel = f"{tmp}/ships/tool"; os.makedirs(f"{rel}/src")
+    open(f"{rel}/src/main.fang", "w").write('fn main() { print("hello {args().len}") }\n'); open(f"{rel}/NOTE", "w").write("a note\n"); said = []
+    for way in ("dist", "again"): said.append(subprocess.run([fang, "release", "src/main.fang", "--target", own, "--with", "NOTE", "--url", "https://example.com/v1/", "-o", way], capture_output=True, text=True, cwd=rel, timeout=120))
+    file = f"{rel}/dist/tool-{own}.tar.gz"; same_bytes = os.path.exists(file) and open(file, "rb").read() == open(file.replace("dist", "again"), "rb").read()
+    env = {**os.environ, "INSTALL_FROM": f"file://{rel}/dist", "INSTALL_DIR": f"{rel}/bin"}
+    if said[0].returncode or not same_bytes: bad.append(f"release: {said}")
+    else:
+        names = subprocess.run(["tar", "tzf", file], capture_output=True, text=True).stdout
+        if names != "tool/tool\ntool/NOTE\n": bad.append(f"release holds {names}")
+        import shutil
+        if shutil.which("curl"):
+            a = subprocess.run(["sh", f"{rel}/dist/install.sh"], capture_output=True, text=True, env=env); b = subprocess.run([f"{rel}/bin/tool"], capture_output=True, text=True).stdout
+            open(file, "ab").write(b"x"); c = subprocess.run(["sh", f"{rel}/dist/install.sh"], capture_output=True, text=True, env=env)
+            if a.returncode or b != "hello 1\n" or c.returncode != 1 or "checksum" not in c.stderr: bad.append(f"install: {a} {b} {c}")
+    tool("release to a strange address", ["release", "fib.fang", "--url", "https://x.com/$(id)"], 1, "beginning with https://")
 # the Tab key: the shell asks the program; where there is a bash, as it does
 for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/completes.fang", "-o", f"{tmp}/queue"], timeout=120); got = []

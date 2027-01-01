@@ -2,6 +2,7 @@
 use "std/compiler"
 use "std/growing"
 use "tools"
+use "ship"
 use "ast"
 use "habits"
 use "lex"
@@ -276,6 +277,7 @@ fn usage() {
     print("  fang copies FILE         show where lists, maps and what holds them are copied")
     print("  fang profile FILE [args] run it and show which lines and functions take the time, with --memory which take the memory (Linux)")
     print("  fang audit FILE          list everything the program can touch, with proof")
+    print("  fang release FILE        pack it for Linux, macOS and Windows into dist/, with checksums; --url ADDRESS adds a script that installs it")
     print("  fang new   DIR           start a web app with accounts, a JSON API and storage")
     print("  fang new --mcp DIR       start an MCP server: tools for AI agents, held to what you allow")
     print("  fang add   ADDRESS       get a package from a git repository into vendor/ (@VERSION for a tag or commit)")
@@ -588,6 +590,7 @@ fn main() {
     }
     if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
     if argv.len >= 2 and argv[1] == "bind" { bind_header(argv[2..]) }
+    if argv.len >= 2 and argv[1] == "release" { ship(argv[0], argv[2..]) }
     if argv.len >= 2 and argv[1] == "lsp" { language_server(argv[0]) }
     if argv.len == 6 and argv[1] == "look" { look(argv[2], argv[3], argv[4].parse_int() ?? 0, argv[5]) }
     if argv.len < 3 {
