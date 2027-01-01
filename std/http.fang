@@ -40,10 +40,11 @@ const __FILES = 65536
 // More words of a server: 11 jobs at work, 12 how many may be, 13 seconds each may take, 14 first in the queue (+1), 15 last (+1),
 // 16 first WebSocket whose end is not told yet, 17 last, 18 the highest file number so far, +1, 19 last of word 4 (+1),
 // 20 the program has a request in its hands, 21 whose turn it is: the ones of word 4 (0) or new arrivals (1),
-// 22 what stands between it and the network (std/https), 23 what that needs, 24 answers are packed.
+// 22 what stands between it and the network (std/https), 23 what that needs, 24 answers are packed,
+// 25 how many bytes of answers may wait.
 // Words of a job, a copy of this process that computes one thing: 0 its pipe, 1 process, 2-4 what it said so far,
 // 5 its connection (+1), 0 if that is gone. The table holds a job as a negative number.
-const __SERVER = 25
+const __SERVER = 26
 const __JOB = 6
 
 // Only programs on this computer reach it, but the pages in its browser are among them, also under a name of their own that leads here: what
@@ -172,6 +173,11 @@ fn Server.port(self) -> i64 {
 }
 // Refuses request bodies larger than this many bytes (10 million at first).
 fn Server.limit_body(self, bytes: i64) { __store(__handle(self.__id, "server") + 24, min(max(bytes, 0), 1 << 32)) }
+
+// Answers stay in memory until the other side has taken them. When more than this many bytes wait, for all connections together, those who have
+// taken nothing for a second are cut off; what would still go over twice as much gets a 503 instead. At first it is a quarter of the computer's
+// memory, or of FANG_MEMORY: a server in a container with less should say so. Files that are large and asked for by many belong behind a proxy.
+fn Server.limit_unread(self, bytes: i64) { __store(__handle(self.__id, "server") + 200, min(max(bytes, 1 << 20), 1 << 40)) }
 
 // From now on answers of 1 KB to 1 MB that consist of text (pages, scripts, styles, JSON) are sent packed to whoever can unpack them, which browsers can.
 // It costs about 10 ms of the server's time for each MB. Leave it off where an answer contains both a secret and something others can choose,
@@ -741,6 +747,31 @@ fn __takes_gzip(said: str) -> bool {
     }
     return false
 }
+// Is there room for `more` bytes that wait to be sent to `c`? Looked at only when a large buffer has to grow.
+fn __may_wait(s: i64, c: i64, more: i64) -> bool {
+    let need = __load(c + 48) + more
+    if need <= __load(c + 40) or need < 1 << 17 { return true }
+    if __load(s + 200) == 0 {
+        let info = [0; 16]
+        var most = if __syscall(99, __ptr(info), 0, 0, 0, 0, 0) == 0 { info[4] } else { 1 << 32 }
+        if let m = __own_env("FANG_MEMORY") { if let n = m.parse_int() { if n > 0 { most = min(most, n << 20) } } }
+        __store(s + 200, max(most / 4, 1 << 24))
+    }
+    let most = __load(s + 200)
+    let t = clock_ns()
+    var all = 0
+    for turn in 0..2 {
+        all = need
+        for fd in 0..__load(s + 144) {
+            let o = __load(__load(s + 16) + fd * 8)
+            if o <= 0 or o == c or __load(o + 40) < 1 << 17 { continue }
+            // (word 9 of the server: the program has that request in its hands)
+            if turn == 1 and t - __load(o + 64) > 1000000000 and __load(o + 48) > 0 and __load(s + 72) != fd + 1 { __hang_up(s, o) } else { all += __load(o + 40) }
+        }
+        if all <= most { return true }
+    }
+    return all <= 2 * most
+}
 fn __answer(s: i64, fd: i64, code: i64, kind: str, text: str) {
     let c = __load(__load(s + 16) + fd * 8)
     var body = text
@@ -752,6 +783,15 @@ fn __answer(s: i64, fd: i64, code: i64, kind: str, text: str) {
             body = __gzip(text, true)
             packed = "Vary: Accept-Encoding\r\nContent-Encoding: gzip\r\n"
         }
+    }
+    var code = code
+    var kind = kind
+    if not __may_wait(s, c, body.len + 1000) {
+        code = 503
+        kind = "text/plain; charset=utf-8"
+        body = "too many answers wait to be read"
+        packed = ""
+        __store(c + 104, 0)
     }
     __done(c)
     __store(s + 72, 0)
@@ -1120,7 +1160,7 @@ fn __accept_key(key: str) -> str {
 fn __live_send(s: i64, c: i64, kind: i64, data: str) -> bool {
     let sent = __load(c + 56)
     let left = __load(c + 48) - sent
-    if left > 1 << 24 {
+    if left > 1 << 24 or not __may_wait(s, c, data.len + 10) {
         __hang_up(s, c)
         return false
     }

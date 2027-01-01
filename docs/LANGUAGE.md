@@ -575,7 +575,8 @@ fn handle(req: Request) {                     // req.method path query headers b
 Answers: `req.reply(status, type, body)`, `html text json(value) error(status, message) redirect(to)`,
 `serve_file(req, dir, path)`; before them `set_header(name, value)`, `set_cookie(name, value, seconds)`. Reading:
 `cookie(name)`, `form()`, `headers.get("lower-case-name")`. `srv.wait(ms)` gives `none` when nothing came, `srv.limit_body(bytes)`
-changes the largest body (10 MB). All requests that are still on their way in may take 256 MB together, or four of the largest bodies; what is too much then gets a 503. `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
+changes the largest body (10 MB). All requests that are still on their way in may take 256 MB together, or four of the largest bodies; what is too much then gets a 503.
+`srv.limit_unread(bytes)` changes how much of the answers may wait in memory for clients that do not read them (a quarter of the computer's memory; say less in a small container). `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
 For https without a proxy in front, see `std/https`.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,

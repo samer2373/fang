@@ -1,0 +1,16 @@
+// Answers that nobody reads, see tests/http_unread_test.py.
+use "std/http"
+
+fn main() {
+    let srv = must(listen(0))
+    srv.limit_unread(100_000_000)
+    print(srv.port())
+    flush()
+    let big = "x".repeat(20_000_000)
+    while true {
+        let r = srv.next()
+        if r.path == "/big" { r.text(big) } else if r.path == "/live" {
+            if let w = r.accept() { for i in 0..60 { w.send(big[..1_000_000]) } }
+        } else { r.text("ok") }
+    }
+}

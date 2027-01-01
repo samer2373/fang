@@ -16,6 +16,12 @@ For more kinds of programs:
 - `open_lines(path)` and `csv_reader(path)` read files of any size in little memory; `for` goes over everything that has a `next` method.
 - Ready-made compilers for five systems, and a script that installs them.
 
+Safer, found by a round of attacks on our own code:
+
+- The web server refuses line feeds, NUL and other control characters in lengths, chunk extensions, trailers and addresses, which a proxy in front might read differently. Nothing is read after a `CONNECT`.
+- Unfinished WebSocket messages share a limit of memory (256 MB, or four of the largest allowed), and so do answers that nobody reads (a quarter of the computer's memory; `srv.limit_unread(bytes)`).
+- `fetch` refuses answers whose lengths contradict each other, and addresses with a `\` where the server is named.
+
 Easier to write:
 
 - A line that begins with `.name`, `+`, `and` and the like goes on with the one before it.
