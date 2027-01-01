@@ -1,0 +1,152 @@
+// Maps that grow use the memory of their old slots again, for keys or values that are numbers; lists compared as memory; big lists with much room.
+struct Pair { a: i64, b: f64 }
+fn both(a: Map<i64, i64>, mut b: Map<i64, i64>) -> i64 {
+    for i in 1000..3000 { b[i] = i }
+    var n = 0
+    for k, v in a { n += a[k] + v }
+    return n
+}
+fn check(m: Map<i64, i64>, n: i64) -> bool {
+    if m.len() != n or m.keys.len != n or m.vals.len != n { return false }
+    for i in 0..n { if m.keys[i] != i * 7 or m.vals[i] != i or m.get(i * 7) != i { return false } }
+    return m.get(-1) == none
+}
+test "a copy, and a slice from before" {
+    for start in 1..40 {
+        var m: Map<i64, i64> = {}
+        for i in 0..start { m[i * 7] = i }
+        let old = m
+        let keys = copy(m.keys)
+        var n = 0
+        for k in keys {
+            m[k + 7000000] = 1                  // it grows, and what is gone through stays what it was
+            n += k
+        }
+        assert n == start * (start - 1) / 2 * 7
+        assert check(old, start)
+        assert m.len() == start * 2
+    }
+}
+test "handed over twice" {
+    var m: Map<i64, i64> = {}
+    for i in 0..8 { m[i] = i }
+    assert both(m, mut m) == 56
+    assert m.len() == 2008
+}
+test "every kind of number, and what is none" {
+    var a: Map<u8, f64> = {}
+    var b: Map<str, i32> = {}
+    var c: Map<i32, str> = {}
+    var d: Map<f64, bool> = {}
+    var e: Map<i64, Pair> = {}
+    var f: Map<i16, List<i64>> = {}
+    for i in 0..5000 {
+        a[(i % 256) as u8] = i as f64
+        b["k{i}"] = i as i32
+        c[i as i32] = "v{i}"
+        d[i as f64 / 2.0] = i % 3 == 0
+        e[i] = Pair{a: i, b: i as f64}
+        f[i as i16, []].push(i)
+        f[(i / 2) as i16, []].push(-i)
+    }
+    assert a.len() == 256 and b.len() == 5000
+    for i in 0..5000 {
+        assert b["k{i}"] == i as i32 and c[i as i32] == "v{i}" and d[i as f64 / 2.0] == (i % 3 == 0) and e[i].a == i and e[i].b == i as f64
+        assert f[i as i16][0] == i or i < 2
+    }
+    for i in 0..256 { assert a[i as u8] == (4864 + i - if i >= 136 { 256 } else { 0 }) as f64 }
+}
+test "taking out and putting in" {
+    var m: Map<i64, i64> = {}
+    for i in 0..30000 {
+        m[i * 7] = i
+        if i % 3 == 0 { m.remove(i / 2 * 7) }
+    }
+    var n = 0
+    for k, v in m {
+        assert k == v * 7 and m.index_of(k) >= 0
+        n += 1
+    }
+    assert n == m.len()
+    m.clear()
+    for i in 0..5000 { m[i * 7] = i }
+    assert check(m, 5000)
+}
+test "a loop that gives memory back" {
+    var seen: Map<i64, i64> = {}
+    var texts: Map<i64, str> = {}
+    for i in 0..400000 {
+        let s = "text {i} and more of it"
+        seen[i % 70000] = s.len
+        texts[i % 9000] = s
+    }
+    assert seen.len() == 70000 and texts.len() == 9000
+    for i in 0..9000 { assert texts[i].starts_with("text ") and texts[i].split(' ')[1].parse_int()! % 9000 == i }
+}
+struct Row { name: str, n: i64, more: [4]i64 }
+test "big lists beside each other" {
+    var rows: List<Row> = []
+    var sums: List<i64> = []
+    for i in 0..200000 {
+        rows.push(Row{name: "row {i}", n: i, more: [i; 4]})
+        sums.push(i * 2)
+    }
+    for round in 0..3 {
+        var kept: List<str> = []
+        for i in 0..200000 { if rows[i].name.len == 7 { kept.push("{rows[i].name}!") } }
+        assert kept.len == 900 and kept[899] == "row 999!"
+    }
+    for i in 0..200000 { assert rows[i].n == i and rows[i].more[3] == i and sums[i] == i * 2 }
+    assert rows[199999].name == "row 199999"
+}
+test "lists that are equal" {
+    var a = [1, 2, 3, 4, 5]
+    let b = a
+    assert a == b
+    a[4] = 6
+    assert a != b and a[..4] == b[..4] and a[1..1] == b[3..3] and a[..3] != b[..4]
+    assert [true, false] != [true, true]
+    let nan = [0.0 / 0.0]
+    assert nan != nan and [0.0] == [-0.0]
+    var bytes: List<u8> = []
+    for i in 0..100 { bytes.push(i as u8) }
+    for i in 0..100 {
+        var other = bytes
+        assert other == bytes
+        other[i] = 200
+        assert other != bytes and other[..i] == bytes[..i] and other[i + 1..] == bytes[i + 1..]
+    }
+    let small: List<i32> = []
+    assert small == [] and [[1], [2]] == [[1], [2]] and [[1], [2]] != [[1], [3]]
+}
+// an array whose values move on by a place in each round, and is then used as a whole
+fn turned(start: [5]u32, rounds: i64) -> [5]u32 {
+    var s = start
+    for i in 0..rounds {
+        let t = s[4] +% (s[0] << 3 ^ s[1])
+        s[4] = s[3]
+        s[3] = s[2]
+        s[2] = s[1]
+        s[1] = s[0]
+        s[0] = t
+        if i == 50 { break }
+    }
+    var out = start
+    for i in 0..5 { out[i] = out[i] +% s[i] }
+    return out
+}
+test "an array that is turned" {
+    assert turned([1, 2, 3, 4, 5], 0) == [2, 4, 6, 8, 10]
+    assert turned([1, 2, 3, 4, 5], 1) == [16, 3, 5, 7, 9]
+    assert turned([1, 2, 3, 4, 5], 70) == turned([1, 2, 3, 4, 5], 51)
+    var s: [3]i64 = [1, 0, 0]
+    var n = 0
+    while n < 9 {
+        let t = s[2]
+        s[2] = s[1]
+        s[1] = s[0]
+        s[0] = t
+        n += 1
+    }
+    assert s == [1, 0, 0]
+}
