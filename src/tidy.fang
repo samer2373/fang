@@ -168,14 +168,18 @@ fn Comp.watch(mut self, first: i64, inst: i64, held0: bool) -> bool {
     }
     return held
 }
-// Does a value of the type `t` hold slices of things with texts or lists in them, or a function, which may have taken one along?
+// Does a value of the type `t` hold slices of things with texts or lists in them, or a function that took one along?
 fn Comp.sees(mut self, t: i64, mut seen: List<i64>) -> bool {
     if seen.has(t) { return false }
     seen.push(t)
     let ty = self.types[t]
     match ty.kind {
         .Slice => { return self.has_ptr(ty.elem, 0) }
-        .Fn => { return true }
+        .Fn => {
+            // (what the lambdas of this type took along)
+            for i in 0..self.taken.len / 2 { if self.taken[i * 2] as i64 == t and self.sees(self.taken[i * 2 + 1], mut seen) { return true } }
+            return false
+        }
         .Ref, .Opt, .Array => { return self.sees(ty.elem, mut seen) }
         .Struct, .Enum => {
             for i in 0..ty.nargs { if self.sees(self.tylist[ty.args + i], mut seen) { return true } }
