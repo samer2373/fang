@@ -84,7 +84,15 @@ fn __completes(all: List<Arg__>, words: List<str>, from: i64) {
     if words[1] == "--completions" and all.any(|a| a.name == "completions") { return }
     let name = __name_of(words[0])
     if words[1] == "--completions" and words.len == 3 {
-        let own = name.replace("-", "_").replace(".", "_")
+        // the name goes into what the shell runs: a file can be called `a;b` or `$(x)`
+        var own = ""
+        for i, c in name {
+            if c < 128 and not is_alnum(c) and "-_.+".index(c) == none {
+                eprint("`{name}`: completions need a program whose name has only letters, digits and `-_.+`")
+                exit(2)
+            }
+            own += if is_alnum(c) { name[i..i + 1] } else { "_" }
+        }
         match words[2] {
             "bash" => { write("_{own}() \{\n    local line; COMPREPLY=()\n    while IFS= read -r line; do COMPREPLY+=(\"$\{line%%$'\\t'*\}\"); done < <(\"$1\" --completing \"$\{COMP_WORDS[@]:1:COMP_CWORD\}\" 2>/dev/null)\n\}\ncomplete -o default -F _{own} {name}\n") }
             "zsh" => { write("#compdef {name}\n_{own}() \{\n    local -a all; all=(\"$\{(@f)$($\{words[1]\} --completing \"$\{(@)words[2,CURRENT]\}\" 2>/dev/null)\}\")\n    if [[ -n \"$all\" ]]; then all=(\"$\{(@)all//$'\\t'/:\}\"); _describe {name} all; else _files; fi\n\}\ncompdef _{own} {name}\n") }

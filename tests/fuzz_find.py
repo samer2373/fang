@@ -15,7 +15,7 @@ fn main() {
         let w = p[3]
         let from = p[4].parse_int()!
         let c = p[5][0]
-        write_out("{s.find(w) ?? -1} {s.find_from(w, from) ?? -1} {s.contains(w)} {s.index(c) ?? -1} {s.index_from(c, from) ?? -1} ")
+        write_out("{s.rfind(w) ?? -1} {s.find(w) ?? -1} {s.find_from(w, from) ?? -1} {s.contains(w)} {s.index(c) ?? -1} {s.index_from(c, from) ?? -1} ")
         print("{joined(s.split(c))} {joined(s.split(w))} {s.replace(w, "<>")} {s.replace(w, "")}")
     }
 }
@@ -29,11 +29,13 @@ for i in range(count):
     if r.random() < .5: s = "".join(x if r.random() < .05 else "z" for x in s)
     w = some(r.choice([1, 1, 2, 2, 3, 4, 8, 9, 17, 40]))
     if s and r.random() < .5: k = r.randrange(len(s)); w = s[k:k + r.choice([1, 2, 3, 7, 8, 9, 33, 70])]
+    # much of it is there at every place: then the search goes another way
+    if i % 10 == 0: q = some(r.randrange(1, 12)); s = q * r.randrange(60, 900); w = q * r.randrange(5, 50); k = r.randrange(len(w)); w = r.choice([w[:k] + 'z' + w[k:], w[:k] + w[k + 1:] or 'a', w]); k = r.randrange(len(s)); s = r.choice([s, s + w, s[:k] + w + s[k:]])
     c = r.choice([x for x in letters + "z" if x < "\x80"]); before, after = some(r.randrange(40)), some(r.randrange(40)); b = s.encode(); e = w.encode(); at = r.randrange(-3, len(b) + 4)
     ins.append("\t".join([str(len(before.encode())), before + s + after, str(len(after.encode())), w, str(at), c]))
     def find(x, at): return -1 if at > len(b) else b.find(x, max(at, 0))
     def joined(xs): return f"{len(xs)}:" + "|".join(x.decode() for x in xs)
-    want.append(f"{b.find(e)} {find(e, at)} {'true' if e in b else 'false'} {b.find(c.encode())} {find(c.encode(), at)} {joined(b.split(c.encode()))} {joined(b.split(e))} {s.replace(w, '<>')} {s.replace(w, '')}")
+    want.append(f"{b.rfind(e)} {b.find(e)} {find(e, at)} {'true' if e in b else 'false'} {b.find(c.encode())} {find(c.encode(), at)} {joined(b.split(c.encode()))} {joined(b.split(e))} {s.replace(w, '<>')} {s.replace(w, '')}")
 open(f"{tmp}/p.fang", "w").write(SOURCE); bad = []
 for m in ("--dev", "--release"):
     b = subprocess.run([fang, "build", "--quiet", m, f"{tmp}/p.fang", "-o", f"{tmp}/p"], capture_output=True, text=True)

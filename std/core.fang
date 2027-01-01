@@ -372,9 +372,13 @@ fn str.replace(self, old: str, new_: str) -> str {
 }
 fn str.rfind(self, p: str) -> ?i64 {
     var i = self.len - p.len
+    var work = 0
     while i >= 0 {
-        if self[i..i + p.len] == p { return i }
+        let n = __same_start(self[i..i + p.len], p, 0)
+        if n == p.len { return i }
+        work += n
         i -= 1
+        if work > (self.len - i) * 8 + 4096 { return __find_steady(self[..i + p.len], p, true) }
     }
     return none
 }
@@ -440,20 +444,96 @@ fn str.find_from(self, p: str, from: i64) -> ?i64 {
     let at = __ptr(self.bytes)
     let a = p[0] as i64 *% 0x0101010101010101
     let b = p[last] as i64 *% 0x0101010101010101
+    let begin = i
+    var work = 0
     while i + last + 8 <= self.len {
         var m = __zeros((__load(at + i) ^ a) | (__load(at + i + last) ^ b))
         while m != 0 {
             let k = i + ctz(m as u64) / 8
-            if last < 2 or self[k..k + p.len] == p { return k }
+            if last < 2 { return k }
+            let n = __same_start(self[k..k + p.len], p, 0)
+            if n == p.len { return k }
+            work += n
             m = m & (m -% 1)
         }
         i = __skip(at + i + 8, at + self.len, last, a, b) - at
+        // both bytes are there again and again, and much of `p` between them: somebody may want that
+        if work > (i - begin) * 8 + 4096 {
+            let k = __find_steady(self[i..], p, false) ?? -1
+            return if k < 0 { none } else { i + k }
+        }
     }
     while i + p.len <= self.len {
         if self[i..i + p.len] == p { return i }
         i += 1
     }
     return none
+}
+// The first place of `p`, or the last one if `back`, in time proportional to the text whatever both are: `p` is cut where its order is most
+// irregular, the right part is compared first, and how far to go on follows from that. `back` reads both from their ends.
+// (Crochemore and Perrin, Two-way string-matching, 1991)
+fn __find_steady(s: str, p: str, back: bool) -> ?i64 {
+    let n = p.len
+    if n == 0 or n > s.len { return if n == 0 { if back { s.len } else { 0 } } else { none } }
+    var far = 1
+    let a = __steady_cut(p, back, false, mut far)
+    var far2 = 1
+    let b = __steady_cut(p, back, true, mut far2)
+    let cut = max(a, b)
+    if b > a { far = far2 }
+    // does all of `p` repeat itself after `far` bytes? Then what was compared already need not be compared again.
+    var again = cut + far <= n
+    if again { for i in 0..cut { if __steady_at(p, i, back) != __steady_at(p, i + far, back) {
+        again = false
+        break
+    } } }
+    if not again { far = max(cut, n - cut) + 1 }
+    var known = 0
+    var at = 0
+    while at <= s.len - n {
+        var i = max(cut, known)
+        while i < n and __steady_at(p, i, back) == __steady_at(s, at + i, back) { i += 1 }
+        if i < n {
+            at += i - cut + 1
+            known = 0
+            continue
+        }
+        i = cut
+        while i > known and __steady_at(p, i - 1, back) == __steady_at(s, at + i - 1, back) { i -= 1 }
+        if i <= known { return if back { s.len - n - at } else { at } }
+        at += far
+        known = if again { n - far } else { 0 }
+    }
+    return none
+}
+fn __steady_at(s: str, i: i64, back: bool) -> u8 { return s[if back { s.len - 1 - i } else { i }] }
+// Where the largest of all ends of `p` begins, in the order of the bytes or the opposite one, and after how many bytes it repeats itself.
+fn __steady_cut(p: str, back: bool, down: bool, mut far: i64) -> i64 {
+    var cut = 0
+    var at = 1
+    var k = 0
+    far = 1
+    while at + k < p.len {
+        let x = __steady_at(p, at + k, back)
+        let y = __steady_at(p, cut + k, back)
+        if x == y {
+            k += 1
+            if k == far {
+                at += far
+                k = 0
+            }
+        } else if (x < y) != down {
+            at += k + 1
+            k = 0
+            far = at - cut
+        } else {
+            cut = at
+            at += 1
+            k = 0
+            far = 1
+        }
+    }
+    return cut
 }
 fn str.index(self, c: u8) -> ?i64 { return self.index_from(c, 0) }
 fn str.index_from(self, c: u8, from: i64) -> ?i64 {
@@ -683,10 +763,12 @@ fn Map<K, V>.set(mut self, k: K, v: V) {
 // index of `k`, inserting it with value `v` when absent
 fn Map<K, V>.__entry(mut self, k: K, v: V) -> i64 {
     if self.keys.len * 2 >= self.__slots.len { self.__grow() }
-    let h = hash(k)
+    var h = hash(k)
+    let at = self.keys.len
+    // not-a-number is never there yet: if all of them began at one place, each would go past all the others
+    when K is Float { if k != k { h = __hash_int(at as u64) } }
     let e = self.__find_slot(k, h)
     if e >= 0 { return e }
-    let at = self.keys.len
     self.__slots[-1 - e] = ((h >> 32) << 32) | (at + 1) as u64
     self.keys.push(k)
     self.vals.push(v)
@@ -739,6 +821,7 @@ fn Map<K, V>.remove(mut self, k: K) -> ?V {
     self.vals.len = last
     return was
 }
+// (not-a-number may be anywhere, see `__entry`: this goes on past empty slots)
 fn Map<K, V>.__slot_of(self, k: K, e: i64) -> i64 {
     let mask = self.__slots.len - 1
     var i = ((hash(k) >> 32) & mask as u64) as i64
@@ -2892,18 +2975,24 @@ fn __big_geq(a: []u64, b: []u64) -> bool {
 }
 // The bits of mant * 10^e10 as an f64 or f32, correctly rounded
 // `text` is empty, or the full decimal digits whose first 19 significant ones are `mant`
-fn __to_float(mant: u64, text: str, e0: i64, single: bool) -> i64 {
-    var e10 = e0
+fn __to_float(mant: u64, text: str, e10: i64, single: bool) -> i64 {
     if text.len == 0 {
         let fast = __fast_float(mant, e10, single)
         if fast >= 0 { return fast }
     }
+    var v = 0
+    scratch { v = __exact_float(mant, text, e10, single) }
+    return v
+}
+fn __exact_float(mant: u64, text: str, e0: i64, single: bool) -> i64 {
+    var e10 = e0
     let digits = if single { 23 } else { 52 }
     let inf = if single { 255 } else { 2047 }
     if mant == 0 or e10 < -345 { return 0 }
     if e10 > 310 { return inf << digits }
     // 800 digits decide any case; a 1 stands for whatever follows
-    let words = if text.len == 0 { 76 } else { 180 }
+    // (a digit takes 3.322 bits; 64 more to scale, 64 for the division, and some to spare)
+    let words = ((min(text.len, 820) + abs(e10) + 20) * 3322 / 1000 + 200) / 32 + 2
     let num = [0 as u64; words]
     let den = [0 as u64; words]
     num[0] = mant & 0xFFFFFFFF

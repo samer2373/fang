@@ -1,0 +1,152 @@
+//! looks inside the standard library
+// What was made to be slow, large or misunderstood. The limits of time are far above what it takes, and far below what it took.
+use "std/json"
+use "std/csv"
+use "std/regex"
+use "std/zip"
+use "std/image"
+use "std/fs"
+use "std/parts"
+use "std/net"
+use "std/postgres"
+
+fn quick(from: i64) -> bool { return clock_ns() - from < 5000000000 }
+
+test "a search takes time in proportion to the text" {
+    let t = clock_ns()
+    let s = "a".repeat(2000000)
+    let half = "a".repeat(500000)
+    assert s.find(half + "b" + half) == none and s.find(half + "b") == none and s.find("b" + half) == none
+    assert s.rfind(half + "b" + half) == none and s.rfind(half + "b") == none and s.rfind("b" + half) == none
+    let p = half + "b" + half
+    let u = s + p + s
+    assert u.find(p) == s.len and u.rfind(p) == s.len and u.find_from(p, s.len + 1) == none and u.split(p).len == 2 and u.replace(p, "") == s + s
+    assert ("ab".repeat(1000000) + "aab").find("ab".repeat(300000) + "aab") == 1400000
+    assert quick(t)
+}
+test "the last place, also of nothing" {
+    assert "abcabc".rfind("abc") == 3 and "abc".rfind("") == 3 and "".rfind("") == 0 and "ab".rfind("abc") == none and "aXbXc".rfind("X") == 3
+}
+test "the steady search finds what the plain one does" {
+    for letters in 0..1 << 9 {
+        scratch {
+            var b = List<u8>{}
+            for i in 0..9 { b.push(if letters >> i & 1 == 1 { 'a' } else { 'b' }) }
+            let p = b[..1 + letters % 8].to_list().str()
+            let s = b.str() + b[3..].to_list().str() + b.str()
+            var first = -1
+            var last = -1
+            for i in 0..s.len - p.len + 1 { if s[i..i + p.len] == p {
+                last = i
+                if first < 0 { first = i }
+            } }
+            assert __find_steady(s, p, false) ?? -1 == first and __find_steady(s, p, true) ?? -1 == last
+        }
+    }
+}
+test "not-a-number as a key" {
+    let t = clock_ns()
+    let nan = "nan".parse_float()!
+    var m = Map<f64, i64>{}
+    for i in 0..200000 { m.set(nan, i) }
+    m.set(1.5, 7)
+    assert m.len() == 200001 and m.get(nan) == none and m.get(1.5) == 7 and m.remove(nan) == none and quick(t)
+    // the last one takes the place of one that is removed
+    var few = Map<f32, i64>{}
+    for i in 0..100 {
+        few.set(i as f32, i)
+        few.set(nan as f32, i)
+    }
+    for i in 0..100 { assert few.remove(i as f32) == i }
+    assert few.len() == 100 and few.get(3.0) == none
+    few.set(3.0, 1)
+    assert few.get(3.0) == 1
+}
+test "numbers with many digits take little memory" {
+    let t = clock_ns()
+    let before = __alloc(0)
+    for i in 0..100000 { assert "9007199254740993.00001".parse_float() == 9007199254740994.0 and "9007199254740993.00000".parse_float() == 9007199254740992.0 }
+    assert quick(t) and __alloc(0) - before < 1000000
+    // the longest ones, and the smallest
+    assert ("0." + "0".repeat(323) + "24703282292062327208" + "0".repeat(900) + "1").parse_float()! == 0.0
+    assert ("2.4703282292062327209" + "0".repeat(900) + "e-324").parse_float()! == 5e-324
+    assert ("179769313486231580793728971405301" + "9".repeat(900) + "e-624").parse_float()! > 1e300
+}
+struct Node { v: i64 = 0, kids: Map<str, Node> = Map<str, Node>{} }
+test "where it is wrong, in few words" {
+    let k = "k\u{e9}".repeat(3000)
+    match read_json<Node>("\{\"kids\":\{\"{k}\":".repeat(90) + "x") {
+        .Ok(n) => { assert false }
+        .Err(e) => { assert e.len < 600 and e.starts_with("line 1, column ") and e.contains("(in `...") and to_json(e).contains("k\u{e9}k...") }
+    }
+    match read_json<Node>("\{\"kids\":\{\"ab\":\{\"v\":x\}\}\}") {
+        .Ok(n) => { assert false }
+        .Err(e) => { assert e.ends_with("(in `kids.ab.v`)") }
+    }
+}
+test "expressions full of nothing" {
+    let t = clock_ns()
+    assert must(regex("(?:(?:a" + "(?:)".repeat(16000) + ")\{1000\})\{9\}")).has("a".repeat(9000)) and quick(t)
+    for p in ["(?:)", "(?:)*|b", "(?:)(?:)b", "((?:))x", "(?:(?:)|(?:))b"] { assert must(regex(p)).has("bbxb") }
+    for p in ["*", "(*", "a|*", "(?:)*(", "\\"] { assert regex(p).is_bad() }
+}
+fn Result<T, E>.is_bad(self) -> bool {
+    return match self {
+        .Ok(v) => false,
+        .Err(e) => true,
+    }
+}
+fn flat(text: str, piece: i64, between: u8) -> bool {
+    var p = RowPlace__{}
+    var at = 0
+    while at < text.len {
+        if __row_ends(text.bytes[at..min(at + piece, text.len)], between, mut p) { return true }
+        at += piece
+    }
+    return false
+}
+test "where a row can end, however it comes in pieces" {
+    for piece in 1..9 {
+        assert not flat("a,\"b\n\"\"c\n\",d", piece, ',') and flat("a,\"b\n\"\"c\n\",d\n", piece, ',') and flat("a\"b\n", piece, ',') and flat("a;\"b\n", piece, ',')
+        assert not flat("a;\"b\n", piece, ';') and flat("\"a\"\"\"\n", piece, ',') and not flat("\"a\"\"\n", piece, ',') and flat("\"a\"x\"\n", piece, ',') and flat("\n", piece, ',')
+    }
+}
+fn with(s: str, at: i64, x: u8) -> str { return s[..at] + [x].str() + s[at + 1..] }
+fn little(v: i64, n: i64) -> str {
+    var b = List<u8>{}
+    for i in 0..n { b.push((v >> (i * 8) & 255) as u8) }
+    return b.str()
+}
+test "an archive that two readers would understand differently" {
+    let z = must(zip([ZipFile{name: "a.txt", data: "hello"}, ZipFile{name: "b.txt", data: "there"}]))
+    assert must(unzip(z, 100)).len == 2
+    // another name in front of the data than in the list
+    assert unzip(with(z, 30, 'x'), 100).is_bad()
+    // the end says one file, and its list holds two
+    let end = z.rfind("PK\x05\x06")!
+    assert unzip(with(with(z, end + 8, 1), end + 10, 1), 100).is_bad()
+    // two ends: the larger format says something else than the usual one
+    let dir = z.find("PK\x01\x02")!
+    let place = "PK\x06\x07" + little(0, 4) + little(end, 8) + little(1, 4)
+    for many in [2, 1] {
+        let big = "PK\x06\x06" + little(44, 8) + little(45, 2) + little(45, 2) + little(0, 8) + little(many, 8) + little(many, 8) + little(end - dir, 8) + little(dir, 8)
+        assert unzip(z[..end] + big + place + z[end..], 100).is_bad() == (many == 1)
+        // (numbers that did not fit are only in the larger one)
+        let open = z[end..end + 8] + little(0xFFFFFFFF, 4) + little(0xFFFFFFFF, 4) + little(0xFFFFFFFF, 4) + little(0, 2)
+        assert unzip(z[..end] + big + place + open, 100).is_bad() == (many == 1)
+    }
+}
+test "the size of a picture can be multiplied" {
+    let head = "\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"
+    assert image_size(head + "\xff\xff\xff\xff\xff\xff\xff\xff") == none and image_size(head + "\0\0\0\0\0\0\0\x01") == none
+    assert image_size(head + "\0\0\0\x02\0\0\0\x03")!.height == 3
+}
+test "a command for the database that is too long is not cut into two" {
+    let db = Postgres{link: Connection{__id: 0}}
+    // (it is refused before anybody looks at it: this is no text at all)
+    let half = ZipBits__{p: 4096, len: 600000000}.text()
+    match db.run("select $1, $2", [half, half]) {
+        .Ok(r) => { assert false }
+        .Err(e) => { assert e.contains("1 GB") }
+    }
+}

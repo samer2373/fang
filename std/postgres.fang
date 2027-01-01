@@ -79,7 +79,10 @@ fn Postgres.close(self) {
 fn Postgres.run(self, sql: str, values: []?str) -> Result<Rows, str> {
     if sql.index(0) != none { return .Err("the command contains a zero byte") }
     if values.len > 65535 { return .Err("more than 65535 values") }
-    for v in values { if let s = v { if s.len > 1 << 30 { return .Err("a value of more than 1 GB") } } }
+    // (the server takes no more than 1 GB at once; and a length that did not fit into its 32 bits would let it take the rest of a value for commands)
+    var size = sql.len
+    for v in values { if let s = v { size += s.len } }
+    if size > (1 << 30) - 1000000 { return .Err("a command and its values of more than 1 GB") }
     self.link.__start_clock()
     var bind = PgPacket__{}
     bind.text("")
@@ -207,11 +210,25 @@ fn __pg_packet(kind: u8, body: str) -> str {
 fn Postgres.__tell(self, kind: u8, body: str) { self.link.send(__pg_packet(kind, body)) }
 fn Postgres.__hear(self) -> Result<PgMessage__, str> { return self.__hear_up_to(1 << 28) }
 fn Postgres.__hear_up_to(self, most: i64) -> Result<PgMessage__, str> {
-    let head = self.link.read_exact(5) ?? ""
-    if head.len == 5 {
+    while true {
+        let head = self.link.read_exact(5) ?? ""
+        if head.len < 5 { break }
         var p = PgPacket__{all: head, at: 1}
         let n = p.read_long() - 4
-        if n >= 0 and n <= most { if let body = self.link.read_exact(n) { return .Ok(PgMessage__{kind: head[0], body: body}) } }
+        if n < 0 or n > most { break }
+        if "NSA".index(head[0]) == none {
+            if let body = self.link.read_exact(n) { return .Ok(PgMessage__{kind: head[0], body: body}) }
+            break
+        }
+        // notices, settings and messages for others: nobody looks at them, and a server can send them without end, so none is kept
+        var left = n
+        while left > 0 {
+            var got = 0
+            scratch { got = (self.link.read_exact(min(left, 65536)) ?? "").len }
+            if got == 0 { break }
+            left -= got
+        }
+        if left > 0 { break }
     }
     let why = self.link.failed()
     return .Err(if why.len > 0 { why } else { "the database ended the connection" })
@@ -259,6 +276,7 @@ fn Postgres.__log_in(self, user: str, secret: str, base: str) -> Result<bool, st
                         self.__tell('p', b.b.str())
                     }
                     11 => {
+                        if proof.len > 0 { return .Err("the server's answer to the login makes no sense") }
                         let said = p.read(m.body.len)
                         let r = __scram_part(said, "r=")
                         let salt = from_base64(__scram_part(said, "s=")) ?? ""

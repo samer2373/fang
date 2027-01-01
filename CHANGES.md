@@ -22,6 +22,11 @@ Safer, found by a round of attacks on our own code:
 - The web server refuses line feeds, NUL and other control characters in lengths, chunk extensions, trailers and addresses, which a proxy in front might read differently. Nothing is read after a `CONNECT`.
 - Unfinished WebSocket messages share a limit of memory (256 MB, or four of the largest allowed), and so do answers that nobody reads (a quarter of the computer's memory; `srv.limit_unread(bytes)`).
 - `fetch` refuses answers whose lengths contradict each other, and addresses with a `\` where the server is named.
+- Time in proportion to the input, whatever a stranger sends: `find`, `rfind`, `split` and `replace` with texts made to be slow, not-a-number as a key of a `Map`, numbers with very many
+  digits, regular expressions full of empty groups, and long rows or lines from a pipe.
+- `unzip` refuses archives that two programs could read differently: two ends that differ, another name in front of the data, more files than it says.
+- Postgres: a command and its values may have 1 GB at most, notices are not kept in memory, and a second login step is refused.
+- JSON errors stay short, however long the names are. `image_size` gives `none` for a PNG with a size that PNG does not allow.
 
 Easier to write:
 
