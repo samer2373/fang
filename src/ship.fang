@@ -120,7 +120,7 @@ fn ship(fang: str, words: []str) {
     if not pkg_name_ok(name) { give_up("`{name}` is no name for a program: letters, digits, `-` and `_`, 60 at most; choose one with `--name`") }
     if url != "" and not plain_url(url) { give_up("`--url` takes the address that the files will have, beginning with https://") }
     if targets.len == 0 { targets = SHIP_TO }
-    for f in ["README.md", "LICENSE"] { 
+    for f in ["README.md", "LICENSE"] {
         if not exists(f) or extra.has(f) { continue }
         // nobody asked for these by name, so they do not bring in what lies elsewhere
         if lies_in(f, ".") { extra.push(f) } else { eprint("note: {f} is a link to {real_path(f)}, which is not in this folder, and stays out; `--with {f}` takes it along") }
