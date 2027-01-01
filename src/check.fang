@@ -1673,7 +1673,10 @@ fn Comp.one_thing(mut self, w: i64, r: i64) -> bool {
     if not is_path(self.nodes[w].kind) { return false }
     let p = self.steps_of(w)
     let q = self.steps_of(r)
-    let far = self.behind(w)
+    // (`f(v, mut o.r)`: a later argument is still the reference itself, and not yet what it leads to)
+    let wt = self.nodes[w].ty as i64
+    let bare = self.types[wt].kind == TyK.Ref
+    let far = bare or self.behind(w)
     let near = self.behind(r)
     if not (far and near or far and self.is_lent(q[0]) or near and self.is_lent(p[0])) { return false }
     if self.places_apart(w, r) { return false }
@@ -1683,9 +1686,9 @@ fn Comp.one_thing(mut self, w: i64, r: i64) -> bool {
     if x.kind == NK.Field and y.kind == NK.Field and x.ty == y.ty and (self.is_list(x.ty) or self.is_map(x.ty)) and (x.x != y.x or self.nodes[x.a].ty != self.nodes[y.a].ty) and not self.lists_within(x.ty) { return false }
     // what `w` holds, and the lists that it lies in, up to the reference
     var ours: List<i32> = []
-    self.lists_in(x.ty, mut ours)
+    self.lists_in(if bare { self.types[wt].elem as i64 } else { wt }, mut ours)
     var k = p.len - 1
-    while k > 0 {
+    while k > 0 and not bare {
         let nd = self.nodes[p[k]]
         if nd.kind == NK.Deref { break }
         if nd.kind == NK.Index {
