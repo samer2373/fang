@@ -1,0 +1,55 @@
+// Recursion gives memory back at the end of each call, also where it writes into what its caller has. run.py gives this 70 MB.
+struct Out { n: i64, log: List<i64> }
+struct N { name: str, kids: List<N> }
+fn reads(n: i64, path: List<i64>) -> i64 {
+    if n < 2 { return path[0] & 1 }
+    return reads(n - 1, [n, path.len]) + reads(n - 2, [n | 1, 2])
+}
+fn counts(n: i64, mut out: Out) -> i64 {
+    if n < 2 {
+        out.n += 1
+        return 1
+    }
+    let env = [n, n + 1, n + 2]
+    return counts(n - 1, mut out) + counts(n - 2, mut out) + (env[1] & 0)
+}
+fn build(d: i64, i: i64) -> N {
+    var n = N{name: "n{d}_{i}"}
+    if d > 0 { for k in 0..2 { n.kids.push(build(d - 1, i * 2 + k)) } }
+    return n
+}
+fn longest(n: N, path: str, mut most: List<i64>) -> i64 {
+    let p = "{path}/{n.name}"
+    if p.len > most[0] { most = [p.len] }
+    var t = if n.kids.len == 0 { 2 } else { 0 }
+    for k in n.kids { t += longest(k, p, mut most) }
+    return t + (n.name.len & 0)
+}
+fn sorted(mut xs: List<i64>, lo: i64, hi: i64) {
+    if hi - lo < 2 { return }
+    let p = xs[(lo + hi) / 2]
+    let part = xs[lo..hi].to_list()
+    var at = lo
+    for x in part { if x < p { xs[at] = x; at += 1 } }
+    let left = at
+    for x in part { if x == p { xs[at] = x; at += 1 } }
+    let right = at
+    for x in part { if x > p { xs[at] = x; at += 1 } }
+    sorted(mut xs, lo, left)
+    sorted(mut xs, right, hi)
+}
+fn main() {
+    print(reads(30, [1]))
+    var o = Out{}
+    print("{counts(30, mut o)} {o.n}")
+    var most = [0]
+    print("{longest(build(12, 0), "", mut most)} {most}")
+    var xs: List<i64> = []
+    var s = 7
+    for i in 0..1_000_000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        xs.push(s)
+    }
+    sorted(mut xs, 0, xs.len)
+    print("{xs[0]} {xs.last()!}")
+}

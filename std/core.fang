@@ -1720,6 +1720,92 @@ fn __refs_look<T>(x: T, mut m: Moved__) {
 // For a loop that changes something handed to it: where it stands inside of one with such a list, that one has to do it.
 fn __full_alone(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit and __slot(45) == 0 }
 
+// The same at the end of a function that calls itself, see `tidy_end` in src/tidy.fang: `mark` is where the arena ended when it began, and `a`, `b`, `c` are what it
+// changes for its caller. Slot 9 leads to what is known from the times before: how many parts of the arena were gone through, and for each where it begins and
+// how much of it was needed.
+fn __end_far(mark: i64, base: i64) -> bool { return __slot(0) - mark > base }
+fn __end_one<A>(mark: i64, base: i64, mut a: A) {
+    var m = __moved(base)
+    if not __end_start(mark, mut m) { return }
+    __carry(mut a, mut m)
+    if __keep_worth(mut m) {
+        __carry(mut a, mut m)
+        __keep_put(mut m)
+        __carry(mut a, mut m)
+        __keep_end(mut m)
+    }
+    __end_done(mut m)
+}
+fn __end_two<A, B>(mark: i64, base: i64, mut a: A, mut b: B) {
+    var m = __moved(base)
+    if not __end_start(mark, mut m) { return }
+    __carry(mut a, mut m)
+    __carry(mut b, mut m)
+    if __keep_worth(mut m) {
+        __carry(mut a, mut m)
+        __carry(mut b, mut m)
+        __keep_put(mut m)
+        __carry(mut a, mut m)
+        __carry(mut b, mut m)
+        __keep_end(mut m)
+    }
+    __end_done(mut m)
+}
+fn __end_three<A, B, C>(mark: i64, base: i64, mut a: A, mut b: B, mut c: C) {
+    var m = __moved(base)
+    if not __end_start(mark, mut m) { return }
+    __carry(mut a, mut m)
+    __carry(mut b, mut m)
+    __carry(mut c, mut m)
+    if __keep_worth(mut m) {
+        __carry(mut a, mut m)
+        __carry(mut b, mut m)
+        __carry(mut c, mut m)
+        __keep_put(mut m)
+        __carry(mut a, mut m)
+        __carry(mut b, mut m)
+        __carry(mut c, mut m)
+        __keep_end(mut m)
+    }
+    __end_done(mut m)
+}
+fn __end_start(mark: i64, mut m: Moved__) -> bool {
+    if __slot(45) != 0 { return false }        // a loop further out has to do it, see `__full_alone`
+    m.gen = false
+    m.mark = mark
+    if m.base >= 4096 {
+        var s = __slot(9)
+        if s == 0 {
+            s = __syscall(9, 0, 4096, 3, 0x22, -1, 0)
+            if s <= 0 { return false }
+            __set_slot(9, s)
+        }
+        let end = __slot(0)
+        // (the arena may have been shorter meanwhile)
+        while __load(s) > 0 and __load(s + __load(s) * 16) >= end { __store(s, __load(s) - 1) }
+        var lives = 0
+        var i = __load(s)
+        while i > 0 and __load(s + i * 16) >= mark {
+            lives += __load(s + i * 16 + 8)
+            i -= 1
+        }
+        if end - mark - lives <= max(m.base, lives) { return false }
+    }
+    __keep_start(mut m)
+    return true
+}
+// What is needed is not gone through again before as much has come as that was.
+fn __end_done(mut m: Moved__) {
+    let s = __slot(9)
+    if s == 0 { return }
+    var i = __load(s)
+    while i > 0 and __load(s + i * 16) >= m.mark { i -= 1 }
+    if i < 250 { i += 1 }
+    __store(s + i * 16, m.mark)
+    __store(s + i * 16 + 8, __slot(0) - m.mark)            // (all of it, if it was not worth it)
+    __store(s, i)
+}
+
 // ---- results ----
 enum Result<T, E> { Ok(T), Err(E) }
 // The value of a result; stops the program with the error's message if it failed.

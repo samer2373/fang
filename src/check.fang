@@ -5945,6 +5945,7 @@ fn Comp.check_inst(mut self, id: i64) {
     } else {
         body = self.clone(d.body)
         self.cur_body = d.body
+        self.note_end(id)          // (registers are given out by where variables begin: these must come before all in the body)
     }
     if fi.ret != self.t_void and d.ext == 0 { self.give_last(body) }
     let kept = self.kept

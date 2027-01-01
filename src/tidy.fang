@@ -22,14 +22,99 @@ use "types"
 // A loop as it was checked: `keep` is a variable made for it, just before its own; all outside of it have lower numbers.
 struct Loop { node: i32, keep: i32, region: i32 }
 
+fn Comp.need_moved(mut self) {
+    if self.t_moved != 0 { return }
+    self.t_moved = self.named_type(self.sym_type[self.std_sym("Moved__")], [])
+    self.layout(self.t_moved)
+}
 fn Comp.note_loop(mut self, n: i64) {
     if self.in_std or self.trusted or self.guess != 0 or self.no_tidy { return }
-    if self.t_moved == 0 {
-        self.t_moved = self.named_type(self.sym_type[self.std_sym("Moved__")], [])
-        self.layout(self.t_moved)
-    }
+    self.need_moved()
     let l = self.new_local(0, self.t_moved, true, self.nodes[n].pos)
     self.loops_seen[n] = Loop{node: n as i32, keep: l as i32, region: self.cur_region as i32}
+}
+
+// A function that may have to give memory back at its end, see `tidy_end`: `keep` and `value` are variables made for that, `roots` what it changes for its caller.
+struct Ending { keep: i32, value: i32, roots: List<i64> }
+fn Comp.note_end(mut self, inst: i64) {
+    let f = self.insts[inst]
+    if self.in_std or self.trusted or self.guess != 0 or self.no_tidy or self.has_ptr(f.ret, 0) { return }
+    var roots: List<i64> = []
+    for i in f.first_local as i64..f.first_local as i64 + f.nparams {
+        let v = self.locals[i]
+        if not v.by_ref {
+            if self.has_ptr(v.ty, 2) { return }
+            continue
+        }
+        if not self.has_ptr(v.ty, 0) { continue }
+        var seen: List<i64> = []
+        if not self.can_keep(v.ty) or self.leads_on(v.ty, mut seen) { return }
+        roots.push(i)
+    }
+    if roots.len == 0 or roots.len > 3 { return }
+    self.need_moved()
+    let pos = self.fns[f.decl].pos as i64
+    let k = self.new_local(0, self.t_i64, false, pos)
+    let v = if f.ret == self.t_void { 0 } else { self.new_local(0, f.ret, false, pos) }
+    self.ends_seen[inst] = Ending{keep: k as i32, value: v as i32, roots: roots}
+}
+// A function that calls itself and returns a number or nothing, but writes into lists of its caller (`fn walk(n: Node, mut out: List<str>)`): at its end,
+// what it made can only be reached through these. So it does then what a loop does in every round. The functions that are still at work share one count
+// of what came since the last time, or each of them would go through everything again that those inside of it have left.
+fn Comp.tidy_end(mut self, inst: i64) {
+    let e = self.ends_seen.get(inst) else { return }
+    let b = self.insts[inst].body as i64
+    let pos = self.nodes[b].pos as i64
+    let std0 = self.in_std
+    self.in_std = true
+    self.cur_region = 0
+    let start = self.node(NK.Let, pos, 0, self.keep_call(pos, "__slot", 0, self.int_node(pos, 0, self.t_i64)))
+    self.nodes[start].x = e.keep
+    self.nodes[start].ty = self.t_void as i32
+    self.end_at(self.nodes[b].a, e)
+    let first = self.nodes[b].a
+    self.nodes[b].a = self.link(start, if e.value == 0 and not self.diverges(b) { self.link(first, self.end_check(pos, e)) } else { first }) as i32
+    self.in_std = std0
+    self.tidied += 1
+}
+fn Comp.end_check(mut self, pos: i64, e: Ending) -> i64 {
+    var args = self.link(self.local_node(pos, e.keep), self.int_node(pos, self.tidy_after, self.t_i64))
+    for r in e.roots {
+        let x = self.local_node(pos, r)
+        self.nodes[x].flag = 1
+        args = self.link(args, x)
+    }
+    let go = self.tnode(NK.ExprStmt, pos, self.keep_call(pos, ["__end_one", "__end_two", "__end_three"][e.roots.len - 1], 0, args), 0, self.t_void)
+    let far = self.keep_call(pos, "__end_far", 0, self.link(self.local_node(pos, e.keep), self.int_node(pos, self.tidy_after, self.t_i64)))
+    let out = self.tnode(NK.If, pos, far, self.tnode(NK.Block, pos, go, 0, self.t_void), self.t_void)
+    self.nodes[out].flag = 1
+    return out
+}
+// Before every `return`, but those that only go on with another call, and those out of a `scratch`, which gives back what there is.
+fn Comp.end_at(mut self, first: i64, e: Ending) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return }
+        if nd.kind == NK.Return {
+            if nd.a == 0 or self.nodes[nd.a].kind != NK.Call {
+                let pos = nd.pos as i64
+                var all = self.end_check(pos, e)
+                let out = self.tnode(NK.Return, pos, if nd.a == 0 { 0 } else { self.local_node(pos, e.value) }, 0, self.t_void)
+                self.nodes[out].ty = nd.ty
+                if nd.a != 0 {
+                    let l = self.node(NK.Let, pos, 0, nd.a)
+                    self.nodes[l].x = e.value
+                    self.nodes[l].ty = self.t_void as i32
+                    all = self.link(l, all)
+                }
+                self.nodes[n] = Node{kind: NK.Block, pos: nd.pos, a: self.link(all, out) as i32, next: nd.next, ty: nd.ty}
+            }
+        } else if nd.kind != NK.Scratch and nd.kind != NK.ParFor and nd.kind != NK.Lambda {
+            for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { self.end_at(k, e) } }
+        }
+        n = nd.next
+    }
 }
 
 fn Comp.tidy_loops(mut self) {
@@ -41,7 +126,7 @@ fn Comp.tidy_loops(mut self) {
         if f.done and f.body != 0 and not self.files[self.fns[f.decl].file].is_std {
             self.cur_inst = i
             self.tidy_in(f.body, i)
-            if self.makes[i] and self.frees_all(i) {
+            if self.makes[i] and self.ends_seen.has(i) and self.comes_back(i) { self.tidy_end(i) } else if self.makes[i] and self.frees_all(i) {
                 let b = self.insts[i].body as i64
                 let pos = self.nodes[b].pos as i64
                 let all = self.tnode(NK.Scratch, pos, b, 0, self.t_void)
@@ -70,11 +155,15 @@ fn Comp.tidy_in(mut self, first: i64, inst: i64) {
 fn Comp.frees_all(mut self, inst: i64) -> bool {
     let f = self.insts[inst]
     if self.has_ptr(f.ret, 0) { return false }
-    for i in f.first_local as i64..self.locals.len {
+    for i in f.first_local as i64..f.first_local as i64 + f.nparams {
         let v = self.locals[i]
-        if not v.is_param { break }
         if self.has_ptr(v.ty, if v.mutable or v.by_ref { 0 } else { 2 }) { return false }
     }
+    return self.comes_back(inst)
+}
+// Does it call itself, other than as the last thing it does?
+fn Comp.comes_back(mut self, inst: i64) -> bool {
+    let f = self.insts[inst]
     var seen = [false; self.makes.len]
     var todo: List<i64> = []
     self.whole_calls = false

@@ -294,6 +294,9 @@ for m in ("--dev", "--release"):
     if r.returncode != 101 or "out of memory" not in r.stderr: bad.append(f"memory limit {m}: {r}")
     n += 1; r = subprocess.run([fang, "build", m, "--quiet", f"{here}/no_copies.fang", "-o", f"{tmp}/w"], env=off); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.stdout != "1 20000\n42080000\n20000 20000 20001\n40000 40000 40000 20000 40000\n": bad.append(f"no copies {m}: {r}")
+    # recursion that writes into a list of its caller, and one beside it that only reads
+    n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/recursion.fang", "-o", f"{tmp}/w"]); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "70"})
+    if r.stdout != "832040\n1346269 1346269\n8192 [86]\n1015 2147482846\n": bad.append(f"recursion {m}: {r}")
     # the same with objects that lead to each other
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/ref_memory.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "60"})

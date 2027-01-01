@@ -44,7 +44,7 @@ fn worked(mut b: Box, i: i64) { for k in 0..3 { b.ps.push(P{name: "w{k}", tags: 
 '''
 ELEM = {"str": "str", "strs": "List<str>", "nums": "List<List<i64>>", "map": "Map<str, List<str>>", "opt": "?str", "P": "P", "Ps": "List<P>", "E": "E", "Box": "Box", "two": "(str, List<i64>)", "buf": "List<u8>", "count": "Map<str, i64>", "Es": "List<E>"}
 class Gen:
-    def __init__(g, r): g.r = r; g.n = 0; g.out = []; g.scope = []; g.budget = 70
+    def __init__(g, r): g.r = r; g.n = 0; g.out = []; g.scope = []; g.budget = 70; g.recs = []
     def new(g, p="v"): g.n += 1; return f"{p}{g.n}"
     def pick(g, t, mutable=False):
         xs = [v for v, ty, m in g.scope if ty == t and (m or not mutable)]
@@ -92,8 +92,33 @@ class Gen:
         if t == "two": return f"({g.text()}, [{i}, {i} * 2])"
         if t == "buf": return "List<u8>{}"
     def line(g, ind, s): g.out.append("    " * ind + s)
+    # a function that calls itself and changes what it was given: it gives memory back at its end
+    def again(g):
+        r = g.r; outer = g.scope, g.budget, g.out; g.out = []; g.budget = 14; name = f"again{len(g.recs)}"
+        muts = r.sample(list(ELEM), r.randrange(1, 4)); reads = r.sample(list(ELEM), r.randrange(0, 3)); gives = r.random() < .6
+        g.scope = [("n", "i", False)] + [(f"m{i}", t, True) for i, t in enumerate(muts)] + [(f"r{i}", t, False) for i, t in enumerate(reads)]
+        g.line(0, f"fn {name}(n: i64, {', '.join([f'mut m{i}: {ELEM[t]}' for i, t in enumerate(muts)] + [f'r{i}: {ELEM[t]}' for i, t in enumerate(reads)])}){' -> i64' if gives else ''} {{"); g.line(1, "var sum = n")
+        for _ in range(r.randrange(1, 5)): g.stmt(1, 2, False)
+        if r.random() < .5: g.line(1, f"if n < 2 {{ return{' sum' if gives else ''} }}")
+        for _ in range(r.randrange(1, 4)):
+            own = {t: [v for v, u, m in g.scope if u == t and m] for t in muts}; args = [r.choice(own[t]) for t in muts]
+            call = f"{name}(n - {r.randrange(1, 3)}, {', '.join(['mut ' + a for a in args] + [g.value(t, 1) if r.random() < .6 else f'r{i}' for i, t in enumerate(reads)])})"
+            if any(a in x for a in args for x in [call.split("mut " + args[-1], 1)[1]]): call = f"{name}(n - 1, {', '.join([f'mut m{i}' for i in range(len(muts))] + [f'r{i}' for i in range(len(reads))])})"
+            g.line(1, f"if n > 0 {{ {'sum += ' if gives else ''}{call} }}")
+            for _ in range(r.randrange(0, 3)): g.stmt(1, 2, False)
+        if gives: g.line(1, r.choice(["return sum % 1000", "return sum % 1000 + n", "return if sum > 99 { sum % 99 } else { n }"]))
+        else: g.line(1, "sum += 1")
+        g.line(0, "}"); text = g.out; g.scope, g.budget, g.out = outer; g.recs.append((name, muts, reads, gives)); return text
+    def call_again(g, ind):
+        name, muts, reads, gives = g.r.choice(g.recs); args = [g.pick(t, True) for t in muts]
+        if None in args: return
+        vals = []
+        for t in reads:
+            v = g.value(t, 1); n = g.new("a"); g.line(ind, f"let {n}: {ELEM[t]} = {v}"); vals.append(n)
+        g.line(ind, f"{'sum += ' if gives else ''}{name}({g.r.randrange(1, 6)}, {', '.join(['mut ' + a for a in args] + vals)})")
     def stmt(g, ind, depth, loop):
         r = g.r; g.budget -= 1; i = g.num(); c = r.randrange(27)
+        if g.recs and r.random() < .12: return g.call_again(ind)
         if c < 4 and depth < 4 and g.budget > 0: return g.loop(ind, depth)
         if c == 4:
             t = r.choice(list(ELEM)); x = g.value(t); v = g.new(); g.line(ind, f"var {v}: {ELEM[t]} = {x}"); g.scope.append((v, t, True)); return
@@ -149,7 +174,10 @@ class Gen:
         if len(g.out) == n: g.line(ind + 1, "sum += 1")
         del g.scope[keep:]; g.line(ind, "}")
     def program(g):
-        r = g.r; g.line(0, "fn cut(s: str, i: i64) -> str { return s[0..min(s.len, i % 9)] }"); g.line(0, "fn main() {"); g.line(1, "var sum = 0")
+        r = g.r; g.line(0, "fn cut(s: str, i: i64) -> str { return s[0..min(s.len, i % 9)] }"); 
+        recs = [g.again() for _ in range(r.randrange(0, 3))]
+        for t in recs: g.out += t
+        g.line(0, "fn main() {"); g.line(1, "var sum = 0")
         for t in r.sample(list(ELEM), r.randrange(4, 10)): x = g.value(t); v = g.new(); g.line(1, f"var {v}: {ELEM[t]} = {x}"); g.scope.append((v, t, True))
         for _ in range(r.randrange(2, 5)): g.loop(1, 1); g.stmt(1, 1, False)
         for v, t, m in list(g.scope):
@@ -160,7 +188,7 @@ class Gen:
 FIXED = [x.split("\n", 1)[1] for x in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tidy_views.txt")).read().split("//// ")[1:]]
 def one(k):
     src = FIXED[-k - 1] if k < 0 else Gen(random.Random(seed * 1000003 + k)).program(); p = f"{tmp}/{k}.fang"; open(p, "w").write(src); outs = []
-    for tidy, mode in (("off", "--dev"), ("0", "--dev"), ("1", "--release" if k % 4 == 0 else "--dev"), ("0", "--release") if k % 4 == 1 else ("300", "--dev")):
+    for tidy, mode in (("off", "--dev"), ("0", "--dev"), ("1", "--release" if k % 4 == 0 else "--dev"), ("0", "--release") if k % 4 == 1 else ("5000", "--release") if k % 8 == 3 else ("5000", "--dev") if k % 4 == 2 else ("300", "--dev")):
         env = {**os.environ, "FANG_TIDY": tidy, "FANG_MEMORY": "60"}; x = f"{tmp}/{k}x"
         b = subprocess.run([fang, "build", mode, "--quiet", p, "-o", x], capture_output=True, text=True, errors="replace", env=env, timeout=120)
         if b.returncode:
