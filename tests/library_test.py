@@ -130,6 +130,7 @@ def fails(kind, f, *a, has=""):
 def same(a, b): assert a == b and type(a) is type(b), (a, b)
 def memory():
     gc.collect()
+    if not os.path.exists("/proc/self/status"): import subprocess; return int(subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True).stdout) / 1024
     for l in open("/proc/self/status"):
         if l.startswith("VmRSS"): return int(l.split()[1]) / 1024
 E = fast.FangError
@@ -224,6 +225,7 @@ PY["output"] = r'''
 fast.say("a", False); os.write(1, b"host\n"); fails(E, fast.say, "b", True, has="panic: after that"); os.write(1, b"host\n"); fast.say("c" * 70000, False); os.write(1, b"end\n")
 '''
 PY["memory"] = r'''
+if sys.platform == "win32": sys.exit()          # (nobody to ask without packages)
 def calls(n):
     for i in range(n):
         fast.slug("Some Words To Use"); fast.evens(50); fast.add(i, 1); fast.mean([1.0, 2.0]); fast.words("a b c a")

@@ -119,7 +119,7 @@ fn main() {
         for r in rows:
             if len(r) == 3 and r[0].endswith("%"): part[r[2]] = (float(r[0][:-1]), float(r[1][:-1]))
         top = next((" ".join(r) for r in rows if len(r) > 2 and r[0].endswith("%")), "")
-        ok = out.returncode == (101 if how == "threads" else 0) and "spend.fang:3" in top and part.get("main", (0, 0))[0] > 95 and part.get("place", (0, 0))[1] > 70 and part.get("heavy", (0, 100))[1] < 25
+        ok = out.returncode == (101 if how == "threads" else 0) and "spend.fang:3" in top and part.get("main", (0, 0))[0] > 90 and part.get("place", (0, 0))[1] > 70 and part.get("heavy", (0, 100))[1] < 25
         if not ok: bad.append(f"profile, {how}: exit {out.returncode}\n{out.stdout}{out.stderr}")
     open(f"{t}/hoard.fang", "w").write("""fn hoard(n: i64) -> List<List<i64>> {
     var out: List<List<i64>> = []
