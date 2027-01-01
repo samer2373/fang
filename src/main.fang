@@ -897,6 +897,7 @@ fn main() {
         prove_report(mut c)
         exit(0)
     }
+    c.firm_up()
     c.make_tables()
     c.tidy_loops()
     if c.diags.len > 0 {

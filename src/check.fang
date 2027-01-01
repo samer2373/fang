@@ -6140,6 +6140,8 @@ fn Comp.check_inst(mut self, id: i64) {
         body = self.gen_body(self.dup_part_text(self.locals[base].ty))
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__carry" {
         body = self.gen_body(self.keep_text(self.locals[base].ty))
+    } else if d.recv == 0 and self.files[d.file].is_std and (self.syms[d.sym] == "__firm" or self.syms[d.sym] == "__firm_far") {
+        body = self.gen_body(self.firm_text(self.locals[base].ty, self.syms[d.sym] == "__firm_far"))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__json_schema" {
         body = self.gen_body(self.schema_text(self.types[self.locals[base + 1].ty].elem, d.pos))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {

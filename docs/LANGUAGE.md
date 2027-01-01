@@ -80,6 +80,8 @@ structs too. The compiler shares memory where nobody can notice and copies where
 (`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list shows
 what is written into the list, until the list grows: whether it still does then would depend on how much room the list had. So reading a slice whose list may have grown
 and was written to after that is an error (`stale-view`), and so is writing through one whose list may have grown: take the slice again, or `copy(xs[a..b])` before.
+Within one call, `show(xs[0..3], grow(mut xs))`, the compiler does not always report it, but it has one meaning: the list always moves when it grows, so `show` sees what was written until then, and nothing after it. (So the list is copied
+every time it grows there; in a loop that adds many elements, give `grow` a line of its own.)
 `[1, 2]` is a list, a value like any other; it becomes a slice only where a type asks for one (`let xs: []i64 = [1, 2]`). A `for x in list` goes over the list as it was when the loop began, whatever the
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
