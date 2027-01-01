@@ -73,8 +73,17 @@ The worst of what was there in 1.0 and 1.1:
   as `mut`. It was repaired before any release.
 - RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
 
-Keys and what is made of them are wiped once they are not needed any more; `tests/wipe_test.py` searches the memory of running programs for them. What stays is what a program holds in a `str`, such as a password from a form, and what the system copies:
-[Secrets in memory](LANGUAGE.md#secrets-in-memory).
+What was left open at first, and is now settled:
 
-Left as it is, and worth knowing: whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic
-time, as in Go and Rust; a name that leads to another address later (DNS rebinding) is not noticed by a local server; `show(ys[0..6], grow(mut ys))` may show the old or the new values; without Landlock (Linux 5.13) a program can read the variables of the one that started it.
+- A name that leads to another address later (DNS rebinding) let a web page talk to a server on your own computer. `srv.only_hosts([...])` answers requests for any other name with 421; `localhost`, `*.localhost`, `127.x.x.x`
+  and `[::1]` always count. `fang new` writes it, and the examples use it. A server without that line takes every name as before, because behind a proxy only you know the right ones.
+- `find_all`, `replace` and `split` of std/regex took quadratic time with an expression like `x*y|x`, as in Go and Rust. Now all expressions take time in proportion to the text. A loop of your own around `find_from` is still many searches.
+- `show(ys[0..6], grow(mut ys))` showed the old or the new values, depending on how much room the list had. Now the list always moves when it grows there, in both backends, so the slice shows what was written until then (`tests/table_room.py`).
+  Two rare forms are left: the slice comes out of a function that got `mut rows[next()]`, a place that cannot be worked out twice, or out of things that refer to each other in a circle, more than one reference away.
+- A `Map` written as its two lists with different lengths stops where it is made, and not at some later access.
+- `fang bind` leaves out macros that double each other, and the C compiler that it asks gets a limit on time and memory.
+- Keys and what is made of them are wiped once they are not needed any more; `tests/wipe_test.py` searches the memory of running programs for them. What stays is what a program holds in a `str`, such as a password from a form, and
+  what the system copies: [Secrets in memory](LANGUAGE.md#secrets-in-memory).
+- A revoked certificate is refused if the server sends word of it, or if the files of `upki` on the computer know it; `check_revocation(true)` fetches the lists of the authorities too.
+
+Left as it is, and worth knowing: with neither of these, a revoked certificate passes; without Landlock (Linux 5.13) a program can read the variables of the one that started it.

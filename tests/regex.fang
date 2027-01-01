@@ -105,3 +105,45 @@ test "odd and hostile expressions" {
         .Err(e) => { assert e != "" }
     }
 }
+// What one search after the other finds.
+fn one_by_one(r: Regex, text: str) -> List<str> {
+    var out: List<str> = []
+    var at = 0
+    var last = -1
+    while let m = r.find_from(text, at) {
+        if m.to > m.from or m.from != last { out.push("{m.from} {m.to} {m.groups}") }
+        last = m.to
+        at = m.to
+        if m.to == m.from {
+            at += 1
+            while at < text.len and text[at] >= 128 and text[at] < 192 { at += 1 }
+        }
+    }
+    return out
+}
+test "searches that look far ahead for nothing" {
+    // (each would go to the end, for hours)
+    let long = "x".repeat(1_000_000)
+    for p in ["x*y|x", "x*?y|(x)", "(?:x*y)?", "(?:x|xx)*y|x\\B|x$"] {
+        let all = must(regex(p)).find_all(long)
+        assert all.len >= 1_000_000 and all[999_999].from == 999_999
+    }
+    assert must(regex("x*y|x")).replace(long, "z") == "z".repeat(1_000_000) and must(regex("x*y|x")).split(long).len == 1_000_001
+    // the same as one by one, over places where the second way begins anew, and with more states than it keeps
+    var seed = 7
+    for letters in ["xxxxxxx ", "xxxxxxxxxé", "xaab c", "ab"] {
+        var b = List<u8>{}
+        let cs = letters.chars()
+        while b.len < 5000 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            b.add_char(cs[seed / 65536 % cs.len])
+        }
+        let text = b.str()
+        for p in ["[^y]*y|x", "([^y]*)(y)|(x)|(é)", "\\b[^y]*y|\\bx|x\\b", "(?:[^y]*y)?", "(?:[^y]*y)??", "(?m)^[^y]*y|[^ ]$|x", "(?:(x+)|[^y])*y|(x+?)x", "[^y]*b[ab]{9}y|[^y]*a[ab]{9}y|a[ab]{3}|.", "(?:[^y]*[ab][^y]{11}y)|(a)|(b)"] {
+            let r = must(regex(p))
+            var all: List<str> = []
+            for m in r.find_all(text) { all.push("{m.from} {m.to} {m.groups}") }
+            assert all == one_by_one(r, text)
+        }
+    }
+}

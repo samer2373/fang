@@ -4,9 +4,8 @@
 //     if let m = mail.find("write to ann@site.com") { print("{m.text} {m.group(1)!} {m.from}") }      // ann@site.com ann 9
 //     mail.replace(text, "$2: $1")
 //
-// One search takes time in proportion to the text, whatever the expression. `find_all`, `replace` and `split` are many searches: with an expression
-// that can look far ahead and then match little, like `x*y|x`, each may go to the end of a text made for it, as in Go and Rust. Limit how long
-// a text from strangers may be for such an expression.
+// Searching takes time in proportion to the text, whatever the expression, also with `find_all`, `replace` and `split`. Only a loop of your own
+// around `find_from` is many searches: with an expression that can look far ahead and then match little, like `x*y|x`, each may go to the end.
 // The price: no backreferences and no lookaround. What is known: `.` (not a line's end), `[a-z] [^a-z]`, `\d \w \s \D \W \S`, `\b \B`, `^ $`, `|`,
 // `( ) (?: ) (?<name> )`, `* + ? {2} {2,} {2,5}`, with `?` behind them for as little as possible, `\n \t \r \xHH \u{HHHH}`, and at the
 // beginning or in `(?i: )` the letters i (upper and lower case alike), s (`.` is really anything), m (`^ $` at every line).
@@ -64,11 +63,18 @@ fn Regex.find_all(self, text: str) -> List<Match> {
     var out = List<Match>{}
     var at = 0
     var last = -1
+    let beyond = __re(self) + __RE_BEYOND
+    __store(beyond, 0)
     while let m = self.find_from(text, at) {
         // nothing right behind a match is no match of its own
         if m.to > m.from or m.from != last { out.push(m) }
         last = m.to
         at = if m.to > m.from { m.to } else { m.to + __re_width(text, m.to) }
+        // the searches have looked at far more than they found: another way for the rest
+        if __load(beyond) > __RE_PATIENCE * text.len + 10000 {
+            self.__all_from(text, at, last, mut out)
+            break
+        }
     }
     return out
 }
@@ -157,7 +163,7 @@ fn Match.__fill(self, mut b: List<u8>, by: str) {
 // ---- what is remembered ----
 // Slot 31: a table of machines by key. A machine, as positions in bytes: its expression (address, length), key, instructions forwards and backwards
 // (address, count, first), class of every byte (address), number of classes, whether it looks at neighbours, groups, their names,
-// what every match begins with, whether that is all, two automata, bytes in all of the block.
+// what every match begins with, whether that is all, two automata, how far searches looked beyond what they found, bytes in all of the block.
 const __RE_TEXT = 0
 const __RE_KEY = 16
 const __RE_CODE = 24
@@ -171,6 +177,7 @@ const __RE_FIRST = 120
 const __RE_WHOLE = 136
 const __RE_ONCE = 144
 const __RE_AUTO = 152
+const __RE_BEYOND = 264
 const __RE_ROOM = 280
 const __RE_TABLE = 256
 const __RE_MOST = 20000
@@ -1092,6 +1099,7 @@ fn __re_end(r: Regex, s: str, at0: i64, any: bool) -> i64 {
             if i < 0 { break }
         }
     }
+    if last >= 0 { __store(m + __RE_BEYOND, __load(m + __RE_BEYOND) + (if i < 0 { s.len } else { i }) - last) }
     return last
 }
 fn __re_seek(s: str, at: i64, first: str) -> i64 {
@@ -1280,6 +1288,238 @@ fn __re_abreast(m: i64, s: str, from: i64, to: i64, ends: [mut]i64) {
         now = next
         have = got
     }
+}
+// ---- all matches in two passes ----
+// For `x*y|x` in a text of nothing but x, every search goes to the end, to see that there is no y. After A. Frisch and L. Cardelli, Greedy Regular
+// Expression Matching (ICALP 2004): one pass from the end to the beginning finds out for every place which instructions lead to a match from there.
+// Then the way forwards takes at every fork the better side that does, and never has to come back or look ahead. (.NET, and RE# of Varatalu, Veanes and
+// Ernits, POPL 2025, also begin with a pass backwards, for other rules about which match counts.) It costs several times what an ordinary search does,
+// so `find_all` begins with those, and changes over when they have looked this many times at the whole text for nothing.
+const __RE_PATIENCE = 8
+// What the pass backwards knows at a place: which BYTE instructions take the byte there and then lead to a match, as bits, and the kind of that byte.
+// These are rows, found again by their hash, with what comes before them for each class of bytes (+1, 0: not known yet). What else leads to a match, `good`,
+// depends on the kind of the byte before as well. A row for every place would take too much memory: only every `block` places one is kept whole, and
+// what lies between is worked out a second time when the way forwards gets there.
+struct RegexBoth__ {
+    m: i64, code: i64, count: i64, words: i64, wide: i64, looks: bool, text: str,
+    forks: List<i64>,           // what takes no byte: instructions after those that they lead to
+    most: i64, n: i64, rows: List<i64>, waits: List<i64>, after: List<i64>, good: List<i64>, sets: List<i64>, places: List<i64>, bits: List<i64>,
+    block: i64, marks: List<i64>, here: List<i64>, begun: i64,
+}
+fn Regex.__all_from(self, text: str, at0: i64, last0: i64, mut out: List<Match>) {
+    let m = __re(self)
+    let count = __load(m + __RE_CODE + 8)
+    let wide = __load(m + __RE_CLASSES) + 1
+    let words = (count + 63) / 64
+    var b = RegexBoth__{m: m, code: __load(m + __RE_CODE), count: count, words: words, wide: wide, looks: __load(m + __RE_LOOKS) != 0, text: text, begun: -1}
+    b.most = min(max((1 << 20) / (wide + 6 + 7 * words), 64), 4096)
+    b.block = b.most / 2 - 2
+    b.places = [0; 8192]
+    b.bits = [0; words]
+    b.sort_forks()
+    b.backwards(at0)
+    var at = at0
+    var last = last0
+    let groups = __load(m + __RE_GROUPS)
+    var ends = [-1; groups * 2]
+    while at <= text.len {
+        for i in 0..ends.len { ends[i] = -1 }
+        let from = b.follow(at, mut ends)
+        if from < 0 { break }
+        let to = ends[1]
+        if from == to and to < text.len and text[to] >= 128 and text[to] < 192 {
+            at = to + 1
+            continue
+        }
+        if to > from or from != last {
+            var m = Match{text: text[from..to], from: from, to: to, __pattern: self.pattern, __key: self.__key}
+            for i in 1..groups { m.groups.push(if ends[i * 2] >= 0 and ends[i * 2 + 1] >= 0 { text[ends[i * 2]..ends[i * 2 + 1]] } else { none }) }
+            out.push(m)
+        }
+        last = to
+        at = if to > from { to } else { to + __re_width(text, to) }
+    }
+}
+// No way leads back to itself without a byte (see `two`), so there is such an order.
+fn RegexBoth__.sort_forks(mut self) {
+    var seen = [false; self.count]
+    var todo = List<i64>{}
+    for pc0 in 3..self.count {
+        todo.push(pc0)
+        while let pc = todo.pop() {
+            if pc < 0 {
+                self.forks.push(-1 - pc)
+                continue
+            }
+            let q = self.code + pc * 24
+            if seen[pc] or __load(q) == __BYTE or __load(q) == __DONE { continue }
+            seen[pc] = true
+            todo.push(-1 - pc)
+            todo.push(__load(q + 8))
+            if __load(q) == __FORK { todo.push(__load(q + 16)) }
+        }
+    }
+}
+fn RegexBoth__.forget(mut self) {
+    self.n = 0
+    self.rows.clear()
+    self.waits.clear()
+    self.after.clear()
+    self.good.clear()
+    self.sets.clear()
+    for i in 0..self.places.len { self.places[i] = 0 }
+}
+// The row with `bits`.
+fn RegexBoth__.row(mut self, after: i64) -> i64 {
+    var h = after
+    for x in self.bits { h = __re_mix(h ^ x) }
+    var at = h & (self.places.len - 1)
+    while self.places[at] != 0 {
+        let row = self.places[at] - 1
+        var same = self.after[row] == after
+        for i in 0..self.words { if self.waits[row * self.words + i] != self.bits[i] { same = false } }
+        if same { return row }
+        at = (at + 1) & (self.places.len - 1)
+    }
+    self.places[at] = self.n + 1
+    self.n += 1
+    for i in 0..self.wide { self.rows.push(0) }
+    for i in 0..self.words { self.waits.push(self.bits[i]) }
+    for i in 0..6 { self.good.push(-1) }
+    self.after.push(after)
+    return self.n - 1
+}
+// Where in `sets` it says which instructions lead to a match from a place with this row, behind a byte of the kind `before`.
+fn RegexBoth__.leads(mut self, row: i64, before: i64) -> i64 {
+    let known = self.good[row * 6 + before]
+    if known >= 0 { return known }
+    let to = self.sets.len
+    for i in 0..self.words { self.sets.push(self.waits[row * self.words + i]) }
+    // the end is there
+    self.sets[to] = self.sets[to] | 1
+    for pc in self.forks {
+        let q = self.code + pc * 24
+        let more = __load(q + 16)
+        let what = __load(q)
+        if what == __LOOK and not __re_looks(more, before, self.after[row]) { continue }
+        if __bit_in(self.sets.view(), to, __load(q + 8)) or what == __FORK and __bit_in(self.sets.view(), to, more) { self.sets[to + (pc >> 6)] = self.sets[to + (pc >> 6)] | 1 << (pc & 63) }
+    }
+    self.good[row * 6 + before] = to
+    return to
+}
+fn __bit_in(sets: []i64, set: i64, pc: i64) -> bool { return sets[set + (pc >> 6)] >> (pc & 63) & 1 != 0 }
+// The row one place further to the beginning, where a byte of this class stands.
+fn RegexBoth__.step(mut self, row: i64, class: i64) -> i64 {
+    let known = self.rows[row * self.wide + class]
+    if known != 0 { return known - 1 }
+    let b = __load(__load(self.m + __RE_CLASS) + (256 + class) * 8)
+    let kind = if self.looks { __kind_of(b) } else { 0 }
+    let set = self.leads(row, kind)
+    for i in 0..self.words { self.bits[i] = 0 }
+    for pc in 3..self.count {
+        let q = self.code + pc * 24
+        let more = __load(q + 16)
+        if __load(q) == __BYTE and b >= (more & 255) and b <= more >> 8 and __bit_in(self.sets.view(), set, __load(q + 8)) { self.bits[pc >> 6] = self.bits[pc >> 6] | 1 << (pc & 63) }
+    }
+    let to = self.row(kind)
+    self.rows[row * self.wide + class] = to + 1
+    return to
+}
+// Goes from the end to `from` and keeps the rows at every whole `block` and at the end.
+fn RegexBoth__.backwards(mut self, from: i64) {
+    let len = self.text.len
+    let each = self.words + 1
+    let class = __load(self.m + __RE_CLASS)
+    self.marks = [0; (len / self.block + 2) * each]
+    var row = self.row(if self.looks { 1 } else { 0 })
+    var i = len
+    while true {
+        if i == len or i % self.block == 0 {
+            let to = (i + self.block - 1) / self.block * each
+            self.marks[to] = self.after[row]
+            for k in 0..self.words { self.marks[to + 1 + k] = self.waits[row * self.words + k] }
+        }
+        if i <= from { break }
+        if self.n >= self.most - 1 {
+            // enough: forget them all but this one
+            for k in 0..self.words { self.bits[k] = self.waits[row * self.words + k] }
+            let after = self.after[row]
+            self.forget()
+            row = self.row(after)
+        }
+        i -= 1
+        row = self.step(row, __load(class + self.text[i] as i64 * 8))
+    }
+}
+// The row at the place `at`.
+fn RegexBoth__.row_at(mut self, at: i64) -> i64 {
+    if self.begun >= 0 and at >= self.begun and at - self.begun < self.here.len { return self.here[at - self.begun] }
+    let size = self.block
+    let from = at / size * size
+    let to = min(from + size, self.text.len)
+    if self.n + size + 1 >= self.most { self.forget() }
+    let mark = (to + size - 1) / size * (self.words + 1)
+    for k in 0..self.words { self.bits[k] = self.marks[mark + 1 + k] }
+    var row = self.row(self.marks[mark])
+    self.here = [0; to - from + 1]
+    self.begun = from
+    // (not further back than where the first pass ended)
+    self.here[to - from] = row
+    let class = __load(self.m + __RE_CLASS)
+    var i = to
+    while i > at {
+        i -= 1
+        row = self.step(row, __load(class + self.text[i] as i64 * 8))
+        self.here[i - from] = row
+    }
+    return row
+}
+// Where the first match at or behind `at0` begins, or -1, and in `ends` where it ends and what its groups hold.
+fn RegexBoth__.follow(mut self, at0: i64, ends: [mut]i64) -> i64 {
+    var at = at0
+    var pc = __load(self.m + __RE_CODE + 16)
+    var set = 0
+    while true {
+        if at > self.text.len { return -1 }
+        set = self.leads_at(at)
+        if __bit_in(self.sets.view(), set, pc) { break }
+        at += 1
+    }
+    let from = at
+    while true {
+        let q = self.code + pc * 24
+        let more = __load(q + 16)
+        match __load(q) {
+            __BYTE => {
+                at += 1
+                set = self.leads_at(at)
+            }
+            __FORK => {
+                if not __bit_in(self.sets.view(), set, __load(q + 8)) {
+                    pc = more
+                    continue
+                }
+            }
+            __SAVE => { ends[more] = at }
+            __LOOK => {}
+            else => { break }
+        }
+        pc = __load(q + 8)
+    }
+    ends[0] = from
+    ends[1] = at
+    return from
+}
+fn RegexBoth__.leads_at(mut self, at: i64) -> i64 {
+    let row = self.row_at(at)
+    let before = if not self.looks { 0 } else if at == 0 { 1 } else { __kind_of(self.text[at - 1]) }
+    return self.leads(row, before)
+}
+// The matches as the two passes find them, for tests/regex_probe.fang.
+fn __regex_both_for_test(r: Regex, text: str) -> List<Match> {
+    var out = List<Match>{}
+    r.__all_from(text, 0, -1, mut out)
+    return out
 }
 // Both ways to find groups must agree; tests/regex_probe.fang compares them.
 fn __regex_groups_for_test(r: Regex, text: str, m: Match, how: i64) -> List<?str> { return __re_groups(__re(r), text, m.from, m.to, m.groups.len + 1, how) }

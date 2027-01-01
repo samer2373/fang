@@ -115,7 +115,7 @@ fn Comp.raw(self, d: FnDecl) -> bool {
 }
 // Does this function of the library put its argument, of type `t`, into something? Then it needs one of its own.
 fn Comp.keeps(self, d: FnDecl, t: i64) -> bool { return self.raw(d) and d.recv != 0 and self.params[d.params].mutable and self.types[t].kind != TyK.Slice }
-const MAKES_NEW = " __taken __list_rep __slice_to_list pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
+const MAKES_NEW = " __taken __list_rep __slice_to_list pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text __map_made "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]
@@ -3535,6 +3535,21 @@ fn Comp.check_struct(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         self.nodes[set].next = self.nodes[n].b
         self.nodes[n].b = set as i32
     }
+    if nd.b != 0 and self.is_map(t) and not self.in_std {
+        // `Map<str, i64>{keys: [...], vals: [...]}`: as many of one as of the other, and ready to be searched
+        let lit = self.nodes.len
+        self.nodes.push(self.nodes[n])
+        self.nodes[lit].next = 0
+        self.nodes[lit].ty = t as i32
+        let std0 = self.in_std
+        self.in_std = true
+        let c = self.mk_call(nd.pos, "__map_made", lit)
+        self.check(c, t)
+        self.in_std = std0
+        let nx = self.nodes[n].next
+        self.nodes[n] = self.nodes[c]
+        self.nodes[n].next = nx
+    }
     return t
 }
 
@@ -3937,7 +3952,7 @@ fn Comp.count_args(self, first: i64) -> i64 {
     return n
 }
 // Methods that the library got after 1.0, as `str.trim`, each between two spaces. It grows with every version that adds one.
-const LATER = " Server.limit_unread PrivateKey.wipe "
+const LATER = " Server.limit_unread Server.only_hosts PrivateKey.wipe "
 fn Comp.is_later(self, d: FnDecl) -> bool { return LATER.len > 1 and LATER.contains(" {self.syms[d.recv]}.{self.syms[d.sym]} ") }
 // Could a value of type `t` be the first argument of this function?
 fn Comp.fits_first(self, di: i64, t: i64) -> bool {
@@ -6141,6 +6156,8 @@ fn Comp.check_inst(mut self, id: i64) {
         body = self.gen_body(self.dup_part_text(self.locals[base].ty))
     } else if d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "__carry" {
         body = self.gen_body(self.keep_text(self.locals[base].ty))
+    } else if d.recv == 0 and self.files[d.file].is_std and (self.syms[d.sym] == "__firm" or self.syms[d.sym] == "__firm_far") {
+        body = self.gen_body(self.firm_text(self.locals[base].ty, self.syms[d.sym] == "__firm_far"))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__to_json" { body = self.gen_body(self.to_json_text(self.locals[base + 1].ty, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__from_json" { body = self.gen_body(self.from_json_text(fi.ret, d.pos)) } else if self.trusted and d.recv == 0 and self.syms[d.sym] == "__json_schema" {
         body = self.gen_body(self.schema_text(self.types[self.locals[base + 1].ty].elem, d.pos))
     } else if self.trusted and d.recv == 0 and self.syms[d.sym].starts_with("__arg_") and self.syms[d.sym] != "__arg_zero" {

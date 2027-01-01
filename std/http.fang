@@ -1,6 +1,7 @@
 // A web server. One loop, thousands of connections; slow work runs beside it (`Request.work`).
 //
 //     let srv = must(listen(8080))
+//     srv.only_hosts([])                     // who asks for localhost, and not for the name of somebody's page
 //     while true {
 //         scratch {                              // gives each request's memory back
 //             let req = srv.next()
@@ -41,14 +42,13 @@ const __FILES = 65536
 // 16 first WebSocket whose end is not told yet, 17 last, 18 the highest file number so far, +1, 19 last of word 4 (+1),
 // 20 the program has a request in its hands, 21 whose turn it is: the ones of word 4 (0) or new arrivals (1),
 // 22 what stands between it and the network (std/https), 23 what that needs, 24 answers are packed,
-// 25 how many bytes of answers may wait.
+// 25 how many bytes of answers may wait, 26-28 the names it may be asked for, each between two spaces.
 // Words of a job, a copy of this process that computes one thing: 0 its pipe, 1 process, 2-4 what it said so far,
 // 5 its connection (+1), 0 if that is gone. The table holds a job as a negative number.
-const __SERVER = 26
+const __SERVER = 29
 const __JOB = 6
 
-// Only programs on this computer reach it, but the pages in its browser are among them, also under a name of their own that leads here: what
-// needs no login should look at `req.headers.get("host")` before it gives something away.
+// Only programs on this computer reach it, but its browser is among them, and with it pages from anywhere: say `srv.only_hosts([])` as well.
 fn listen(port: i64) -> Result<Server, str> { return listen_on("127.0.0.1", port) }
 // `listen_on("0.0.0.0", 80)` accepts connections from other machines, `listen_on("::", 80)` those by IPv6 as well.
 fn listen_on(address: str, port: i64) -> Result<Server, str> {
@@ -172,6 +172,37 @@ fn Server.port(self) -> i64 {
         p = (sa[0] >> 16 & 255) << 8 | sa[0] >> 24 & 255
     }
     return p
+}
+// Answers only those who ask for this computer (localhost, 127.0.0.1, [::1]) or for one of `names`, such as "shop.example.org"; all others get a 421.
+// A server that listens on 127.0.0.1 needs this, because a page from anywhere can let its own name lead there ("DNS rebinding"): the browser then
+// takes the server for a part of that page, and gives it all the answers. Only the name that was asked for tells them apart.
+//
+//     srv.only_hosts([])                         // for this computer alone
+//     srv.only_hosts(["shop.example.org"])       // and behind a proxy that hands the name on
+//
+// Nothing does it by itself: a name out of a hosts file, or a port that is handed on by ssh, looks just like that.
+fn Server.only_hosts(self, names: List<str>) {
+    let s = __handle(self.__id, "server")
+    __store(s + 224, 0)
+    __buf_add(s + 208, " ")
+    for n in names {
+        // (whoever writes a port or a whole address means the name in it)
+        let name = __host_name(if let at = n.find("://") { n[at + 3..].split('/')[0] } else { n })
+        if name != "" and not name.contains(" ") { __buf_add(s + 208, "{name} ") }
+    }
+}
+// `Shop.example.org.:8080` is shop.example.org, `[::1]:80` is ::1
+fn __host_name(host: str) -> str {
+    let h = host.trim().lower()
+    if h.starts_with("[") { return h[1..h.index(']') ?? 1] }
+    let name = if let at = h.index(':') { if h[at + 1..].index(':') == none { h[..at] } else { h } } else { h }
+    return if name.ends_with(".") { name[..name.len - 1] } else { name }
+}
+// Is it this computer that is asked for? (Names below localhost never lead anywhere else, RFC 6761.)
+fn __is_here(name: str) -> bool {
+    if name == "localhost" or name.ends_with(".localhost") { return true }
+    let ip = __ip_bytes(name)
+    return ip.len == 4 and ip[0] == 127 or ip.len == 16 and (ip == __ip_bytes("::1") or ip[..12] == __ip_bytes("::ffff:0:0")[..12] and ip[12] == 127)
 }
 // Refuses request bodies larger than this many bytes (10 million at first).
 fn Server.limit_body(self, bytes: i64) { __store(__handle(self.__id, "server") + 24, min(max(bytes, 0), 1 << 32)) }
@@ -507,12 +538,13 @@ fn __crowded(s: i64, size: i64, room: i64) -> bool {
     }
     return all > max(1 << 28, 4 * __load(s + 24))
 }
-fn __refuse(s: i64, fd: i64, code: i64) -> ?Request {
+fn __refuse(s: i64, fd: i64, code: i64) -> ?Request { return __refuse_with(s, fd, code, status_text(code)) }
+fn __refuse_with(s: i64, fd: i64, code: i64, why: str) -> ?Request {
     let c = __load(__load(s + 16) + fd * 8)
     __store(c + 72, 1)
     __store(c + 192, 1)
     __store(c + 24, 0)
-    __answer(s, fd, code, "text/plain", status_text(code))
+    __answer(s, fd, code, "text/plain", why)
     return none
 }
 fn __token(s: str) -> bool {
@@ -654,6 +686,10 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
         r.__header(name, value)
     }
     if not old and not r.headers.has("host") { return __refuse(s, fd, 400) }
+    if __load(s + 224) > 0 { if let host = r.headers.get("host") {
+        let name = __host_name(host)
+        if not __is_here(name) and (name.contains(" ") or not __buf_text(s + 208).contains(" {name} ")) { return __refuse_with(s, fd, 421, "this server does not answer to this name: its program allows names with `only_hosts`") }
+    } }
     // one of the two must say how long the body is, never both (request smuggling)
     if chunked and size >= 0 { return __refuse(s, fd, 400) }
     let most = __load(s + 24)
@@ -1425,6 +1461,7 @@ fn status_text(code: i64) -> str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Content Too Large",
+        421 => "Misdirected Request",
         422 => "Unprocessable Content",
         426 => "Upgrade Required",
         429 => "Too Many Requests",

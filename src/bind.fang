@@ -16,7 +16,7 @@ struct CValue { ok: bool, float: bool, i: i64, f: f64, size: i64, unsigned: bool
 
 struct Bind {
     toks: List<CTok>, p: i64, types: List<CType>, members: List<CName>, records: List<CRecord>, tags: Map<str, i64>, typedefs: Map<str, i64>, values: Map<str, i64>,
-    funcs: List<CFunc>, seen: Map<str, bool>, consts: List<CName>, macros: List<str>, skipped: List<str>, inline: List<str>, lost: List<str>, long: i64, all: bool, symbol: str, packed: bool, mode: str,
+    funcs: List<CFunc>, seen: Map<str, bool>, consts: List<CName>, macros: List<str>, bodies: Map<str, str>, lengths: Map<str, List<i64>>, skipped: List<str>, inline: List<str>, lost: List<str>, long: i64, all: bool, symbol: str, packed: bool, mode: str,
     // which record has which name in Fang
     taken: Map<str, i64>, named: Map<i64, str>,
 }
@@ -80,11 +80,72 @@ fn Bind.define(mut self, line: str, ours: bool) {
     while n < line.len and (c_name_start(line[n]) or c_digit(line[n])) { n += 1 }
     let name = line[0..n]
     if name == "__SIZEOF_LONG__" { self.long = line[n..].trim().parse_int() ?? 8 }
+    self.bodies.set(name, line[n..])
     // with nothing behind it or with arguments it is no constant
     if ours and n < line.len and line[n] == ' ' and line[n..].trim() != "" and name[0] != '_' and name != "true" and name != "false" and not self.seen.has("#{name}") {
         self.seen.set("#{name}", true)
         self.macros.push(name)
     }
+}
+// How many words the macro `name` becomes, about: a dozen of them that name each other twice are millions. First the words of its own, then how often
+// each of its arguments is in there.
+fn Bind.length(mut self, name: str, depth: i64) -> List<i64> {
+    if let n = self.lengths.get(name) { return n }
+    let text = self.bodies.get(name) else { return [1] }
+    // one that leads back to itself stays as it is there
+    self.lengths.set(name, [1])
+    var params: List<str> = []
+    var from = 0
+    if text.len > 0 and text[0] == '(' {
+        from = (text.index(')') ?? text.len - 1) + 1
+        for p in text[1..max(from - 1, 1)].split(',') { params.push(if p.trim() == "..." { "__VA_ARGS__" } else { p.trim().replace("...", "") }) }
+    }
+    let n = self.length_of(text[from..], params, depth + 1)
+    self.lengths.set(name, n)
+    return n
+}
+fn Bind.length_of(mut self, s: str, params: List<str>, depth: i64) -> List<i64> {
+    var out = [1]
+    for p in params { out.push(0) }
+    if depth > 500 { return out }
+    out[0] = 0
+    var i = 0
+    while i < s.len {
+        let from = i
+        while i < s.len and (c_name_start(s[i]) or c_digit(s[i])) { i += 1 }
+        if i == from {
+            if s[i] > ' ' { out[0] += 1 }
+            i += 1
+            continue
+        }
+        let word = s[from..i]
+        if let k = params.index_of(word) {
+            out[k + 1] = min(out[k + 1] + 1, C_ENDLESS)
+            continue
+        }
+        let n = if c_digit(word[0]) { [1] } else { self.length(word, depth) }
+        out[0] = min(out[0] + n[0], C_ENDLESS)
+        if n.len == 1 { continue }
+        while i < s.len and s[i] == ' ' { i += 1 }
+        if i == s.len or s[i] != '(' { continue }
+        // its arguments, up to the bracket that closes
+        var k = 1
+        var open = 0
+        var at = i + 1
+        while i < s.len {
+            let c = s[i]
+            if c == '(' { open += 1 } else if c == ')' { open -= 1 }
+            if open == 0 or open == 1 and c == ',' and k < n.len - 1 {
+                let arg = self.length_of(s[min(at, i)..i], params, depth + 1)
+                for j, x in arg { out[j] = min(out[j] + min(n[k], 1 << 20) * min(x, 1 << 20), C_ENDLESS) }
+                k += 1
+                at = i + 1
+            }
+            i += 1
+            if open == 0 { break }
+        }
+    }
+    return out
 }
 fn Bind.at(self, t: str) -> bool { return self.p < self.toks.len and self.toks[self.p].text == t }
 fn Bind.eat(mut self, t: str) -> bool {
@@ -1028,17 +1089,25 @@ fn Bind.write_down(mut self) -> CText {
     }
     return CText{calls: calls.str(), structs: structs.str(), check: check.str(), count: count, kinds: kinds}
 }
+// A constant that becomes more words than this is left out: more comes only of macros that double each other.
+const C_LONGEST = 10000
+const C_ENDLESS = 1 << 40
+// What is left of those, in a declaration for instance, must not take the computer with it: half a minute and 8 GB are more than enough for any header.
+// (Windows has no such limits for a program.)
+const C_LIMITS = "ulimit -t 30; ulimit -v 8000000 2> /dev/null; exec \"$@\""
 fn bind_cc(options: []str, more: []str, text: str) -> Output {
     var r = Output{code: 127}
     let given = env("FANG_CC") ?? ""
     let known: List<str> = ["clang", "zig cc", "cc", "gcc"]
     let mine: List<str> = [given]
     for name in if given != "" { mine } else { known } {
-        var a = name.split(' ')
+        var a: List<str> = if platform().starts_with("windows") { [] } else { ["/bin/sh", "-c", C_LIMITS, "sh"] }
+        a.append(name.split(' '))
         for o in options { a.push(o) }
         for o in more { a.push(o) }
         for o in ["-x", "c", "-"] { a.push(o) }
         r = run_capture(a.view(), text)
+        if r.code >= 128 or r.err.contains("LLVM ERROR: out of memory") { give_up("the C compiler was stopped: it had worked for 30 seconds, or needed 8 GB of memory. Do macros in this header name each other again and again?") }
         if r.code != 127 and r.code != -1 { return r }
     }
     give_up("this needs a C compiler: install clang, or zig (https://ziglang.org/download)")
@@ -1081,7 +1150,16 @@ fn bind_header(argv: []str) {
     // the C compiler works the constants out: `name` stays because of the quotes, NAME becomes what it stands for
     var ask = List<u8>{}
     ask.add(include)
-    for i, m in b.macros { ask.add("\n\"@fang\" {i} {m} ;") }
+    var long = 0
+    for i, m in b.macros {
+        if b.length(m, 0)[0] > C_LONGEST {
+            b.lost.push(m)
+            long += 1
+            continue
+        }
+        ask.add("\n\"@fang\" {i} {m} ;")
+    }
+    if long > 0 { eprint("note: {long} macros would become more than {C_LONGEST} words each and are left out, such as `{b.lost[0]}`") }
     let second = bind_cc(options.view(), ["-E", "-P"], ask.str())
     let start = second.out.find("\"@fang\"") ?? second.out.len
     b.toks.clear()

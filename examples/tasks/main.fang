@@ -190,6 +190,8 @@ fn main() {
     make_dir("data")
     let db = must(open_store("data/tasks.db"))
     let srv = must(listen(port))
+    // for this computer, and behind a proxy for the names in HOSTS: no page from elsewhere can come under a name of its own
+    srv.only_hosts((env("HOSTS") ?? "").split(','))
     print("open http://127.0.0.1:{srv.port()}")
     flush()
     var next_clean = 0

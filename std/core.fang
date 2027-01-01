@@ -29,6 +29,32 @@ fn __text_room(n: i64) -> i64 { return if n >= 1 << 18 and n < 1 << 24 and __slo
 fn __wide_room(n: i64, size: i64) -> i64 {
     return if n * size >= 1 << 20 and n * size < (__slot(44) - __slot(0)) >> 7 { n * 8 } else { n * 2 + 8 }
 }
+// Before a slice of the list waits while the list may grow: then that always moves it, see `firm_up` in src/views.fang.
+fn __firmed<T>(mut x: T) -> T {
+    __firm(mut x)
+    return x
+}
+// The same for what lies behind the references in `x`
+fn __firmed_far<T>(x: T) -> T {
+    var y = x
+    __firm_far(mut y)
+    return x
+}
+fn __firmed_all<T>(mut x: T) -> T {
+    __firm_far(mut x)
+    return x
+}
+fn __and_firm<T, L>(x: T, mut l: L) -> T {
+    __firm_far(mut l)
+    return x
+}
+fn __firm<T>(mut x: T) {}
+fn __firm_far<T>(mut x: T) {}
+// (the newest memory of all would grow where it is)
+fn __no_room_in<T>(xs: [mut]T) -> [mut]T {
+    if (__ptr(xs[xs.len..]) + 15) & -16 == __slot(0) { __alloc(16) }
+    return xs
+}
 // What a list that is not going to grow has room for beyond its end goes back, if nothing was asked for since. Nobody has written there.
 fn __no_room<T>(mut xs: List<T>) {
     let e = __ptr(xs.items[xs.items.len..])
@@ -908,6 +934,13 @@ fn map_of<K, V>(keys: []K, vals: []V) -> Map<K, V> {
     var m = Map<K, V>{}
     for i in 0..keys.len { m.set(keys[i], vals[i]) }
     return m
+}
+// What `Map<K, V>{keys: ..., vals: ...}` becomes: only here could the two lists differ in length.
+fn __map_made<K, V>(m: Map<K, V>) -> Map<K, V> {
+    if m.keys.len != m.vals.len { panic("a map needs a value for every key, and here are {m.keys.len} keys, but {m.vals.len} values") }
+    var out = Map<K, V>{}
+    for i in 0..m.keys.len { out.set(m.keys[i], m.vals[i]) }
+    return out
 }
 
 // ---- numbers ----

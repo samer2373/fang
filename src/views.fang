@@ -43,6 +43,8 @@ struct Views {
     want: List<bool>,
     // the functions of the core library, see `raw`
     core: List<bool>,
+    // a second look, which finds nothing wrong but the values that `firm` is for: `mark` says when to write them down
+    firm: bool, mark: bool, marks: List<i64>,
 }
 const BACK = -1
 const BEHIND = -2           // held by something behind a reference, there at `at`
@@ -512,6 +514,7 @@ fn Comp.happens(mut self, mut v: Views, p: Look, elem: i64, bits: i64, pos: i64)
         let l = v.st[i]
         if l.share or l.elem as i64 != elem or not same_list(l, p) { continue }
         if l.guess != 0 and l.level == 0 and (bits & 6) != 0 { v.st[i].wrote = true }
+        if v.mark and l.to <= -10 and (l.level < 2 and (bits & 4) != 0 or l.level == 1 and (bits & 2) != 0) and not v.marks.has(-10 - l.to) { v.marks.push(-10 - l.to) }
         if l.level == 0 and (bits & 5) != 0 {
             v.st[i].level = if (bits & 4) != 0 { 2 } else { 1 }
             v.st[i].grew = pos as i32
@@ -647,12 +650,14 @@ fn Comp.hold(mut self, mut v: Views, n: i64) {
 }
 fn Comp.vw_block(mut self, mut v: Views, first: i64) {
     var s = first
+    var outside: List<i32> = []
+    if v.firm { for l in v.st { if l.to <= -10 and not outside.has(l.to) { outside.push(l.to) } } }
     while s != 0 {
         self.vw(mut v, s)
         // what was held within the statement
         var k = 0
         for i in 0..v.st.len {
-            if v.st[i].to > -10 {
+            if v.st[i].to > -10 or v.firm and outside.has(v.st[i].to) {
                 v.st[k] = v.st[i]
                 k += 1
             }
@@ -871,6 +876,7 @@ fn Comp.vw_path(mut self, mut v: Views, n: i64) {
     }
     if self.nodes[cur].kind != NK.Local {
         self.vw(mut v, cur)
+        if v.firm and not self.holds_slice(self.nodes[n].ty, -1) { v.drop(-10 - cur) }
         return
     }
     if slices { self.fresh_enough(mut v, cur, steps, false) }
@@ -955,6 +961,13 @@ fn Comp.vw_call(mut self, mut v: Views, n: i64) {
         if result.len == 0 { self.held_by(v, n, mut result) }
         v.drop(-10 - n)
         self.holds_now_too(mut v, -10 - n, nd.ty, result)
+    }
+    if v.firm {
+        a = nd.b
+        while a != 0 {
+            v.drop(-10 - a)
+            a = self.nodes[a].next
+        }
     }
 }
 // The lists that the function called by `n` hands on to other places, all at once.
@@ -1624,9 +1637,11 @@ fn Comp.vw_fn(mut self, mut v: Views, i: i64) {
         v.news = true
     }
 }
-fn Comp.check_views(mut self) {
+fn Comp.check_views(mut self) { let _ = self.view_all(false) }
+// The slices that wait while a list they look into may grow and be written to (`firm`), or none: then all that is wrong is told.
+fn Comp.view_all(mut self, firm: bool) -> List<i64> {
     var mine: List<i64> = []
-    var v = Views{}
+    var v = Views{firm: firm}
     var seen: List<bool> = []
     for i in 0..self.types.len {
         v.want.push(false)
@@ -1634,9 +1649,9 @@ fn Comp.check_views(mut self) {
     }
     for i in 1..self.insts.len {
         let d = self.fns[self.insts[i].decl]
-        if self.insts[i].body != 0 and d.ext == 0 and not self.files[d.file].is_std and self.keeps_slices(self.insts[i].body, mut seen, mut v.want) { mine.push(i) }
+        if self.insts[i].body != 0 and d.ext == 0 and not self.files[d.file].is_std and (if firm { self.waits(self.insts[i].body, mut seen, mut v.want) & 2 != 0 } else { self.keeps_slices(self.insts[i].body, mut seen, mut v.want) }) { mine.push(i) }
     }
-    if mine.len == 0 { return }
+    if mine.len == 0 { return [] }
     // (what `xs.map(f)` and the like do depends on `f`: they are looked at as if the program had written them)
     for d in self.fns { v.core.push(self.raw(d) and not (d.recv == 0 and TAKES_FN.contains(" {self.syms[d.sym]} "))) }
     // all that they call, one way or another
@@ -1706,6 +1721,11 @@ fn Comp.check_views(mut self) {
         }
         if not more { break }
     }
+    if firm {
+        v.mark = true
+        for i in mine { self.vw_fn(mut v, i) }
+        return v.marks
+    }
     v.tell = true
     let cur = self.cur_inst
     for i in todo {
@@ -1714,6 +1734,7 @@ fn Comp.check_views(mut self) {
         self.vw_fn(mut v, i)
     }
     self.cur_inst = cur
+    return []
 }
 
 fn callers_first(callers: List<List<i64>>, i: i64, mut met: List<bool>, mut order: List<i64>) {
@@ -1721,6 +1742,281 @@ fn callers_first(callers: List<List<i64>>, i: i64, mut met: List<bool>, mut orde
     met[i] = true
     for c in callers[i] { callers_first(callers, c, mut met, mut order) }
     order.push(i)
+}
+
+// ---- slices that wait for the next argument ----
+//
+//     show(ys[0..6], grow(mut ys))       // `grow`: ys.push(7), ys[0] = 99
+//
+// The slice was taken before `ys` grows. What is written after that is still in it if there was room, and else not. Nobody said so until 1.0 was out, so this
+// is no error as it is for a slice in a variable. Instead the list has no room from here on: `__firmed(mut ys)[0..6]`. So it always moves when it grows,
+// and the slice shows what was written until then. Nothing is copied, unless the list does grow.
+
+// Is there, from `n` on, a call that may change lists (1), and one in which a slice waits for that (2)? `want` learns of what the slices are.
+fn Comp.waits(mut self, first: i64, mut seen: List<bool>, mut want: List<bool>) -> i64 {
+    var n = first
+    var bits = 0
+    while n != 0 {
+        bits |= self.waits_in(n, mut seen, mut want)
+        n = self.nodes[n].next
+    }
+    return bits
+}
+fn Comp.waits_in(mut self, n: i64, mut seen: List<bool>, mut want: List<bool>) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind as i64 >= NK.TName as i64 { return 0 }
+    var bits = 0
+    if nd.kind != NK.Call and nd.kind != NK.StructLit and nd.kind != NK.Ctor and nd.kind != NK.ArrayLit and nd.kind != NK.Bin {
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { bits |= self.waits(k, mut seen, mut want) } }
+        return bits
+    }
+    if nd.kind == NK.Call and nd.flag == 4 { bits = 1 | self.waits_in(nd.a, mut seen, mut want) }
+    var held: List<i64> = []
+    var a = if nd.kind == NK.ArrayLit or nd.kind == NK.Bin { nd.a } else { nd.b } as i64
+    while a != 0 {
+        let x = if self.nodes[a].kind == NK.FieldInit { self.nodes[a].a as i64 } else { a }
+        let t = self.nodes[x].ty as i64
+        let b = self.waits_in(x, mut seen, mut want)
+        bits |= b
+        if b & 1 != 0 { for h in held {
+            if self.changes_any(x, h) {
+                bits |= 2
+                self.slices_of(h, mut seen, mut want)
+            }
+        } }
+        if self.nodes[x].kind != NK.Local and self.holds_slice(t, -1) { held.push(t) }
+        if nd.kind == NK.Call and bits & 1 == 0 and (self.nodes[x].flag == 1 and self.listy(t) or self.types[t].kind == TyK.Fn or not self.reaches_none(t)) { bits |= 1 }
+        a = if nd.kind != NK.Bin { self.nodes[a].next as i64 } else if a == nd.a as i64 { nd.b as i64 } else { 0 }
+    }
+    return bits
+}
+// Is there a call in `n` that may change a list that a slice in a value of the type `of` could look into?
+fn Comp.changes_any(mut self, n: i64, of: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind as i64 >= NK.TName as i64 { return false }
+    if nd.kind == NK.Call {
+        if nd.flag == 4 { return true }
+        var a = nd.b as i64
+        while a != 0 {
+            let t = self.nodes[a].ty as i64
+            if self.types[t].kind == TyK.Fn { return true }
+            var lists = self.reached(t)
+            if self.nodes[a].flag == 1 {
+                if self.is_list(t) { lists.push(t as i32) }
+                self.lists_in(t, mut lists)
+            }
+            for l in lists { for k in 0..self.types[l].nargs { if self.holds_slice(of, self.tylist[self.types[l].args + k]) { return true } } }
+            a = self.nodes[a].next
+        }
+    }
+    for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] {
+        var x = k as i64
+        while x != 0 {
+            if self.changes_any(x, of) { return true }
+            x = self.nodes[x].next
+        }
+    }
+    return false
+}
+// Every list that one of these slices may look into loses its room. This comes last, when nothing looks at the program any more but what writes it out.
+fn Comp.firm_up(mut self) {
+    let marks = self.view_all(true)
+    if marks.len == 0 { return }
+    let from = self.insts.len
+    let std0 = self.in_std
+    self.in_std = true
+    var done = Map<i64, bool>{}
+    for n in marks { self.firm(n, true, mut done) }
+    self.check_rest(from)
+    self.in_std = std0
+}
+// (`far`: who gets this may take a slice of what lies behind a reference in it)
+fn Comp.firm(mut self, n: i64, far: bool, mut done: Map<i64, bool>) {
+    if n == 0 or done.has(n) { return }
+    let nd = self.nodes[n]
+    if nd.kind as i64 >= NK.TName as i64 { return }
+    done[n] = true
+    let t = nd.ty as i64
+    var refs: List<i64> = []
+    if is_path(nd.kind) or nd.kind == NK.Unwrap {
+        let refer = far and self.leads_on(t, mut refs)
+        if self.listy(t) and self.can_firm(n) { self.firm_call(n, if refer { "__firmed_all" } else { "__firmed" }, true, mut done) } else if refer { self.firm_call(n, "__firmed_far", false, mut done) } else if nd.kind != NK.Len and nd.kind != NK.Local { self.firm(nd.a, false, mut done) }
+        return
+    }
+    if nd.kind == NK.Call {
+        // what the call changes itself can only be dealt with after it
+        var after: List<i64> = []
+        let mine = nd.flag == 4 or not self.files[self.fns[self.insts[nd.x].decl].file].is_std
+        var a = nd.b as i64
+        while a != 0 {
+            if self.nodes[a].flag != 1 { self.firm(a, mine, mut done) } else if self.listy(self.nodes[a].ty) and self.can_firm(a) and self.same_again(a, nd.b) { after.push(a) }
+            a = self.nodes[a].next
+        }
+        if nd.flag == 4 { self.firm(nd.a, true, mut done) }
+        for p in after {
+            let place = self.copy_path(p)
+            self.nodes[place].flag = 1
+            self.nodes.push(self.nodes[n])
+            let call = self.nodes.len - 1
+            self.nodes[call].next = place as i32
+            done[call] = true
+            let inst = self.instantiate(self.sym_fn[self.std_sym("__and_firm")], [t as i32, self.nodes[p].ty])
+            self.nodes[n] = Node{kind: NK.Call, pos: nd.pos, b: call as i32, x: inst, next: nd.next, ty: nd.ty}
+        }
+        return
+    }
+    for k in [nd.a, nd.b, nd.c, nd.d] {
+        var x = k as i64
+        while x != 0 {
+            self.firm(x, true, mut done)
+            x = self.nodes[x].next
+        }
+    }
+}
+// The place `n` becomes `f(mut n)`, or `f(n)`.
+fn Comp.firm_call(mut self, n: i64, f: str, changes: bool, mut done: Map<i64, bool>) {
+    let nd = self.nodes[n]
+    self.nodes.push(nd)
+    let place = self.nodes.len - 1
+    self.nodes[place].next = 0
+    if changes { self.nodes[place].flag = 1 }
+    done[place] = true
+    let inst = self.instantiate(self.sym_fn[self.std_sym(f)], [nd.ty])
+    self.nodes[n] = Node{kind: NK.Call, pos: nd.pos, b: place as i32, x: inst, next: nd.next, ty: nd.ty}
+}
+// May the place be changed? Else nobody lets it grow either.
+fn Comp.can_firm(self, n: i64) -> bool {
+    var at = n
+    while true {
+        let nd = self.nodes[at]
+        if nd.kind == NK.Local { return self.locals[nd.x].mutable and not self.locals[nd.x].lent }
+        if nd.kind == NK.Deref { return self.types[self.nodes[nd.a].ty].mutable }
+        if (nd.kind == NK.Index or nd.kind == NK.Slice) and self.types[self.nodes[nd.a].ty].kind == TyK.Slice { return self.types[self.nodes[nd.a].ty].mutable }
+        if nd.kind != NK.Field and nd.kind != NK.Index and nd.kind != NK.Unwrap { return false }
+        at = nd.a
+    }
+    return false
+}
+// Is the place `n` the same when it is worked out again after a call with these arguments? (`rows[next()]` is not: its slices still depend on the room.)
+fn Comp.same_again(self, n: i64, args: i64) -> bool {
+    var at = n
+    while self.nodes[at].kind != NK.Local {
+        let nd = self.nodes[at]
+        if nd.kind == NK.Index {
+            if not self.number_stays(nd.b, args) { return false }
+        } else if nd.kind != NK.Field and nd.kind != NK.Deref and nd.kind != NK.Unwrap { return false }
+        at = nd.a
+    }
+    return true
+}
+fn Comp.number_stays(self, n: i64, args: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Int or nd.kind == NK.Str { return true }
+    if nd.kind == NK.Call and nd.flag != 4 {
+        // `m[k]`, where the function gets a value of `m`, which cannot change what the keys are
+        let d = self.fns[self.insts[nd.x].decl]
+        return self.files[d.file].is_std and self.syms[d.sym] == "__at" and self.same_again(nd.b, args) and self.number_stays(self.nodes[nd.b].next, args)
+    }
+    if nd.kind != NK.Local { return false }
+    var a = args
+    while a != 0 {
+        if self.nodes[a].flag == 1 and self.path_root(a) == nd.x { return false }
+        a = self.nodes[a].next
+    }
+    return true
+}
+fn Comp.copy_path(mut self, n: i64) -> i64 {
+    self.nodes.push(self.nodes[n])
+    let c = self.nodes.len - 1
+    self.nodes[c].next = 0
+    if self.nodes[c].kind != NK.Local { self.nodes[c].a = self.copy_path(self.nodes[c].a) as i32 }
+    return c
+}
+// The body of `fn __firm<T>(mut x: T)`. `far`: `__firm_far`, which follows the references in `x`, too. Where they may lead
+// in a circle it goes only one step: its slices further on still depend on the room.
+fn Comp.firm_text(mut self, t: i64, far: bool) -> str {
+    self.layout(t)
+    let ty = self.types[t]
+    let f = if far { "__firm_far" } else { "__firm" }
+    var o: List<u8> = []
+    o.add("\{\n")
+    match ty.kind {
+        .Ref => {
+            var seen: List<i64> = []
+            let round = self.refs_to(ty.elem, ty.elem, mut seen)
+            if far and ty.mutable { self.firm_parts(ty.elem, if round { "__firm" } else { f }, mut o) }
+        }
+        else => { self.firm_parts(t, f, mut o) }
+    }
+    o.add("\}\n")
+    return o.str()
+}
+// Is there a reference to an `e` somewhere in or behind a `t`?
+fn Comp.refs_to(mut self, t: i64, e: i64, mut seen: List<i64>) -> bool {
+    if seen.has(t) { return false }
+    seen.push(t)
+    self.layout(t)
+    let ty = self.types[t]
+    if ty.kind == TyK.Ref and ty.elem as i64 == e { return true }
+    if ty.elem != 0 and ty.kind != TyK.Fn and self.refs_to(ty.elem, e, mut seen) { return true }
+    if ty.kind != TyK.Struct and ty.kind != TyK.Enum { return false }
+    for i in 0..ty.nfields {
+        let f = self.fields[ty.fields + i]
+        if ty.kind == TyK.Struct { if self.refs_to(f.ty, e, mut seen) { return true } } else { for j in 0..f.nptys { if self.refs_to(self.tylist[f.ptys + j * 2], e, mut seen) { return true } } }
+    }
+    return false
+}
+fn Comp.firms(mut self, t: i64, f: str) -> bool {
+    var refs: List<i64> = []
+    return self.listy(t) or f == "__firm_far" and self.leads_on(t, mut refs)
+}
+fn Comp.firm_parts(mut self, t: i64, f: str, mut o: List<u8>) {
+    self.layout(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Opt => { if self.firms(ty.elem, f) { o.add("if let v = x \{\nvar w = v\n{f}(mut w)\nx = w\n\}\n") } }
+        .Array => { if self.firms(ty.elem, f) { o.add("for i in 0..{ty.n} \{ {f}(mut x[i]) \}\n") } }
+        .Struct => {
+            if self.is_list(t) {
+                let e = self.tylist[ty.args] as i64
+                o.add("x.items = __no_room_in(x.items[0..x.len])\n")
+                if self.firms(e, f) { o.add("for i in 0..x.len \{ {f}(mut x.items[i]) \}\n") }
+            } else if self.is_map(t) { o.add("{f}(mut x.keys)\n{f}(mut x.vals)\n") } else {
+                for i in 0..ty.nfields {
+                    let d = self.fields[ty.fields + i]
+                    if self.firms(d.ty, f) { o.add("{f}(mut x.{self.syms[d.sym]})\n") }
+                }
+            }
+        }
+        .Enum => {
+            var plain = false
+            o.add("match x \{\n")
+            for i in 0..ty.nfields {
+                let d = self.fields[ty.fields + i]
+                var any = false
+                for j in 0..d.nptys { if self.firms(self.tylist[d.ptys + j * 2], f) { any = true } }
+                if not any {
+                    plain = true
+                    continue
+                }
+                var ps: List<str> = []
+                var qs: List<str> = []
+                for j in 0..d.nptys {
+                    ps.push("p{j}")
+                    qs.push("q{j}")
+                }
+                o.add(".{self.syms[d.sym]}({ps.join(", ")}) => \{\n")
+                for j in 0..d.nptys {
+                    o.add("var q{j} = p{j}\n")
+                    if self.firms(self.tylist[d.ptys + j * 2], f) { o.add("{f}(mut q{j})\n") }
+                }
+                o.add("x = .{self.syms[d.sym]}({qs.join(", ")})\n\}\n")
+            }
+            if plain { o.add("else => \{\}\n") }
+            o.add("\}\n")
+        }
+        else => {}
+    }
 }
 
 // ---- contracts that change something ----

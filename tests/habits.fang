@@ -84,6 +84,15 @@ test "maps" {
     var by = map_of([1, 2], lists.view())
     by[1][0] = 9
     assert lists[0] == [1] and by[1] == [9]
+    // given as its two lists, it finds what is in it, and has lists of its own
+    var ks = ["k", "l", "k"]
+    var made = Map<str, List<i64>>{vals: [lists[0], [2], [3]], keys: ks}
+    ks[0] = "z"
+    lists[0][0] = 8
+    made["m"] = [4]
+    assert made.len == 3 and made["k"] == [3] and made["l"] == [2] and made["m"] == [4] and not made.has("z")
+    made["l"][0] = 7
+    assert made["l"] == [7] and Map<str, i64>{}.len == 0
 }
 test "text" {
     let s = "  Ab c,d "

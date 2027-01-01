@@ -80,6 +80,8 @@ structs too. The compiler shares memory where nobody can notice and copies where
 (`[]T`, `[mut]T`) and references (`&T`) look at someone else's memory. A slice taken from a list shows
 what is written into the list, until the list grows: whether it still does then would depend on how much room the list had. So reading a slice whose list may have grown
 and was written to after that is an error (`stale-view`), and so is writing through one whose list may have grown: take the slice again, or `copy(xs[a..b])` before.
+Within one call, `show(xs[0..3], grow(mut xs))`, the compiler does not always report it, but it has one meaning: the list always moves when it grows, so `show` sees what was written until then, and nothing after it. (So the list is copied
+every time it grows there; in a loop that adds many elements, give `grow` a line of its own.)
 `[1, 2]` is a list, a value like any other; it becomes a slice only where a type asks for one (`let xs: []i64 = [1, 2]`). A `for x in list` goes over the list as it was when the loop began, whatever the
 loop does to it; a loop that changes its list and goes on therefore begins with a copy.
 
@@ -538,8 +540,8 @@ mail.replace_with(text, |m| m.text.upper())
 must(regex("\\s*,\\s*")).split("a , b,c")
 ```
 
-One search (`has`, `find`) takes time in proportion to the text, whatever the expression, so expressions and texts of strangers are safe there. `find_all`, `replace` and `split` search again
-after each match: with an expression like `a(.*z)?` that can add up to the square of the length, so keep a limit on the length of texts of strangers there, about 10 KB. The price: no
+Searching takes time in proportion to the text, whatever the expression, also with `find_all`, `replace` and `split`, so expressions and texts of strangers are safe there. Only a loop
+of your own around `find_from` is many searches: with an expression like `a(.*z)?` each may go to the end of the text, so take `find_all`. The price: no
 backreferences and no lookaround. In a string of Fang a `\` is written `\\` and a `{` is written `\{`: `"\\d\{4}"`. Known are `. [a-z] [^a-z] \d \w \s \D \W \S \b \B ^ $ | ( ) (?: ) (?<name> )`,
 `* + ? {2} {2,} {2,5}` (with `?` behind them: as little as possible) and the letters `(?i)`, `(?s)`, `(?m)` at the beginning or as `(?i: )`.
 Characters are those of UTF-8; `\w \d \s \b` and `(?i)` know the letters and digits of ASCII only. `$` is the very end of the text, also if a line break stands before it.
@@ -564,6 +566,7 @@ encrypted ones and a wrong checksum. `fetch` unpacks gzip by itself.
 use "std/http"
 fn main() {
     let srv = must(listen(8080))              // 127.0.0.1 only; listen_on("0.0.0.0", 8080) for everyone, "::" with IPv6
+    srv.only_hosts([])                        // and only if it is asked for as localhost or 127.0.0.1, see below
     while true {
         scratch { handle(srv.next()) }        // each request's memory is given back
     }
@@ -583,6 +586,10 @@ Answers: `req.reply(status, type, body)`, `html text json(value) error(status, m
 changes the largest body (10 MB). All requests that are still on their way in may take 256 MB together, or four of the largest bodies; what is too much then gets a 503.
 `srv.limit_unread(bytes)` changes how much of the answers may wait in memory for clients that do not read them (a quarter of the computer's memory; say less in a small container). `srv.compress()` packs texts of 1 KB to 1 MB for browsers (leave it off where an answer holds a secret next to text that others choose). Text: `escape url_encode url_decode parse_query content_type`.
 For https without a proxy in front, see `std/https`.
+
+A server that listens on 127.0.0.1 should say `srv.only_hosts([])`. Any page in the browser of this computer can let its own name lead to 127.0.0.1 and then read all answers of the
+server ("DNS rebinding"). With it only requests for localhost and the addresses of this computer are answered, others get a 421. Behind a proxy that hands the name of the site on, give that name: `srv.only_hosts(["shop.example.org"])`.
+The server does not do this by itself, because programs that are asked under other names, from a hosts file for instance, would stop working.
 
 Handlers run one after another, so they can change `db` and variables without locks. Anything slow (passwords, `fetch`, `run_capture`,
 long computations) belongs in `work`, which runs beside the server while others are served:

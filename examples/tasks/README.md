@@ -20,11 +20,11 @@ fang build main.fang -o app     # one static file, no libraries needed; page.htm
    WorkingDirectory=/var/lib/tasks
    StateDirectory=tasks
    DynamicUser=yes
-   Environment=PORT=8080
+   Environment=PORT=8080 HOSTS=tasks.example.com
    Restart=always
    [Install]
    WantedBy=multi-user.target
    ```
 3. `listen` speaks plain HTTP. `listen_auto` from `std/acme` speaks HTTPS and gets the certificate itself; `listen_tls_on` from `std/https` takes one you have. Or put a web server that does HTTPS in front; for Caddy the whole
-   configuration is `tasks.example.com { reverse_proxy 127.0.0.1:8080 }`. Limit login attempts there too.
+   configuration is `tasks.example.com { reverse_proxy 127.0.0.1:8080 }`. The app answers to this computer and to the names in `HOSTS` (several with commas between them), and to others with 421. Limit login attempts there too.
 4. Back up `data/tasks.db` by copying it.

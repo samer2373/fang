@@ -24,6 +24,10 @@ fn main() {
                             }
                         }
                     }
+                    // and so do the two passes that `find_all` changes over to
+                    let both = __regex_both_for_test(r, text)
+                    assert both.len == all.len
+                    for i, m in all { assert m.from == both[i].from and m.to == both[i].to and m.text == both[i].text and m.groups == both[i].groups }
                     assert r.has(text) == (all.len > 0)
                     print("ok{b.str()}")
                 }
