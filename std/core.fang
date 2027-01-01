@@ -775,6 +775,25 @@ fn Map<K, V>.__grow(mut self) {
         while self.__slots[i] != 0 { i = (i + 1) & mask }
         self.__slots[i] = s
     }
+    // The old slots are the one block of memory in lists and maps that no slice can look into: nobody outside of here gets at it. So it need not be left behind:
+    // it is as large as the keys, or the values, will be when the map grows the next time, if they take 8 bytes each.
+    if not __into_room(mut self.keys, old) { __into_room(mut self.vals, old) }
+}
+// Moves the full list `xs` into `room`, if it is twice as large then. Only numbers: where there are references, a loop that gives memory back has to know of every block
+// with some in it, and does not know of this one.
+fn __into_room<T>(mut xs: List<T>, room: [mut]u64) -> bool {
+    when T is Int { return __move_into(mut xs, room) }
+    when T is Float { return __move_into(mut xs, room) }
+    return false
+}
+fn __move_into<T>(mut xs: List<T>, room: [mut]u64) -> bool {
+    if xs.len == 0 or xs.len != xs.items.len { return false }
+    let size = __ptr(xs.items[1..]) - __ptr(xs.items[0..])
+    if xs.len * 2 * size > room.len * 8 { return false }
+    let to = __ptr(room)
+    __copy(to, __ptr(xs.items), xs.len * size)
+    xs.items = __mem(to, room.len * 8 / size)
+    return true
 }
 fn Map<K, V>.index_of(self, k: K) -> i64 {
     if self.__slots.len == 0 { return -1 }
@@ -1611,13 +1630,20 @@ fn __keep_end(mut m: Moved__) {
     }
     __give_back(m.mark + n, m.base)
     __set_slot(47, ends)
+    if m.room >= 6 << 20 { __unused_back(m.to) }
     if m.gen {
-        m.limit = if m.base == 0 { 0 } else { m.long * 4 + max(m.base, max(m.walked * 4, n * 2)) }
+        m.limit = if m.base == 0 { 0 } else { m.long * 4 + max(m.base, if m.mark == m.first { max(m.walked * 8, n / 2) } else { max(m.walked * 4, n * 4) }) }
         __keep_old(mut m, n, m.mark + n)
         return
     }
     // (a list that grows on takes three times its size at first; a long text loses its room here, and takes four times its size until it has some again)
     m.limit = if m.base == 0 { n } else { n * 2 + m.long * 4 + max(m.base, m.walked * 2) }
+}
+// A list with much room stood in between, and what came after it lay far behind. From now on other places are used: the system gets these back.
+fn __unused_back(end: i64) {
+    let from = (__slot(0) + 65535) & -65536
+    let to = (max(end, __slot(2)) + 65535) & -65536
+    if __slot(44) != 0 and from < to and to <= __slot(1) and __syscall(28, from, to - from, 4, 0, 0, 0) == 0 { __set_slot(2, from) }
 }
 // Was the list at `p` gone through before, as part of something else? And is it not too deep in others?
 fn __keep_known(p: i64, n: i64, mut m: Moved__) -> bool {

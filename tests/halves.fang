@@ -1,0 +1,58 @@
+// Sums of which one side is small: at the limits of every type, and one step before what would stop (that it does stop is in traps.txt).
+test "right at the limit" {
+    let b = [255 as u8; 40]
+    var a = [4294967040 as u32; 40]
+    for i in 0..40 { a[i] += b[i] as u32 }
+    for x in a { assert x == 4294967295 }
+    for i in 0..40 { a[i] -= b[i] as u32 }
+    for x in a { assert x == 4294967040 }
+    var c = [255 as u32; 40]
+    for i in 0..40 { c[i] -= b[i] as u32 }
+    for x in c { assert x == 0 }
+    var d = [2147483392 as i32; 40]
+    for i in 0..40 { d[i] += b[i] as i32 }
+    for x in d { assert x == 2147483647 }
+    var e = [-2147483393 as i32; 40]
+    for i in 0..40 { e[i] -= b[i] as i32 }
+    for x in e { assert x == -2147483647 - 1 }
+    var f = [-9223372036854775807 + 254; 40]
+    for i in 0..40 { f[i] -= b[i] as i64 }
+    for x in f { assert x == -9223372036854775807 - 1 }
+    var g = [9223372036854775807 - 255; 40]
+    for i in 0..40 { g[i] = b[i] as i64 + g[i] }
+    for x in g { assert x == 9223372036854775807 }
+}
+test "every value of a byte" {
+    for p in 0..256 {
+        for top in [0, 1, 126, 127] {
+            var a = [p as u8; 32]
+            let q = [top as u8; 32]
+            if p + top < 256 {
+                for i in 0..32 { a[i] += q[i] & 127 }
+                for x in a { assert x as i64 == p + top }
+                for i in 0..32 { a[i] = (q[i] & 127) + (a[i] - top as u8) }
+                for x in a { assert x as i64 == p + top }
+            }
+            a = [p as u8; 32]
+            if p >= top {
+                for i in 0..32 { a[i] -= q[i] & 127 }
+                for x in a { assert x as i64 == p - top }
+            }
+            let s = p - 128
+            var b = [s as i16; 32]
+            for i in 0..32 { b[i] += (q[i] & 127) as i16 }
+            for x in b { assert x as i64 == s + top }
+            for i in 0..32 { b[i] -= (q[i] & 127) as i16 * 2 }
+            for x in b { assert x as i64 == s - top }
+        }
+    }
+}
+test "sums across the sign" {
+    var a = [0; 40]
+    for i in 0..40 { a[i] = i - 20 }
+    let b = [20 as u8; 40]
+    for i in 0..40 { a[i] += b[i] as i64 }
+    for i in 0..40 { assert a[i] == i }
+    for i in 0..40 { a[i] -= b[i] as i64 * 2 }
+    for i in 0..40 { assert a[i] == i - 40 }
+}

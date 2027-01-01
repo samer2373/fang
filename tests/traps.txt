@@ -297,3 +297,38 @@ fn pair(keys: List<str>, vals: List<i64>) -> Map<str, i64> { return Map<str, i64
 fn main() { print(pair(["a"], [1]).len); print(pair(["a", "b"], [1]).len) }
 ### here are 1 keys, but 0 values
 fn main() { let m = Map<str, i64>{keys: ["a"]}; print(m) }
+### integer overflow
+fn main() {
+    var a = [4294967041 as u32; 40]
+    let b = [255 as u8; 40]
+    a[37] = 4294967040 +% 1
+    for i in 0..40 { a[i] += b[i] as u32 }
+}
+### integer overflow
+fn main() {
+    var a = [300 as u32; 40]
+    let b = [255 as u8; 40]
+    a[3] = 254
+    for i in 0..40 { a[i] -= b[i] as u32 }
+}
+### integer overflow
+fn main() {
+    var a = [0 as i32; 40]
+    let b = [255 as u8; 40]
+    a[20] = 2147483393
+    for i in 0..40 { a[i] += b[i] as i32 }
+}
+### integer overflow
+fn main() {
+    var a = [0; 40]
+    let b = [255 as u8; 40]
+    a[39] = -9223372036854775807 + 253
+    for i in 0..40 { a[i] -= b[i] as i64 }
+}
+### integer overflow
+fn main() {
+    var a = [0; 40]
+    let b = [9223372036854775800; 40]
+    let c = [8 as u8; 40]
+    for i in 0..40 { a[i] = c[i] as i64 + b[i] }
+}

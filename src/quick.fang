@@ -159,7 +159,13 @@ fn Comp.quiet_c(mut self, m: i64, op: Op, t: i64, x: str, y: str) {
     }
     let c = op_c(op)
     self.w("{u} p{m}=({u}){x},q{m}=({u}){y},w{m}=({u})(p{m}{c}q{m}); {b}|=({u})(")
-    if ty.signed { self.w(if op == Op.Add { "(p{m}^w{m})&(q{m}^w{m})" } else { "(p{m}^q{m})&(p{m}^w{m})" }) } else { self.w(if op == Op.Add { "(p{m}&q{m})|((p{m}|q{m})&~w{m})" } else { "(~p{m}&q{m})|(~(p{m}^q{m})&w{m})" }) }
+    let half = self.half.get(self.plans.notes[m - 1].node) ?? 0
+    if half > 0 {
+        // p: the side that may be large. Its highest bit and that of the result: 1 and 0 for a sum that went past the largest number without a sign, 0 and 1
+        // with one; the other way round for differences
+        let p = if half == 1 { "p{m}" } else { "q{m}" }
+        self.w(if ty.signed == (op == Op.Add) { "~{p}&w{m}" } else { "{p}&~w{m}" })
+    } else if ty.signed { self.w(if op == Op.Add { "(p{m}^w{m})&(q{m}^w{m})" } else { "(p{m}^q{m})&(p{m}^w{m})" }) } else { self.w(if op == Op.Add { "(p{m}&q{m})|((p{m}|q{m})&~w{m})" } else { "(~p{m}&q{m})|(~(p{m}^q{m})&w{m})" }) }
     self.w("); ({if ty.signed { "i" } else { "u" }}{ty.bits})w{m}; \})")
 }
 // A step of a total: it wraps, and its size is noted if it is not known.

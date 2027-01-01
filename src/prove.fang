@@ -803,7 +803,7 @@ fn Comp.pv(mut self, mut p: Prover, n: i64) {
                     if not p.trial { self.nodes[n].flag = 1 }
                 }
             }
-            if p.spec == 0 and not p.trial and (self.in_range(mut p, nd, nd.ty) or self.never_over(mut p, nd, nd.ty)) { self.nodes[n].flag = 3 }
+            if p.spec == 0 and not p.trial { if self.in_range(mut p, nd, nd.ty) or self.never_over(mut p, nd, nd.ty) { self.nodes[n].flag = 3 } else { self.note_half(mut p, n, nd, nd.ty) } }
         }
         .IfExpr => {
             self.pv(mut p, nd.a)
@@ -1041,6 +1041,7 @@ fn Comp.pv_stmt(mut self, mut p: Prover, n: i64) {
             self.pv(mut p, nd.b)
             self.pv(mut p, nd.a)
             if p.spec == 0 and not p.trial and nd.flag == 0 and self.nodes[nd.a].kind == NK.Local and (self.in_range(mut p, nd, self.nodes[nd.a].ty) or self.never_over(mut p, nd, self.nodes[nd.a].ty)) { self.nodes[n].flag = 3 }
+            if p.spec == 0 and not p.trial and nd.flag == 0 and nd.op != Op.None { self.note_half(mut p, n, nd, self.nodes[nd.a].ty) }
             let r = if self.via_element(nd.a) { -1 } else { self.path_root(nd.a) }
             if r < 0 { return }
             let lhs = self.nodes[nd.a]
