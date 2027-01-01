@@ -9,6 +9,7 @@
       { "name": "string.quoted.single.fang", "match": "'(\\\\.|[^'\\\\])'" },
       { "match": "\\b(fn)\\s+([A-Za-z_][\\w<>, ]*\\.)?([A-Za-z_]\\w*)", "captures": { "1": { "name": "keyword.other.fang" }, "2": { "name": "entity.name.type.fang" }, "3": { "name": "entity.name.function.fang" } } },
       { "name": "keyword.control.fang", "match": "\\b(if|else|while|for|par|in|return|break|continue|match|scratch|try|assert|prove|requires|ensures)\\b" },
+      { "name": "keyword.other.fang", "match": "\\bexport(?=\\s+fn\\b)" },
       { "name": "keyword.other.fang", "match": "\\b(struct|enum|const|use|test|let|var|mut|new|as|and|or|not|self)\\b" },
       { "name": "constant.language.fang", "match": "\\b(true|false|none)\\b" },
       { "name": "support.type.fang", "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|str)\\b" },

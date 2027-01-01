@@ -29,6 +29,7 @@ use "trace"
 use "profile"
 use "bind"
 use "lsp"
+use "library"
 
 const VERSION = "1.1.0"
 const CORE = embed("../std/core.fang")
@@ -270,6 +271,8 @@ fn usage() {
     print("  fang run   FILE [args]   compile natively in milliseconds and run")
     print("  fang build FILE [-o OUT] optimized executable")
     print("                       -g for debuggers (gdb, lldb): your names and lines, not optimized")
+    print("  fang build --lib FILE [-o NAME]  a library of its `export fn`: libNAME.so, NAME.h and NAME.py for C and Python;")
+    print("                       with --target wasm NAME.wasm and NAME.js for JavaScript")
     print("  fang check FILE          report errors only")
     print("  fang test  FILE          run its `test` blocks")
     print("  fang hunt  FILE          attack every contract with generated inputs; report the smallest failure")
@@ -621,6 +624,7 @@ fn main() {
     var locked = false
     var debug = false
     var grade = false
+    var as_lib = false
     let own = platform()
     var target = own
     var asked = false
@@ -687,7 +691,7 @@ fn main() {
             debug = true
             release = true
             asked = true
-        } else if a == "--quiet" { quiet = true } else if a == "--memory" and cmd == "profile" { by_memory = true } else if a == "--locked" { locked = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
+        } else if a == "--quiet" { quiet = true } else if a == "--memory" and cmd == "profile" { by_memory = true } else if a == "--locked" { locked = true } else if a == "--lib" { as_lib = true } else if a == "--grade" { grade = true } else if a == "--json" { json = true } else if a == "--time" { time = true } else if a == "--release" {
             release = true
             asked = true
         } else if a == "--dev" { release = false } else if a == "-" { file = a } else if a == "--generic" { generic = true } else if a == "--strict-fp" { strict = true } else if a == "--fast-fp" { strict = false } else if a == "--no-prove" { noprove = true } else if a == "--prove" { doprove = true } else if a.starts_with("-") {
@@ -699,6 +703,28 @@ fn main() {
     if own.starts_with("windows") {
         file = file.replace("\\", "/")
         out = out.replace("\\", "/")
+    }
+    if as_lib and cmd != "build" and cmd != "check" and cmd != "audit" and cmd != "emit-c" {
+        eprint("--lib works with build, check, audit and emit-c")
+        exit(2)
+    }
+    var lib_dir = ""
+    var lib_name = ""
+    if as_lib and file != "" {
+        if target == "web" {
+            eprint("a library for web pages is made with --target wasm")
+            exit(2)
+        }
+        if envs != "" or only_some.len > 0 {
+            eprint("{if envs != "" { "--env" } else { "--allow read=DIR, write=DIR and connect=HOST" }} cannot be used with --lib: what it limits is the whole process, which belongs to the program that uses the library. --allow none, read, write, connect and c are checked while compiling")
+            exit(2)
+        }
+        let n = library_name(if file == "-" { "" } else { file }, out)
+        lib_dir = n.0
+        lib_name = n.1
+        out = "{lib_dir}{library_file(lib_name, target)}"
+        release = true
+        asked = true
     }
     // the quick backend writes programs for Linux on x86-64 only; everywhere else the C compiler does it, with less effort
     let slow = own != "linux-x64" or target != own
@@ -751,7 +777,11 @@ fn main() {
         eprint("--env works with run, build and check, not with test")
         exit(2)
     }
-    if (allow >= 0 or envs != "") and c.sym_fn[c.intern("main")] != 0 {
+    c.lib = lib_name
+    // (what is exported is looked at like a program that has no `main`)
+    if cmd == "audit" and c.lib == "" and c.exports.len > 0 and c.sym_fn[c.intern("main")] == 0 { c.lib = "it" }
+    if allow >= 0 and as_lib and not quiet { eprint("note: --allow is checked while compiling; there is no second lock in the kernel, because it would hold for the whole program that uses the library") }
+    if (allow >= 0 or envs != "") and not as_lib and c.sym_fn[c.intern("main")] != 0 {
         let only_env = if envs != "" { "    __env_only(\"{if envs == "none" { "" } else { envs }}\")\n" } else { "" }
         c = front_open(file, "", "fn __main() \{\n{only_env}{if allow >= 0 and target.starts_with("linux") and (allow & 36) == 0 { "    __lock({allow}, `{fence}`)\n" } else { "" }}{if fence.contains("connect=") { "    __only_hosts(`{fence}`)\n" } else { "" }}    main()\n\}\n", typed)
         if allow >= 0 and not target.starts_with("linux") and not quiet { eprint("note: --allow is checked while compiling; {target} has no second lock in the kernel") }
@@ -770,6 +800,7 @@ fn main() {
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
     if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs) }
+    if c.diags.len == 0 and as_lib { c.check_guest() }
     let t2 = clock_ns()
     if c.diags.len == 0 and c.uses_c() {
         // C code needs the C compiler and the system's C library
@@ -841,7 +872,7 @@ fn main() {
             out = file[d.len..file.len]
             if out.ends_with(".fang") { out = "{out[0..out.len - 5]}{exe_ending(target)}" }
         } else { out = "{tmpbase}{exe_ending(target)}" }
-    } else if target.starts_with("windows") and not out.ends_with(".exe") { out = "{out}.exe" }
+    } else if target.starts_with("windows") and not as_lib and not out.ends_with(".exe") { out = "{out}.exe" }
     if cmd == "profile" { c.profile = "{tmpbase}.samples" }
     c.by_memory = by_memory
     if release {
@@ -849,6 +880,7 @@ fn main() {
             if cmd == "build" or tmpbase.len > 0 { drop_private_dir(tmpdir) }
             exit(1)
         }
+        if as_lib { c.write_wrappers(lib_dir, file, target) }
         if keep { drop_private_dir(tmpdir) }
     } else if not write_exe(out, c.emit_x86()) {
         eprint("error: cannot write `{out}`")
@@ -917,7 +949,8 @@ fn target_names() -> str {
 // Compiles with the C compiler that suits: FANG_CC if set, clang for this system, zig for every other.
 fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: bool, strict: bool) -> bool {
 
-    c.notes_for_trace = c.profile != "" or not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0"
+    let lib = c.lib != ""
+    c.notes_for_trace = not lib and (c.profile != "" or not c.debug and (target == "linux-x64" or target == "linux-arm64" or target.starts_with("windows") or target.starts_with("macos") and target == platform()) and (env("FANG_TRACE") ?? "") != "0")
     if not write_file(src, emit_text(mut c)) {
         eprint("error: cannot write `{src}`")
         return false
@@ -941,11 +974,12 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         var cc: List<str> = name.split(' ')
         if zig {
             cc.push("-target")
-            cc.push(triple(target))
+            // (a Python or C program on Linux has the usual C library; one of 2018 will do)
+            cc.push(if lib and linux { "{triple(target).replace("musl", "gnu")}.2.28" } else { triple(target) })
         }
         for a in ["-x", "c", "-O{level}", "-std=gnu11", "-w", "-fwrapv", "-fno-math-errno", "-fno-trapping-math", "-fno-stack-protector", "-fno-strict-float-cast-overflow", "-fno-strict-aliasing", "-fno-ident", if target.starts_with("macos") or c.profile != "" { "-fno-omit-frame-pointer" } else { "-fomit-frame-pointer" }, "-fno-sanitize=undefined", "-fno-finite-loops"] { cc.push(a) }
         if native { cc.push("-pthread") }
-        if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
+        if lib { for a in library_flags(c.lib, out, target) { cc.push(a) } } else if linux and native { cc.push("-Wl,--build-id=none") } else if linux { for a in ["-nostdlib", "-static", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none"] { cc.push(a) } }
         if c.debug { cc.push("-g") }
         if c.profile != "" { cc.push("-mno-omit-leaf-frame-pointer") }
         if c.notes_for_trace {
@@ -962,7 +996,7 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             cc.push("-align-all-nofallthru-blocks=5")
         }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
-        if wasm { cc.push("-Wl,-z,stack-size=8388608") }
+        if wasm and not lib { cc.push("-Wl,-z,stack-size=8388608") }
         if target != "macos-arm64" and target != "macos-x64" and not c.debug and not c.notes_for_trace { cc.push("-s") }
         if target == "web" { cc.push("-DFANG_WEB") }
         if target == "web" and zig and c.has_par {
@@ -1009,8 +1043,8 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         }
         cc.push("-o")
         cc.push(made)
-        if windows { cc.push("-Wl,--stack,125829120") }
-        if target.starts_with("macos") { cc.push("-Wl,-stack_size,0x7800000") }
+        if windows and not lib { cc.push("-Wl,--stack,125829120") }
+        if target.starts_with("macos") and not lib { cc.push("-Wl,-stack_size,0x7800000") }
         let mac = apart and not windows
         if mac and not write_file("{src}.calls", "\0".repeat(8)) {
             eprint("error: cannot write `{src}.calls`")

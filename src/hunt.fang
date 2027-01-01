@@ -377,6 +377,7 @@ fn Comp.powers(mut self) -> List<Power> {
     var q = List<i64>{}
     if self.main_inst != 0 { q.push(self.main_inst) }
     for t in self.tests { q.push(t) }
+    for g in self.gates { q.push(g) }
     for r in q { seen[r] = true }
     var i = 0
     while i < q.len {

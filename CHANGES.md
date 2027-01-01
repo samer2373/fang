@@ -9,6 +9,7 @@ Nothing to change in your programs: what 1.0 accepts, this version accepts, and 
 
 For more kinds of programs:
 
+- `export fn` and `fang build --lib`: call Fang from Python, C and, with `--target wasm`, JavaScript. Mistakes become exceptions or error codes, and the host goes on. See `examples/library`.
 - `fang release app.fang` packs a program for Linux, macOS and Windows, with checksums, and with `--url` a script that installs it.
 - Programs that use `std/args` offer commands, options and values to the Tab key: `prog --completions bash` (or `zsh`, `fish`).
 - `fang new --mcp` and `std/mcp`: servers with tools for AI agents. `--allow read=DIR`, `write=DIR` and `connect=HOST:PORT` hold any program to a folder, a file or a computer, and

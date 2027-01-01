@@ -34,6 +34,7 @@ jobs:
       - run: python3 tests/tools_test.py ./fang
       - run: python3 tests/packages_test.py ./fang
       - run: python3 tests/mcp_test.py ./fang
+      - run: python3 tests/library_test.py ./fang native
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -52,6 +53,7 @@ jobs:
       - run: python tests/tools_test.py fang.exe
       - run: python tests/packages_test.py fang.exe
       - run: python tests/mcp_test.py fang.exe
+      - run: python tests/library_test.py fang.exe
   wasm:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -63,6 +65,7 @@ jobs:
       - run: ./build.sh
       - run: python3 tests/platform_test.py ./fang wasm /tmp/fang-work node --no-warnings tests/wasi.mjs
       - run: python3 tests/web_par_test.py ./fang $(which google-chrome)
+      - run: python3 tests/library_test.py ./fang wasm
   # what 1.0 accepts, every later 1.x accepts, and it does the same
   promise:
     runs-on: ubuntu-24.04

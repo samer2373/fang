@@ -1,0 +1,65 @@
+// Three things that are slow in Python and that NumPy has no single call for.
+
+// How many letters have to be changed, added or left out to make `b` of `a` (Wagner and Fischer, 1974).
+fn steps(a: []i64, b: []i64) -> i64 {
+    var row = List<i64>{}
+    for i in 0..b.len + 1 { row.push(i) }
+    for i, x in a {
+        var corner = row[0]
+        row[0] = i + 1
+        for j, y in b {
+            let above = row[j + 1]
+            row[j + 1] = min(min(above, row[j]) + 1, corner + if x == y { 0 } else { 1 })
+            corner = above
+        }
+    }
+    return row[b.len]
+}
+
+// How many letters have to be changed, added or left out to make `b` of `a`.
+export fn distance(a: str, b: str) -> i64 { return steps(a.chars(), b.chars()) }
+
+// Which line of `words` is nearest to `word`, counted from 0; the first of them if there are several. All processors look.
+export fn nearest(word: str, words: str) -> ?i64 {
+    if words == "" { return none }
+    let a = word.chars()
+    let lines = words.split('\n')
+    var far = [0; lines.len]
+    par for i in 0..lines.len { far[i] = steps(a, lines[i].chars()) }
+    var best = 0
+    for i, d in far { if d < far[best] { best = i } }
+    return best
+}
+
+// Every value becomes the average of those before it, where each step back counts `1 - by` as much. In place, without a copy.
+export fn smooth(xs: [mut]f64, by: f64) requires by > 0.0, by <= 1.0 {
+    if xs.len == 0 { return }
+    var level = xs[0]
+    for i in 0..xs.len {
+        level += (xs[i] - level) * by
+        xs[i] = level
+    }
+}
+
+// The average and the standard deviation, in one go through the numbers (Welford, 1962).
+export fn spread(xs: []f64) -> List<f64> {
+    var mean = 0.0
+    var sum = 0.0
+    for i, x in xs {
+        let d = x - mean
+        mean += d / (i + 1) as f64
+        sum += d * (x - mean)
+    }
+    return [mean, if xs.len == 0 { 0.0 } else { sqrt(sum / xs.len as f64) }]
+}
+
+// Does nothing: what the way there and back costs.
+export fn nothing() {}
+export fn add(a: i64, b: i64) -> i64 { return a + b }
+
+test "distance" {
+    assert distance("kitten", "sitting") == 3
+    assert distance("", "é€") == 2
+    assert nearest("hose", "mouse\nhouse\nhorse") == 1
+    assert nearest("x", "") == none
+}

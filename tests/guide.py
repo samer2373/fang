@@ -11,9 +11,9 @@ for m in re.finditer(r"(?ms)^```\n(.*?)^```", text):
     if re.match(r"\s*(\$|fang |\./|<|curl |fang: )", code) or "\x00" in code: continue
     n += 1; tops, inner, cur = [], [], None
     for l in code.split("\n"):
-        if re.match(r"(fn|struct|enum|const|test|use|extern|//)\b|//", l) and cur is None:
+        if re.match(r"(fn|struct|enum|const|test|use|extern|export|//)\b|//", l) and cur is None:
             tops.append(l)
-            if l.split("//")[0].rstrip().endswith("{") or l.startswith("fn ") and "{" not in l and "extern" not in l and " = " not in l: cur = tops
+            if l.split("//")[0].rstrip().endswith("{") or l.startswith(("fn ", "export fn ")) and "{" not in l and "extern" not in l and " = " not in l: cur = tops
         elif cur is not None:
             cur.append(l)
             if l.startswith("}") or l.startswith("{ ... }"): cur = None

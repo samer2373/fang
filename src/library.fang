@@ -1,0 +1,538 @@
+// Libraries for other languages: `export fn`, and what `fang build --lib` writes next to the compiled code. What one looks like while it runs is in library.c.
+use "std/compiler"
+use "ast"
+use "types"
+use "check"
+use "parse"
+use "emit_c"
+
+const LIBRARY_C = embed("library.c")
+const LIBRARY_PY = embed("library.py")
+const LIBRARY_JS = embed("library.js")
+
+// ---- reading and checking ----
+// `export` is only special in front of `fn` at the top of a file, so it stays free as a name.
+fn Comp.at_export(self) -> bool {
+    let t = self.toks[self.p]
+    let u = self.toks[self.p + 1]
+    return t.kind == TK.Ident and self.syms[t.sym] == "export" and u.kind == TK.Ident and (u.sym == P.Fn as i64 or u.sym == P.Struct as i64 or u.sym == P.Enum as i64 or u.sym == P.Const as i64)
+}
+fn Comp.export_decl(mut self) {
+    let pos = self.pos()
+    self.p += 1
+    if not self.at(P.Fn) {
+        self.err(pos, "export", "only functions are exported", "what they take and give back is numbers, text and slices, so no other language needs to know this")
+        return
+    }
+    let before = self.diags.len
+    self.fn_decl(0)
+    if self.diags.len > before { return }
+    let id = self.fns.len - 1
+    let d = self.fns[id]
+    if d.recv != 0 { self.err(d.pos, "export", "a method cannot be exported: other languages do not know its type", "write a function around it that takes numbers, text or slices") }
+    if d.ntparams > 0 { self.err(d.pos, "export", "a function for any type cannot be exported: other languages need one with fixed types", "write one around it for the type that is needed") }
+    // what a package exports is for the library that it is built as by itself
+    if self.files[self.cur_file].unit == 0 { self.exports.push(id as i32) }
+}
+
+// What passes the border: `many` stands for a slice or list of `of`.
+struct Border { of: i64, many: bool, text: bool, opt: bool, writes: bool, void: bool }
+fn Comp.border(self, t0: i64, out: bool) -> ?Border {
+    if t0 == self.t_void and out { return Border{void: true} }
+    var b = Border{}
+    var t = t0
+    if self.types[t].kind == TyK.Opt {
+        b.opt = true
+        t = self.types[t].elem
+    }
+    let ty = self.types[t]
+    b.of = t
+    if ty.kind == TyK.Int or ty.kind == TyK.Float or ty.kind == TyK.Bool { return b }
+    b.of = self.elem_of(t)
+    b.many = true
+    if ty.kind == TyK.Str {
+        b.text = true
+        return b
+    }
+    if ty.kind == TyK.Slice and not (out and ty.mutable) or out and self.is_list(t) {
+        b.writes = ty.mutable
+        let e = self.types[b.of].kind
+        if e == TyK.Int or e == TyK.Float { return b }
+    }
+    return none
+}
+const PASSES = "numbers, `bool`, `str`, slices of numbers (`[]f64`, and `[mut]f64` to write into), and each of these with a `?`"
+// Every exported function gets a gate: a function of the same type that only calls it. So a `requires` is checked as for every call from elsewhere, and
+// the message names the function.
+fn Comp.check_exports(mut self) {
+    for id in self.exports {
+        let d = self.fns[id]
+        let name = self.syms[d.sym]
+        if name.starts_with("_") { self.err(d.pos, "export", "the name of an exported function cannot begin with `_`", "such names are for the files that are written along with the library") }
+        if name == "free" or name == "error" { self.err(d.pos, "export", "every library has a function `{name}` already: `NAME_{name}` in C", "call it something else") }
+        let before = self.diags.len
+        var first = 0
+        var last = 0
+        for i in 0..d.nparams {
+            let p = self.params[d.params + i]
+            if p.mutable { self.err(p.pos, "export-type", "another language cannot lend its variable: `mut {self.syms[p.sym]}`", "give the value back; to write into numbers of the caller take a `[mut]f64` or the like") }
+            let a = self.name_node(d.pos, p.sym)
+            if first == 0 { first = a } else { self.nodes[last].next = a as i32 }
+            last = a
+        }
+        if self.diags.len > before { continue }
+        let call = self.node(NK.Call, d.pos, self.name_node(d.pos, d.sym), first)
+        let body = self.node(NK.Block, d.pos, self.node(if d.ret != 0 { NK.Return } else { NK.ExprStmt }, d.pos, call, 0), 0)
+        self.nodes[body].x = d.pos
+        let gate = self.fns.len
+        self.fns.push(FnDecl{sym: self.intern("__main") as i32, pos: d.pos, file: d.file, params: d.params, nparams: d.nparams, ret: d.ret, body: body as i32, tparams: d.tparams})
+        let inst = self.instantiate(gate, [0 as i32])
+        self.gates.push(inst as i32)
+        for i in 0..d.nparams {
+            let t = self.tylist[self.insts[inst].ptys + i] as i64
+            if t != self.t_err and self.border(t, false) == none {
+                let list = self.is_list(t) or self.types[t].kind == TyK.Opt and self.is_list(self.types[t].elem)
+                self.err(self.params[d.params + i].pos, "export-type", "`{self.type_name(t)}` cannot come from another language", if list and self.border(t, true) != none { "take a slice, `[]{self.type_name(self.elem_of(if self.types[t].kind == TyK.Opt { self.types[t].elem as i64 } else { t }))}`: any list or array can be given for it" } else { "what can: {PASSES}" })
+            }
+        }
+        let ret = self.insts[inst].ret as i64
+        if ret != self.t_err and self.border(ret, true) == none { self.err(d.pos, "export-type", "`{self.type_name(ret)}` cannot go to another language", "what can: {PASSES.replace("slices of numbers (`[]f64`, and `[mut]f64` to write into)", "lists of numbers (`List<f64>`)")}") }
+    }
+    if self.exports.len == 0 and self.lib != "" {
+        var at = 0
+        for f in self.files { if at == 0 and not f.is_std { at = f.start } }
+        self.err(at, "export", "nothing here is for other languages", "write `export` in front of a function: `export fn mean(xs: []f64) -> f64 \{ ... \}`")
+    }
+}
+// What a library may not do, because its process belongs to somebody else.
+fn Comp.check_guest(mut self) {
+    self.cur_inst = 0
+    for p in self.powers() {
+        let what = match p.name {
+            "run" => "start other programs",
+            "net" => "be a server",
+            "window" => "show a window",
+            "stdin" => "read standard input, which belongs to the program that uses it",
+            else => "",
+        }
+        if what != "" { self.err(p.pos, "guest", "a library cannot {what}: {p.chain}", if p.name == "stdin" { "take the text as a parameter" } else { "do that in the program that uses the library" }) }
+    }
+    for i in 1..self.insts.len {
+        let f = self.files[self.fns[self.insts[i].decl].file]
+        if f.is_std and self.insts[i].done and (f.name.contains("std/work") or f.name.contains("std/mcp") or f.name.contains("std/acme")) {
+            self.err(self.fns[self.exports[0]].pos, "guest", "a library cannot copy the process it is in, as `{f.name.replace(".fang", "")}` does", "use `par for` to compute on several threads")
+            return
+        }
+    }
+}
+
+// Which functions may call themselves, by whatever way? Only these can fill a stack, and look whether it has room.
+struct Walk { at: List<i64>, low: List<i64>, on: List<bool>, stack: List<i64>, n: i64, deep: List<bool> }
+fn Comp.may_recur(self) -> List<bool> {
+    var w = Walk{at: [0; self.insts.len], low: [0; self.insts.len], on: [false; self.insts.len], deep: [false; self.insts.len]}
+    for i in 1..self.insts.len { if self.insts[i].done and w.at[i] == 0 { self.recur_from(i, mut w) } }
+    return w.deep
+}
+// (Tarjan, "Depth-first search and linear graph algorithms", 1972)
+fn Comp.recur_from(self, i: i64, mut w: Walk) {
+    w.n += 1
+    w.at[i] = w.n
+    w.low[i] = w.n
+    w.on[i] = true
+    w.stack.push(i)
+    var to = List<i64>{}
+    let f = self.insts[i]
+    for k in 0..f.ncalls { to.push(self.calls[f.first_call + k] as i64) }
+    self.calls_under(f.body, mut to)
+    let c_code = self.fns[f.decl].ext != 0
+    var all = List<i64>{}
+    for c in to { if c > 0 { all.push(c) } }
+    // a function that is called through a value, or by C, may be any of that type
+    for k, v in self.fnvals { if c_code or to.has(0 - self.fntys[k] as i64) { all.push(v as i64) } }
+    for c in all {
+        if c >= self.insts.len or not self.insts[c].done { continue }
+        // what reports a mistake does not come back
+        let d = self.fns[self.insts[c].decl]
+        if self.files[d.file].is_std and (self.syms[d.sym].starts_with("__trap") or self.syms[d.sym] == "panic" or self.syms[d.sym] == "__no_memory") { continue }
+        if c == i { w.deep[i] = true }
+        if w.at[c] == 0 {
+            self.recur_from(c, mut w)
+            w.low[i] = min(w.low[i], w.low[c])
+        } else if w.on[c] { w.low[i] = min(w.low[i], w.at[c]) }
+    }
+    if w.low[i] != w.at[i] { return }
+    let whole = w.stack[w.stack.len - 1] != i
+    while true {
+        let c = w.stack.pop()!
+        w.on[c] = false
+        if whole { w.deep[c] = true }
+        if c == i { break }
+    }
+}
+fn Comp.room_left_c(mut self, i: i64) {
+    self.w("\{ RT_DEEP(\"")
+    self.w(self.locate(self.fns[self.insts[i].decl].pos).replace("\\", "/").replace("\"", ""))
+    self.w("\") ")
+}
+
+// ---- the C side ----
+struct Gate { inst: i64, name: str, decl: FnDecl, ins: List<Border>, out: Border, names: List<str> }
+fn Comp.gates_of(mut self) -> List<Gate> {
+    var out = List<Gate>{}
+    for k, g in self.gates {
+        let d = self.fns[self.exports[k]]
+        var r = Gate{inst: g as i64, name: self.syms[d.sym], decl: d}
+        for i in 0..d.nparams {
+            r.ins.push(self.border(self.tylist[self.insts[g].ptys + i], false)!)
+            r.names.push(self.syms[self.params[d.params + i].sym])
+        }
+        r.out = self.border(self.insts[g].ret, true)!
+        out.push(r)
+    }
+    return out
+}
+// `c`: as the header names it, else as the generated C does
+fn Comp.number_c(self, t: i64, c: bool) -> str {
+    let ty = self.types[t]
+    if ty.kind == TyK.Bool { return if c { "bool" } else { "b8" } }
+    if ty.kind == TyK.Float { return if not c { "f{ty.bits}" } else if ty.bits == 64 { "double" } else { "float" } }
+    return if c { "{if ty.signed { "" } else { "u" }}int{ty.bits}_t" } else { "{if ty.signed { "i" } else { "u" }}{ty.bits}" }
+}
+// The parameters of a function in C: names and types. `names`: what to call those of the Fang function.
+fn Comp.params_c(self, g: Gate, names: List<str>, c: bool) -> str {
+    var b = List<str>{}
+    let size = if c { "int64_t" } else { "rt_n" }
+    let n = g.ins.len
+    for i, p in g.ins {
+        let t = if p.text and c { "char" } else { self.number_c(p.of, c) }
+        if p.many {
+            b.push("{if p.writes { "" } else { "const " }}{t} *{names[i]}")
+            b.push("{size} {names[n + i]}")
+        } else { b.push(if p.opt { "const {t} *{names[i]}" } else { "{t} {names[i]}" }) }
+    }
+    if not g.out.void {
+        let t = if g.out.text and c { "char" } else { self.number_c(g.out.of, c) }
+        b.push("{t} {if g.out.many { "**" } else { "*" }}{names[n * 2]}")
+        if g.out.many { b.push("{if c { size } else { "i64" }} *{names[n * 2 + 1]}") }
+        if g.out.opt { b.push("{if c { "bool" } else { "b8" }} *{names[n * 2 + 2]}") }
+    }
+    return if b.len == 0 { "void" } else { b.join(", ") }
+}
+fn Comp.gates_c(mut self) {
+    var flush = 0
+    for i in 1..self.insts.len {
+        let d = self.fns[self.insts[i].decl]
+        if self.insts[i].done and d.recv == 0 and self.files[d.file].is_std and self.syms[d.sym] == "flush" { flush = i }
+    }
+    for k, g in self.gates_of() {
+        let n = g.ins.len
+        var names = List<str>{}
+        for i in 0..n { names.push("a{i}") }
+        for i in 0..n { names.push("n{i}") }
+        for x in ["r", "rn", "there"] { names.push(x) }
+        let head = self.params_c(g, names, false)
+        self.w("typedef struct \{ {if head == "void" { "int none" } else { head.replace(", ", "; ") }}; \} A{k};\nstatic void G{k}(void *x) \{ A{k} *c=x; ")
+        for i, p in g.ins {
+            if not p.opt { continue }
+            let t = self.tylist[self.insts[g.inst].ptys + i] as i64
+            self.cty(t)
+            self.w(" o{i}")
+            if self.is_scalar(t) { self.w("=c->a{i}?(*(const u8*)c->a{i}!=0)+1:0; ") } else {
+                let gap = self.niche(self.types[t].elem).kind == 0
+                self.w("=\{0\}; if(c->a{i}) o{i}=(T{t})\{{if gap { "1," } else { "" }}")
+                if p.many { self.many_c(self.types[t].elem, i) } else { self.w("*c->a{i}") }
+                self.w("\}; ")
+            }
+        }
+        let rt = self.insts[g.inst].ret as i64
+        if not g.out.void {
+            self.cty(rt)
+            self.w(" v=")
+        }
+        self.w("F{g.inst}(")
+        for i, p in g.ins {
+            if i > 0 { self.w(",") }
+            if p.opt { self.w("o{i}") } else if p.many { self.many_c(self.tylist[self.insts[g.inst].ptys + i], i) } else { self.w("c->a{i}") }
+        }
+        self.w("); ")
+        if not g.out.void {
+            var v = "v"
+            var t = rt
+            if g.out.opt {
+                self.w("if(!v{self.there_c(rt)}) goto end; *c->there=1; ")
+                t = self.types[rt].elem
+                v = if self.is_scalar(rt) { "(v-1)" } else { "v.v" }
+            }
+            if g.out.many {
+                let len = "{v}{if self.types[t].kind == TyK.Str { ".n" } else { self.len_field(t) }}"
+                self.w("*c->r=rt_give_out({v}{if self.types[t].kind == TyK.Str { ".p" } else { self.ptr_field(t) }},{len}*(i64)sizeof(**c->r)); *c->rn={len}; ")
+            } else { self.w("*c->r={v}; ") }
+        }
+        self.w("end: F{flush}(); \}\nRT_OUT(\"{self.lib}_{g.name}\") int E{k}({head}) RT_NAMED(\"{self.lib}_{g.name}\");\nint E{k}({head}) \{\n")
+        if not g.out.void {
+            self.w("#ifndef __wasm__\nif(!r{if g.out.many { "||!rn" } else { "" }}{if g.out.opt { "||!there" } else { "" }}) return rt_refuse(\"{g.name}: \",\"no place for the result\");\n#endif\n")
+            self.w(if g.out.many { "*r=0; *rn=0; " } else { "*r=0; " })
+            if g.out.opt { self.w("*there=0; ") }
+        }
+        self.w("\n#ifndef __wasm__\nconst char *why; ")
+        for i, p in g.ins {
+            if not p.many {
+                if p.opt { self.w("if(a{i}&&(why=rt_odd(a{i},1,sizeof(*a{i})))) return rt_refuse(\"{g.name}: {g.names[i]}: \",why); ") }
+                continue
+            }
+            let some = if p.opt { "a{i}&&" } else { "" }
+            self.w("if({some}(why=rt_odd(a{i},n{i},sizeof(*a{i})))) return rt_refuse(\"{g.name}: {g.names[i]}: \",why); ")
+            if p.text { self.w("if({some}!rt_is_text(a{i},n{i})) return rt_refuse(\"{g.name}: {g.names[i]}: \",\"the text is not UTF-8\"); ") }
+            // what is written must be nobody else's
+            if p.writes { for j, q in g.ins { if q.many and j != i and (not q.writes or j > i) { self.w("if(a{i}&&a{j}&&rt_overlap((void*)a{i},n{i}*(i64)sizeof(*a{i}),(void*)a{j},n{j}*(i64)sizeof(*a{j}))) return rt_refuse(\"{g.name}: \",\"`{g.names[i]}` is written, and lies in the same memory as `{g.names[j]}`\"); ") } } }
+        }
+        self.w("\n#endif\nA{k} c=\{")
+        var some = false
+        for i, p in g.ins {
+            self.w("{if some { "," } else { "" }}a{i}{if p.many { ",n{i}" } else { "" }}")
+            some = true
+        }
+        if not g.out.void { self.w("{if some { "," } else { "" }}r{if g.out.many { ",rn" } else { "" }}{if g.out.opt { ",there" } else { "" }}") } else if not some { self.w("0") }
+        self.w("\}; return rt_call(G{k},&c);\n\}\n")
+    }
+    self.w("#ifndef __wasm__\nRT_OUT(0) const char *rt_e_error(void) RT_NAMED(\"{self.lib}_error\"); const char *rt_e_error(void) \{ return rt_who()->why; \}\n")
+    self.w("RT_OUT(0) void rt_e_free(void *p) RT_NAMED(\"{self.lib}_free\"); void rt_e_free(void *p) \{ free(p); \}\n#endif\n")
+}
+// The text or slice `t` that parameter `i` is. An empty one needs no address.
+fn Comp.many_c(mut self, t: i64, i: i64) {
+    self.w("(")
+    self.cty(t)
+    self.w(")\{(void*)(c->n{i}?(const void*)c->a{i}:(const void*)rt_empty),c->n{i}\}")
+}
+
+// ---- the files next to it ----
+const WORDS_C = "alignas alignof and and_eq asm atomic_cancel auto bitand bitor bool break case catch char class compl concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default delete do double dynamic_cast else enum errno explicit export extern false float for friend goto if inline int linux long mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register reinterpret_cast requires restrict return short signed sizeof static static_assert static_cast stderr stdin stdout struct switch template this thread_local throw true try typedef typeid typename typeof union unix unsigned using virtual void volatile wchar_t while xor xor_eq"
+const WORDS_PY = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"
+const WORDS_JS = "arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof undefined var void while with yield"
+// Names for parameters that the other language can have, and that are all different. `more` are added behind them.
+fn names_in(words: str, given: List<str>, more: List<str>) -> List<str> {
+    var out = List<str>{}
+    var all = given
+    all.append(more.view())
+    for i, g in all {
+        var x = g
+        while x.len > 1 and x.starts_with("_") { x = x[1..] }
+        if x == "_" or x == "" or is_digit(x[0]) { x = "p{i + 1}" }
+        while words.split(' ').has(x) or out.has(x) { x = "{x}_" }
+        out.push(x)
+    }
+    return out
+}
+// The comment that stands right above a function, line by line
+fn Comp.words_above(self, d: FnDecl) -> List<str> {
+    var out = List<str>{}
+    var l = self.line_of(d.pos) - 1
+    while l >= 0 {
+        let t = self.line_text(self.lines[l]).trim()
+        if not t.starts_with("//") { break }
+        out.push(t[if t.starts_with("///") { 3 } else { 2 }..].trim())
+        l -= 1
+    }
+    reverse(out.view_mut())
+    return out
+}
+// How the function is declared in Fang
+fn Comp.declared(self, g: Gate) -> str {
+    var b = List<str>{}
+    for i, n in g.names { b.push("{n}: {self.type_name(self.tylist[self.insts[g.inst].ptys + i])}") }
+    return "{g.name}({b.join(", ")}){if g.out.void { "" } else { " -> {self.type_name(self.insts[g.inst].ret)}" }}"
+}
+fn Comp.header_c(mut self, file: str) -> str {
+    let up = self.lib.upper()
+    var b = List<u8>{}
+    b.add("/* {self.lib}: made from {file} by `fang build --lib`.\n\n")
+    b.add("   Every function gives 0 if it worked, {up}_FAILED if it stopped with a mistake (an index out of bounds, an overflow, `panic`), {up}_REFUSED if\n")
+    b.add("   it was not called because of an argument; {self.lib}_error() then says why, until the next call of this thread that fails. The library can go on being used.\n")
+    b.add("   Results are written to the last parameters. Text and lists that come back are the caller's: give them to {self.lib}_free().\n")
+    b.add("   Text is UTF-8 with a length in bytes, and may hold zero bytes; behind what comes back there is one more zero. A null pointer is `none` where a\n")
+    b.add("   parameter is optional. Any thread may call; the calls run one after the other. */\n")
+    b.add("#ifndef {up}_H_\n#define {up}_H_\n#include <stdbool.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" \{\n#endif\n\nenum \{ {up}_OK = 0, {up}_FAILED = 1, {up}_REFUSED = 2 \};\n\n")
+    for g in self.gates_of() {
+        for l in self.words_above(g.decl) { b.add("/* {l.replace("*/", "* /").replace("/*", "/ *")} */\n") }
+        let given = g.names
+        var more = List<str>{}
+        for n in given { more.push("{n}_len") }
+        for x in ["result", "result_len", "has_result"] { more.push(x) }
+        b.add("int {self.lib}_{g.name}({self.params_c(g, names_in(WORDS_C, given, more), true)});\n")
+    }
+    b.add("\nconst char *{self.lib}_error(void);\nvoid {self.lib}_free(void *p);\n\n#ifdef __cplusplus\n\}\n#endif\n#endif\n")
+    return b.str()
+}
+// As the module `struct` of Python writes a kind of number
+fn Comp.code_py(self, t: i64) -> str {
+    let ty = self.types[t]
+    if ty.kind == TyK.Float { return if ty.bits == 64 { "d" } else { "f" } }
+    let c = if ty.bits == 8 { "b" } else if ty.bits == 16 { "h" } else if ty.bits == 32 { "i" } else { "q" }
+    return if ty.signed { c } else { c.upper() }
+}
+fn Comp.kind_py(self, t: i64) -> str { return if self.types[t].kind == TyK.Bool { "_ct.c_bool" } else { "_KIND[\"{self.code_py(t)}\"]" } }
+fn Comp.hint_py(self, b: Border) -> str {
+    let k = self.types[b.of].kind
+    let one = if b.void { "None" } else if b.text { "str" } else if k == TyK.Float { "float" } else if k == TyK.Bool { "bool" } else { "int" }
+    let t = if not b.many or b.text { one } else if b.of == self.t_u8 { "bytes" } else { "list[{one}]" }
+    return if b.opt { "{t} | None" } else { t }
+}
+fn Comp.module_py(mut self, file: str) -> str {
+    var b = List<u8>{}
+    for g in self.gates_of() {
+        let f = "_{self.lib}_{g.name}"
+        let names = names_in(WORDS_PY, g.names, [])
+        var types = List<str>{}
+        for p in g.ins {
+            if p.many { types.push("_ct.c_void_p, _ct.c_int64") } else { types.push(if p.opt { "_ct.c_void_p" } else { self.kind_py(p.of) }) }
+        }
+        if not g.out.void {
+            types.push("_ct.c_void_p")
+            if g.out.many { types.push("_ct.c_void_p") }
+            if g.out.opt { types.push("_ct.c_void_p") }
+        }
+        b.add("\n\n{f} = _take(\"{self.lib}_{g.name}\", [{types.join(", ")}])\n\n\ndef {if WORDS_PY.split(' ').has(g.name) { "{g.name}_" } else { g.name }}(")
+        for i, p in g.ins { b.add("{if i > 0 { ", " } else { "" }}{names[i]}{if p.many and not p.text { "" } else { ": \"{self.hint_py(p)}\"" }}") }
+        b.add(") -> \"{self.hint_py(g.out)}\":\n    \"\"\"{self.declared(g)}")
+        for l in self.words_above(g.decl) { b.add("\n    {l.replace("\\", "\\\\").replace("\"", "'")}") }
+        b.add("\n    \"\"\"\n")
+        var holds = false
+        for p in g.ins { if p.many and not p.text { holds = true } }
+        var pad = "    "
+        if holds { b.add("    _hold = []\n    try:\n") }
+        if holds { pad = "        " }
+        var args = List<str>{}
+        for i, p in g.ins {
+            let what = "\"{g.name}: {g.names[i]}\""
+            let n = names[i]
+            let some = if p.opt { "if {n} is not None: " } else { "" }
+            if p.opt { b.add("{pad}_p{i} = None{if p.many { "; _n{i} = 0" } else { "" }}\n") }
+            if p.text { b.add("{pad}{some}_p{i}, _n{i} = _text({n}, {what})\n") } else if p.many { b.add("{pad}{some}_p{i}, _n{i} = _slice({n}, \"{self.code_py(p.of)}\", {if p.writes { "True" } else { "False" }}, _hold, {what})\n") } else {
+                let ty = self.types[p.of]
+                let v = if ty.kind == TyK.Bool { "_bool({n}, {what})" } else if ty.kind == TyK.Float { "_float({n}, {what})" } else { "_int({n}, {if ty.signed { "-0x8{"0".repeat(ty.bits / 4 - 1)}" } else { "0" }}, {if ty.signed { "0x7{"F".repeat(ty.bits / 4 - 1)}" } else { "0x{"F".repeat(ty.bits / 4)}" }}, {what})" }
+                b.add("{pad}{some}_p{i} = {if p.opt { "_ref({self.kind_py(p.of)}({v}))" } else { v }}\n")
+            }
+            args.push("_p{i}")
+            if p.many { args.push("_n{i}") }
+        }
+        if not g.out.void {
+            b.add("{pad}_r = {if g.out.many { "_ct.c_void_p" } else { self.kind_py(g.out.of) }}()\n")
+            args.push("_ref(_r)")
+            if g.out.many {
+                b.add("{pad}_rn = _ct.c_int64()\n")
+                args.push("_ref(_rn)")
+            }
+            if g.out.opt {
+                b.add("{pad}_there = _ct.c_bool()\n")
+                args.push("_ref(_there)")
+            }
+        }
+        b.add("{pad}_c = {f}({args.join(", ")})\n{pad}if _c: _fail(_c)\n")
+        if not g.out.void {
+            if g.out.opt { b.add("{pad}if not _there.value: return None\n") }
+            b.add("{pad}return {if g.out.text { "_read_text(_r, _rn.value)" } else if g.out.many { "_read_list(_r, _rn.value, \"{self.code_py(g.out.of)}\")" } else { "_r.value" }}\n")
+        }
+        if holds { b.add("    finally:\n        for _b in _hold: _release(_ref(_b))\n") }
+    }
+    return "{LIBRARY_PY.replace("LIBRARY", self.lib).replace("SOURCE", file)}{b.str()}"
+}
+fn Comp.array_js(self, t: i64) -> str {
+    let ty = self.types[t]
+    return if ty.kind == TyK.Float { "Float{ty.bits}Array" } else { "{if ty.bits == 64 { "Big" } else { "" }}{if ty.signed { "Int" } else { "Uint" }}{ty.bits}Array" }
+}
+fn Comp.hint_js(self, b: Border) -> str {
+    let k = self.types[b.of].kind
+    let t = if b.void { "void" } else if b.text { "string" } else if b.many { self.array_js(b.of) } else if k == TyK.Bool { "boolean" } else if self.types[b.of].bits == 64 and k == TyK.Int { "number|bigint" } else { "number" }
+    return if b.opt { "{t}|null" } else { t }
+}
+fn Comp.module_js(mut self, file: str) -> str {
+    var b = List<u8>{}
+    var out = List<str>{}
+    for g in self.gates_of() {
+        let names = names_in(WORDS_JS, g.names, [])
+        b.add("\n/**\n * {self.declared(g)}\n")
+        for l in self.words_above(g.decl) { b.add(" * {l.replace("*/", "* /")}\n") }
+        for i, p in g.ins { b.add(" * @param \{{self.hint_js(p)}{if p.many and not p.text { "|number[]" } else { "" }}\} {names[i]}\n") }
+        b.add(" * @returns \{{self.hint_js(g.out)}\}\n */\nfunction $f_{g.name}(")
+        for i, _ in g.ins { b.add("{if i > 0 { ", " } else { "" }}{names[i]}") }
+        b.add(") \{\n  return $run(() => \{\n")
+        var args = List<str>{}
+        for i, p in g.ins {
+            let what = "'{g.name}: {g.names[i]}'"
+            let ty = self.types[p.of]
+            let n = names[i]
+            var v = if p.text { "$text({n}, {what})" } else if p.many { "$slice({n}, {self.array_js(p.of)}, {what}, {p.writes}{if ty.kind == TyK.Int { ", {self.limits_js(ty)}" } else { "" }})" } else if ty.kind == TyK.Bool { "$bool({n}, {what})" } else if ty.kind == TyK.Float { "$float({n}, {what})" } else { "$int({n}, {what}, {self.limits_js(ty)}, {ty.bits == 64})" }
+            if p.opt and not p.many { v = "$put({if ty.kind == TyK.Bool { "Uint8Array" } else { self.array_js(p.of) }}, {if ty.kind == TyK.Bool { "+" } else { "" }}{v})" }
+            if p.opt { v = "{n} == null ? {if p.many { "$none" } else { "0" }} : {v}" }
+            b.add("    const $p{i} = {v};\n")
+            if p.many { args.push("$p{i}.at, $p{i}.n") } else { args.push("$p{i}") }
+        }
+        if not g.out.void {
+            args.push("$at")
+            if g.out.many { args.push("$at + 8") }
+            if g.out.opt { args.push("$at + 16") }
+        }
+        b.add("    $call($w.{self.lib}_{g.name}{if args.len > 0 { ", " } else { "" }}{args.join(", ")});\n")
+        for i, p in g.ins { if p.writes { b.add("    $back({names[i]}, $p{i});\n") } }
+        if not g.out.void {
+            let ty = self.types[g.out.of]
+            if g.out.opt { b.add("    if (!new Uint8Array($w.memory.buffer)[$at + 16]) return null;\n") }
+            let one = "$get({if ty.kind == TyK.Bool { "Uint8Array" } else { self.array_js(g.out.of) }})"
+            b.add("    return {if g.out.text { "$read_text()" } else if g.out.many { "$read_list({self.array_js(g.out.of)})" } else if ty.kind == TyK.Bool { "{one} != 0" } else if ty.kind == TyK.Int and ty.bits == 64 { "$plain({one})" } else { one }};\n")
+        }
+        b.add("  \});\n\}\n")
+        out.push("$f_{g.name} as {if g.name == "default" { "default_" } else { g.name }}")
+    }
+    b.add("\nexport \{ {out.join(", ")} \};\n")
+    return "{LIBRARY_JS.replace("LIBRARY", self.lib).replace("SOURCE", file)}{b.str()}"
+}
+fn Comp.limits_js(self, ty: Ty) -> str {
+    if ty.bits == 64 { return if ty.signed { "-0x8000000000000000n, 0x7FFFFFFFFFFFFFFFn" } else { "0n, 0xFFFFFFFFFFFFFFFFn" } }
+    return if ty.signed { "{-(1 << (ty.bits - 1))}, {(1 << (ty.bits - 1)) - 1}" } else { "0, {(1 << ty.bits) - 1}" }
+}
+
+// What `fang build --lib` was asked for: `-o DIR/NAME`, with or without the ending of a file it writes. Gives the folder and the name.
+fn library_name(file: str, out: str) -> (str, str) {
+    var s = if out != "" { out } else { file }
+    for e in [".fang", ".so", ".dylib", ".dll", ".wasm", ".h", ".py", ".js"] { if s.ends_with(e) { s = s[0..s.len - e.len] } }
+    let at = (s.rfind("/") ?? -1) + 1
+    var name = s[at..]
+    if name.starts_with("lib") and name.len > 3 and (out.ends_with(".so") or out.ends_with(".dylib")) { name = name[3..] }
+    var ok = name.len > 0 and not is_digit(name[0]) and name[0] != '_' and not name.starts_with("pthread")
+    for c in name { if not is_word(c) { ok = false } }
+    for w in [WORDS_C, WORDS_PY] { if w.split(' ').has(name) { ok = false } }
+    if not ok {
+        eprint("`{name}` cannot be the name of a library: programs in C and Python need a word of letters, digits and `_`. Use `-o NAME`")
+        exit(2)
+    }
+    return (s[0..at], name)
+}
+// The name of the compiled file. On Linux Python would take `NAME.so` for a module of its own kind, before it looks at `NAME.py`.
+fn library_file(name: str, target: str) -> str { return if target == "wasm" { "{name}.wasm" } else if target.starts_with("windows") { "{name}.dll" } else if target.starts_with("macos") { "lib{name}.dylib" } else { "lib{name}.so" } }
+// What the C compiler needs to be told for a library, instead of what makes a program
+fn library_flags(name: str, out: str, target: str) -> List<str> {
+    if target == "wasm" { return ["-mexec-model=reactor", "-Wl,-z,stack-size=8388608"] }
+    var flags: List<str> = ["-shared", "-fPIC", "-fvisibility=hidden"]
+    // what Microsoft's linker takes instead of the .dll
+    if target.starts_with("windows") {
+        flags.push("-Wl,--out-implib,{out[..out.len - 4]}.lib")
+        return flags
+    }
+    flags.push("-pthread")
+    if target.starts_with("macos") { flags.push("-Wl,-install_name,@rpath/lib{name}.dylib") } else { for a in ["-Wl,-soname,lib{name}.so", "-Wl,-z,nodelete", "-Wl,--build-id=none", "-Wl,--no-undefined"] { flags.push(a) } }
+    return flags
+}
+fn Comp.write_wrappers(mut self, dir: str, file: str, target: str) {
+    let src = file[(file.rfind("/") ?? -1) + 1..]
+    var files: List<(str, str)> = []
+    if target == "wasm" { files.push(("{self.lib}.js", self.module_js(src))) } else {
+        files.push(("{self.lib}.h", self.header_c(src)))
+        files.push(("{self.lib}.py", self.module_py(src)))
+    }
+    for f in files {
+        if not write_file("{dir}{f.0}", f.1) {
+            eprint("error: cannot write `{dir}{f.0}`")
+            exit(1)
+        }
+    }
+}

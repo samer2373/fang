@@ -1050,6 +1050,54 @@ Such programs always go through clang or zig, and do not work for `web` and `was
 `examples/sqlite` is a complete binding.
 In such a program structs of numbers lie in memory as in C, field after field, and an enum without values is an `int`. Everywhere else the compiler chooses the order that takes the least room.
 
+## Libraries for other languages
+
+```
+export fn mean(xs: []f64) -> f64 {
+    var t = 0.0
+    for x in xs { t += x }
+    return if xs.len == 0 { 0.0 } else { t / xs.len as f64 }
+}
+```
+
+```
+$ fang build --lib fast.fang -o fast                  # libfast.so (macOS libfast.dylib, Windows fast.dll), fast.h and fast.py
+$ fang build --lib --target wasm fast.fang -o fast    # fast.wasm and fast.js
+```
+
+`import fast` in Python and `fast.mean([1, 2])` works, with nothing to install; so does `import { mean } from './fast.js'` in Node and in a page, and `fast_mean(xs, n, &result)` in C and
+whatever can call C. `export` means this only in front of a `fn` at the start of a line; in programs the function is one like any other. Comments above it go along into the wrappers.
+
+What can go in and out:
+
+| Fang | Python | C | JavaScript |
+| --- | --- | --- | --- |
+| `i8` to `i64`, `u8` to `u64` | `int` | `int8_t` to `uint64_t` | number, or BigInt if a number would not be exact |
+| `f32` `f64` `bool` | `float` `bool` | `float` `double` `bool` | number, boolean |
+| `str` | `str` | `const char *` and a length | string |
+| `[]f64` and so on, only in | list, `array.array`, NumPy array, `bytes`: what has the right numbers side by side is not copied | pointer and length | array or typed array, copied |
+| `[mut]f64` and so on, only in | the same without lists: the library writes into it | pointer and length | typed array, copied there and back |
+| `List<f64>` and so on, only out | `list` | pointer and length, to be given to `NAME_free` | typed array |
+| `?T` of all these | `None` | null pointer, `has_result` | `null` |
+
+Anything else is a compile error that says what is possible. For more, pass text, JSON for example.
+
+Arguments are checked before the call: the range of numbers, the UTF-8 of a text, lengths and addresses, `requires`, and that what is written overlaps nothing else. In C a wrong pointer stays a wrong pointer.
+
+A trap ends the call, not the program around it: Python gets a `FangError` and JavaScript too, C the code `NAME_FAILED` and the reason from `NAME_error()`. So do `panic`, `exit`, no more
+memory, and a recursion that goes too deep. The next call begins anew. What a `[mut]` slice holds after a trap is what had been written until then (in JavaScript it is as before the call).
+Nothing stays from one call to the next: all memory of a call is given back when it ends. Files that were open at a trap stay open until the host ends.
+
+Any thread may call, but one call runs at a time and the others wait; Python's other threads go on meanwhile. Do not change an array from another thread during a call. `par for` uses all processors, for `wasm` one.
+A library leaves the signals, the standard streams and the locale of its host alone, and different libraries do not meet, also if their functions have the same names.
+What it prints goes to the real standard output, past a replaced `sys.stdout`. Environment variables are those of the first call.
+
+A library cannot start programs, open ports or windows, or read standard input; for `wasm` there are no files either. `--allow` is checked while compiling and nothing more: the kernel's lock would hold for the
+host, too. `fang audit FILE` takes a library as well. `fang run` and `fang test` need no `--lib`; `main` is not needed for a library, and ignored.
+
+A library is made for this computer's processor. To hand it out, build with `--generic`; with `--target linux-x64` and zig it runs on every Linux with glibc 2.28 (2018) or later. The Python wrapper needs CPython 3.8 or later.
+`examples/library` shows all this, with measurements: a call from Python costs about a microsecond, so let one call do much.
+
 ## Building an app
 
 `fang new myapp` makes a web app with accounts, sessions, a JSON API, a page and storage to start from, with tests and

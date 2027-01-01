@@ -2297,7 +2297,7 @@ fn Comp.parse_file(mut self) {
             var d = FnDecl{pos: pos as i32, file: self.cur_file as i32, is_test: true, name_str: s as i32}
             d.body = self.block() as i32
             self.fns.push(d)
-        } else if self.at_extern() { self.extern_decl() } else if self.eat(P.Use) {
+        } else if self.at_extern() { self.extern_decl() } else if self.at_export() { self.export_decl() } else if self.eat(P.Use) {
             let t = self.toks[self.p]
             if t.kind != TK.Str { self.err(self.pos(), "syntax", "expected a file name in quotes after `use`", if t.kind == TK.Ident and MODULES.split(" ").has(self.syms[t.sym]) { "write `use \"std/{self.syms[t.sym]}\"`" } else { "write `use \"file\"`" }) } else { self.uses.set(self.src[t.pos + 1..t.x - 1], pos) }
             self.p += 1
