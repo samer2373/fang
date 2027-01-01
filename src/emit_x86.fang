@@ -1159,7 +1159,22 @@ fn arg_reg(i: i64) -> i64 {
     return if i == 0 { RDI } else if i == 1 { RSI } else if i == 2 { RDX } else if i == 3 { RCX } else { 8 + i - 4 }
 }
 // Arguments are positional: integer-class i in arg_reg(i), floats in xmm_i, the ninth and later on the stack.
+// (a call during which nobody may give memory back: slot 58, see `watch` in src/tidy.fang. It says so when its arguments are there: one of them may leave the function)
 fn Comp.gen_call(mut self, nd: Node, ret: i64) {
+    if self.watched.len() == 0 or not self.watched.has(nd.pos) {
+        self.gen_call1(nd, ret, false)
+        return
+    }
+    let save = self.frame
+    let g = self.slot(8)
+    self.load(RAX, mem(-1, SLOTS + 58 * 8))
+    self.store(mem(RBP, g), RAX)
+    self.gen_call1(nd, ret, true)
+    self.load(RCX, mem(RBP, g))
+    self.store(mem(-1, SLOTS + 58 * 8), RCX)
+    self.frame = save
+}
+fn Comp.gen_call1(mut self, nd: Node, ret: i64, gate: bool) {
     let save = self.frame
     var modes = List<AM>{}
     var kinds = List<i64>{}
@@ -1255,6 +1270,10 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
             self.outargs = max(self.outargs, i - 7)
             if k >= 5 { self.rm(0xF2, 0, 0x0F11, 0, mem(RSP, (i - 8) * 8), false) } else { self.store(mem(RSP, (i - 8) * 8), RAX) }
         }
+    }
+    if gate {
+        self.movi(RAX, 1)
+        self.store(mem(-1, SLOTS + 58 * 8), RAX)
     }
     if ret != 0 { self.lea(RAX, mem(RBP, ret)) }
     if nd.flag == 4 {

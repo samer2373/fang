@@ -273,7 +273,7 @@ static u64 rt_ticks(void) { i64 t[2]; rt_syscall(228, 1, (i64)t, 0, 0, 0, 0); re
 #endif
 #endif
 // ---- per-thread runtime slots, addressed through a register where there is one ----
-typedef struct rt_thread { struct rt_thread *self; i64 slot[58]; } rt_thread;
+typedef struct rt_thread { struct rt_thread *self; i64 slot[60]; } rt_thread;
 #define RT_MAXT 256
 static rt_thread rt_t[RT_MAXT];
 #if RT_FREE && RT_CPU == 0
@@ -445,6 +445,7 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
 #endif
       t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know,
       t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; t->slot[19] = rt_t[0].slot[19]; // and what was printed before and has not gone out yet
+      t->slot[58] = rt_t[0].slot[58]; // and whether somebody who waits for this loop holds a slice, see `watch` in src/tidy.fang
       rt_drain();
     }
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
@@ -1071,7 +1072,7 @@ INL void rt_scratch_end(rt_scratch *m) { rt_mark_put(m->cur);
     i64 to = i < m->n ? m->w[i] : rt_t[i].slot[6], c = rt_t[i].slot[0];
     if (c > rt_t[i].slot[2]) rt_t[i].slot[2] = c;
     RT_POISON(to, c);
-    rt_t[i].slot[0] = to; if (rt_t[i].slot[47] > to) rt_t[i].slot[47] = 0;
+    rt_t[i].slot[0] = to; rt_t[i].slot[43] = 0; if (rt_t[i].slot[47] > to) rt_t[i].slot[47] = 0; // (43: or a text made there later could grow into its neighbour)
   }
 #endif
 }

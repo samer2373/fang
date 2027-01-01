@@ -65,9 +65,11 @@ What other languages had, and how it stood here:
 The worst of what was there in 1.0 and 1.1:
 
 - A type of more than 4 GB had a size that wrapped around, and safe code could reach memory that was not its own.
+- A slice could show memory that was given back, after a call in whose loops new values went into the list and came out again. It takes some million rounds. `tests/fuzz_callee.py` makes such programs.
+- After a `scratch` block with a `par for` in it, a text made in another thread could be changed later by joining onto a slice of its beginning.
 - A store file made to do harm led to memory errors when it was opened.
 - A project or package from a stranger could start programs, or write outside its folder, when `fang add` or `fang check --locked` looked at it; and changed code could pass `--locked`.
 - RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
 
 Left as it is, and worth knowing: keys and passwords are not reliably wiped from memory; whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic
-time, as in Go and Rust; a name that leads to another address later (DNS rebinding) is not noticed by a local server; without Landlock (Linux 5.13) a program can read the variables of the one that started it.
+time, as in Go and Rust; a name that leads to another address later (DNS rebinding) is not noticed by a local server; `show(ys[0..6], grow(mut ys))` may show the old or the new values; without Landlock (Linux 5.13) a program can read the variables of the one that started it.

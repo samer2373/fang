@@ -1482,7 +1482,9 @@ struct Moved__ { first: i64, held: i64, major: i64, gen: bool, mark: i64, limit:
 fn __moved(base: i64) -> Moved__ {
     return Moved__{mark: __slot(0), limit: base, base: base, first: __slot(0), major: max(base * 4, 4096), gen: true}
 }
-fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit }
+// Slot 58: somebody who waits for this function holds a slice of a list that it may change. What is put there and taken out again
+// is still in the slice, so nothing is given back until that call is over: see `watch` in src/tidy.fang.
+fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit and __slot(58) == 0 }
 fn __carry<T>(mut x: T, mut m: Moved__) {}
 // Nothing is needed.
 fn __keep_none(mut m: Moved__) { __give_back(m.mark, m.base) }
@@ -1654,7 +1656,7 @@ fn __moved_refs(base: i64) -> Moved__ { return Moved__{mark: __slot(0), limit: m
 // A long text that grows in its place is no reason: after this it would be moved, which looks like something new the next time.
 fn __full_refs(mut m: Moved__) -> bool {
     let since = __slot(0) - m.mark
-    if since <= m.limit { return false }
+    if since <= m.limit or __slot(58) != 0 { return false }
     if m.old != 0 or m.base == 0 or __slot(43) == 0 or (__slot(43) + 15) & -16 != __slot(0) { return true }
     return since - (__slot(0) - max(__slot(46), m.mark)) > m.limit
 }
@@ -1823,12 +1825,12 @@ fn __refs_look<T>(x: T, mut m: Moved__) {
     __carry(mut y, mut m)
 }
 // For a loop that changes something handed to it: where it stands inside of one with such a list, that one has to do it.
-fn __full_alone(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit and __slot(45) == 0 }
+fn __full_alone(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit and __slot(45) == 0 and __slot(58) == 0 }
 
 // The same at the end of a function that calls itself, see `tidy_end` in src/tidy.fang: `mark` is where the arena ended when it began, and `a`, `b`, `c` are what it
 // changes for its caller. Slot 9 leads to what is known from the times before: how many parts of the arena were gone through, and for each where it begins and
 // how much of it was needed.
-fn __end_far(mark: i64, base: i64) -> bool { return __slot(0) - mark > base }
+fn __end_far(mark: i64, base: i64) -> bool { return __slot(0) - mark > base and __slot(58) == 0 }
 fn __end_one<A>(mark: i64, base: i64, mut a: A) {
     var m = __moved(base)
     if not __end_start(mark, mut m) { return }

@@ -1,0 +1,34 @@
+// A text that a worker joined inside a `scratch` must not let a later text grow in its place: see rt_scratch_end in src/prelude.c.
+fn spin(n: i64) -> i64 {
+    var x = n
+    for i in 0..3000000 { x = (x *% 6364136223846793005 +% 1442695040888963407) >> 1 }
+    return x & 1
+}
+fn changed(pre: str, n: i64) -> i64 {
+    var lens = 0
+    scratch {
+        var out = [""; n]
+        par for i in 0..n {
+            lens += spin(i)
+            out[i] = pre + "abcde"
+        }
+        for o in out { lens += o.len }
+    }
+    var got = [""; n]
+    var joined = [""; n]
+    par for i in 0..n {
+        lens += spin(i)
+        let s = "abcdefghijklmn".upper()
+        joined[i] = s[0..10] + "zz"
+        got[i] = s
+    }
+    var bad = 0
+    for g in got { if g != "ABCDEFGHIJKLMN" { bad += 1 } }
+    return bad + lens * 0
+}
+test "a text is not changed by joining a part of it in another thread" {
+    let pre = "{args().len}1234"
+    var bad = 0
+    for n in [2, 4, 8, 16, 32, 3, 6, 12, 24] { bad += changed(pre, n) }
+    assert bad == 0, "{bad} texts changed after they were made"
+}

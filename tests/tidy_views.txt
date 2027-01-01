@@ -121,3 +121,214 @@ fn main() {
     f(mut n.xs, n, 300)
     print("{v[0]} {n.xs[1]}")
 }
+//// g1
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn callee(mut xs: List<str>) -> i64 {
+    var t = 0
+    for i in 0..2000 {
+        if i == 3 {
+            xs[5] = "fresh-{i}-made-in-the-loop"
+            xs.truncate(3)
+        }
+        t += junk(i)
+    }
+    return t
+}
+fn main() {
+    var ys = ["a0", "a1", "a2", "a3", "a4", "a5"]
+    let w = ys[0..6]
+    let t = callee(mut ys)
+    var zs: List<str> = []
+    for i in 0..50 { zs.push("other-text-{i}-{t}") }
+    print(w[5])
+    print(w)
+    print(ys)
+}
+//// g2
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs = ["n"] }
+        t += junk(i) }
+    return t }
+fn main() { var ys = mk(); let w = ys[0..6]; let t = callee(mut ys); print(show(w, t)) }
+//// g3
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    var own = xs
+    xs = []
+    for i in 0..2000 {
+        if i == 3 { own[5] = "fresh-{i}-made-in-the-loop"; own.truncate(2) }
+        t += junk(i) }
+    xs = own
+    return t }
+fn main() { var ys = mk(); let w = ys[0..6]; let t = callee(mut ys); print(show(w, t)) }
+//// g4
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs.truncate(2) }
+        t += junk(i) }
+    return t }
+fn main() { var ys = mk(); print(show(ys[0..6], callee(mut ys))) }
+//// g5
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs.truncate(2) }
+        t += junk(i) }
+    return t }
+fn main() { var ys = mk(); let v = V{s: part(ys[0..6]), n: 1}; let t = callee(mut ys); print(show(v.s, t)) }
+//// g6
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<List<str>>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[0][5] = "fresh-{i}-made-in-the-loop"; xs[0].truncate(2) }
+        t += junk(i) }
+    return t }
+fn main() { var ys = [mk(), mk()]; let w = ys[0][0..6]; let t = callee(mut ys); print(show(w, t)) }
+//// g7
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut b: B) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { b.xs[5] = "fresh-{i}-made-in-the-loop"; let _ = b.xs.pop() }
+        t += junk(i) }
+    return t }
+fn B.work(mut self) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { self.xs[4] = "fresh-{i}-made-in-the-loop"; let _ = self.xs.remove(4) }
+        t += junk(i) }
+    return t }
+fn main() { var b = B{xs: mk()}; let w = b.xs[0..6]; let t = callee(mut b) + b.work(); print(show(w, t)) }
+//// g8
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn inner(mut xs: List<str>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs.truncate(2) }
+        t += junk(i) }
+    return t }
+fn middle(mut b: B) -> i64 { return inner(mut b.xs) + 1 }
+fn main() { var b = B{xs: mk()}; let f = |k: i64| b.n + k; let w = b.xs[0..6]; let t = middle(mut b); print(show(w, t + f(1))) }
+//// g9
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    var i = 0
+    while i < 2000 { i += 1
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs = xs.filter(|s| s.len < 3) }
+        t += junk(i) }
+    return t }
+fn main() { var ys = mk(); let w = ys[0..6]; let t = callee(mut ys); print(show(w, t)) }
+//// g10
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn main() { var ys = mk()
+    print(show(ys[0..6], if ys.len > 0 { var t = 0
+        for i in 0..2000 { if i == 3 { ys[5] = "fresh-{i}-made-in-the-loop"; ys.truncate(2) }
+            t += junk(i) }
+        t } else { 0 })) }
+//// g11
+struct V { s: []str, n: i64 }
+struct B { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn show(v: []str, t: i64) -> str { return "{v} {t > 0}" }
+fn part(v: []str) -> []str { return v[1..] }
+fn callee(mut xs: List<str>) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 { xs[5] = "fresh-{i}-made-in-the-loop"; xs.truncate(2) }
+        t += junk(i) }
+    return t }
+fn middle(v: []str, r: &mut B) -> str { let t = callee(mut r.xs); return show(v, t) }
+fn main() { let o = new B{xs: mk()}; print(middle(o.xs[0..6], o)) }
+//// g12
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn mk() -> List<str> { var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys }
+fn work(mut xs: List<str>, n: i64) -> i64 { var t = 0
+    for i in 0..2000 {
+        if i == 3 and xs.len > 5 { xs[5] = "fresh-{i}-{n}-made-in-the-loop"; xs.truncate(2) }
+        t += junk(i) }
+    return t }
+fn callee(mut ls: List<List<str>>) -> i64 {
+    var t = 0
+    par for n in 0..4 { t += work(mut ls[n], n) }
+    return t
+}
+fn main() {
+    for round in 0..5 {
+        var ls = [mk(), mk(), mk(), mk()]
+        let w = ls[1][0..6]
+        let w3 = ls[3][0..6]
+        let t = callee(mut ls)
+        var zs = [""; 8]
+        par for q in 0..8 { var s = ""
+            for k in 0..200 { s = "other-text-{q}-{t}-{k}" }
+            zs[q] = s }
+        print("{w} {w3} {zs.len}")
+    }
+}

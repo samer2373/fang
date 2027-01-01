@@ -126,6 +126,7 @@ fn Comp.tidy_loops(mut self) {
         let f = self.insts[i]
         if f.done and f.body != 0 and not self.files[self.fns[f.decl].file].is_std {
             self.cur_inst = i
+            let _ = self.watch(f.body, i, false)
             self.tidy_in(f.body, i)
             if self.makes[i] and self.ends_seen.has(i) and self.comes_back(i) { self.tidy_end(i) } else if self.makes[i] and self.frees_all(i) {
                 let b = self.insts[i].body as i64
@@ -138,6 +139,133 @@ fn Comp.tidy_loops(mut self) {
     }
     self.cur_inst = 0
     self.check_rest(n)
+}
+// A slice in a function that waits.
+//
+//     let old = rows[0..3]
+//     trim(mut rows)            // in a loop: `rows[2] = "{n}"`, and later `rows.truncate(2)`
+//     print(old[2])
+//
+// What a loop of `trim` made, put into the list and took out again is still in `old`, and `trim` cannot know of that. So a call that hands on a list
+// with texts or lists in it to be changed, or a reference, while a slice of such things is held here, says so for as long as it runs (slot 58, see
+// `__full` in std/core): no loop and no function in it gives memory back. The slices in parameters are the business of whoever called.
+// `held`: a slice that was worked out before is on its way to whoever takes it; a loop in between does not give back either. The answer: is one after this?
+fn Comp.watch(mut self, first: i64, inst: i64, held0: bool) -> bool {
+    var n = first
+    var held = held0
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return held }
+        if held and (nd.kind == NK.While or nd.kind == NK.ForRange) { let _ = self.loops_seen.remove(n) }
+        var h = held
+        for k in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { h = self.watch(k, inst, h) } }
+        if nd.kind == NK.Call and self.watch_call(n, inst, held) { self.watched[nd.pos as i64] = true }
+        if not held and nd.kind != NK.Local and (nd.kind == NK.Match or (nd.kind as i64) < NK.Block as i64) and nd.ty != 0 {
+            var seen: List<i64> = []
+            held = self.sees(nd.ty, mut seen)
+        }
+        n = nd.next
+    }
+    return held
+}
+// Does a value of the type `t` hold slices of things with texts or lists in them, or a function that took one along?
+fn Comp.sees(mut self, t: i64, mut seen: List<i64>) -> bool {
+    if seen.has(t) { return false }
+    seen.push(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Slice => { return self.has_ptr(ty.elem, 0) }
+        .Fn => {
+            // (what the lambdas of this type took along)
+            for i in 0..self.taken.len / 2 { if self.taken[i * 2] as i64 == t and self.sees(self.taken[i * 2 + 1], mut seen) { return true } }
+            return false
+        }
+        .Ref, .Opt, .Array => { return self.sees(ty.elem, mut seen) }
+        .Struct, .Enum => {
+            for i in 0..ty.nargs { if self.sees(self.tylist[ty.args + i], mut seen) { return true } }
+            if self.is_list(t) or self.is_map(t) { return false }
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                if ty.kind == TyK.Struct { if self.sees(f.ty, mut seen) { return true } } else { for j in 0..f.nptys { if self.sees(self.tylist[f.ptys + j * 2], mut seen) { return true } } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+// May a slice that looks into the variable `o` (0 or less: nobody knows into what) see what the call changes? `roots`: the variables
+// it gets to change, `loose`: it gets a reference, or something to change behind one.
+fn Comp.within_reach(mut self, o: i64, roots: List<i64>, loose: bool) -> bool {
+    if o <= 0 { return true }
+    let v = self.locals[o]
+    // somebody else's list: the call can only get there by a reference
+    if v.is_param and not v.by_ref { return loose }
+    let k = self.types[v.ty].kind
+    var seen: List<i64> = []
+    if k == TyK.Slice or k == TyK.Fn or k == TyK.Ref or self.leads_on(v.ty, mut seen) { return true }
+    return roots.has(o)
+}
+fn Comp.watch_call(mut self, n: i64, inst: i64, held: bool) -> bool {
+    let nd = self.nodes[n]
+    var roots: List<i64> = []
+    var loose = false
+    var any = false
+    var takes_fn = false
+    var a = nd.b as i64
+    while a != 0 {
+        let ad = self.nodes[a]
+        var seen: List<i64> = []
+        if self.leads_on(ad.ty, mut seen) {
+            loose = true
+            any = true
+        } else if ad.flag == 1 and is_path(ad.kind) and self.has_ptr(ad.ty, 0) {
+            any = true
+            // behind a reference?
+            var cur = a
+            var far = false
+            while self.nodes[cur].kind != NK.Local and self.nodes[cur].a != 0 {
+                if self.nodes[cur].kind == NK.Deref { far = true }
+                cur = self.nodes[cur].a
+            }
+            if self.nodes[cur].kind != NK.Local or far or self.types[self.locals[self.nodes[cur].x].ty].kind == TyK.Ref { loose = true } else { roots.push(self.nodes[cur].x) }
+        }
+        if self.types[ad.ty].kind == TyK.Fn { takes_fn = true }
+        a = ad.next
+    }
+    if not any { return false }
+    // the library gives nothing back itself, but what it is given to call may
+    if nd.flag != 4 and self.files[self.fns[self.insts[nd.x].decl].file].is_std and not takes_fn { return false }
+    if held { return true }
+    a = nd.b
+    while a != 0 {
+        let ad = self.nodes[a]
+        var seen: List<i64> = []
+        if not (ad.flag == 1 and is_path(ad.kind)) and self.sees(ad.ty, mut seen) and self.within_reach(self.origin(a), roots, loose) { return true }
+        a = ad.next
+    }
+    // the variables of this function that hold slices, each with the variable it looks into: found out once
+    if self.lookers_of != inst {
+        self.lookers_of = inst
+        self.lookers.clear()
+        let f = self.insts[inst]
+        for i in f.first_local as i64..f.first_local as i64 + f.nlocals {
+            let v = self.locals[i]
+            if v.is_param or v.ty as i64 == self.t_moved { continue }
+            var seen: List<i64> = []
+            if not self.sees(v.ty, mut seen) { continue }
+            // (a `var` may look into something else later)
+            var o = if v.mutable { 0 } else { v.origin as i64 }
+            if o == 0 and not v.mutable and self.types[v.ty].kind == TyK.Slice {
+                let init = self.first_value(f.body, i)
+                if init != 0 { o = self.origin(init) }
+                if o == i { o = 0 }
+            }
+            self.lookers.push(o)
+        }
+    }
+    for o in self.lookers { if self.within_reach(o, roots, loose) { return true } }
+    return false
 }
 fn Comp.tidy_in(mut self, first: i64, inst: i64) {
     var n = first

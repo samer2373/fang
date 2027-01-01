@@ -47,6 +47,8 @@ Safer, found by a round of attacks on our own code:
 - An encrypted connection works only in the program that opened it. In a copy made by `std/work` it fails with a message, where it used the same keys twice. Long TLS 1.3 connections renew
   their keys.
 - Certificates with doubled or damaged extensions, or with thousands of names and limits, are refused, as are ECDSA signatures written in more than one way.
+- A slice that a function holds while it calls another one could show memory that was given back, if a loop down there put new values into the list and took them out again. And after a
+  `scratch` block with a `par for` in it, a text made later in another thread could be changed by joining onto a slice of its beginning (release builds). Both since 1.0.
 
 Easier to write:
 

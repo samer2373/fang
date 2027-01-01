@@ -1,0 +1,90 @@
+// Whoever called still looks at a slot that the called function's loop filled and then dropped:
+// the loop must not give that text back (see `watch` in src/tidy.fang).
+struct Bag { xs: List<str>, n: i64 }
+fn junk(i: i64) -> i64 { let s = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj{i}"; return s.len }
+fn cut(mut xs: List<str>, rounds: i64) -> i64 {
+    var t = 0
+    for i in 0..rounds {
+        if i == 3 {
+            xs[5] = "fresh-{i}-made-in-the-loop"
+            xs.truncate(3)
+        }
+        t += junk(i)
+    }
+    return t
+}
+fn Bag.cut(mut self, rounds: i64) {
+    for i in 0..rounds {
+        if i == 3 {
+            self.xs[5] = "fresh-{i}-made-in-the-loop"
+            let _ = self.xs.pop()
+        }
+        self.n += junk(i)
+    }
+}
+fn sift(mut xs: List<str>, rounds: i64) -> i64 {
+    var t = 0
+    for i in 0..rounds {
+        if i == 3 {
+            xs[5] = "fresh-{i}-made-in-the-loop"
+            xs = xs.filter(|x| x.len < 4)
+        }
+        t += junk(i)
+    }
+    return t
+}
+fn show(v: []str, t: i64) -> str { return "{v[5]} {t > 0}" }
+fn six() -> List<str> {
+    var ys: List<str> = []
+    for i in 0..6 { ys.push("a{i}") }
+    return ys
+}
+// enough rounds for the loop to give memory back at its normal pace
+const ROUNDS = 3000000
+test "a slice of the caller outlives what a called loop dropped" {
+    var ys = six()
+    let w = ys[0..6]
+    let t = cut(mut ys, ROUNDS)
+    var zs: List<str> = []
+    for i in 0..50 { zs.push("other-text-{i}-{t}") }
+    assert w[5] == "fresh-3-made-in-the-loop", "got {w[5]}"
+    assert ys.len == 3 and zs.len == 50
+}
+test "so does a slice that is only an argument" {
+    var ys = six()
+    assert show(ys[0..6], cut(mut ys, ROUNDS)) == "fresh-3-made-in-the-loop true"
+}
+test "and one into a field, with a method that changes itself" {
+    var b = Bag{xs: six(), n: 0}
+    let w = b.xs[0..6]
+    b.cut(ROUNDS)
+    var zs: List<str> = []
+    for i in 0..50 { zs.push("other-text-{i}-{b.n}") }
+    assert w[5] == "fresh-3-made-in-the-loop", "got {w[5]}"
+    assert zs.len == 50
+}
+test "and when the loop filters the list" {
+    var ys = six()
+    let w = ys[0..6]
+    let t = sift(mut ys, ROUNDS)
+    var zs: List<str> = []
+    for i in 0..50 { zs.push("other-text-{i}-{t}") }
+    assert w[5] == "fresh-3-made-in-the-loop", "got {w[5]}"
+    assert zs.len == 50
+}
+// `xs = xs.filter(..)` moves what stays up in the list itself, but not in a list that was handed in: the slice of whoever called shows it as it was
+fn evens(mut xs: List<i64>) { xs = xs.filter(|x| x % 2 == 0) }
+fn evens_later(mut xs: List<i64>) {
+    let t = xs.filter(|x| x % 2 == 0)
+    xs = t
+}
+test "a filter in a called function leaves the caller's slice alone" {
+    var xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    let v = xs[1..7]
+    evens(mut xs)
+    assert "{v} {xs}" == "[2, 3, 4, 5, 6, 7] [2, 4, 6, 8]", "{v} {xs}"
+    var ys = [1, 2, 3, 4, 5, 6, 7, 8]
+    let w = ys[1..7]
+    evens_later(mut ys)
+    assert "{w} {ys}" == "[2, 3, 4, 5, 6, 7] [2, 4, 6, 8]", "{w} {ys}"
+}

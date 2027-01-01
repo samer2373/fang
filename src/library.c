@@ -118,7 +118,7 @@ static void rt_clear_out(rt_thread *t) {
 #endif
 }
 static void rt_fresh(rt_thread *t) {
-  static const u8 what[] = {9, 11, 19, 21, 22, 23, 24, 29, 33, 39, 40, 41, 42, 43, 45, 46, 47};
+  static const u8 what[] = {9, 11, 19, 21, 22, 23, 24, 29, 33, 39, 40, 41, 42, 43, 45, 46, 47, 58};
   for (u64 i = 0; i < sizeof what; i++) t->slot[what[i]] = t != rt_t && what[i] == 11;
   t->slot[27] = t->slot[28];
 }
