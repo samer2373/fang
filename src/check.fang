@@ -4858,6 +4858,12 @@ fn Comp.eq_text(self, t: i64) -> str {
         return o.str()
     }
     if self.is_map(t) { return "\{\nif a.len() != b.len() \{ return false \}\nfor i in 0..a.keys.len \{\nlet e = b.index_of(a.keys[i])\nif e < 0 \{ return false \}\nif a.vals[i] != b.vals[e] \{ return false \}\n\}\nreturn true\n\}" }
+    // numbers without a fraction are equal if their bytes are: as fast as comparing two texts
+    let e = self.types[if self.is_list(t) { self.tylist[ty.args] as i64 } else { ty.elem as i64 }].kind
+    if ty.kind != TyK.Array and (e == TyK.Int or e == TyK.Bool) {
+        let at = if self.is_list(t) { ".items" } else { "" }
+        return "\{\nif a.len != b.len \{ return false \}\nlet n = __ptr(a{at}[a.len..]) - __ptr(a{at}[0..0])\nlet p: str = __mem(__ptr(a{at}[0..0]), n)\nlet q: str = __mem(__ptr(b{at}[0..0]), n)\nreturn p == q\n\}"
+    }
     return "\{\nif a.len != b.len \{ return false \}\nfor i in 0..a.len \{ if a[i] != b[i] \{ return false \} \}\nreturn true\n\}"
 }
 // Is the hash of this type made from the hashes of its parts?
