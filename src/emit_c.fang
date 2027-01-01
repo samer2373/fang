@@ -168,7 +168,7 @@ fn Comp.trap_now_c(mut self, pos: i64, msg: str) {
         self.w(")")
         return
     }
-    self.w(if msg == "integer overflow" { "rt_over(" } else { "rt_fail(" })
+    self.stub_c(if msg == "integer overflow" { STUB_OVER } else { STUB_FAIL })
     self.c_string(self.locate(pos))
     if msg != "integer overflow" {
         self.w(",")
@@ -341,7 +341,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
             self.ex(nd.b)
             self.w("; if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
             self.first_c()
-            self.w("rt_oob(")
+            self.stub_c(STUB_OOB)
             self.c_string(self.locate(nd.pos))
             self.w(",i{k},{self.types[bt].n}); i{k}; \})")
         }
@@ -366,7 +366,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
             if nd.x != 1 {
                 self.w("if(UNLIKELY((u64)i{k}>={self.types[bt].n}ull))")
                 self.first_c()
-                self.w("rt_oob(")
+                self.stub_c(STUB_OOB)
                 self.c_string(self.locate(nd.pos))
                 self.w(",i{k},{self.types[bt].n}); ")
             }
@@ -388,7 +388,7 @@ fn Comp.index_c(mut self, n: i64, nd: Node) {
     if nd.x != 1 {
         self.w("if(UNLIKELY((u64)i{k}>=(u64)b{k}{self.len_field(bt)}))")
         self.first_c()
-        self.w("rt_oob(")
+        self.stub_c(STUB_OOB)
         self.c_string(self.locate(nd.pos))
         self.w(",i{k},b{k}{self.len_field(bt)}); ")
     }
@@ -424,7 +424,7 @@ fn Comp.slice_c(mut self, nd: Node) {
     if nd.x != 1 {
         self.w("if(UNLIKELY((u64)x{k}>(u64)y{k}||(u64)y{k}>(u64)b{k}{self.len_field(bt)}))")
         self.first_c()
-        self.w("rt_slice(")
+        self.stub_c(STUB_SLICE)
         self.c_string(self.locate(nd.pos))
         self.w(",x{k},y{k},b{k}{self.len_field(bt)}); ")
     }
@@ -1573,7 +1573,12 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.cty(self.locals[row].ty)
         self.w(" base; i64 w; ")
     }
-    self.w("i64 unused; \} PC{id};\nstatic void par{id}(void *vc, i64 ch, i64 lo, i64 hi) \{ PC{id} *c=vc; (void)ch; (void)c; ")
+    self.w("i64 unused; \} PC{id};\nstatic void par{id}(void *vc, i64 ch, i64 lo, i64 hi) ")
+    let front = self.out
+    self.out = List<u8>{}
+    let stubs_used = self.stubs_used
+    self.stubs_used = 0
+    self.w("\{ PC{id} *c=vc; (void)ch; (void)c; ")
     for l in caps.keys {
         let t = self.locals[l].ty as i64
         let br = self.locals[l].by_ref
@@ -1620,6 +1625,10 @@ fn Comp.par_c(mut self, n: i64, nd: Node) {
         self.w("; ")
     }
     self.w("\}\n")
+    let inside = self.out.str()
+    self.out = front
+    self.with_stubs(inside)
+    self.stubs_used = stubs_used
     self.pre.add(self.out.str())
     self.out = saved
     self.marks = marks
@@ -1856,6 +1865,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_par { self.w("#define FANG_PAR 1\n") }
     if self.has_sha { self.w("#define FANG_SHA 1\n") }
     if self.notes_for_trace { self.w("#define FANG_TRACE 1\n") }
+    if self.debug { self.w("#define FANG_DEBUG 1\n") }
     if self.uses_c() { self.w("#define FANG_C 1\n") }
     if self.profile != "" { self.w("#define FANG_PROFILE \"{self.profile.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n{if self.by_memory { "#define FANG_PROFILE_MEMORY 1\n" } else { "" }}") }
     self.w(prelude)
@@ -1920,12 +1930,12 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         self.proto_c(i)
         if last_words { self.w("\{ rt_here(); ") }
         self.levels = self.unfold(i)
-        if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.st(self.insts[i].body) }
+        if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.body_c(i) }
         if last_words { self.w(" __builtin_unreachable(); \}\n") }
         for k in 1..self.levels + 1 {
             self.level = k
             self.proto_c(i)
-            self.st(self.insts[i].body)
+            self.body_c(i)
         }
         self.level = 0
         self.levels = 0
@@ -1949,6 +1959,14 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.w(self.pre.str())
     self.w(body)
     return self.out.str()
+}
+fn Comp.body_c(mut self, i: i64) {
+    let before = self.out
+    self.out = List<u8>{}
+    self.st(self.insts[i].body)
+    let body = self.out.str()
+    self.out = before
+    self.with_stubs(body)
 }
 // Which functions run in a program where nothing goes wrong? The others, which find out and print where a trap was, are nearly half of a
 // small program; the C compiler makes them small instead of fast, which takes it much less time.

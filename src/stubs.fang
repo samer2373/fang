@@ -1,0 +1,35 @@
+// Checks that are short for the C compiler.
+//
+// Every check needs a place to go to when it fails, and a call with a text and two numbers there counts for as much as the rest of a small function: too much
+// for it to be written into its callers. So a check only notes its numbers and jumps, and each function makes the call once, behind its end. The names of the
+// calls (and so which function was written into which) stay right; the line comes from the text.
+use "types"
+
+const STUB_OVER = 1
+const STUB_FAIL = 2
+const STUB_OOB = 4
+const STUB_SLICE = 8
+
+fn Comp.stub_c(mut self, kind: i64) {
+    self.stubs_used |= kind
+    self.w(if kind == STUB_OVER { "RT_OVER(" } else if kind == STUB_FAIL { "RT_FAIL(" } else if kind == STUB_OOB { "RT_OOB(" } else { "RT_SLICE(" })
+}
+// Writes the body of a function that came out as `body`, with the calls that its checks jump to.
+fn Comp.with_stubs(mut self, body: str) {
+    let u = self.stubs_used
+    self.stubs_used = 0
+    if u == 0 or self.debug {
+        self.w(body)
+        return
+    }
+    self.w("\{ const char *t_")
+    if u & STUB_FAIL != 0 { self.w(",*m_") }
+    if u & (STUB_OOB | STUB_SLICE) != 0 { self.w("; i64 i_,n_") }
+    if u & STUB_SLICE != 0 { self.w(",e_") }
+    self.w("; {body}")
+    if u & STUB_OVER != 0 { self.w("if(0)\{ uo_: rt_over(t_); \} ") }
+    if u & STUB_FAIL != 0 { self.w("if(0)\{ uf_: rt_fail(t_,m_); \} ") }
+    if u & STUB_OOB != 0 { self.w("if(0)\{ ub_: rt_oob(t_,i_,n_); \} ") }
+    if u & STUB_SLICE != 0 { self.w("if(0)\{ us_: rt_slice(t_,i_,e_,n_); \} ") }
+    self.w("\}\n")
+}

@@ -763,6 +763,18 @@ __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #endif
 COLD static void rt_slice(const char *at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(rt_text(at), b, n); rt_fail(at, "slice start is past its end"); }
+// how a check calls these: see src/stubs.fang
+#ifdef FANG_DEBUG
+#define RT_OVER rt_over
+#define RT_FAIL rt_fail
+#define RT_OOB rt_oob
+#define RT_SLICE rt_slice
+#else
+#define RT_OVER(at) do { t_ = at; goto uo_; } while (0)
+#define RT_FAIL(at, m) do { t_ = at; m_ = m; goto uf_; } while (0)
+#define RT_OOB(at, i, n) do { t_ = at; i_ = i; n_ = n; goto ub_; } while (0)
+#define RT_SLICE(at, a, b, n) do { t_ = at; i_ = a; e_ = b; n_ = n; goto us_; } while (0)
+#endif
 // for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
 // see src/carry.fang: what clang makes of `a < b ? a : b` may be a jump
 #if RT_CPU == 0 && !defined(__wasm__)
