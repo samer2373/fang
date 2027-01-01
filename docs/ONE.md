@@ -20,7 +20,7 @@ Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
 - Memory: a list that grows leaves its old, smaller block behind until a loop gives it back, where Rust uses it again at once. Measured in `bench/memory`: 15 MB of the peak of `sortrec`, 10 of `index`, 10 of `logs`, 6 of `longlive` and 4 of `lru`. Using such a
   block again is safe only where nothing can still point into it, and a slice, a lent copy or a reference may. The old slots of a map are the exception, since nothing outside the map ever sees them: they become its next keys or values, if those are whole numbers
-  or floats. Lists of 1 to 32 MB have room to grow in place instead. What `lru` needs beyond that is the copy that moves what is still needed. (How long loops wait before they give back hardly matters for most: waiting a third as long changed seven of the eight programs by nothing.)
+  or floats. (More room to grow in place for lists from 1 MB on was tried: 12 MB less for `sortrec`, but up to five times as much for a loop that gives back often.) What `lru` needs beyond that is the copy that moves what is still needed. (How long loops wait before they give back hardly matters for most: waiting a third as long changed seven of the eight programs by nothing.)
 - An attack by people who do that for a living.
 - Optimized builds of large programs in several pieces at once: the compiler itself takes 38 s in one piece.
 - The checks of slices and shared memory, and the proofs, take about two thirds of the time that the compiler needs for large programs.

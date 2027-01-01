@@ -27,10 +27,7 @@ fn __more<T>(xs: [mut]T) -> i64 {
 fn __text_room(n: i64) -> i64 { return if n >= 1 << 18 and n < 1 << 24 and __slot(44) - __slot(0) > 7 << 35 { n * 128 } else { __wide_room(n, 1) } }
 // Slot 44: where the address space ends if there is plenty of it, else 0. As long as hardly any of it is taken, it is given out generously.
 fn __wide_room(n: i64, size: i64) -> i64 {
-    let bytes = n * size
-    let free = __slot(44) - __slot(0)
-    if bytes >= 1 << 20 and bytes < 1 << 25 and free > 7 << 35 { return n * 128 }
-    return if bytes >= 1 << 20 and bytes < free >> 7 { n * 8 } else { n * 2 + 8 }
+    return if n * size >= 1 << 20 and n * size < (__slot(44) - __slot(0)) >> 7 { n * 8 } else { n * 2 + 8 }
 }
 // What a list that is not going to grow has room for beyond its end goes back, if nothing was asked for since. Nobody has written there.
 fn __no_room<T>(mut xs: List<T>) {
