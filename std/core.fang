@@ -1793,7 +1793,19 @@ fn __list_rep<T>(x: T, n: i64) -> List<T> {
 fn __list_of<T>(xs: [mut]T) -> List<T> { return List<T>{items: xs, len: xs.len} }
 fn __str_cmp(a: str, b: str) -> i64 {
     let n = min(a.len, b.len)
+    let p = __ptr(a.bytes)
+    let q = __ptr(b.bytes)
     var i = 0
+    // (most differ in the first byte)
+    if n > 0 and a[0] != b[0] { return a[0] as i64 - b[0] as i64 }
+    while i + 8 <= n {
+        let x = __load(p + i) ^ __load(q + i)
+        if x != 0 {
+            i += ctz(x as u64) / 8
+            return a[i] as i64 - b[i] as i64
+        }
+        i += 8
+    }
     while i < n {
         if a[i] != b[i] { return a[i] as i64 - b[i] as i64 }
         i += 1
@@ -1802,7 +1814,19 @@ fn __str_cmp(a: str, b: str) -> i64 {
 }
 fn __str_less(a: str, b: str) -> bool {
     let n = min(a.len, b.len)
+    let p = __ptr(a.bytes)
+    let q = __ptr(b.bytes)
     var i = 0
+    // (most differ in the first byte)
+    if n > 0 and a[0] != b[0] { return a[0] < b[0] }
+    while i + 8 <= n {
+        let x = __load(p + i) ^ __load(q + i)
+        if x != 0 {
+            i += ctz(x as u64) / 8
+            return a[i] < b[i]
+        }
+        i += 8
+    }
     while i < n {
         if a[i] != b[i] { return a[i] < b[i] }
         i += 1
@@ -1810,8 +1834,9 @@ fn __str_less(a: str, b: str) -> bool {
     return a.len < b.len
 }
 
-// ---- sorting: stable merge sort ----
-fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
+// ---- sorting, always stable: what is mostly in order is merged, the rest is split around a middle value ----
+fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) { __sort_as(xs, less, false) }
+fn __sort_as<T>(xs: [mut]T, less: fn(T, T) -> bool, merge: bool) {
     let n = xs.len
     var known = 1
     while known < n {
@@ -1819,6 +1844,18 @@ fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
         known += 1
     }
     if known >= n { return }
+    if known == 1 {
+        // from the largest to the smallest, and no two equal
+        var down = 2
+        while down < n {
+            if not less(xs[down], xs[down - 1]) { break }
+            down += 1
+        }
+        if down >= n {
+            reverse(xs)
+            return
+        }
+    }
     if n - known <= 20 and known < 400 {
         for i in known..n {
             let x = xs[i]
@@ -1835,7 +1872,10 @@ fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
     }
     // most of it is in order, as after adding to a sorted list: only the rest is sorted, and then goes where it belongs
     let from = if known > n / 2 { known } else { 0 }
-    __merge_sort(xs[from..n], less)
+    let most = xs[from..n]
+    let room = __room_like(most)
+    __split_sort(most, room, less, if merge or __in_runs(most, less) { 0 } else { 2 * (64 - clz((n - from) as u64)) })
+    __undo(room)
     if from == 0 { return }
     let rest = copy(xs[from..n])
     var i = from
@@ -1852,9 +1892,99 @@ fn sort_by<T>(xs: [mut]T, less: fn(T, T) -> bool) {
     for k in 0..j { xs[k] = rest[k] }
     __undo(rest)
 }
-fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
+// Does nearly every element follow one that is not larger? Merging leaves such pieces as they are.
+fn __in_runs<T>(xs: [mut]T, less: fn(T, T) -> bool) -> bool {
+    if xs.len <= 256 { return true }
+    when T is Large { return true }     // (to split them means to copy them more often)
+    let step = max(xs.len / 128, 1)
+    var i = 1
+    var falls = 0
+    var all = 0
+    while i < xs.len {
+        falls += less(xs[i], xs[i - 1]) as i64
+        all += 1
+        i += step
+    }
+    return falls * 8 < all
+}
+// Which of the three places holds the middle value?
+fn __middle<T>(xs: [mut]T, a: i64, b: i64, c: i64, less: fn(T, T) -> bool) -> i64 {
+    let x = less(xs[b], xs[a])
+    if x == less(xs[c], xs[b]) { return b }
+    return if less(xs[c], xs[a]) == x { c } else { a }
+}
+// Quicksort that keeps equal ones in order: the smaller ones move down in `xs`, the others go to `room` and come back behind them. Nothing
+// here jumps depending on the order, and many equal values are done at once (the idea of glidesort and driftsort, Peters and Bergdoll).
+// Pieces that are small, and those that are still large after `deep` rounds, are merged.
+// (`less` becomes part of all this, wherever it is called: so it is called in few places.)
+fn __split_sort<T>(xs: [mut]T, room: [mut]T, less: fn(T, T) -> bool, deep: i64) {
+    var from: [64]i64 = [0; 64]
+    var to: [64]i64 = [0; 64]
+    var left: [64]i64 = [0; 64]
+    var open = 0
+    var lo = 0
+    var hi = xs.len
+    var more = deep
+    while true {
+        let n = hi - lo
+        if n <= 32 or more <= 0 or open == 64 {
+            if n > 1 { __merge_sort(xs[lo..hi], room[lo..hi], less) }
+            if open == 0 { return }
+            open -= 1
+            lo = from[open]
+            hi = to[open]
+            more = left[open]
+            continue
+        }
+        more -= 1
+        let v = xs[lo..hi]
+        let t = room[lo..hi]
+        let e = n / 8
+        // the middle one of three, or of three such
+        var at: [4]i64 = [e, e * 4, e * 7, 0]
+        for i in (if n > 128 { 0 } else { 3 })..4 {
+            let k = i * 3 * e
+            at[i] = if i < 3 { __middle(v, k, k + e, k + e * 2 - 1, less) } else { __middle(v, at[0], at[1], at[2], less) }
+        }
+        let p = v[at[3]]
+        var twice = false
+        if n > 128 { for i in 0..3 { if at[i] != at[3] and less(v[at[i]], p) == less(p, v[at[i]]) { twice = true } } }
+        var l = 0
+        for i in 0..n {
+            let x = v[i]
+            let c = less(x, p) as i64
+            v[l] = x
+            t[i -% l] = x
+            l = l +% c
+        }
+        var r = l
+        if twice or l == 0 {
+            // those equal to `p` stay where they are now
+            var k = 0
+            for i in 0..n - l {
+                let x = t[i]
+                let c = less(p, x) as i64
+                v[r] = x
+                t[k] = x
+                k = k +% c
+                r = r +% (c ^ 1)
+            }
+        }
+        __copy_to(v[r..n], t[0..n - r])
+        if l < 2 {
+            if r == 0 { more = 0 }
+            lo = lo + r
+            continue
+        }
+        from[open] = lo + r
+        to[open] = hi
+        left[open] = more
+        open += 1
+        hi = lo + l
+    }
+}
+fn __merge_sort<T>(xs: [mut]T, room: [mut]T, less: fn(T, T) -> bool) {
     let n = xs.len
-    let room = __room_like(xs)
     var from = room
     var to = xs
     // four at a time, by five questions whose answers are only added up
@@ -1867,20 +1997,16 @@ fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
         let b = s + 1 - p
         let c = s + 2 + q
         let d = s + 3 - q
-        let u = 0 -% less(xs[c], xs[a]) as i64
-        let v = 0 -% less(xs[d], xs[b]) as i64
+        let u = less(xs[c], xs[a]) as i64
+        let v = less(xs[d], xs[b]) as i64
         // the smallest is a or c, the largest b or d, and the two between are what is left
-        let least = a ^ ((a ^ c) & u)
-        let most = d ^ ((d ^ b) & v)
-        let m = b ^ ((b ^ c) & v)
-        let l2 = m ^ ((m ^ a) & u)
-        let g = c ^ ((c ^ b) & u)
-        let r = g ^ ((g ^ d) & v)
-        let w = 0 -% less(xs[r], xs[l2]) as i64
-        from[s] = xs[least]
-        from[s + 1] = xs[l2 ^ ((l2 ^ r) & w)]
-        from[s + 2] = xs[r ^ ((l2 ^ r) & w)]
-        from[s + 3] = xs[most]
+        let l2 = __pick(u, __pick(v, b, c), a)
+        let r = __pick(v, __pick(u, c, b), d)
+        let w = less(xs[r], xs[l2]) as i64
+        from[s] = xs[__pick(u, a, c)]
+        from[s + 1] = xs[__pick(w, l2, r)]
+        from[s + 2] = xs[__pick(w, r, l2)]
+        from[s + 3] = xs[__pick(v, d, b)]
         s += 4
     }
     for i in fours..n {
@@ -1894,16 +2020,20 @@ fn __merge_sort<T>(xs: [mut]T, less: fn(T, T) -> bool) {
         }
         from[j] = x
     }
-    // pieces that fit into the cache are finished first
+    // pieces that fit into the cache are finished first, then all of them become one
     var home = false
     s = 0
-    while s < n {
-        home = __passes(from[s..min(s + 2048, n)], to[s..min(s + 2048, n)], 4, 2048, less)
-        s += 2048
+    while s < n or n > 2048 {
+        let all = s >= n
+        let a = if all { 0 } else { s }
+        let e = if all { n } else { min(s + 2048, n) }
+        let there = all and home
+        let moved = __passes((if there { to } else { from })[a..e], (if there { from } else { to })[a..e], if all { 2048 } else { 4 }, if all { n } else { 2048 }, less)
+        home = moved != there
+        if all { break }
+        s = e
     }
-    if n > 2048 { home = __passes(if home { to } else { from }, if home { from } else { to }, 2048, n, less) != home }
     if not home { for k in 0..n { xs[k] = from[k] } }
-    __undo(room)
 }
 // Merges ordered pieces of `width` until they are `most` long. Is the result in `to`?
 fn __passes<T>(a: [mut]T, b: [mut]T, first: i64, most: i64, less: fn(T, T) -> bool) -> bool {
@@ -1942,11 +2072,11 @@ fn __merge_both<T>(from: [mut]T, to: [mut]T, less: fn(T, T) -> bool) -> bool {
     var q = n - 1
     for k in 0..half {
         let a = less(from[j], from[i]) as i64
-        to[k] = from[i ^ ((i ^ j) & (0 -% a))]
+        to[k] = from[__pick(a, i, j)]
         j = j +% a
         i = i +% (a ^ 1)
         let b = less(from[q], from[p]) as i64
-        to[n -% 1 -% k] = from[q ^ ((q ^ p) & (0 -% b))]
+        to[n -% 1 -% k] = from[__pick(b, q, p)]
         p = p -% b
         q = q -% (b ^ 1)
     }
@@ -1955,19 +2085,28 @@ fn __merge_both<T>(from: [mut]T, to: [mut]T, less: fn(T, T) -> bool) -> bool {
 fn __merge_one<T>(from: [mut]T, to: [mut]T, lo: i64, mid: i64, hi: i64, less: fn(T, T) -> bool) {
     var i = lo
     var j = mid
-    for k in lo..hi {
-        if j >= hi or i < mid and not less(from[j], from[i]) {
-            to[k] = from[i]
-            i += 1
-        } else {
-            to[k] = from[j]
-            j += 1
-        }
+    var k = lo
+    while i < mid and j < hi {
+        let a = less(from[j], from[i]) as i64
+        to[k] = from[__pick(a, i, j)]
+        j = j +% a
+        i = i +% (a ^ 1)
+        k += 1
+    }
+    while i < mid {
+        to[k] = from[i]
+        i += 1
+        k += 1
+    }
+    while j < hi {
+        to[k] = from[j]
+        j += 1
+        k += 1
     }
 }
 // Sorts numbers by radix, everything else by merging.
 fn sort<T>(xs: [mut]T) {
-    when T is str { sort_by(xs, __str_less) } else { when T is Tuples { sort_by(xs, |a, b| a < b) } else {
+    when T is str { __sort_texts(xs) } else { when T is Tuples { sort_by(xs, |a, b| a < b) } else {
         if xs.len < 256 {
             __insertion(xs)
             return
@@ -1980,7 +2119,7 @@ fn sort<T>(xs: [mut]T) {
             if __sort_key(xs[i]) < __sort_key(xs[i - 1]) { ordered = false }
         }
         if ordered { return }
-        scratch { __radix(xs, [xs[0]; xs.len], 64 - clz(diff)) }
+        scratch { __radix(xs, [xs[0]; xs.len], 64 - clz(diff), 0) }
     } }
 }
 // order-preserving map from any number type to u64
@@ -2004,15 +2143,15 @@ fn __insertion<T>(xs: [mut]T) {
         xs[j] = x
     }
 }
-// Only the lowest `bits` bits of the keys differ. Big inputs are split on the top digit until the
+// Only the lowest `bits` bits of the keys differ, and the lowest `low` of them are in order already. Big inputs are split on the top digit until the
 // pieces fit in cache; those are sorted digit by digit from the bottom.
-fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
+fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64, low: i64) {
     let n = xs.len
-    if n < 64 or bits <= 0 {
+    if n < 64 or bits <= low {
         __insertion(xs)
         return
     }
-    if n > 20000 and bits > 11 {
+    if n > 20000 and bits - low > 11 {
         let shift = bits - 11
         var at: [2049]i64 = [0; 2049]
         for x in xs { at[((__sort_key(x) >> shift) & 2047) as i64 + 1] += 1 }
@@ -2028,7 +2167,7 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
             let b = at[i + 1]
             if a < b {
                 __copy_to(xs[a..b], tmp[a..b])
-                if b - a > 1 { __radix(xs[a..b], tmp[a..b], shift) }
+                if b - a > 1 { __radix(xs[a..b], tmp[a..b], shift, low) }
             }
         }
         return
@@ -2036,7 +2175,7 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
     // few enough digits that insertion sort can finish after splitting on the top ones
     var from = xs
     var to = tmp
-    var lo = 0
+    var lo = low
     var swapped = false
     while lo < bits {
         let w = if n < 1500 { 8 } else { 11 }
@@ -2061,6 +2200,177 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64) {
         lo += w
     }
     if swapped { __copy_to(xs, tmp) }
+}
+// Puts texts in order: first by eight bytes of each that come after what all of them begin with, and only those that are equal there by
+// what follows. Such a key and the place of its text share one number, so the texts themselves are not touched while sorting.
+fn __sort_texts(xs: [mut]str) {
+    if xs.len < 64 or xs.len >= 1 << 31 or __in_order(xs) {
+        sort_by(xs, __str_less)
+        return
+    }
+    let n = xs.len
+    let all: [mut]u64 = __mem(__alloc(n * 8), n)
+    let room: [mut]u64 = __mem(__alloc(n * 8), n)
+    for i in 0..n { all[i] = i as u64 }
+    let bits = 64 - clz(n as u64 - 1)
+    __order_texts(all, room, xs, 0, bits, 0)
+    for i in 0..n { all[i] = all[i] & ((1 as u64 << bits) - 1) }
+    // where a text is and how long fits into one number, unless it is very long: then no second list is needed
+    var wide: u64 = 0
+    for x in xs { wide = wide | __ptr(x.bytes) as u64 | (x.len as u64 & 0xFFFFFFFFFFFF0000) << 32 | (x.len as u64 >> 32) << 48 }
+    if (wide >> 48) == 0 {
+        for i in 0..n {
+            let x = xs[all[i] as i64]
+            all[i] = __ptr(x.bytes) as u64 << 16 | x.len as u64
+        }
+        for i in 0..n { xs[i] = __mem((all[i] >> 16) as i64, (all[i] & 0xFFFF) as i64) }
+    } else {
+        __undo(room)
+        __place(xs, all)
+        return
+    }
+    __undo(room)
+    __undo(all)
+}
+fn __in_order(xs: [mut]str) -> bool {
+    let step = max(xs.len / 128, 1)
+    var i = 1
+    var falls = 0
+    while i < xs.len {
+        falls += __str_less(xs[i], xs[i - 1]) as i64
+        i += step
+    }
+    return falls < 16
+}
+// The eight bytes of `s` from `at` on as a number that is larger if they are; 0 for those beyond its end
+fn __text_key(s: str, at: i64) -> u64 {
+    let n = s.len - at
+    let p = __ptr(s.bytes) + at
+    var x: u64 = 0
+    if n >= 8 { x = __load(p) as u64 } else if s.len >= 8 {
+        if n <= 0 { return 0 }
+        x = __load(p + n - 8) as u64 >> ((8 - n) * 8)
+    } else { for i in 0..n { x = x | s[at + i] as u64 << (i * 8) } }
+    x = (x & 0x00FF00FF00FF00FF) << 8 | (x >> 8) & 0x00FF00FF00FF00FF
+    x = (x & 0x0000FFFF0000FFFF) << 16 | (x >> 16) & 0x0000FFFF0000FFFF
+    return x << 32 | x >> 32
+}
+// How many bytes from `at` on are the same in both?
+fn __same_start(a: str, b: str, at: i64) -> i64 {
+    let n = min(a.len, b.len)
+    let p = __ptr(a.bytes)
+    let q = __ptr(b.bytes)
+    var i = at
+    while i + 8 <= n {
+        let x = __load(p + i) ^ __load(q + i)
+        if x != 0 { return i + ctz(x as u64) / 8 }
+        i += 8
+    }
+    while i < n and a[i] == b[i] { i += 1 }
+    return i
+}
+// The lowest `bits` bits of each of `all` say which text it is; all of these begin with the same `from` bytes.
+fn __order_texts(all: [mut]u64, room: [mut]u64, xs: []str, from: i64, bits: i64, deep: i64) {
+    let n = all.len
+    let which = (1 as u64 << bits) - 1
+    let first = xs[(all[0] & which) as i64]
+    var at = from
+    var diff: u64 = 0
+    if n > 20 and deep < 40 {
+        at = first.len
+        var most = at
+        for a in all {
+            let x = xs[(a & which) as i64]
+            at = min(at, __same_start(first, x, from))
+            most = max(most, x.len)
+        }
+        if most == at { return }    // all the same
+        let key = __text_key(first, at)
+        for i in 0..n {
+            let k = __text_key(xs[(all[i] & which) as i64], at)
+            diff = diff | (k ^ key)
+            room[i] = k
+        }
+    }
+    if diff == 0 {                  // few, or zero bytes at their ends
+        sort_by(all, |a, b| __less_from(xs[(a & which) as i64], xs[(b & which) as i64], at))
+        return
+    }
+    // bits that are the same in all of them are left out: of a digit, four remain
+    var wide = 0
+    var rest = diff
+    var masks: [16]u64 = [0; 16]
+    var downs: [16]i64 = [0; 16]
+    var k = 0
+    while rest != 0 {
+        let a = ctz(rest)
+        let run = if k == 15 { 64 - clz(rest >> a) } else { ctz((rest >> a) ^ 0xFFFFFFFFFFFFFFFF) }
+        masks[k] = (if run == 64 { 0xFFFFFFFFFFFFFFFF as u64 } else { (1 as u64 << run) - 1 }) << a
+        downs[k] = a - wide
+        wide += run
+        rest = rest & (masks[k] ^ 0xFFFFFFFFFFFFFFFF)
+        k += 1
+    }
+    let cut = max(wide + bits - 64, 0)
+    for i in 0..n { all[i] = all[i] & which }
+    if k == 1 { for i in 0..n { all[i] = all[i] | ((room[i] & masks[0]) >> (downs[0] + cut)) << bits } } else {
+        for i in 0..n {
+            let x = room[i]
+            var y: u64 = 0
+            for j in 0..k { y = y | (x & masks[j]) >> downs[j] }
+            all[i] = all[i] | (y >> cut) << bits
+        }
+    }
+    __radix(all, room, wide - cut + bits, bits)
+    // those with the same key
+    var i = 0
+    while i < n {
+        let key = all[i] >> bits
+        var j = i + 1
+        while j < n and (all[j] >> bits) == key { j += 1 }
+        if j - i > 1 {
+            var far = at + 8
+            if cut > 0 { far = at } else { for a in all[i..j] { if xs[(a & which) as i64].len < far { far = at } } }
+            __order_texts(all[i..j], room[i..j], xs, far, bits, deep + 1)
+        }
+        i = j
+    }
+}
+fn __less_from(a: str, b: str, from: i64) -> bool {
+    let i = __same_start(a, b, from)
+    return i < b.len and (i >= a.len or a[i] < b[i])
+}
+// `xs[from[i]]` goes to place `i`. `from` is used up, and given back if it was the last thing asked for.
+fn __place<T>(xs: [mut]T, from: [mut]u64) {
+    let n = xs.len
+    if n < 1 << 31 and __ptr(xs[n..]) - __ptr(xs[0..]) <= n * 32 {
+        // in the order of the places: what is asked for does not depend on what came before, so the processor fetches much at once
+        let few: [mut]i32 = __mem(__ptr(from), n)
+        for i in 0..n { few[i] = from[i] as i32 }
+        let half = min((n + 3) / 4 * 2, n)      // (what was asked for begins at multiples of 16 bytes)
+        __undo(from[half..])
+        let out = __room_like(xs)
+        for i in 0..n { out[i] = xs[few[i] as i64] }
+        __copy_to(xs, out)
+        __undo(out)
+        __undo(from[0..half])
+        return
+    }
+    // each goes straight there, one round after the other
+    for i in 0..n {
+        if from[i] as i64 == i { continue }
+        let first = xs[i]
+        var at = i
+        while true {
+            let next = from[at] as i64
+            from[at] = at as u64
+            if next == i { break }
+            xs[at] = xs[next]
+            at = next
+        }
+        xs[at] = first
+    }
+    __undo(from)
 }
 fn __copy_to<T>(to: [mut]T, from: []T) { for i in 0..min(to.len, from.len) { to[i] = from[i] } }
 // `xs.has(x)`, `xs.index_of(x)` and `xs.join(sep)` for what is not a list
@@ -2173,26 +2483,140 @@ fn sorted<T>(xs: []T) -> List<T> {
 }
 // `people.sort_by_key(|p| (p.city, p.name))`: the key of each is worked out once.
 fn sort_by_key<T, K>(xs: [mut]T, key: fn(T) -> K) {
-    var all = List<(K, i64)>{}
+    when K is Int {
+        __sort_numbers(xs, key)
+        return
+    }
+    when K is Float {
+        __sort_numbers(xs, key)
+        return
+    }
+    when K is str {
+        var keys = List<str>{}
+        for i in 0..xs.len {
+            let k = key(xs[i])
+            if i == 0 { keys.items = __grow(keys.items, xs.len, k) }
+            keys.push(k)
+        }
+        __place_texts(xs, keys.view())
+        __undo(keys.items)
+    } else { __sort_pairs(xs, key) }
+}
+fn __place_texts<T>(xs: [mut]T, keys: []str) {
+    let n = xs.len
+    var i = 1
+    while i < n and not __str_less(keys[i], keys[i - 1]) { i += 1 }
+    if i >= n { return }
+    let all: [mut]u64 = __mem(__alloc(n * 8), n)
+    let room: [mut]u64 = __mem(__alloc(n * 8), n)
+    for i in 0..n { all[i] = i as u64 }
+    let bits = 64 - clz(n as u64 - 1)
+    __order_texts(all, room, keys, 0, bits, 0)
+    __undo(room)
+    for i in 0..n { all[i] = all[i] & ((1 as u64 << bits) - 1) }
+    __place(xs, all)
+}
+fn __sort_numbers<T, K>(xs: [mut]T, key: fn(T) -> K) {
+    let n = xs.len
+    if n == 0 { return }
+    let keys: [mut]u64 = __mem(__alloc(n * 8), n)
+    var falls = 0
+    var odd = false
+    var last: u64 = 0
+    for i in 0..n {
+        var k = __sort_key(key(xs[i]))
+        when K is Float {
+            // 0.0 and -0.0 are equal, and not-a-number is neither smaller nor larger than anything
+            if k == 0x7FFFFFFFFFFFFFFF { k = 1 as u64 << 63 }
+            if k > 0xFFF0000000000000 or k < 0x000FFFFFFFFFFFFF {
+                k = 0xFFFFFFFFFFFFFFFF
+                odd = true
+            }
+        }
+        keys[i] = k
+        falls += (k < last) as i64
+        last = k
+    }
+    if falls > 0 or odd {
+        let all: [mut]u64 = __mem(__alloc(n * 8), n)
+        for i in 0..n { all[i] = i as u64 }
+        if odd or falls < n / 8 { __sort_as(all, |a, b| keys[a as i64] < keys[b as i64] and not (odd and keys[b as i64] == 0xFFFFFFFFFFFFFFFF), true) } else {
+            let room: [mut]u64 = __mem(__alloc(n * 8), n)
+            __order_numbers(all, room, keys, 64 - clz(n as u64 - 1))
+            __undo(room)
+        }
+        __copy_to(keys, all)
+        __undo(all)
+        __place(xs, keys)
+    } else { __undo(keys) }
+}
+// The lowest `bits` bits of each of `all` say which key it is, and that is all that is left in the end. What differs in the keys goes above
+// them, or as much of it as there is room for: then those that are equal so far are looked at again.
+fn __order_numbers(all: [mut]u64, room: [mut]u64, keys: []u64, bits: i64) {
+    let n = all.len
+    let which = (1 as u64 << bits) - 1
+    if n <= 40 {
+        for i in 0..n {
+            let a = all[i] & which
+            let k = keys[a as i64]
+            var j = i
+            while j > 0 {
+                let b = all[j - 1]
+                if keys[b as i64] <= k { break }
+                all[j] = b
+                j -= 1
+            }
+            all[j] = a
+        }
+        return
+    }
+    let first = keys[(all[0] & which) as i64]
+    var low = first
+    var high = first
+    var diff: u64 = 0
+    for a in all {
+        let k = keys[(a & which) as i64]
+        low = min(low, k)
+        high = max(high, k)
+        diff = diff | (k ^ first)
+    }
+    if diff == 0 {
+        for i in 0..n { all[i] = all[i] & which }
+        return
+    }
+    let zeros = ctz(diff)
+    let wide = 64 - clz((high - low) >> zeros)
+    let cut = max(wide + bits - 64, 0)
+    for i in 0..n {
+        let a = all[i] & which
+        all[i] = ((keys[a as i64] - low) >> zeros >> cut) << bits | a
+    }
+    __radix(all, room, wide - cut + bits, bits)
+    if cut == 0 {
+        for i in 0..n { all[i] = all[i] & which }
+        return
+    }
+    var i = 0
+    while i < n {
+        let key = all[i] >> bits
+        var j = i + 1
+        while j < n and (all[j] >> bits) == key { j += 1 }
+        if j - i > 1 { __order_numbers(all[i..j], room[i..j], keys, bits) } else { all[i] = all[i] & which }
+        i = j
+    }
+}
+fn __sort_pairs<T, K>(xs: [mut]T, key: fn(T) -> K) {
+    var all = List<(K, u64)>{}
     for i in 0..xs.len {
         let k = key(xs[i])
         if i == 0 { all.items = __grow(all.items, xs.len, (k, 0)) }
-        all.push((k, i))
+        all.push((k, i as u64))
     }
     all.sort_by(|a, b| a.0 < b.0)
-    // `all[i].1` is where the one for place `i` stands: each goes straight there, one round after the other
-    for i in 0..xs.len {
-        if all[i].1 == i { continue }
-        let first = xs[i]
-        var at = i
-        while true {
-            let from = all[at].1
-            all[at].1 = at
-            if from == i { break }
-            xs[at] = xs[from]
-            at = from
-        }
-        xs[at] = first
+    if all.len > 0 {
+        let from: [mut]u64 = __mem(__ptr(all.view()), all.len)
+        for i in 0..all.len { from[i] = all[i].1 }
+        __place(xs, from)
     }
     __undo(all.items)
 }

@@ -1778,6 +1778,18 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.rm(0, 1, 0xF7, 4, mem(RBP, t), false)
             self.mov(RAX, RDX)
         }
+        .Pick => {
+            let c = self.slot(8)
+            let t = self.slot(8)
+            self.gen(nd.a)
+            self.store(mem(RBP, c), RAX)
+            self.gen(self.nodes[nd.a].next)
+            self.store(mem(RBP, t), RAX)
+            self.gen(self.nodes[self.nodes[nd.a].next].next)
+            self.rm(0, 1, 0x83, 7, mem(RBP, c), false)
+            self.b(0)
+            self.rm(0, 1, 0x0F44, RAX, mem(RBP, t), false)
+        }
         .Popcount => {
             self.gen(nd.a)
             self.rr(0xF3, 1, 0x0FB8, RAX, RAX)

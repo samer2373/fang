@@ -995,6 +995,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Popcount => { name = "(i64)__builtin_popcountll" }
         .Ctz => { name = "rt_ctz" }
         .MulHigh => { name = "rt_mul_high" }
+        .Pick => { name = "rt_pick" }
         .Clz => { name = "rt_clz" }
         .F64Bits => { name = "rt_f64_bits" }
         .BitsF64 => { name = "rt_bits_f64" }

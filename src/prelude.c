@@ -785,6 +785,8 @@ INL u64 rt_mul_high(u64 a, u64 b) {
 #else
 INL u64 rt_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64); }
 #endif
+// `b` if `c` is not 0, else `a`, where nobody can guess which: without this clang often makes a jump of it
+INL i64 rt_pick(i64 c, i64 a, i64 b) { return __builtin_unpredictable(c != 0) ? b : a; }
 INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
 INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }
