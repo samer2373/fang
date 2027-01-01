@@ -121,14 +121,29 @@ typedef long long v32 __attribute__((vector_size(32), aligned(1), may_alias));
 typedef u64 u64u __attribute__((aligned(1), may_alias));
 typedef i64 i64u __attribute__((aligned(1), may_alias));
 #if RT_FREE
-NOIDIOM __attribute__((used)) void *memcpy(void *restrict d, const void *restrict s, rt_size n) {
+// The last bytes are never taken one by one: a piece of full size that ends where the block ends lies partly over what is done already. It is read before anything is
+// written, as the two blocks may overlap when these are called from memmove.
+typedef long long v16 __attribute__((vector_size(16), aligned(1), may_alias));
+typedef u32 u32u __attribute__((aligned(1), may_alias));
+typedef u16 u16u __attribute__((aligned(1), may_alias));
+#define BOTH_ENDS(T) { T x = *(const T *)b, y = *(const T *)(b + n - sizeof(T)); *(T *)a = x; *(T *)(a + n - sizeof(T)) = y; return; }
+INL void rt_few(u8 *a, const u8 *b, rt_size n) { // up to 64
+  if (n > 32) BOTH_ENDS(v32)
+  if (n >= 16) BOTH_ENDS(v16)
+  if (n >= 8) BOTH_ENDS(u64u)
+  if (n >= 4) BOTH_ENDS(u32u)
+  if (n >= 2) BOTH_ENDS(u16u)
+  if (n) *a = *b;
+}
+NOIDIOM __attribute__((used)) void *memcpy(void *d, const void *s, rt_size n) {
   u8 *a = d; const u8 *b = s;
+  if (n <= 64) { rt_few(a, b, n); return d; }
 #ifdef __x86_64__
   if (n >= 2048) { __asm__ volatile("rep movsb" : "+D"(a), "+S"(b), "+c"(n)::"memory"); return d; }
 #endif
-  while (n >= 32) { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; n -= 32; }
-  while (n >= 8) { *(u64u *)a = *(const u64u *)b; a += 8; b += 8; n -= 8; }
-  while (n) { *a++ = *b++; n--; __asm__ volatile("" ::: "memory"); }
+  v32 last = *(const v32 *)(b + n - 32); u8 *end = a + n - 32;
+  do { *(v32 *)a = *(const v32 *)b; a += 32; b += 32; } while (a < end);
+  *(v32 *)end = last;
   return d;
 }
 NOIDIOM __attribute__((used)) void *memset(void *d, int c, rt_size n) {
@@ -137,22 +152,34 @@ NOIDIOM __attribute__((used)) void *memset(void *d, int c, rt_size n) {
   if (n >= 2048) { __asm__ volatile("rep stosb" : "+D"(a), "+c"(n) : "a"(c) : "memory"); return d; }
 #endif
   u64 w = (u8)c * 0x0101010101010101ull; v32 v = {w, w, w, w};
-  while (n >= 32) { *(v32 *)a = v; a += 32; n -= 32; }
-  while (n >= 8) { *(u64u *)a = w; a += 8; n -= 8; }
-  while (n) { *a++ = (u8)c; n--; __asm__ volatile("" ::: "memory"); }
+  if (n >= 32) { u8 *end = a + n - 32; while (a < end) { *(v32 *)a = v; a += 32; } *(v32 *)end = v; return d; }
+  if (n >= 16) { *(v16 *)a = *(v16 *)(a + n - 16) = (v16){w, w}; return d; }
+  if (n >= 8) { *(u64u *)a = *(u64u *)(a + n - 8) = w; return d; }
+  if (n >= 4) { *(u32u *)a = *(u32u *)(a + n - 4) = (u32)w; return d; }
+  if (n >= 2) { *(u16u *)a = *(u16u *)(a + n - 2) = (u16)w; return d; }
+  if (n) *a = (u8)c;
   return d;
 }
 NOIDIOM __attribute__((used)) void *memmove(void *d, const void *s, rt_size n) {
   u8 *a = d; const u8 *b = s;
+  if (n <= 64) { rt_few(a, b, n); return d; }
   if ((u64)(a - b) >= n) return memcpy(d, s, n);
-  while (n >= 8) { n -= 8; *(u64u *)(a + n) = *(const u64u *)(b + n); }
-  while (n) { n--; a[n] = b[n]; __asm__ volatile("" ::: "memory"); }
+  v32 first = *(const v32 *)b;
+  while (n > 32) { n -= 32; *(v32 *)(a + n) = *(const v32 *)(b + n); }
+  *(v32 *)a = first;
   return d;
 }
+// (the first byte counts most, and comes last in a number: all processors here are of that kind)
+INL int rt_less(u64 x, u64 y) { x = __builtin_bswap64(x); y = __builtin_bswap64(y); return (x > y) - (x < y); }
 NOIDIOM __attribute__((used)) int memcmp(const void *x, const void *y, rt_size n) {
   const u8 *a = x, *b = y;
-  while (n >= 8 && *(const u64u *)a == *(const u64u *)b) { a += 8; b += 8; n -= 8; }
-  while (n) { if (*a != *b) return *a - *b; a++; b++; n--; }
+  if (n >= 8) {
+    const u8 *end = a + n - 8;
+    for (; a < end; a += 8, b += 8) if (*(const u64u *)a != *(const u64u *)b) return rt_less(*(const u64u *)a, *(const u64u *)b);
+    b -= a - end; return rt_less(*(const u64u *)end, *(const u64u *)b);
+  }
+  if (n >= 4) return rt_less(*(const u32u *)a | (u64)*(const u32u *)(a + n - 4) << 32, *(const u32u *)b | (u64)*(const u32u *)(b + n - 4) << 32);
+  for (rt_size i = 0; i < n; i++) if (a[i] != b[i]) return a[i] - b[i];
   return 0;
 }
 __attribute__((used)) int bcmp(const void *x, const void *y, rt_size n) { return memcmp(x, y, n); }

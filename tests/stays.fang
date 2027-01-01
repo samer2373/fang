@@ -1,0 +1,46 @@
+struct A { n: i64, g: List<i64> }
+struct Box { all: List<A>, other: i64 }
+fn Box.drop_(mut self, k: i64) { self.all = self.all.filter(|a| a.n != k) }
+fn Box.risky(mut self, k: i64) { self.all = self.all.filter(|a| 100 / (a.n - k) != 3) }
+fn made(n: i64) -> List<A> {
+    var h: List<A> = []
+    for i in 0..n { h.push(A{n: i, g: [i]}) }
+    return h
+}
+fn main() {
+    // who looks into the old list goes on seeing it
+    var h = made(6)
+    let part = h[0..3]
+    h = h.filter(|a| a.n % 2 == 1)
+    h[0].g.push(100)
+    for a in part { print("old {a.n} {a.g}") }
+    for a in h { print("new {a.n} {a.g}") }
+    // a copy stays as it was
+    var k = made(5)
+    let was = k
+    k = k.filter(|a| a.n > 2)
+    k[0].g[0] = 50
+    print("{was.len} {was[3].g} {k.len} {k[0].g}")
+    // and goes on growing
+    for i in 0..4 { k.push(A{n: 9, g: []}) }
+    k[1].g.push(1)
+    print("{k.len} {k[0].g} {k[1].g} {k[5].g}")
+    var b = Box{all: made(6), other: 1}
+    b.drop_(0)
+    b.drop_(4)
+    b.risky(-1)
+    b.all[0].g.push(8)
+    for a in b.all { print("box {a.n} {a.g}") }
+    // the condition reads the list itself
+    var xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    xs = xs.filter(|x| x < xs.len)
+    print(xs)
+    xs = xs.filter(|x| x > 1).filter(|x| x != 4)
+    print(xs)
+    xs = xs.filter(|x| x > 100)
+    xs.push(1)
+    print(xs)
+    var t = ["a", "bb", "ccc"]
+    for i in 1..3 { t = t.filter(|s| s.len != i) }
+    print(t)
+}

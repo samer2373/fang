@@ -115,7 +115,7 @@ fn Comp.raw(self, d: FnDecl) -> bool {
 }
 // Does this function of the library put its argument, of type `t`, into something? Then it needs one of its own.
 fn Comp.keeps(self, d: FnDecl, t: i64) -> bool { return self.raw(d) and d.recv != 0 and self.params[d.params].mutable and self.types[t].kind != TyK.Slice }
-const MAKES_NEW = " __list_rep __slice_to_list pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
+const MAKES_NEW = " __taken __list_rep __slice_to_list pop pop_front remove map filter copy view view_mut __dup __dup_flat __list_of __own_text "
 // Is this value new, so that nothing else refers to the lists inside it?
 fn Comp.is_new(self, n: i64) -> bool {
     let nd = self.nodes[n]

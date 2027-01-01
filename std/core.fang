@@ -2544,6 +2544,13 @@ fn filter<T>(xs: []T, f: fn(T) -> bool) -> List<T> {
     for x in xs { if f(x) { when T is Lists { out.push(__dup(x)) } else { out.push(x) } } }
     return out
 }
+// For `xs = xs.filter(f)`: what stays moves up in the list itself.
+fn __taken<T>(xs: List<T>) -> List<T> { return xs }
+fn __chain_keep<T>(mut xs: List<T>, mut n: i64, x: T) {
+    xs.items[n] = x
+    n += 1
+}
+fn __chain_cut<T>(mut xs: List<T>, n: i64) { xs.len = n }
 // What a chain of these is made of when it becomes one loop, see src/chains.fang. `room`: no more than so many will come, if that is known.
 fn __chain_put<T>(mut out: List<T>, x: T, room: i64) {
     if out.len == out.items.len { out.items = __grow(out.items, if room > out.len { room } else { __more(out.items) }, x) }

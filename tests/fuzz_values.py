@@ -103,6 +103,7 @@ class G:
         r = g.r; k = r.random(); x = r.randint(0, 9)
         if r.random() < .12: return g.hand_over()
         if r.random() < .08: return g.into_itself()
+        if r.random() < .1: return g.filtered()
         if k < .22:
             ty = r.choice(list(TY)); e, v = g.ex(ty); m = r.random() < .6; g.n += 1
             g.w(f"{'var' if m else 'let'} v{g.n}: {TY[ty]} = {e}"); g.v.append((f"v{g.n}", ty, m, [v])); return
@@ -222,6 +223,16 @@ class G:
         else: q = [of(ty[1]) for _ in range(r.randint(1, 3))]; g.w(f"{name} = [{', '.join(e for e, _ in q)}]"); new = [w for _, w in q]
         h[0] = new
         if ty == "B" and r.random() < .5: g.w(f"{name}.xs.push({x})"); new["xs"].append(x)
+    # `xs = xs.filter(..)` works in the list itself if nobody else looks at it, `let ys = xs.filter(..)` takes over what stays if `xs` is not needed again
+    def filtered(g):
+        r = g.r; ty = r.choice(["L", "LL", "LB"]); p = g.place(ty, True)
+        if not p: return
+        v = p[1][p[2]]; k = r.randint(0, 2)
+        how, f = {"L": [(f"x % 3 != {k}", lambda x: (abs(x) % 3) * (1 if x >= 0 else -1) != k), (f"x + {p[0]}.len > {k}", lambda x: x + len(v) > k)], "LL": [(f"x.len != {k}", lambda x: len(x) != k), (f"x.len < {p[0]}.len + {k}", lambda x: len(x) < len(v) + k)],
+            "LB": [(f"x.xs.len > {k}", lambda x: len(x["xs"]) > k), (f"x.n % 2 == {k % 2}", lambda x: x["n"] % 2 == k % 2 if x["n"] >= 0 else -(-x["n"] % 2) == k % 2)]}[ty][r.randint(0, 1)]
+        new = [cp(x) for x in v if f(x)]
+        if r.random() < .25: g.n += 1; g.w(f"var v{g.n} = {p[0]}.filter(|x| {how})"); g.v.append((f"v{g.n}", ty, True, [new])); return
+        g.w(f"{p[0]} = {p[0]}.filter(|x| {how})"); p[1][p[2]] = new
     def place_value(g, p):
         try: return p[1][p[2]]
         except (KeyError, IndexError): return None

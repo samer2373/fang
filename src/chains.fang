@@ -449,13 +449,13 @@ fn Comp.step_value(mut self, pos: i64, st: Step, number: i64, xs: List<i64>) -> 
     return self.node(NK.Call, pos, f, args)
 }
 // What stands before the loop: what is gone through, and what the lambdas took along.
-fn Comp.before_steps(mut self, pos: i64, steps: List<Step>, last: Step, mut source: i64) -> i64 {
+fn Comp.before_steps(mut self, pos: i64, steps: List<Step>, last: Step, stays: bool, mut source: i64) -> i64 {
     let first = steps[steps.len - 1]
     let xs = self.nodes[first.call].b as i64
     self.nodes[xs].next = 0
     source = self.bare_list(xs)
     var all = 0
-    if not self.calls_text(source, "lines") and not self.calls_text(source, "split") {
+    if not stays and not self.calls_text(source, "lines") and not self.calls_text(source, "split") {
         let s = self.intern("$$s")
         all = self.new_let(pos, s, xs, false)
         source = self.name_node(pos, s)
@@ -533,16 +533,24 @@ fn Comp.fuse(mut self, n: i64) {
     var all = 0
     var steps = if ok { self.steps_of_chain(list, after, false, mut all) } else { [] }
     let few = if steps.len > 0 { self.nodes[steps[steps.len - 1].call].b as i64 } else { self.nodes[list].b as i64 }
+    // `xs = xs.filter(..)`, or `xs` is not needed any more: what stays moves up in the list itself. Nobody looks into it from elsewhere (see `can_take`).
+    // (A server goes on after a request that stopped half way: then what it was lent must be whole.)
+    let root = self.bare_list(few)
+    let owner = self.place_root(root)
+    let filters = name == "" and steps.len > 0 and self.changed_before(steps, steps.len) == 0
+    let stays = filters and owner != 0 and self.is_list(self.nodes[root].ty) and (not self.locals[self.nodes[owner].x].by_ref or (all & TRAPS) == 0) and self.can_take(root)
     let made = self.listy(elem) and self.changed_before(steps, steps.len) == 0
     // one filter alone is worth it if its list can have all the room it may need, and give back what is left
-    if name == "" and (steps.len == 0 or steps.len == 1 and (steps[0].how != "filter" or (all & TAKES) != 0 or self.listy(elem))) or made and (name == "find" or name == "first" or name == "last") { steps = [] }
+    if name == "" and (steps.len == 0 or steps.len == 1 and (steps[0].how != "filter" or (all & TAKES) != 0 or self.listy(elem)) and not stays) or made and (name == "find" or name == "first" or name == "last") { steps = [] }
     if steps.len == 0 {
         self.fuse_before(list, name == "")
         return
     }
+    if stays { self.took(root) }
+    let old = if stays { self.clone1(root) } else { 0 }
     self.fuse_before(few, false)
     var source = 0
-    var stmts = self.before_steps(pos, steps, end, mut source)
+    var stmts = self.before_steps(pos, steps, end, stays, mut source)
     self.drop_steps(steps)
     if name != "" { self.forget(c.x, false) }
     if end.inline != 0 { self.forget(end.inst, true) }
@@ -555,7 +563,12 @@ fn Comp.fuse(mut self, n: i64) {
     var result = self.name_node(pos, r)
     let opt = self.opt_of(elem)
     match name {
-        "", "sorted" => {
+        "", "sorted" => { if stays {
+            let k = self.intern("$$k")
+            stmts = self.link(stmts, self.typed_let(pos, r, self.list_of_type(elem), self.mk_call(pos, "__taken", old), true))
+            stmts = self.link(stmts, self.new_let(pos, k, self.int_node(pos, 0, self.t_i64), true))
+            then = self.node(NK.ExprStmt, pos, self.mk_call(pos, "__chain_keep", self.link(self.marked(pos, r), self.link(self.marked(pos, k), self.name_node(pos, x)))), 0)
+        } else {
             stmts = self.link(stmts, self.typed_let(pos, r, self.list_of_type(elem), self.empty_list(pos, elem), true))
             // with lists in it, what comes from the source is somebody else's
             var v = self.name_node(pos, x)
@@ -569,7 +582,7 @@ fn Comp.fuse(mut self, n: i64) {
                 self.nodes[room].sym = self.s_len as i32
             }
             then = self.node(NK.ExprStmt, pos, self.mk_call(pos, "__chain_put", self.link(self.marked(pos, r), self.link(v, room))), 0)
-        }
+        } }
         "sum" => {
             stmts = self.link(stmts, self.typed_let(pos, r, elem, self.node(NK.Int, pos, 0, 0), true))
             then = self.step_node(pos, r, Op.Add, self.name_node(pos, x))
@@ -626,8 +639,20 @@ fn Comp.fuse(mut self, n: i64) {
         }
         else => {}
     }
-    stmts = self.link(stmts, self.loop_over(pos, steps, source, self.through_steps(pos, steps, then)))
-    if name == "sorted" { stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__sort_own", self.marked(pos, r)), 0)) } else if name == "" and steps.len > 0 {
+    let round = self.through_steps(pos, steps, then)
+    stmts = self.link(stmts, if stays {
+        // (no slice of it: it changes on the way)
+        let i = self.intern("$$i")
+        let len = self.node(NK.Field, pos, self.name_node(pos, r), 0)
+        self.nodes[len].sym = self.s_len as i32
+        let loop = self.node(NK.ForRange, pos, self.int_node(pos, 0, self.t_i64), len)
+        self.nodes[loop].sym = i as i32
+        self.nodes[loop].c = self.blk(pos, self.link(self.typed_let(pos, x, elem, self.node(NK.Index, pos, self.name_node(pos, r), self.name_node(pos, i)), false), round)) as i32
+        loop
+    } else { self.loop_over(pos, steps, source, round) })
+    if name == "sorted" { stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__sort_own", self.marked(pos, r)), 0)) } else if stays {
+        stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__chain_cut", self.link(self.marked(pos, r), self.name_node(pos, self.intern("$$k")))), 0))
+    } else if name == "" and steps.len > 0 {
         stmts = self.link(stmts, self.node(NK.ExprStmt, pos, self.mk_call(pos, "__no_room", self.marked(pos, r)), 0))
     }
     self.become(n, stmts, result, c.ty)
@@ -684,7 +709,7 @@ fn Comp.fuse_len(mut self, n: i64, pos: i64) -> bool {
     if steps.len == 0 { return false }
     self.fuse_before(self.nodes[steps[steps.len - 1].call].b, false)
     var source = 0
-    var stmts = self.before_steps(pos, steps, Step{}, mut source)
+    var stmts = self.before_steps(pos, steps, Step{}, false, mut source)
     self.drop_steps(steps)
     let r = self.intern("$$r")
     stmts = self.link(stmts, self.typed_let(pos, r, self.t_i64, self.int_node(pos, 0, self.t_i64), true))
@@ -758,7 +783,7 @@ fn Comp.fuse_for(mut self, n: i64, nd: Node) -> bool {
     let pos = nd.pos as i64
     self.fuse_before(self.nodes[steps[steps.len - 1].call].b, false)
     var source = 0
-    var stmts = self.before_steps(pos, steps, Step{}, mut source)
+    var stmts = self.before_steps(pos, steps, Step{}, false, mut source)
     self.drop_steps(steps)
     let k = self.intern("$$n")
     var then = self.new_let(pos, nd.sym, self.name_node(pos, self.at_step(0)), false)
