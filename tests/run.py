@@ -178,12 +178,12 @@ for name, code in (("text_parts", 0), ("pieces", 101), ("carry", 0), ("chains", 
         for limit in ("", "400"):
             r = subprocess.run([f"{tmp}/{name}"], capture_output=True, text=True, encoding="utf-8", timeout=120, env={**os.environ, "FANG_MEMORY": limit})
             if r.returncode != code or r.stdout != want: bad.append(f"{name} {m} {limit}: {r.returncode} {r.stdout[-300:]}{r.stderr}")
-# indices that are checked once before the loop: the same results, and fourteen stops with the place and the words of a check in the loop
+# indices that are checked once before the loop: the same results, and fifteen stops with the place and the words of a check in the loop
 want = open(f"{here}/ends.out", encoding="utf-8").read()
 for m in (["--dev"], ["--release"], ["--release", "--no-prove"]):
     n += 1; subprocess.run([fang, "build", *m, f"{here}/ends.fang", "-o", f"{tmp}/ends"], timeout=120)
     got = ""
-    for i in range(15):
+    for i in range(16):
         r = subprocess.run([f"{tmp}/ends", str(i)], capture_output=True, text=True, encoding="utf-8", timeout=120)
         # release builds may leave out the lines of callers that were put in place
         said = [l for l in r.stderr.splitlines() if "called from" not in l]

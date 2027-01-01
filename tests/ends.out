@@ -7,7 +7,7 @@
 84148994
 18446744073709551615
 393214
-20 20
+20 20 20
 exit 0
 -- 1
 begins
@@ -64,4 +64,8 @@ exit 101
 -- 14
 begins
 fang: trap at ends.fang:91:11: integer overflow
+exit 101
+-- 15
+begins
+fang: trap at ends.fang:103:18: index 100 out of bounds (len 60)
 exit 101

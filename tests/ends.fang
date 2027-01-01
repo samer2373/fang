@@ -93,6 +93,17 @@ fn to_the_edge(xs: []i64, from: i32, n: i32) -> i64 {
     }
     return sum
 }
+// a number that begins as the variable of the loop, and is changed by a function
+fn further(mut k: i64, by: i64) { k += by }
+fn moved(xs: []i64, n: i64, by: i64) -> i64 {
+    var sum = 0
+    for i in 0..n {
+        var k = i
+        further(mut k, by)
+        sum += xs[k]
+    }
+    return sum
+}
 fn main() {
     let which = args()[1].parse_int()!
     var a = numbers(60)
@@ -113,7 +124,7 @@ fn main() {
         print("{widest([4294967295, 4294967295], [4294967295, 4294967295])}")
         print("{added([1, 2, 3, 4])}")
         let ones = [1; 40]
-        print("{twice(ones[0..21], 10)} {to_the_edge(ones, 2147483627, 20)}")
+        print("{twice(ones[0..21], 10)} {to_the_edge(ones, 2147483627, 20)} {moved(ones, 20, 20)}")
         return
     }
     print("begins")
@@ -137,4 +148,5 @@ fn main() {
     if which == 12 { print("{small(a, 20, 107374182)}") }
     if which == 13 { print("{twice(a[0..20], 10)}") }
     if which == 14 { print("{to_the_edge(a, 2147483628, 20)}") }
+    if which == 15 { print("{moved(a, 20, 100)}") }
 }
