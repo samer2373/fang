@@ -203,11 +203,18 @@ fn main() {{
 }}
 """)
 want = sum(len(f'{i},"name {i}",{i % 7}') + i % 7 for i in range(1000000))
+# What a program took at most: its exit code, what it said, KB. A small process starts it, as Linux counts the memory of who starts a program as the program's own.
+def most_memory(x):
+    r = subprocess.run([sys.executable, "-S", "-c", """import os, subprocess, sys
+p = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True); said = p.stdout.read(); _, code, used = os.wait4(p.pid, 0); p.returncode = code
+print(code, used.ru_maxrss); print(said, end="")""", x], capture_output=True, text=True, timeout=120)
+    first, _, said = r.stdout.partition("\n"); code, kb = first.split()
+    return int(code), said, int(kb)
 for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, f"{tmp}/reads.fang", "-o", f"{tmp}/reads"], timeout=120)
     r = subprocess.run([f"{tmp}/reads"], capture_output=True, text=True, timeout=120); kb = 0
     if linux:
-        p = subprocess.Popen([f"{tmp}/reads"], stdout=subprocess.DEVNULL); _, st, use = os.wait4(p.pid, 0); p.returncode = st; kb = use.ru_maxrss
+        kb = most_memory(f"{tmp}/reads")[2]
     if r.returncode or r.stdout != f"{want}\n" or kb > 20 << 10: bad.append(f"reading in parts {m}: {r.returncode} {r.stdout}{r.stderr} {kb} KB")
 os.remove(big)
 # one test that fails does not keep the others from running, and one that ends the program has not passed
@@ -340,8 +347,8 @@ for m in ("--dev", "--release"):
 # room that a list does not use yet: with FANG_MEMORY lists get less of it, so look at what the program really took
 if sys.platform == "linux":
     n += 1; subprocess.run([fang, "build", "--release", "--quiet", f"{here}/tidy_room.fang", "-o", f"{tmp}/w"])
-    p = subprocess.Popen([f"{tmp}/w"], stdout=subprocess.PIPE); said = p.stdout.read(); _, code, used = os.wait4(p.pid, 0); p.returncode = code
-    if code or said != b"3805075 111393271 50001\n" or used.ru_maxrss > 60 << 10: bad.append(f"a list with room in a loop: {code} {said} {used.ru_maxrss} KB")
+    code, said, kb = most_memory(f"{tmp}/w")
+    if code or said != "3805075 111393271 50001\n" or kb > 60 << 10: bad.append(f"a list with room in a loop: {code} {said} {kb} KB")
 # loops as people write them: each makes far more than 40 MB, and what it needs is little
 def gives_back(a):
     i, m, (name, src) = a; p = f"{tmp}/gb{i}{m}"; open(p + ".fang", "w", encoding="utf-8").write(src); out = []
