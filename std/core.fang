@@ -902,6 +902,13 @@ fn map_of<K, V>(keys: []K, vals: []V) -> Map<K, V> {
     for i in 0..keys.len { m.set(keys[i], vals[i]) }
     return m
 }
+// What `Map<K, V>{keys: ..., vals: ...}` becomes: only here could the two lists differ in length.
+fn __map_made<K, V>(m: Map<K, V>) -> Map<K, V> {
+    if m.keys.len != m.vals.len { panic("a map needs a value for every key, and here are {m.keys.len} keys, but {m.vals.len} values") }
+    var out = Map<K, V>{}
+    for i in 0..m.keys.len { out.set(m.keys[i], m.vals[i]) }
+    return out
+}
 
 // ---- numbers ----
 // Not-a-number is ignored unless both are, so that the order of the arguments does not matter.

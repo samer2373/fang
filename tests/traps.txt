@@ -292,3 +292,8 @@ fn main() {
     c_read(p, mut c)
     print(match c[0].k { .One => 1, .Two => 2, .Three => 3 })
 }
+### here are 2 keys, but 1 values
+fn pair(keys: List<str>, vals: List<i64>) -> Map<str, i64> { return Map<str, i64>{keys: keys, vals: vals} }
+fn main() { print(pair(["a"], [1]).len); print(pair(["a", "b"], [1]).len) }
+### here are 1 keys, but 0 values
+fn main() { let m = Map<str, i64>{keys: ["a"]}; print(m) }
