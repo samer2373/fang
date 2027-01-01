@@ -21,8 +21,9 @@ fn listen_auto(address: str, port: i64, names: List<str>, folder: str) -> Result
     if __pem_blocks(read_file(file) ?? "", "CERTIFICATE").len == 0 {
         let k = new_key(256)
         // looks as if it were nearly over, so a real one is fetched
-        let c = __make_certificate(k, names, now() - 30 * 86400, now() + 86400, "")
-        if not __keep_private(file, "{key_text(k)}{pem_text(c, "CERTIFICATE")}") { return .Err("cannot write to the folder `{folder}`") }
+        let good = __write_key(file, k, pem_text(__make_certificate(k, names, now() - 30 * 86400, now() + 86400, ""), "CERTIFICATE"))
+        k.wipe()
+        if not good { return .Err("cannot write to the folder `{folder}`") }
     }
     let srv = try listen_tls_on(address, port, file, file)
     let g = __load(__handle(srv.__id, "server") + 184)
@@ -53,6 +54,12 @@ fn __keep_private(path: str, text: str) -> bool {
     __syscall(91, fd, 384, 0, 0, 0, 0)
     __syscall(3, fd, 0, 0, 0, 0, 0)
     return replace_file(path, text)
+}
+fn __write_key(path: str, k: PrivateKey, more: str) -> bool {
+    let from = __secret()
+    let good = __keep_private(path, "{key_text(k)}{more}")
+    __forget(from, __FAR)
+    return good
 }
 // When it was tried last, and how often in a row it did not work. In a file, so that a program that crashes and starts again and
 // again does not use up what the authority allows.
@@ -181,11 +188,11 @@ fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
     let places = try read_json<Json>(answer.body)
     if answer.status != 200 or __field(places, "newOrder") == "" { return .Err("no authority at {start}") }
     let account = "{folder}/account.pem"
-    let key = match read_key(read_file(account) ?? "") {
+    let key = match read_key_file(account) {
         .Ok(k) => k
         .Err(e) => new_key(256)
     }
-    if not __keep_private(account, key_text(key)) { return .Err("cannot write `{account}`") }
+    if not __write_key(account, key, "") { return .Err("cannot write `{account}`") }
     var a = AcmeInternal__{key: key, more: __field(places, "newNonce")}
     let me = try a.ask(__field(places, "newAccount"), "\{\"termsOfServiceAgreed\":true\}")
     a.who = me.headers.get("location") ?? ""
@@ -216,7 +223,9 @@ fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
         let k = new_key(256)
         let proof = __der(0x30, "{__der(6, "\x2b\x06\x01\x05\x05\x07\x01\x1f")}\x01\x01\xff{__der(4, __der(4, sha256("{token}.{thumb}").str()))}")
         let c = __make_certificate(k, [name], now() - 86400, now() + 86400, proof)
-        if not __keep_private("{folder}/challenge-{name}.pem", "{key_text(k)}{pem_text(c, "CERTIFICATE")}") { return .Err("cannot write to `{folder}`") }
+        let good = __write_key("{folder}/challenge-{name}.pem", k, pem_text(c, "CERTIFICATE"))
+        k.wipe()
+        if not good { return .Err("cannot write to `{folder}`") }
         try a.ask(go, "\{\}")
         var left = 60
         while true {
@@ -253,9 +262,10 @@ fn __obtain(names: List<str>, folder: str) -> Result<i64, str> {
     if leaf.until <= now() { return .Err("the authority sent a certificate that is over since {date_of(leaf.until)}. Is the clock of this computer right?") }
     for n in names { if not leaf.names.has(n) { return .Err("the authority sent a certificate that is not for {n}") } }
     var text = List<u8>{}
-    text.add(key_text(k))
     for c in certs { text.add(pem_text(c, "CERTIFICATE")) }
-    if not __keep_private("{folder}/cert.pem", text.str()) { return .Err("cannot write `{folder}/cert.pem`") }
+    let good = __write_key("{folder}/cert.pem", k, text.str())
+    k.wipe()
+    if not good { return .Err("cannot write `{folder}/cert.pem`") }
     return .Ok(leaf.until)
 }
 

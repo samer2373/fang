@@ -2,6 +2,58 @@
 use "std/heap"
 use "std/random"
 
+// ---- secrets leave nothing behind ----
+// Overwrites `bytes` with zeros, for a key or password that is not needed any more. An optimizer leaves out what is written to memory that nobody reads
+// again, but not this. It reaches these bytes and no copy of them: see "Secrets in memory" in the guide.
+fn wipe(bytes: [mut]u8) { __wipe(__ptr(bytes), bytes.len) }
+
+// What is made on the way to a result lies in the arena behind where it began, and on the stack below. So a function that works with secrets is two:
+//
+//     fn f(key: str) -> str {
+//         let from = __secret()
+//         return __only(from, __deep_f(key), __FAR)
+//     }
+//
+// The inner one may copy as it likes. Its name begins with `__deep_`, which keeps the C compiler from making one function of both: what the inner one has on the stack
+// would then lie with that of the outer one, where `__wipe_stack` does not reach.
+fn __secret() -> i64 {
+    // (as in `scratch`: no text from before may grow into what is wiped)
+    __set_slot(43, 0)
+    return __slot(0)
+}
+// How much of the stack is wiped: about twice what a hash takes, one record or one multiplication on a curve, and a handshake or a signature (in the
+// quick backend, which takes the most: 1000, 1750 and 6000 bytes). tests/wipe_test.py looks whether it is enough.
+const __SHORT = 1984
+const __NEAR = 4096
+const __FAR = 16384
+// Wipes all that was made since, and gives it back.
+fn __forget(from: i64, deep: i64) {
+    __wipe(from, __slot(0) - from)
+    __set_slot(0, from)
+    __set_slot(43, 0)
+    if __slot(47) > from { __set_slot(47, 0) }
+    if deep > 0 { __wipe_stack(deep) }
+}
+// The same, but `s` stays, and moves to the front.
+fn __only(from: i64, s: str, deep: i64) -> str {
+    let p = __ptr(s.bytes)
+    if p < from or p >= __slot(0) {
+        __forget(from, deep)
+        return s
+    }
+    // (in steps that do not overlap)
+    var at = 0
+    while at < s.len and p > from {
+        let n = min(s.len - at, p - from)
+        __copy(from + at, p + at, n)
+        at += n
+    }
+    __forget(from + ((s.len + 15) & -16), deep)
+    __wipe(from + s.len, -s.len & 15)
+    return __mem(from, s.len)
+}
+fn __wipe_text(s: str) { __wipe(__ptr(s.bytes), s.len) }
+
 const __K: [64]u32 = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -84,6 +136,7 @@ fn __sha_blocks(to: [mut]u32, p: i64, n: i64) {
 fn __sha(h0: [8]u32, before: i64, data: str) -> [8]u32 {
     var out = h0
     scratch {
+        let from = __slot(0)
         var h = [0 as u32; 8]
         for i in 0..8 { h[i] = h0[i] }
         let full = data.len / 64
@@ -98,6 +151,7 @@ fn __sha(h0: [8]u32, before: i64, data: str) -> [8]u32 {
         for i in 0..8 { tail[more * 64 - 1 - i] = ((bits >> (i * 8)) & 255) as u8 }
         __sha_blocks(mut h, __ptr(tail), more)
         for i in 0..8 { out[i] = h[i] }
+        __forget(from, 0)
     }
     return out
 }
@@ -112,6 +166,7 @@ fn sha256(data: str) -> List<u8> { return __words(__sha(__sha_start(), 0, data))
 fn __pad(key: str, with: u8) -> [8]u32 {
     var out = __sha_start()
     scratch {
+        let from = __slot(0)
         var b = [with; 64]
         let k = if key.len > 64 { sha256(key).str() } else { key }
         for i in 0..k.len { b[i] = k[i] ^ with }
@@ -119,19 +174,29 @@ fn __pad(key: str, with: u8) -> [8]u32 {
         for i in 0..8 { h[i] = out[i] }
         __sha_blocks(mut h, __ptr(b), 1)
         for i in 0..8 { out[i] = h[i] }
+        __forget(from, 0)
     }
     return out
 }
 fn hmac_sha256(key: str, data: str) -> List<u8> {
+    let from = __secret()
+    return __bytes_of(__only(from, __deep_hmac(key, data).str(), __SHORT))
+}
+fn __deep_hmac(key: str, data: str) -> List<u8> {
     let inner = __words(__sha(__pad(key, 0x36), 64, data))
     return __words(__sha(__pad(key, 0x5c), 64, inner.str()))
 }
 fn pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
+    let from = __secret()
+    return __bytes_of(__only(from, __deep_pbkdf2(password, salt, rounds).str(), __NEAR))
+}
+fn __deep_pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
     let a = __pad(password, 0x36)
     let b = __pad(password, 0x5c)
     let first = __sha(b, 64, __words(__sha(a, 64, "{salt}\0\0\0\x01")).str())
     var out = first
     scratch {
+        let from = __slot(0)
         var u = [0 as u32; 8]
         for i in 0..8 { u[i] = first[i] }
         // the 32 bytes of the step before, a one bit, zeros and the length: 96 bytes
@@ -146,11 +211,16 @@ fn pbkdf2(password: str, salt: str, rounds: i64) -> List<u8> {
             }
             for i in 0..8 { out[i] = out[i] ^ u[i] }
         }
+        __forget(from, 0)
     }
     return __words(out)
 }
 // Text to store instead of a password. Slow on purpose: about a quarter of a second.
 fn hash_password(password: str) -> str {
+    let from = __secret()
+    return __only(from, __password_text(password), 0)
+}
+fn __password_text(password: str) -> str {
     let salt = random_token(16)
     return "pbkdf2:600000:{salt}:{hex(pbkdf2(password, salt, 600000))}"
 }
@@ -159,7 +229,10 @@ fn check_password(password: str, stored: str) -> bool {
     if p.len != 4 or p[0] != "pbkdf2" { return false }
     let rounds = p[1].parse_int() ?? 0
     if rounds < 1 or rounds > 10000000 { return false }
-    return same_secret(hex(pbkdf2(password, p[2], rounds)), p[3])
+    let from = __secret()
+    let good = same_secret(hex(pbkdf2(password, p[2], rounds)), p[3])
+    __forget(from, 0)
+    return good
 }
 // Compares without revealing, through its duration, where two secrets differ.
 fn same_secret(a: str, b: str) -> bool {
@@ -207,6 +280,7 @@ fn __sha5(start: [8]u64, data: str, size: i64) -> List<u8> {
     var out = List<u8>{}
     var h = start
     scratch {
+        let from = __slot(0)
         let k = __K5
         // the last one or two blocks: the rest, a one bit, zeros and the length
         let full = data.len / 128
@@ -240,6 +314,7 @@ fn __sha5(start: [8]u64, data: str, size: i64) -> List<u8> {
             }
             for i in 0..8 { h[i] = h[i] +% s[i] }
         }
+        __forget(from, 0)
     }
     for i in 0..size { out.push((h[i / 8] >> (56 - i % 8 * 8) as u64 & 255) as u8) }
     return out
@@ -258,7 +333,9 @@ fn encrypt(key: str, data: str) -> str {
     var out = List<u8>{}
     out.push(1)                 // which way this was done, so that there can be others one day
     out.add(nonce)
-    out.add(seal(__sub_key(key, nonce), "\0\0\0\0{nonce[16..24]}", "", data))
+    let sub = __sub_key(key, nonce)
+    out.add(seal(sub, "\0\0\0\0{nonce[16..24]}", "", data))
+    __wipe_text(sub)
     return out.str()
 }
 // `none` if the key is another one, or if anything was changed. (Without its first byte, the mark of how it was done, a message is one of an older version, and still read.)
@@ -269,7 +346,10 @@ fn decrypt(key: str, sealed: str) -> ?str {
 }
 fn __unlock(key: str, sealed: str) -> ?str {
     if sealed.len < 40 { return none }
-    return unseal(__sub_key(key, sealed[0..24]), "\0\0\0\0{sealed[16..24]}", "", sealed[24..sealed.len])
+    let sub = __sub_key(key, sealed[0..24])
+    let data = unseal(sub, "\0\0\0\0{sealed[16..24]}", "", sealed[24..sealed.len])
+    __wipe_text(sub)
+    return data
 }
 fn __rl(x: u32, n: u32) -> u32 { return (x << n) | (x >> (32 - n)) }
 fn __quarter(mut s: [16]u32, a: i64, b: i64, c: i64, d: i64) {
@@ -296,12 +376,17 @@ fn __twenty(mut s: [16]u32) {
 }
 // The start: four fixed words, the key, then 16 bytes of counter and nonce.
 fn __chacha_words(key: str, tail: str) -> [16]u32 {
-    var s: [16]u32 = [0; 16]
-    let text = "expand 32-byte k{key}{tail}"
-    for i in 0..64 { s[i / 4] = s[i / 4] | (text[i] as u32) << (i % 4 * 8) as u32 }
+    var s: [16]u32 = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..32 { s[4 + i / 4] = s[4 + i / 4] | (key[i] as u32) << (i % 4 * 8) as u32 }
+    for i in 0..16 { s[12 + i / 4] = s[12 + i / 4] | (tail[i] as u32) << (i % 4 * 8) as u32 }
     return s
 }
 fn __sub_key(key: str, nonce: str) -> str {
+    let out = __deep_sub_key(key, nonce)
+    __wipe_stack(__NEAR)
+    return out
+}
+fn __deep_sub_key(key: str, nonce: str) -> str {
     var s = __chacha_words(key, nonce[0..16])
     __twenty(mut s)
     var b = List<u8>{}
@@ -311,6 +396,7 @@ fn __sub_key(key: str, nonce: str) -> str {
 // Mixes the key stream from block `from` on into the `n` bytes at `p`.
 fn __chacha(key: str, nonce: str, from: i64, p: i64, n: i64) {
     scratch {
+        let mark = __slot(0)
         var s = __chacha_words(key, "\0\0\0\0{nonce}")
         let block = [0; 8]
         for b in 0..(n + 63) / 64 {
@@ -324,6 +410,7 @@ fn __chacha(key: str, nonce: str, from: i64, p: i64, n: i64) {
             for w in 0..8 { __store(to + w * 8, __load(to + w * 8) ^ ((x[2 * w + 1] +% s[2 * w + 1]) as i64 << 32 | (x[2 * w] +% s[2 * w]) as i64)) }
             if size < 64 { __copy(at, to, size) }
         }
+        __forget(mark, 0)
     }
 }
 fn __poly_blocks(mut h: [5]u64, r: [5]u64, p: i64, n: i64) {
@@ -410,23 +497,39 @@ fn __poly(key: str, nonce: str, also: str, text: str) -> str {
 // ChaCha20-Poly1305 as protocols use it, with a nonce of 12 bytes that must never come twice with the same key: the hidden text and
 // 16 bytes more. `also` is not hidden, but must be the same again. For your own data `encrypt` is simpler and safer.
 fn seal(key: str, nonce: str, also: str, data: str) -> str {
+    let out = __deep_seal(key, nonce, also, data)
+    __wipe_stack(__NEAR)
+    return out
+}
+fn __deep_seal(key: str, nonce: str, also: str, data: str) -> str {
     var out = List<u8>{}
     out.add(data)
     __chacha(key, nonce, 1, __ptr(out.view()), data.len)
     var tag = [0, 0]
     scratch {
+        let from = __slot(0)
         let t = __poly(key, nonce, also, out.str())
         tag[0] = __load(__ptr(t.bytes))
         tag[1] = __load(__ptr(t.bytes) + 8)
+        __forget(from, 0)
     }
     out.add(__mem(__ptr(tag), 16))
     return out.str()
 }
 fn unseal(key: str, nonce: str, also: str, sealed: str) -> ?str {
+    let out = __deep_unseal(key, nonce, also, sealed)
+    __wipe_stack(__NEAR)
+    return out
+}
+fn __deep_unseal(key: str, nonce: str, also: str, sealed: str) -> ?str {
     if sealed.len < 16 { return none }
     let n = sealed.len - 16
     var good = false
-    scratch { good = same_secret(__poly(key, nonce, also, sealed[0..n]), sealed[n..sealed.len]) }
+    scratch {
+        let from = __slot(0)
+        good = same_secret(__poly(key, nonce, also, sealed[0..n]), sealed[n..sealed.len])
+        __forget(from, 0)
+    }
     if not good { return none }
     let out = __keep(sealed[0..n])
     __chacha(key, nonce, 1, __ptr(out.bytes), n)

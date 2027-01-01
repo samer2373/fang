@@ -51,15 +51,18 @@ fn random_bytes(n: i64) -> List<u8> {
     }
     var out = List<u8>{}
     out.append(b)
+    __wipe(__ptr(b), n)
     return out
 }
 // `n` random bytes as hexadecimal text, for session ids and keys: `random_token(16)`.
 fn random_token(n: i64) -> str {
     let hex = "0123456789abcdef"
     var out = List<u8>{}
-    for c in random_bytes(n) {
+    let all = random_bytes(n)
+    for c in all {
         out.push(hex[c / 16])
         out.push(hex[c % 16])
     }
+    __wipe(__ptr(all.view()), n)
     return out.str()
 }
