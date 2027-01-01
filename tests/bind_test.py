@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`fang bind`: tests/bind/odd.h is read, and every kind of thing in it used; then headers of the system. usage: bind_test.py FANG"""
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(prefix="fang-bind-"); done = 0
 for f in ("odd.h", "odd.c", "use.fang"): shutil.copy(f"{here}/bind/{f}", tmp)
@@ -16,6 +16,12 @@ c, o = go("check", "odd.fang"); ok("all of it", c == 0 or o.count("error[") == 1
 c, o = go("bind", "odd.h", "odd", "--", "-DODD_H"); ok("nothing in it", c == 1 and "declares nothing" in o, o)
 c, o = go("bind", "no_such.h", "x"); ok("no such header", c == 1 and "cannot read no_such.h" in o, o)
 c, o = go("bind", "odd.h"); ok("usage", c == 1 and "usage" in o, o)
+# macros that name each other twice, or hand each other on, become millions of words: left out, and quickly
+deep = "int f(int x);\n#define A0 1+1\n" + "".join(f"#define A{i} A{i-1}+A{i-1}\n" for i in range(1, 30)) + "#define D(x) x+x\n#define E " + "D(" * 26 + "1" + ")" * 26 + "\n#define P0(x, y) x+x+y\n" + "".join(f"#define P{i}(x, y) P{i-1}(P{i-1}(x, y), y)\n" for i in range(1, 9)) + "#define BIG P8(1, 2)\n#define SMALL P1(1, 2)\n#define SELF SELF+1\n"
+open(f"{tmp}/deep.h", "w").write(deep); t0 = time.time(); c, o = go("bind", "deep.h", "c", "-o", "deep.fang"); took = time.time() - t0
+made = open(f"{tmp}/deep.fang").read() if c == 0 else ""
+ok("macros that double", c == 0 and "20 macros would become more than 10000 words" in o and "const A11 = 4096" in made and "const SMALL = 10\n" in made and not re.search("const (A12|E|BIG) ", made) and "BIG" in made, o + made)
+ok("and not for long", took < 20, took)
 # whatever the headers of this system contain, what comes out must be right Fang, and the C compiler has compared all structs
 def system(h):
     n = re.sub(r"\W", "_", h) + ".fang"; c, o = go("bind", h, "c", "-o", n)
