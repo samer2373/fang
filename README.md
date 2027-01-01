@@ -59,6 +59,8 @@ fang hunt app.fang --grade      # attack the contracts, and plant bugs to see wh
 fang guide                      # the whole language in one page: give it to your agent
 fang new myapp                  # a web app with accounts, JSON API and storage to start from
 fang new --mcp mytools          # tools for an AI agent, as an MCP server
+fang build --lib fast.fang      # a library for Python and C; with --target wasm for JavaScript
+fang release app.fang           # packages for Linux, macOS and Windows, with checksums
 fang add github.com/someone/package
 ```
 
@@ -96,7 +98,7 @@ tests that start it and talk to it. [examples/chat](examples/chat) is a live cha
 Linux kernel keeps from doing anything but reading files and answering, and `fang audit` shows which calls use even that.
 
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
-survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
+survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (one search takes time in proportion to the text, whatever the pattern), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`, `std/work` (several slow things at once),
 `std/fs`, `std/csv`, `std/args` (options of a command line read into a struct; `--help` comes from its comments), `std/collections` (double-ended queue, heap, sorted map), `std/window` and `std/draw` (desktop windows, text and drawing), `std/ui` (buttons, fields, lists and dialogs in them), `std/image` (PNG and JPEG: read, resize, write). C libraries can be called directly, and `fang bind cairo.h cairo`
 writes the declarations from the header in a tenth of a second ([examples/sqlite](examples/sqlite) is written by hand). `fang fmt` tidies code, `fang lsp` gives any editor errors while you type, completion, hover, go to definition and renaming ([editors](editors/README.md)), and `docs/LANGUAGE.md` describes all of it.
@@ -248,7 +250,7 @@ fixed, and almost all have a regression test. [What they found](docs/ATTACKS.md)
 - No phones. Packages are plain git repositories without a central index, and there are hardly any yet. What a C header writes out as macros with arguments or
   inline functions, `fang bind` cannot use. Windows have no native menus and only Fang's own file dialog, and screen readers see nothing of them.
 - Encryption is Fang's own code: checked against published examples, OpenSSL, hundreds of changed messages and real servers, but not by
-  outside experts yet. It does not ask whether a certificate was revoked.
+  outside experts yet. It does not ask whether a certificate was revoked, and keys are not reliably wiped from memory after use.
 - The web server speaks HTTP/1.1, not HTTP/2, and with `std/https` only TLS 1.3. Handlers run one after another; slow work goes into
   `req.work(...)`, which runs beside the server. A request that crashes gets a 500 and the server goes on. On Windows slow work
   that uses the network or starts programs still makes others wait.
@@ -265,7 +267,7 @@ fixed, and almost all have a regression test. [What they found](docs/ATTACKS.md)
 - Safety is designed, tested and fuzzed, not formally proven. Version 0.1 had several holes that only outside attack found; assume some remain.
 - `hunt` finds bugs, it does not show their absence. It tries generic functions with whole numbers only,
   skips functions that take functions, and cannot meet very narrow `requires`.
-- `--allow` covers whole kinds of access, not single paths. `run` lets the started program do anything, and there is no lock in the kernel then.
+- `--allow read=DIR`, `write=DIR` and `connect=HOST:PORT` need Linux 5.13 or later; on other systems only whole kinds of access can be allowed, and only the compiler checks them. `run` lets the started program do anything, and there is no lock in the kernel then.
 - Not measured: Anthropic's Rattle, whose bootstrap needs 32 GB of memory and four to six hours. It proves programs down to their machine code, which Fang does not attempt.
 
 ## Licence
