@@ -433,7 +433,24 @@ fn Comp.slice_c(mut self, nd: Node) {
     self.w(")\{b{k}{self.ptr_field(bt)}+x{k},y{k}-x{k}\}; \})")
 }
 
+// A call during which nobody may give memory back, see `watch` in src/tidy.fang. It says so when its arguments are there: one of them may leave the function.
 fn Comp.call_c(mut self, nd: Node) {
+    if self.watched.len() == 0 or not self.watched.has(nd.pos) {
+        self.call_c1(nd, 0)
+        return
+    }
+    let k = self.fresh()
+    self.w("(\{ i64 g{k}=rt_get(58); ")
+    if nd.ty as i64 != self.t_void {
+        self.cty(nd.ty)
+        self.w(" w{k}=")
+    }
+    self.call_c1(nd, 1)
+    self.w("; rt_set(58,g{k}); ")
+    if nd.ty as i64 != self.t_void { self.w("w{k}; ") }
+    self.w("\})")
+}
+fn Comp.call_c1(mut self, nd: Node, gate: i64) {
     if self.carry.on and nd.flag != 4 and nd.ty as i64 == self.t_i64 {
         // (see src/carry.fang)
         let d = self.fns[self.insts[nd.x].decl]
@@ -455,8 +472,9 @@ fn Comp.call_c(mut self, nd: Node) {
         if self.impure(a) { imp += 1 }
         a = self.nodes[a].next
     }
-    let hoist = cnt > 1 and imp > 0
+    let hoist = (cnt > 1 or gate != 0) and imp > 0
     var ks = List<i64>{}
+    if gate != 0 and not hoist and nd.flag != 4 { self.w("(\{ rt_set(58,1); ") }
     if hoist {
         self.w("(\{ ")
         a = nd.b
@@ -471,6 +489,7 @@ fn Comp.call_c(mut self, nd: Node) {
             }
             a = self.nodes[a].next
         }
+        if gate != 0 and nd.flag != 4 { self.w("rt_set(58,1); ") }
     }
     var callee = 0
     if nd.flag == 4 {
@@ -478,7 +497,7 @@ fn Comp.call_c(mut self, nd: Node) {
         callee = self.fresh()
         self.w("(\{ void *f{callee}=")
         self.ex(nd.a)
-        self.w("; ((")
+        self.w(if gate != 0 { "; rt_set(58,1); ((" } else { "; ((" })
         self.cty(ft.elem)
         self.w("(*)(")
         for i in 0..ft.nargs {
@@ -499,7 +518,7 @@ fn Comp.call_c(mut self, nd: Node) {
         a = self.nodes[a].next
     }
     if callee != 0 { self.w(if i > 0 { ",f{callee}); \})" } else { "f{callee}); \})" }) } else { self.w(")") }
-    if hoist { self.w("; \})") }
+    if hoist or (gate != 0 and nd.flag != 4) { self.w("; \})") }
 }
 
 fn Comp.is_zero(self, n: i64) -> bool {
