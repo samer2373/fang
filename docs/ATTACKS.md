@@ -73,5 +73,8 @@ The worst of what was there in 1.0 and 1.1:
   as `mut`. It was repaired before any release.
 - RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
 
-Left as it is, and worth knowing: keys and passwords are not reliably wiped from memory; whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic
+Keys and what is made of them are wiped once they are not needed any more; `tests/wipe_test.py` searches the memory of running programs for them. What stays is what a program holds in a `str`, such as a password from a form, and what the system copies:
+[Secrets in memory](LANGUAGE.md#secrets-in-memory).
+
+Left as it is, and worth knowing: whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic
 time, as in Go and Rust; a name that leads to another address later (DNS rebinding) is not noticed by a local server; `show(ys[0..6], grow(mut ys))` may show the old or the new values; without Landlock (Linux 5.13) a program can read the variables of the one that started it.
