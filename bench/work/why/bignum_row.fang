@@ -1,0 +1,100 @@
+// Numbers of any size: limbs of 32 bits, the lowest first, without zeros at the top.
+fn trim(mut a: List<u32>) { while a.len > 0 and a[a.len - 1] == 0 { a.pop() } }
+fn add(a: List<u32>, b: List<u32>) -> List<u32> {
+    if a.len < b.len { return add(b, a) }
+    var out = [0 as u32; a.len]
+    var carry: u64 = 0
+    for i in 0..a.len {
+        let t = a[i] as u64 + (if i < b.len { b[i] as u64 } else { 0 }) + carry
+        out[i] = t as u32
+        carry = t >> 32
+    }
+    if carry > 0 { out.push(carry as u32) }
+    return out
+}
+fn sub(a: List<u32>, b: List<u32>) -> List<u32> {
+    var out = [0 as u32; a.len]
+    var borrow: i64 = 0
+    for i in 0..a.len {
+        let t = a[i] as i64 - (if i < b.len { b[i] as i64 } else { 0 }) - borrow
+        out[i] = t as u32
+        borrow = if t < 0 { 1 } else { 0 }
+    }
+    trim(mut out)
+    return out
+}
+fn mul(a: List<u32>, b: List<u32>) -> List<u32> {
+    var out = [0 as u32; a.len + b.len]
+    for i in 0..a.len {
+        let x = a[i] as u64
+        var carry: u64 = 0
+        let row = out.view_mut()[i..i + b.len]
+        for j in 0..b.len {
+            let t = x * b[j] as u64 + row[j] as u64 + carry
+            row[j] = t as u32
+            carry = t >> 32
+        }
+        out[i + b.len] = carry as u32
+    }
+    trim(mut out)
+    return out
+}
+fn mul_small(mut a: List<u32>, n: u32) {
+    var carry: u64 = 0
+    for i in 0..a.len {
+        let t = a[i] as u64 * n as u64 + carry
+        a[i] = t as u32
+        carry = t >> 32
+    }
+    if carry > 0 { a.push(carry as u32) }
+}
+fn decimal(a: List<u32>) -> str {
+    var rest = a
+    var parts: List<u32> = []
+    while rest.len > 0 {
+        var r: u64 = 0
+        var i = rest.len - 1
+        while i >= 0 {
+            let t = r << 32 | rest[i] as u64
+            rest[i] = (t / 1000000000) as u32
+            r = t % 1000000000
+            i -= 1
+        }
+        trim(mut rest)
+        parts.push(r as u32)
+    }
+    if parts.len == 0 { return "0" }
+    var out: List<u8> = []
+    out.add("{parts.pop()!}")
+    while let p = parts.pop() { out.add("{p:09}") }
+    return out.str()
+}
+fn fib(n: i64) -> List<u32> {
+    var a: List<u32> = []          // F(k)
+    var b: List<u32> = [1]         // F(k + 1)
+    var bit = 62
+    while bit >= 0 {
+        let c = mul(a, sub(add(b, b), a))
+        let d = add(mul(a, a), mul(b, b))
+        if n >> bit & 1 == 0 {
+            a = c
+            b = d
+        } else {
+            b = add(c, d)
+            a = d
+        }
+        bit -= 1
+    }
+    return a
+}
+fn show(name: str, s: str) {
+    var h = 0
+    for c in s { h = (h * 31 + c as i64) % 1000000007 }
+    print("{name}: {s.len} digits, {s[..20]}...{s[s.len - 20..]}, {h}")
+}
+fn main() {
+    show("fib(600000)", decimal(fib(600000)))
+    var f: List<u32> = [1]
+    for i in 2..=12000 { mul_small(mut f, i as u32) }
+    show("12000!", decimal(f))
+}

@@ -1,0 +1,139 @@
+// An ordered map from i64 to i64: a B-tree whose nodes lie in one Vec.
+priv const ORDER: u64 = 8    // a node has at most 2 * ORDER - 1 keys
+@derive(Copy)
+priv struct Node { n: u64, leaf: bool, keys: [i64; 15], vals: [i64; 15], kids: [u32; 16] }
+priv struct Tree { nodes: Vec<Node>, root: u64, count: u64 }
+
+priv fn new_node(leaf: bool) -> Node { Node { n: 0, leaf, keys: [0i64; 15], vals: [0i64; 15], kids: [0u32; 16] } }
+
+// The first place in the node whose key is not below `key`.
+priv fn place(x: Node, key: i64) -> u64 {
+    let i: u64 = 0
+    while i < x.n && x.keys[i] < key { i += 1 }
+    i
+}
+priv fn find(t: Tree, key: i64) -> Option<i64> {
+    let at = t.root
+    while true {
+        let x = t.nodes[at]
+        let i = place(x, key)
+        if i < x.n && x.keys[i] == key { return .Some(x.vals[i]) }
+        if x.leaf { return .None }
+        at = x.kids[i].to_u64()
+    }
+    .None
+}
+// Splits the full child `i` of `at`; its middle key moves up.
+priv fn split(mut t: Tree, at: u64, i: u64) {
+    let left = t.nodes[at].kids[i].to_u64()
+    let right = new_node(t.nodes[left].leaf)
+    right.n = ORDER - 1
+    for k in 0..ORDER - 1 {
+        right.keys[k] = t.nodes[left].keys[k + ORDER]
+        right.vals[k] = t.nodes[left].vals[k + ORDER]
+    }
+    for k in 0..ORDER { right.kids[k] = t.nodes[left].kids[k + ORDER] }
+    t.nodes[left].n = ORDER - 1
+    let key = t.nodes[left].keys[ORDER - 1]
+    let val = t.nodes[left].vals[ORDER - 1]
+    let k = t.nodes[at].n
+    while k > i {
+        t.nodes[at].keys[k] = t.nodes[at].keys[k - 1]
+        t.nodes[at].vals[k] = t.nodes[at].vals[k - 1]
+        t.nodes[at].kids[k + 1] = t.nodes[at].kids[k]
+        k -= 1
+    }
+    t.nodes[at].keys[i] = key
+    t.nodes[at].vals[i] = val
+    t.nodes[at].kids[i + 1] = t.nodes.len().to_u32()
+    t.nodes[at].n += 1
+    t.nodes.push(right)
+}
+priv fn insert(mut t: Tree, key: i64, val: i64) {
+    if t.nodes[t.root].n == 2 * ORDER - 1 {
+        let top = new_node(false)
+        top.kids[0] = t.root.to_u32()
+        t.nodes.push(top)
+        t.root = t.nodes.len() - 1
+        let root = t.root
+        split(mut t, root, 0)
+    }
+    let at = t.root
+    while true {
+        let i = place(t.nodes[at], key)
+        if i < t.nodes[at].n && t.nodes[at].keys[i] == key {
+            t.nodes[at].vals[i] = val
+            return
+        }
+        if t.nodes[at].leaf {
+            let k = t.nodes[at].n
+            while k > i {
+                t.nodes[at].keys[k] = t.nodes[at].keys[k - 1]
+                t.nodes[at].vals[k] = t.nodes[at].vals[k - 1]
+                k -= 1
+            }
+            t.nodes[at].keys[i] = key
+            t.nodes[at].vals[i] = val
+            t.nodes[at].n += 1
+            t.count += 1
+            return
+        }
+        if t.nodes[t.nodes[at].kids[i].to_u64()].n == 2 * ORDER - 1 {
+            split(mut t, at, i)
+            if t.nodes[at].keys[i] == key {
+                t.nodes[at].vals[i] = val
+                return
+            }
+            if t.nodes[at].keys[i] < key { i += 1 }
+        }
+        at = t.nodes[at].kids[i].to_u64()
+    }
+}
+// How many keys lie in lo..hi, and the sum of their values.
+priv fn range(nodes: [Node], at: u64, lo: i64, hi: i64) -> (i64, i64) {
+    let x = nodes[at]
+    let count: i64 = 0
+    let sum: i64 = 0
+    let i = place(x, lo)
+    while true {
+        if !x.leaf {
+            let (c, s) = range(nodes, x.kids[i].to_u64(), lo, hi)
+            count += c
+            sum += s
+        }
+        if i >= x.n || x.keys[i] >= hi { break }
+        count += 1
+        sum += x.vals[i]
+        i += 1
+    }
+    (count, sum)
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let t = Tree { nodes: [new_node(true)], root: 0, count: 0 }
+        let s: i64 = 3
+        for i in 0..1000000i64 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            insert(mut t, (s >> 8) % 4000000, i)
+        }
+        let found: i64 = 0
+        let sum: i64 = 0
+        for _ in 0..1000000i64 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            if find(t, (s >> 8) % 4000000) is .Some(v) {
+                found += 1
+                sum += v
+            }
+        }
+        std.sys.Stdio.write_out("${t.count} ${t.nodes.len()} $found $sum\n")?
+        found = 0
+        sum = 0
+        for i in 0..2000i64 {
+            let (c, v) = range(t.nodes, t.root, i * 1900, i * 1900 + 20000)
+            found += c
+            sum += v
+        }
+        std.sys.Stdio.write_out("$found $sum\n")?
+    }
+}

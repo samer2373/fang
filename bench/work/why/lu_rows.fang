@@ -1,0 +1,71 @@
+struct Random { s: i64 }
+fn Random.float(mut self) -> f64 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) as f64 / 4194304.0 - 1.0
+}
+// a = L * U in place, with rows swapped; gives the order of the rows, or none if the matrix is singular.
+fn factor(mut a: List<f64>, n: i64) -> ?List<i64> {
+    var order: List<i64> = []
+    for i in 0..n { order.push(i) }
+    for k in 0..n {
+        var p = k
+        for i in k + 1..n { if abs(a[i * n + k]) > abs(a[p * n + k]) { p = i } }
+        if a[p * n + k] == 0.0 { return none }
+        if p != k {
+            for j in 0..n { a.swap(k * n + j, p * n + j) }
+            order.swap(k, p)
+        }
+        for i in k + 1..n {
+            let all = a.view_mut()
+            let row = all[i * n..(i + 1) * n]
+            let top = all[k * n..(k + 1) * n]
+            let f = row[k] / top[k]
+            row[k] = f
+            for j in k + 1..n { row[j] -= f * top[j] }
+        }
+    }
+    return order
+}
+fn solve(lu: List<f64>, order: List<i64>, b: List<f64>) -> List<f64> {
+    let n = b.len
+    var x = [0.0; n]
+    for i in 0..n {
+        var s = b[order[i]]
+        for j in 0..i { s -= lu[i * n + j] * x[j] }
+        x[i] = s
+    }
+    var i = n - 1
+    while i >= 0 {
+        var s = x[i]
+        for j in i + 1..n { s -= lu[i * n + j] * x[j] }
+        x[i] = s / lu[i * n + i]
+        i -= 1
+    }
+    return x
+}
+fn main() {
+    let n = 1400
+    var r = Random{s: 8}
+    var a = [0.0; n * n]
+    for i in 0..n * n { a[i] = r.float() }
+    var b = [0.0; n]
+    for i in 0..n { b[i] = r.float() }
+    var lu = a
+    let order = factor(mut lu, n) else {
+        print("singular")
+        return
+    }
+    var total = 0.0
+    var worst = 0.0
+    for round in 0..20 {
+        let x = solve(lu, order, b)
+        for i in 0..n {
+            var s = -b[i]
+            for j in 0..n { s += a[i * n + j] * x[j] }
+            worst = max(worst, abs(s))
+        }
+        for v in x { total += v }
+        b[round] += 1.0
+    }
+    print("{total:.6} {worst < 0.00000001}")
+}

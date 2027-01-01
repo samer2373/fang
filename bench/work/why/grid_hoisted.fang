@@ -1,0 +1,41 @@
+use "std/collections"
+struct Step { dist: i32, at: i32 }
+
+fn main() {
+    let w = 2000
+    var s = 11
+    var cost = [0 as i32; w * w]
+    for i in 0..w * w {
+        s = (s * 1103515245 + 12345) % 2147483648
+        cost[i] = ((s >> 8) % 9 + 1) as i32
+    }
+    var dist = [i32.max; w * w]
+    var todo = heap<Step>(|a, b| a.dist < b.dist)
+    dist[0] = 0
+    todo.push(Step{dist: 0, at: 0})
+    let steps = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    while let st = todo.pop() {
+        let at = st.at as i64
+        if st.dist > dist[at] { continue }
+        let x = at % w
+        let y = at / w
+        for (dx, dy) in steps {
+            let nx = x + dx
+            let ny = y + dy
+            if nx < 0 or ny < 0 or nx >= w or ny >= w { continue }
+            let to = ny * w + nx
+            let d = st.dist + cost[to]
+            if d < dist[to] {
+                dist[to] = d
+                todo.push(Step{dist: d, at: to as i32})
+            }
+        }
+    }
+    var far: i32 = 0
+    var sum = 0
+    for d in dist {
+        far = max(far, d)
+        sum += d as i64
+    }
+    print("{dist[w * w - 1]} {far} {sum}")
+}

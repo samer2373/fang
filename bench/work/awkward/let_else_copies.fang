@@ -1,0 +1,10 @@
+enum Value { Int(i64), Arr(List<Value>) }
+fn main() {
+    var xs: List<Value> = []
+    for i in 0..1000 { xs.push(.Arr([.Int(i)])) }
+    let root: Value = .Arr(xs)
+    let .Arr(rows) = root else { return }
+    print(rows.len)
+    if let .Arr(again) = root { print(again.len) }
+    print(root == root)
+}

@@ -1,0 +1,6 @@
+fn main() {
+    let s = "a [x] b"
+        .replace("[x]", "1")
+        .upper()
+    print(s)
+}

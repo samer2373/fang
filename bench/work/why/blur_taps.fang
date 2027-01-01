@@ -1,0 +1,72 @@
+// Separable blur over an RGB image; the edges repeat the last pixel.
+const WEIGHTS: [9]u32 = [1, 8, 28, 56, 70, 56, 28, 8, 1]       // together 256
+struct Image { w: i64, h: i64, pixels: List<u8> }
+
+fn across(src: Image, mut dst: Image) {
+    let line = src.w * 3
+    var wide = [0 as u8; line + 24]                            // one row with four pixels more on each side
+    for y in 0..src.h {
+        let row = src.pixels[y * line..(y + 1) * line]
+        for k in 0..12 {
+            wide[k] = row[k % 3]
+            wide[line + 12 + k] = row[line - 3 + k % 3]
+        }
+        for i in 0..line { wide[12 + i] = row[i] }
+        let out = dst.pixels.view_mut()[y * line..(y + 1) * line]
+        let w0 = wide[0..0 + line]
+        let w1 = wide[3..3 + line]
+        let w2 = wide[6..6 + line]
+        let w3 = wide[9..9 + line]
+        let w4 = wide[12..12 + line]
+        let w5 = wide[15..15 + line]
+        let w6 = wide[18..18 + line]
+        let w7 = wide[21..21 + line]
+        let w8 = wide[24..24 + line]
+        for i in 0..line {
+            var sum: u32 = 128
+            sum += 1 * w0[i] as u32
+            sum += 8 * w1[i] as u32
+            sum += 28 * w2[i] as u32
+            sum += 56 * w3[i] as u32
+            sum += 70 * w4[i] as u32
+            sum += 56 * w5[i] as u32
+            sum += 28 * w6[i] as u32
+            sum += 8 * w7[i] as u32
+            sum += 1 * w8[i] as u32
+            out[i] = (sum >> 8) as u8
+        }
+    }
+}
+fn down(src: Image, mut dst: Image) {
+    let line = src.w * 3
+    var sums = [0 as u32; line]
+    for y in 0..src.h {
+        for i in 0..line { sums[i] = 128 }
+        for k in 0..9 {
+            let from = clamp(y + k - 4, 0, src.h - 1)
+            let row = src.pixels[from * line..(from + 1) * line]
+            let weight = WEIGHTS[k]
+            for i in 0..line { sums[i] += weight * row[i] as u32 }
+        }
+        let out = dst.pixels.view_mut()[y * line..(y + 1) * line]
+        for i in 0..line { out[i] = (sums[i] >> 8) as u8 }
+    }
+}
+fn main() {
+    let w = 2400
+    let h = 1600
+    var a = Image{w: w, h: h, pixels: [0 as u8; w * h * 3]}
+    var b = a
+    var s = 21
+    for i in 0..a.pixels.len {
+        s = (s * 1103515245 + 12345) % 2147483648
+        a.pixels[i] = (s >> 12) as u8
+    }
+    for round in 0..16 {
+        across(a, mut b)
+        down(b, mut a)
+    }
+    var hash = 0
+    for p in a.pixels { hash = (hash * 31 + p as i64) % 1000000007 }
+    print("{a.pixels[0]} {a.pixels[a.pixels.len / 2]} {hash}")
+}

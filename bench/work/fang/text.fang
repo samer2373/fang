@@ -1,0 +1,58 @@
+struct Random { s: i64 }
+fn Random.next(mut self, n: i64) -> i64 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) % n
+}
+
+const LETTER = `Dear [title] [name],
+
+thank you for your order number [order]. We have sent [count] pieces of "[item]" to [city] today.
+If [item] is not what you expected, [name], write to us within [days] days and name the number [order].
+
+with kind regards, the people of [shop]
+`
+
+// Each word with a capital letter at its beginning.
+fn title_case(s: str) -> str {
+    var out: List<u8> = []
+    for i, w in s.split(' ') {
+        if i > 0 { out.push(' ') }
+        if w.len > 0 {
+            out.add(w[..1].upper())
+            out.add(w[1..])
+        }
+    }
+    return out.str()
+}
+
+fn main() {
+    let names = ["anna maria berg", "li wei", "omar haddad", "jean luc petit", "eva lind", "tom de vries"]
+    let items = ["garden chair", "blue lamp", "set of knives", "wool blanket", "tea pot"]
+    let cities = ["lisbon", "new york", "den haag", "kyoto", "buenos aires"]
+    var r = Random{s: 7}
+    var total = 0
+    var h = 0
+    var longest = 0
+    var page: List<str> = []
+    for i in 0..400000 {
+        let item = items[r.next(5)]
+        var letter = LETTER.replace("[title]", if r.next(2) == 0 { "Ms" } else { "Mr" })
+        letter = letter.replace("[name]", title_case(names[r.next(6)]))
+        letter = letter.replace("[order]", "{i + 1000}")
+        letter = letter.replace("[count]", "{r.next(20) + 1}")
+        letter = letter.replace("[item]", item)
+        letter = letter.replace("[city]", title_case(cities[r.next(5)]))
+        letter = letter.replace("[days]", "{r.next(30) + 7}")
+        letter = letter.replace("[shop]", "Corner & Sons")
+        let lines = letter.trim().split('\n')
+        longest = max(longest, lines[2].len)
+        page.push(lines.join("<br>"))
+        if page.len == 100 {
+            let all = page.join("\n")
+            total += all.len
+            for c in all { h = (h * 31 + c as i64) % 1000000007 }
+            page = []
+        }
+    }
+    print("{total} {longest} {h}")
+}

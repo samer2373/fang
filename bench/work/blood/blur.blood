@@ -1,0 +1,57 @@
+// Separable blur over an RGB image; the edges repeat the last pixel.
+priv const WEIGHTS: [u32; 9] = [1, 8, 28, 56, 70, 56, 28, 8, 1]    // together 256
+priv struct Image { w: u64, h: u64, pixels: Vec<u8> }
+
+priv fn across(src: Image, mut dst: Image) {
+    let line = src.w * 3
+    let wide = Vec.filled<u8>(line + 24, 0)    // one row with four pixels more on each side
+    for y in 0..src.h {
+        let row = src.pixels.view_of()[y * line..(y + 1) * line]
+        for k in 0..12u64 {
+            wide[k] = row[k % 3]
+            wide[line + 12 + k] = row[line - 3 + k % 3]
+        }
+        wide.copy_from_slice(12, row, 0, line)
+        let out = dst.pixels.slice_mut(y * line, (y + 1) * line)
+        for i in 0..line {
+            let sum: u32 = 128
+            for k in 0..9u64 { sum += WEIGHTS[k] * wide[i + k * 3].to_u32() }
+            out[i] = (sum >> 8).to_u8()
+        }
+    }
+}
+priv fn down(src: Image, mut dst: Image) {
+    let line = src.w * 3
+    let sums = Vec.filled<u32>(line, 0)
+    for y in 0..src.h {
+        for i in 0..line { sums[i] = 128 }
+        for k in 0..9u64 {
+            let from = if y + k < 4 { 0 } else { std.num.min(y + k - 4, src.h - 1) }
+            let row = src.pixels.view_of()[from * line..(from + 1) * line]
+            let weight = WEIGHTS[k]
+            for i in 0..line { sums[i] += weight * row[i].to_u32() }
+        }
+        let out = dst.pixels.slice_mut(y * line, (y + 1) * line)
+        for i in 0..line { out[i] = (sums[i] >> 8).to_u8() }
+    }
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let w: u64 = 2400
+        let h: u64 = 1600
+        let a = Image { w, h, pixels: Vec.filled(w * h * 3, 0) }
+        let b = Image { w, h, pixels: Vec.filled(w * h * 3, 0) }
+        let s: i64 = 21
+        for i in 0..a.pixels.len() {
+            s = (s * 1103515245 + 12345) % 2147483648
+            a.pixels[i] = (s >> 12).to_u8()
+        }
+        for _ in 0..16u64 {
+            across(a, mut b)
+            down(b, mut a)
+        }
+        let hash: i64 = 0
+        for p in a.pixels { hash = (hash * 31 + p.to_i64()) % 1000000007 }
+        std.sys.Stdio.write_out("${a.pixels[0]} ${a.pixels[a.pixels.len() / 2]} $hash\n")?
+    }
+}

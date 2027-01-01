@@ -1,0 +1,14 @@
+fn kind(c: u8) -> i64 {
+    match c {
+        'a' => { return 1 }
+        else => { panic("no such kind") }
+    }
+}
+fn first(xs: []i64) -> i64 {
+    var i = 0
+    while true {
+        if xs[i] > 0 { return i }
+        i += 1
+    }
+}
+fn main() { print(kind('a') + first([0, 3])) }

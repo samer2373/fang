@@ -1,0 +1,73 @@
+struct Complex { re: f64, im: f64 }
+
+// `turns` holds e^(-2 pi i k / n) for k below n / 2.
+fn table(n: i64) -> List<Complex> {
+    var out: List<Complex> = []
+    for k in 0..n / 2 {
+        let a = -2.0 * PI * k as f64 / n as f64
+        out.push(Complex{re: cos(a), im: sin(a)})
+    }
+    return out
+}
+fn fft(mut a: List<Complex>, turns: List<Complex>, back: bool) {
+    let n = a.len
+    var j = 0
+    for i in 1..n {
+        var bit = n >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j { a.swap(i, j) }
+    }
+    var len = 2
+    while len <= n {
+        let half = len / 2
+        let step = n / len
+        var from = 0
+        while from < n {
+            for k in 0..half {
+                let t = turns[k * step]
+                let im = if back { -t.im } else { t.im }
+                let x = a[from + k]
+                let y = a[from + k + half]
+                let re2 = y.re * t.re - y.im * im
+                let im2 = y.re * im + y.im * t.re
+                a[from + k] = Complex{re: x.re + re2, im: x.im + im2}
+                a[from + k + half] = Complex{re: x.re - re2, im: x.im - im2}
+            }
+            from += len
+        }
+        len *= 2
+    }
+    if back {
+        for i in 0..n {
+            a[i].re /= n as f64
+            a[i].im /= n as f64
+        }
+    }
+}
+fn main() {
+    let n = 1 << 20
+    let turns = table(n)
+    var s = 17
+    var signal: List<Complex> = []
+    for i in 0..n {
+        s = (s * 1103515245 + 12345) % 2147483648
+        signal.push(Complex{re: (s >> 8) as f64 / 8388608.0 - 0.5, im: 0.0})
+    }
+    var a = signal
+    for round in 0..3 {
+        fft(mut a, turns, false)
+        if round == 0 {
+            var power = 0.0
+            for x in a { power += x.re * x.re + x.im * x.im }
+            print("{a[1].re:.6} {a[1].im:.6} {a[n / 3].re:.6} {power / n as f64:.6}")
+        }
+        fft(mut a, turns, true)
+    }
+    var worst = 0.0
+    for i in 0..n { worst = max(worst, abs(a[i].re - signal[i].re)) }
+    print("{worst < 0.000000000001}")
+}

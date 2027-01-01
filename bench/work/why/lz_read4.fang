@@ -1,0 +1,103 @@
+struct Random { s: i64 }
+fn Random.next(mut self, n: i64) -> i64 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) % n
+}
+
+// Packed: for each step the number of plain bytes, those bytes, the length of the match (0 at the end), its distance in two bytes.
+const WINDOW = 65535
+const SHORTEST = 4
+
+fn read4(s: []u8, i: i64) -> u32 { 
+    let b = s[i..i + 4]
+    return b[0] as u32 | b[1] as u32 << 8 | b[2] as u32 << 16 | b[3] as u32 << 24
+ }
+fn slot(x: u32) -> i64 { return (x *% 2654435761 >> 16) as i64 }
+
+fn put_number(mut out: List<u8>, n: i64) {
+    var x = n
+    while x >= 128 {
+        out.push((x & 127 | 128) as u8)
+        x = x >> 7
+    }
+    out.push(x as u8)
+}
+fn pack(src: []u8) -> List<u8> {
+    var out: List<u8> = []
+    var last = [-1 as i32; 1 << 16]
+    var i = 0
+    var plain = 0                  // where the bytes begin that are not written yet
+    while i + SHORTEST <= src.len {
+        let x = read4(src, i)
+        let h = slot(x)
+        let at = last[h] as i64
+        last[h] = i as i32
+        if at < 0 or i - at > WINDOW or read4(src, at) != x {
+            i += 1
+            continue
+        }
+        var n = SHORTEST
+        while i + n < src.len and src[at + n] == src[i + n] { n += 1 }
+        put_number(mut out, i - plain)
+        out.append(src[plain..i])
+        put_number(mut out, n)
+        out.push((i - at & 255) as u8)
+        out.push((i - at >> 8) as u8)
+        i += n
+        plain = i
+    }
+    put_number(mut out, src.len - plain)
+    out.append(src[plain..])
+    put_number(mut out, 0)
+    return out
+}
+
+struct Input { bytes: []u8, at: i64 }
+fn Input.number(mut self) -> i64 {
+    var n = 0
+    var shift = 0
+    while true {
+        let b = self.bytes[self.at] as i64
+        self.at += 1
+        n |= (b & 127) << shift
+        if b < 128 { return n }
+        shift += 7
+    }
+    return n
+}
+fn unpack(src: []u8) -> List<u8> {
+    var out: List<u8> = []
+    var r = Input{bytes: src}
+    while true {
+        let plain = r.number()
+        out.append(src[r.at..r.at + plain])
+        r.at += plain
+        let n = r.number()
+        if n == 0 { return out }
+        let from = out.len - (src[r.at] as i64 | src[r.at + 1] as i64 << 8)
+        r.at += 2
+        for k in 0..n { out.push(out[from + k]) }
+    }
+    return out
+}
+
+fn main() {
+    var r = Random{s: 99}
+    var words: List<str> = []
+    for i in 0..3000 {
+        var w: List<u8> = []
+        for k in 0..r.next(8) + 2 { w.push('a' + r.next(26) as u8) }
+        words.push(w.str())
+    }
+    var text: List<u8> = []
+    while text.len < 24000000 {
+        let a = r.next(3000)
+        text.add(words[a * r.next(3000) / 3000])
+        text.push(if r.next(12) == 0 { '\n' } else { ' ' })
+    }
+    let small = pack(text)
+    let back = unpack(small)
+    var h = 0
+    for b in small { h = (h * 31 + b as i64) % 1000000007 }
+    print("{text.len} {small.len} {back == text} {h}")
+}

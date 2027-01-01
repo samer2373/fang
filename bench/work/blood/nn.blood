@@ -1,0 +1,94 @@
+// A network with one hidden layer, trained one example at a time. Weights of a layer lie in one Vec, a row for each input.
+priv fn next_float(mut s: i64) -> f32 {
+    s = (s * 1103515245 + 12345) % 2147483648
+    (s >> 8).to_f32() / 4194304.0 - 1.0
+}
+priv struct Layer { ins: u64, outs: u64, weights: Vec<f32>, bias: Vec<f32> }
+
+priv fn new_layer(ins: u64, outs: u64, mut s: i64) -> Layer {
+    let weights = Vec.with_capacity<f32>(ins * outs)
+    for _ in 0..ins * outs { weights.push(next_float(mut s) * 0.1) }
+    Layer { ins, outs, weights, bias: Vec.filled(outs, 0.0) }
+}
+priv fn forward(l: Layer, x: [f32], mut out: [f32]) {
+    let outs = l.outs
+    for j in 0..outs { out[j] = l.bias[j] }
+    for i in 0..l.ins {
+        let row = l.weights.view_of()[i * outs..(i + 1) * outs]
+        let v = x[i]
+        for j in 0..outs { out[j] += v * row[j] }
+    }
+}
+// `err` is what each output should change by; `out` gets the same for the inputs.
+priv fn back(l: Layer, err: [f32], mut out: [f32]) {
+    let outs = l.outs
+    for i in 0..l.ins {
+        let row = l.weights.view_of()[i * outs..(i + 1) * outs]
+        let sum: f32 = 0.0
+        for j in 0..outs { sum += row[j] * err[j] }
+        out[i] = sum
+    }
+}
+priv fn learn(mut l: Layer, x: [f32], err: [f32], rate: f32) {
+    let outs = l.outs
+    for i in 0..l.ins {
+        let row = l.weights.slice_mut(i * outs, (i + 1) * outs)
+        let v = x[i] * rate
+        for j in 0..outs { row[j] += v * err[j] }
+    }
+    for j in 0..outs { l.bias[j] += err[j] * rate }
+}
+priv fn best(x: [f32]) -> u64 {
+    let at: u64 = 0
+    for i in 0..x.len() { if x[i] > x[at] { at = i } }
+    at
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let ins: u64 = 128
+        let hidden: u64 = 96
+        let outs: u64 = 10
+        let count: u64 = 2000
+        let s: i64 = 31
+        let teacher = new_layer(ins, outs, mut s)
+        let data = Vec.filled<f32>(count * ins, 0.0)
+        for i in 0..data.len() { data[i] = next_float(mut s) }
+        let labels = Vec.filled<u64>(count, 0)
+        let out = Vec.filled<f32>(outs, 0.0)
+        for n in 0..count {
+            forward(teacher, data.view_of()[n * ins..(n + 1) * ins], mut out.view_of_mut())
+            labels[n] = best(out)
+        }
+        let first = new_layer(ins, hidden, mut s)
+        let second = new_layer(hidden, outs, mut s)
+        let mid = Vec.filled<f32>(hidden, 0.0)
+        let err = Vec.filled<f32>(outs, 0.0)
+        let mid_err = Vec.filled<f32>(hidden, 0.0)
+        let loss: f32 = 0.0
+        let right: u64 = 0
+        for _ in 0..90u64 {
+            loss = 0.0
+            right = 0
+            for n in 0..count {
+                let x = data.view_of()[n * ins..(n + 1) * ins]
+                forward(first, x, mut mid.view_of_mut())
+                for j in 0..hidden { if mid[j] < 0.0 { mid[j] = 0.0 } }
+                forward(second, mid, mut out.view_of_mut())
+                if best(out) == labels[n] { right += 1 }
+                for j in 0..outs {
+                    let want: f32 = if j == labels[n] { 1.0 } else { 0.0 }
+                    err[j] = want - out[j]
+                    loss += err[j] * err[j]
+                }
+                back(second, err, mut mid_err.view_of_mut())
+                learn(mut second, mid, err, 0.01)
+                for j in 0..hidden { if mid[j] <= 0.0 { mid_err[j] = 0.0 } }
+                learn(mut first, x, mid_err, 0.01)
+            }
+        }
+        let all = ((loss / count.to_f32()).to_f64() * 100000.0).round().to_u64()
+        let part = "${all % 100000 + 100000}"
+        std.sys.Stdio.write_out("${all / 100000}.${part[1..6]} $right\n")?
+    }
+}

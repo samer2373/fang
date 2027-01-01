@@ -1,0 +1,99 @@
+// Many words at once in a long text (Aho and Corasick).
+// The same draws as in the other languages.
+priv fn draw(mut s: i64, n: i64) -> i64 {
+    s = (s * 1103515245 + 12345) % 2147483648
+    (s >> 8) % n
+}
+priv struct Finder {
+    next: Vec<i32>    // 256 for each state
+    word: Vec<i32>    // the word that ends here, or -1
+    more: Vec<i32>    // the next shorter state in which a word ends, or 0
+}
+priv fn finder(words: [Vec<u8>]) -> Finder {
+    let next = Vec.filled<i32>(256, 0)
+    let word: Vec<i32> = [-1]
+    for n in 0..words.len() {
+        let at: u64 = 0
+        for c in words[n] {
+            let p = at * 256 + c.to_u64()
+            if next[p] == 0 {
+                next[p] = word.len().to_i32()
+                for _ in 0..256u64 { next.push(0) }
+                word.push(-1)
+            }
+            at = next[p].to_u64()
+        }
+        word[at] = n.to_i32()
+    }
+    let fall = Vec.filled<i32>(word.len(), 0)
+    let more = Vec.filled<i32>(word.len(), 0)
+    let queue: Vec<u64> = []
+    for c in 0..256u64 { if next[c] != 0 { queue.push(next[c].to_u64()) } }
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head]
+        head += 1
+        let f = fall[at].to_u64()
+        more[at] = if word[f] >= 0 { f.to_i32() } else { more[f] }
+        for c in 0..256u64 {
+            let to = next[at * 256 + c].to_u64()
+            if to == 0 {
+                next[at * 256 + c] = next[f * 256 + c]
+            } else {
+                fall[to] = next[f * 256 + c]
+                queue.push(to)
+            }
+        }
+    }
+    Finder { next, word, more }
+}
+priv fn word_of(mut s: i64, least: i64, more: i64) -> Vec<u8> {
+    let w: Vec<u8> = []
+    for _ in 0..draw(mut s, more) + least { w.push((97 + draw(mut s, 26)).to_u8()) }
+    w
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let s: i64 = 2027
+        let vocabulary: Vec<Vec<u8>> = []
+        for _ in 0..20000u64 { vocabulary.push(word_of(mut s, 2, 9)) }
+        let wanted: Set<Vec<u8>> = Set.new()
+        let words: Vec<Vec<u8>> = []
+        while words.len() < 400 {
+            let w = if draw(mut s, 4) == 0 { word_of(mut s, 2, 2) } else { vocabulary[draw(mut s, 20000).to_u64()].clone() }
+            if wanted.insert(w.clone()) { words.push(move w) }
+        }
+        let text: Vec<u8> = []
+        while text.len() < 60000000 {
+            text.push_bytes(vocabulary[draw(mut s, 20000).to_u64()])
+            text.push(if draw(mut s, 10) == 0 { '\n' } else { ' ' })
+        }
+        let f = finder(words)
+        let hits = Vec.filled<i64>(words.len(), 0)
+        let lines: i64 = 0
+        let in_line = false
+        let at: u64 = 0
+        for c in text {
+            if c == '\n' {
+                if in_line { lines += 1 }
+                in_line = false
+            }
+            at = f.next[at * 256 + c.to_u64()].to_u64()
+            let e = if f.word[at] >= 0 { at } else { f.more[at].to_u64() }
+            while e != 0 {
+                hits[f.word[e].to_u64()] += 1
+                in_line = true
+                e = f.more[e].to_u64()
+            }
+        }
+        let total: i64 = 0
+        let top: u64 = 0
+        for i in 0..hits.len() {
+            total += hits[i]
+            if hits[i] > hits[top] { top = i }
+        }
+        let name = words[top].to_str() ?? ""
+        std.sys.Stdio.write_out("${f.word.len()} $total $lines $name ${hits[top]}\n")?
+    }
+}

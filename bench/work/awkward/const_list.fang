@@ -1,0 +1,12 @@
+// The same table as a constant and as a variable before the loop: the constant is made anew in every round.
+const STEPS = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+struct Holder { f: fn(i64) -> i64, n: i64 }
+fn main() {
+    var h = Holder{f: |x| x + 1, n: 0}
+    var sum = 0
+    for i in 0..5000000 {
+        for (a, b) in STEPS { sum += a * i - b }
+        h.n += 1
+    }
+    print("{sum} {h.n}")
+}

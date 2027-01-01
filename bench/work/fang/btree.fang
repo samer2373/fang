@@ -1,0 +1,132 @@
+// An ordered map from i64 to i64: a B-tree whose nodes lie in one list.
+const ORDER = 8            // a node has at most 2 * ORDER - 1 keys
+struct Node { n: i64, leaf: bool, keys: [15]i64, vals: [15]i64, kids: [16]i32 }
+struct Tree { nodes: List<Node>, root: i64, len: i64 }
+
+fn tree() -> Tree { return Tree{nodes: [Node{leaf: true}]} }
+
+// The first place in the node whose key is not below `key`.
+fn Node.place(self, key: i64) -> i64 {
+    var i = 0
+    while i < self.n and self.keys[i] < key { i += 1 }
+    return i
+}
+fn Tree.get(self, key: i64) -> ?i64 {
+    var at = self.root
+    while true {
+        let i = self.nodes[at].place(key)
+        if i < self.nodes[at].n and self.nodes[at].keys[i] == key { return self.nodes[at].vals[i] }
+        if self.nodes[at].leaf { return none }
+        at = self.nodes[at].kids[i] as i64
+    }
+    return none
+}
+// Splits the full child `i` of `at`; its middle key moves up.
+fn Tree.split(mut self, at: i64, i: i64) {
+    let left = self.nodes[at].kids[i] as i64
+    var right = Node{n: ORDER - 1, leaf: self.nodes[left].leaf}
+    for k in 0..ORDER - 1 {
+        right.keys[k] = self.nodes[left].keys[k + ORDER]
+        right.vals[k] = self.nodes[left].vals[k + ORDER]
+    }
+    for k in 0..ORDER { right.kids[k] = self.nodes[left].kids[k + ORDER] }
+    self.nodes[left].n = ORDER - 1
+    let key = self.nodes[left].keys[ORDER - 1]
+    let val = self.nodes[left].vals[ORDER - 1]
+    var k = self.nodes[at].n
+    while k > i {
+        self.nodes[at].keys[k] = self.nodes[at].keys[k - 1]
+        self.nodes[at].vals[k] = self.nodes[at].vals[k - 1]
+        self.nodes[at].kids[k + 1] = self.nodes[at].kids[k]
+        k -= 1
+    }
+    self.nodes[at].keys[i] = key
+    self.nodes[at].vals[i] = val
+    self.nodes[at].kids[i + 1] = self.nodes.len as i32
+    self.nodes[at].n += 1
+    self.nodes.push(right)
+}
+fn Tree.set(mut self, key: i64, val: i64) {
+    if self.nodes[self.root].n == 2 * ORDER - 1 {
+        var top = Node{leaf: false}
+        top.kids[0] = self.root as i32
+        self.nodes.push(top)
+        self.root = self.nodes.len - 1
+        self.split(self.root, 0)
+    }
+    var at = self.root
+    while true {
+        var i = self.nodes[at].place(key)
+        if i < self.nodes[at].n and self.nodes[at].keys[i] == key {
+            self.nodes[at].vals[i] = val
+            return
+        }
+        if self.nodes[at].leaf {
+            var k = self.nodes[at].n
+            while k > i {
+                self.nodes[at].keys[k] = self.nodes[at].keys[k - 1]
+                self.nodes[at].vals[k] = self.nodes[at].vals[k - 1]
+                k -= 1
+            }
+            self.nodes[at].keys[i] = key
+            self.nodes[at].vals[i] = val
+            self.nodes[at].n += 1
+            self.len += 1
+            return
+        }
+        if self.nodes[self.nodes[at].kids[i] as i64].n == 2 * ORDER - 1 {
+            self.split(at, i)
+            if self.nodes[at].keys[i] == key {
+                self.nodes[at].vals[i] = val
+                return
+            }
+            if self.nodes[at].keys[i] < key { i += 1 }
+        }
+        at = self.nodes[at].kids[i] as i64
+    }
+}
+// How many keys lie in lo..hi, and the sum of their values.
+fn Tree.range(self, at: i64, lo: i64, hi: i64) -> (i64, i64) {
+    var count = 0
+    var sum = 0
+    var i = self.nodes[at].place(lo)
+    while true {
+        if not self.nodes[at].leaf {
+            let (c, s) = self.range(self.nodes[at].kids[i] as i64, lo, hi)
+            count += c
+            sum += s
+        }
+        if i >= self.nodes[at].n or self.nodes[at].keys[i] >= hi { return (count, sum) }
+        count += 1
+        sum += self.nodes[at].vals[i]
+        i += 1
+    }
+    return (count, sum)
+}
+
+fn main() {
+    var t = tree()
+    var s = 3
+    for i in 0..1000000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        t.set((s >> 8) % 4000000, i)
+    }
+    var found = 0
+    var sum = 0
+    for i in 0..1000000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        if let v = t.get((s >> 8) % 4000000) {
+            found += 1
+            sum += v
+        }
+    }
+    print("{t.len} {t.nodes.len} {found} {sum}")
+    var count = 0
+    sum = 0
+    for i in 0..2000 {
+        let (c, v) = t.range(t.root, i * 1900, i * 1900 + 20000)
+        count += c
+        sum += v
+    }
+    print("{count} {sum}")
+}

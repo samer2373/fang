@@ -1,0 +1,80 @@
+@derive(Copy)
+priv struct Complex { re: f64, im: f64 }
+
+// `turns` holds e^(-2 pi i k / n) for k below n / 2.
+priv fn table(n: u64) -> Vec<Complex> {
+    let out = Vec.with_capacity<Complex>(n / 2)
+    for k in 0..n / 2 {
+        let a = -2.0 * std.f64.PI * k.to_f64() / n.to_f64()
+        out.push(Complex { re: a.cos(), im: a.sin() })
+    }
+    out
+}
+priv fn fft(mut a: [Complex], turns: [Complex], back: bool) {
+    let n = a.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j { a.swap(i, j) }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let half = len / 2
+        let step = n / len
+        let from: u64 = 0
+        while from < n {
+            for k in 0..half {
+                let t = turns[k * step]
+                let im = if back { -t.im } else { t.im }
+                let x = a[from + k]
+                let y = a[from + k + half]
+                let re2 = y.re * t.re - y.im * im
+                let im2 = y.re * im + y.im * t.re
+                a[from + k] = Complex { re: x.re + re2, im: x.im + im2 }
+                a[from + k + half] = Complex { re: x.re - re2, im: x.im - im2 }
+            }
+            from += len
+        }
+        len *= 2
+    }
+    if back {
+        let d = n.to_f64()
+        for i in 0..n { a[i] = Complex { re: a[i].re / d, im: a[i].im / d } }
+    }
+}
+priv fn six(x: f64) -> str {
+    let v = (x.abs() * 1000000.0).round().to_u64()
+    let part = "${v % 1000000 + 1000000}"
+    let sign = if x < 0.0 { "-" } else { "" }
+    "$sign${v / 1000000}.${part[1..7]}"
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let n: u64 = 1048576
+        let turns = table(n)
+        let s: i64 = 17
+        let signal = Vec.with_capacity<Complex>(n)
+        for _ in 0..n {
+            s = (s * 1103515245 + 12345) % 2147483648
+            signal.push(Complex { re: (s >> 8).to_f64() / 8388608.0 - 0.5, im: 0.0 })
+        }
+        let a = signal.clone()
+        for round in 0..3u64 {
+            fft(mut a.view_of_mut(), turns, false)
+            if round == 0 {
+                let power: f64 = 0.0
+                for x in a { power += x.re * x.re + x.im * x.im }
+                std.sys.Stdio.write_out("${six(a[1].re)} ${six(a[1].im)} ${six(a[n / 3].re)} ${six(power / n.to_f64())}\n")?
+            }
+            fft(mut a.view_of_mut(), turns, true)
+        }
+        let worst: f64 = 0.0
+        for i in 0..n { worst = worst.max((a[i].re - signal[i].re).abs()) }
+        std.sys.Stdio.write_out("${worst < 0.000000000001}\n")?
+    }
+}

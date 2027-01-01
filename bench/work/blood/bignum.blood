@@ -1,0 +1,118 @@
+// Numbers of any size: limbs of 32 bits, the lowest first, without zeros at the top.
+priv fn trim(mut a: Vec<u32>) {
+    let n = a.len()
+    while n > 0 && a[n - 1] == 0 { n -= 1 }
+    a.truncate(n)
+}
+priv fn limb(a: [u32], i: u64) -> u64 { if i < a.len() { a[i].to_u64() } else { 0 } }
+priv fn add(a: [u32], b: [u32]) -> Vec<u32> {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let out: Vec<u32> = Vec.with_capacity(n + 1)
+    let carry: u64 = 0
+    for i in 0..n {
+        let t = limb(a, i) + limb(b, i) + carry
+        out.push(t.to_u32())
+        carry = t >> 32
+    }
+    if carry > 0 { out.push(carry.to_u32()) }
+    out
+}
+priv fn sub(a: [u32], b: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(a.len())
+    let borrow: i64 = 0
+    for i in 0..a.len() {
+        let t = a[i].to_i64() - limb(b, i).to_i64() - borrow
+        out.push(t.to_u32())
+        borrow = if t < 0 { 1 } else { 0 }
+    }
+    trim(mut out)
+    out
+}
+priv fn mul(a: [u32], b: [u32]) -> Vec<u32> {
+    let out = Vec.filled<u32>(a.len() + b.len(), 0)
+    for i in 0..a.len() {
+        let x = a[i].to_u64()
+        let carry: u64 = 0
+        for j in 0..b.len() {
+            let t = x * b[j].to_u64() + out[i + j].to_u64() + carry
+            out[i + j] = t.to_u32()
+            carry = t >> 32
+        }
+        out[i + b.len()] = carry.to_u32()
+    }
+    trim(mut out)
+    out
+}
+priv fn mul_small(mut a: Vec<u32>, n: u32) {
+    let carry: u64 = 0
+    for i in 0..a.len() {
+        let t = a[i].to_u64() * n.to_u64() + carry
+        a[i] = t.to_u32()
+        carry = t >> 32
+    }
+    if carry > 0 { a.push(carry.to_u32()) }
+}
+priv fn decimal(a: Vec<u32>) -> Vec<u8> {
+    let rest = a.clone()
+    let parts: Vec<u32> = []
+    while rest.len() > 0 {
+        let r: u64 = 0
+        let i = rest.len()
+        while i > 0 {
+            i -= 1
+            let t = r << 32 | rest[i].to_u64()
+            rest[i] = (t / 1000000000).to_u32()
+            r = t % 1000000000
+        }
+        trim(mut rest)
+        parts.push(r.to_u32())
+    }
+    let out: Vec<u8> = []
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let p = parts[i].to_u64()
+        if i + 1 < parts.len() {
+            let unit: u64 = 100000000
+            while unit > 1 && p < unit {
+                out.push_byte('0')
+                unit /= 10
+            }
+        }
+        out.push_u64(p)
+    }
+    out
+}
+priv fn fib(n: u64) -> Vec<u32> {
+    let a: Vec<u32> = []     // F(k)
+    let b: Vec<u32> = [1]    // F(k + 1)
+    let bit: u64 = 63
+    while bit > 0 {
+        bit -= 1
+        let c = mul(a, sub(add(b, b), a))
+        let d = add(mul(a, a), mul(b, b))
+        if (n >> bit) & 1 == 0 {
+            a = move c
+            b = move d
+        } else {
+            b = add(c, d)
+            a = move d
+        }
+    }
+    a
+}
+priv fn show(name: str, s: Vec<u8>) -> str {
+    let h: i64 = 0
+    for c in s { h = (h * 31 + c.to_i64()) % 1000000007 }
+    let first = s.to_str_range(0, 20) ?? ""
+    let last = s.to_str_range(s.len() - 20, s.len()) ?? ""
+    "$name: ${s.len()} digits, $first...$last, $h\n"
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(show("fib(600000)", decimal(fib(600000))))?
+        let f: Vec<u32> = [1]
+        for i in 2..=12000u32 { mul_small(mut f, i) }
+        std.sys.Stdio.write_out(show("12000!", decimal(f)))?
+    }
+}

@@ -1,0 +1,41 @@
+// The same draws as in the other languages.
+priv fn draw(mut s: i64, n: i64) -> i64 {
+    s = (s * 1103515245 + 12345) % 2147483648
+    (s >> 8) % n
+}
+// The most value that fits into a knapsack; the size of the problem depends very much on `seed`.
+priv fn knapsack(seed: i64) -> i64 {
+    let s = seed * 7919 + 1
+    for _ in 0..5u64 { let _ = draw(mut s, 2) }
+    let d = draw(mut s, 100)
+    let room = 500 + d * d * d / 8
+    let best = Vec.filled<i64>(room.to_u64() + 1, 0)
+    for _ in 0..100u64 {
+        let weight = draw(mut s, room / 10) + 1
+        let value = draw(mut s, 1000) + weight
+        let w = weight.to_u64()
+        let k = room.to_u64()
+        while k >= w {
+            let with = best[k - w] + value
+            if with > best[k] { best[k] = with }
+            k -= 1
+        }
+    }
+    best[room.to_u64()]
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let seeds: Vec<i64> = []
+        for i in 0..1000i64 { seeds.push(i) }
+        let out = std.tasks.par_map_dynamic(seeds, 1) { i => knapsack(i) }
+        let h: i64 = 0
+        let most = out[0]
+        let least = out[0]
+        for v in out {
+            h = (h * 31 + v) % 1000000007
+            if v > most { most = v }
+            if v < least { least = v }
+        }
+        std.sys.Stdio.write_out("$most $least $h\n")?
+    }
+}

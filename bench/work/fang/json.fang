@@ -1,0 +1,221 @@
+struct Random { s: i64 }
+fn Random.next(mut self, n: i64) -> i64 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) % n
+}
+
+struct Field { key: str, value: Value }
+enum Value { Null, Bool(bool), Int(i64), Num(f64), Str(str), Arr(List<Value>), Obj(List<Field>) }
+
+struct Reader { text: str, at: i64 }
+
+fn Reader.fail(self, what: str) -> Result<Value, str> { return .Err("{what} at byte {self.at}") }
+fn Reader.space(mut self) {
+    while self.at < self.text.len and is_space(self.text[self.at]) { self.at += 1 }
+}
+fn Reader.peek(self) -> u8 { return if self.at < self.text.len { self.text[self.at] } else { 0 } }
+fn Reader.word(mut self, w: str, v: Value) -> Result<Value, str> {
+    if not self.text[self.at..].starts_with(w) { return self.fail("unknown word") }
+    self.at += w.len
+    return .Ok(v)
+}
+fn Reader.string(mut self) -> Result<str, str> {
+    self.at += 1
+    let from = self.at
+    while self.at < self.text.len {
+        let c = self.text[self.at]
+        if c == '"' {
+            self.at += 1
+            return .Ok(self.text[from..self.at - 1])
+        }
+        if c == '\\' { return self.escaped(from) }
+        self.at += 1
+    }
+    return .Err("text without an end at byte {from}")
+}
+fn Reader.escaped(mut self, from: i64) -> Result<str, str> {
+    var out: List<u8> = []
+    out.add(self.text[from..self.at])
+    while self.at < self.text.len {
+        let c = self.text[self.at]
+        self.at += 1
+        if c == '"' { return .Ok(out.str()) }
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        let e = self.peek()
+        self.at += 1
+        match e {
+            '"', '\\', '/' => out.push(e),
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            else => { return .Err("unknown escape at byte {self.at - 1}") }
+        }
+    }
+    return .Err("text without an end at byte {from}")
+}
+fn Reader.number(mut self) -> Result<Value, str> {
+    let minus = self.peek() == '-'
+    if minus { self.at += 1 }
+    if not is_digit(self.peek()) { return self.fail("expected a value") }
+    var n = 0
+    while is_digit(self.peek()) {
+        n = n * 10 + (self.text[self.at] - '0') as i64
+        self.at += 1
+    }
+    if self.peek() != '.' { return .Ok(.Int(if minus { -n } else { n })) }
+    self.at += 1
+    var scale = 1
+    while is_digit(self.peek()) {
+        n = n * 10 + (self.text[self.at] - '0') as i64
+        scale *= 10
+        self.at += 1
+    }
+    let x = n as f64 / scale as f64
+    return .Ok(.Num(if minus { -x } else { x }))
+}
+fn Reader.value(mut self) -> Result<Value, str> {
+    self.space()
+    match self.peek() {
+        '{' => {
+            var fields: List<Field> = []
+            self.at += 1
+            self.space()
+            if self.peek() == '}' {
+                self.at += 1
+                return .Ok(.Obj(fields))
+            }
+            while true {
+                self.space()
+                if self.peek() != '"' { return self.fail("expected a name") }
+                let key = try self.string()
+                self.space()
+                if self.peek() != ':' { return self.fail("expected `:`") }
+                self.at += 1
+                fields.push(Field{key: key, value: try self.value()})
+                self.space()
+                let c = self.peek()
+                self.at += 1
+                if c == '}' { return .Ok(.Obj(fields)) }
+                if c != ',' { return self.fail("expected `,`") }
+            }
+        }
+        '[' => {
+            var items: List<Value> = []
+            self.at += 1
+            self.space()
+            if self.peek() == ']' {
+                self.at += 1
+                return .Ok(.Arr(items))
+            }
+            while true {
+                items.push(try self.value())
+                self.space()
+                let c = self.peek()
+                self.at += 1
+                if c == ']' { return .Ok(.Arr(items)) }
+                if c != ',' { return self.fail("expected `,`") }
+            }
+        }
+        '"' => { return .Ok(.Str(try self.string())) }
+        't' => { return self.word("true", .Bool(true)) }
+        'f' => { return self.word("false", .Bool(false)) }
+        'n' => { return self.word("null", .Null) }
+        else => { return self.number() }
+    }
+    return self.fail("expected a value")
+}
+
+fn write_text(mut out: List<u8>, s: str) {
+    out.push('"')
+    for c in s {
+        match c {
+            '"' => out.add("\\\""),
+            '\\' => out.add("\\\\"),
+            '\n' => out.add("\\n"),
+            '\t' => out.add("\\t"),
+            '\r' => out.add("\\r"),
+            else => out.push(c),
+        }
+    }
+    out.push('"')
+}
+fn write_value(mut out: List<u8>, v: Value) {
+    match v {
+        .Null => out.add("null"),
+        .Bool(b) => out.add("{b}"),
+        .Int(n) => out.add("{n}"),
+        .Num(x) => out.add("{x:.2}"),
+        .Str(s) => write_text(mut out, s),
+        .Arr(items) => {
+            out.push('[')
+            for i, x in items {
+                if i > 0 { out.push(',') }
+                write_value(mut out, x)
+            }
+            out.push(']')
+        }
+        .Obj(fields) => {
+            out.push('\{')
+            for i, f in fields {
+                if i > 0 { out.push(',') }
+                write_text(mut out, f.key)
+                out.push(':')
+                write_value(mut out, f.value)
+            }
+            out.push('}')
+        }
+    }
+}
+
+fn Value.field(self, key: str) -> ?Value {
+    if let .Obj(fields) = self {
+        for f in fields { if f.key == key { return f.value } }
+    }
+    return none
+}
+
+fn make(n: i64) -> str {
+    let tags = ["red", "green", "blue", "round", "flat", "heavy"]
+    var r = Random{s: 42}
+    var out: List<u8> = []
+    out.push('[')
+    for i in 0..n {
+        if i > 0 { out.add(",\n") }
+        out.add("\{\"id\": {i}, \"name\": \"user {r.next(100000)}\", \"active\": {r.next(2) == 0}, ")
+        out.add("\"score\": {r.next(1000)}.{r.next(100):02}, \"tags\": [")
+        for k in 0..r.next(5) {
+            if k > 0 { out.add(", ") }
+            out.add("\"{tags[r.next(6)]}\"")
+        }
+        out.add("], \"address\": \{\"street\": \"{r.next(300)} Long Road\", \"zip\": {r.next(90000) + 10000}}, \"note\": ")
+        if r.next(4) == 0 { out.add("\"said \\\"no\\\"\\nand left {r.next(50)}\"}") } else { out.add("null}") }
+    }
+    out.push(']')
+    return out.str()
+}
+
+fn main() {
+    let text = make(300000)
+    var reader = Reader{text: text}
+    let root = must(reader.value())
+    let .Arr(rows) = root else { return }
+    var active = 0
+    var score = 0.0
+    var zips = 0
+    var tags = 0
+    for row in rows {
+        if let .Bool(true) = row.field("active") { active += 1 }
+        if let .Num(x) = row.field("score") { score += x }
+        if let .Arr(t) = row.field("tags") { tags += t.len }
+        if let a = row.field("address") { if let .Int(z) = a.field("zip") { zips += z } }
+    }
+    var out: List<u8> = []
+    write_value(mut out, root)
+    var h = 0
+    for c in out { h = (h * 31 + c as i64) % 1000000007 }
+    print("{text.len} {rows.len} {active} {score:.2} {tags} {zips}")
+    print("{out.len} {h}")
+}

@@ -1,0 +1,302 @@
+enum Token { Num(i64), Name(str), Sign(str), End }
+
+enum Expr { Num(i64), Var(i64), At(i64, &Expr), Binary(Op, &Expr, &Expr) }
+enum Stmt { Set(i64, Expr), Put(i64, Expr, Expr), Array(i64, Expr), While(Expr, List<Stmt>), If(Expr, List<Stmt>, List<Stmt>), Print(Expr) }
+enum Op { Push(i64), Load(i64), Store(i64), Get(i64), Put(i64), Make(i64), Add, Sub, Mul, Div, Rem, Less, Equal, Jump(i64), JumpIfNot(i64), Print, Halt }
+
+fn tokens(src: str) -> List<Token> {
+    var out: List<Token> = []
+    var i = 0
+    while i < src.len {
+        let c = src[i]
+        let from = i
+        if is_space(c) { i += 1 } else if is_digit(c) {
+            while i < src.len and is_digit(src[i]) { i += 1 }
+            out.push(.Num(src[from..i].parse_int()!))
+        } else if is_alpha(c) {
+            while i < src.len and is_alnum(src[i]) { i += 1 }
+            out.push(.Name(src[from..i]))
+        } else {
+            i += if c == '=' and i + 1 < src.len and src[i + 1] == '=' { 2 } else { 1 }
+            out.push(.Sign(src[from..i]))
+        }
+    }
+    out.push(.End)
+    return out
+}
+
+struct Parser { toks: List<Token>, at: i64, names: Map<str, i64> }
+fn Parser.take(mut self) -> Token {
+    self.at += 1
+    return self.toks[self.at - 1]
+}
+fn Parser.is_sign(self, s: str) -> bool { return self.toks[self.at] == .Sign(s) }
+fn Parser.accept(mut self, s: str) -> bool {
+    if not self.is_sign(s) { return false }
+    self.at += 1
+    return true
+}
+fn Parser.expect(mut self, s: str) { if not self.accept(s) { panic("expected {s} at token {self.at}") } }
+fn Parser.slot(mut self, name: str) -> i64 {
+    if let n = self.names.get(name) { return n }
+    let n = self.names.len()
+    self.names[name] = n
+    return n
+}
+fn Parser.atom(mut self) -> Expr {
+    match self.take() {
+        .Num(n) => { return .Num(n) }
+        .Name(name) => {
+            let v = self.slot(name)
+            if not self.accept("[") { return .Var(v) }
+            let i = self.expr()
+            self.expect("]")
+            return .At(v, new i)
+        }
+        .Sign("(") => {
+            let e = self.expr()
+            self.expect(")")
+            return e
+        }
+        else => { panic("expected a value at token {self.at}") }
+    }
+    return .Num(0)
+}
+fn Parser.product(mut self) -> Expr {
+    var e = self.atom()
+    while true {
+        let op: Op = if self.accept("*") { .Mul } else if self.accept("/") { .Div } else if self.accept("%") { .Rem } else { return e }
+        e = .Binary(op, new e, new self.atom())
+    }
+    return e
+}
+fn Parser.sum(mut self) -> Expr {
+    var e = self.product()
+    while true {
+        let op: Op = if self.accept("+") { .Add } else if self.accept("-") { .Sub } else { return e }
+        e = .Binary(op, new e, new self.product())
+    }
+    return e
+}
+fn Parser.expr(mut self) -> Expr {
+    let e = self.sum()
+    let op: Op = if self.accept("<") { .Less } else if self.accept("==") { .Equal } else { return e }
+    return .Binary(op, new e, new self.sum())
+}
+fn Parser.block(mut self) -> List<Stmt> {
+    var out: List<Stmt> = []
+    self.expect("\{")
+    while not self.accept("}") { out.push(self.stmt()) }
+    return out
+}
+fn Parser.stmt(mut self) -> Stmt {
+    let .Name(word) = self.take() else { panic("expected a statement at token {self.at}") }
+    match word {
+        "while" => {
+            let c = self.expr()
+            return .While(c, self.block())
+        }
+        "if" => {
+            let c = self.expr()
+            let yes = self.block()
+            if self.toks[self.at] != .Name("else") { return .If(c, yes, []) }
+            self.at += 1
+            return .If(c, yes, self.block())
+        }
+        "print" => {
+            let e = self.expr()
+            self.expect(";")
+            return .Print(e)
+        }
+        "array" => {
+            let .Name(name) = self.take() else { panic("expected a name at token {self.at}") }
+            let v = self.slot(name)
+            let size = self.expr()
+            self.expect(";")
+            return .Array(v, size)
+        }
+        else => {}
+    }
+    let v = self.slot(word)
+    if self.accept("[") {
+        let i = self.expr()
+        self.expect("]")
+        self.expect("=")
+        let e = self.expr()
+        self.expect(";")
+        return .Put(v, i, e)
+    }
+    self.expect("=")
+    let e = self.expr()
+    self.expect(";")
+    return .Set(v, e)
+}
+
+fn emit_expr(mut code: List<Op>, e: Expr) {
+    match e {
+        .Num(n) => code.push(.Push(n)),
+        .Var(v) => code.push(.Load(v)),
+        .At(v, i) => {
+            emit_expr(mut code, i)
+            code.push(.Get(v))
+        }
+        .Binary(op, a, b) => {
+            emit_expr(mut code, a)
+            emit_expr(mut code, b)
+            code.push(op)
+        }
+    }
+}
+fn emit(mut code: List<Op>, body: List<Stmt>) {
+    for s in body {
+        match s {
+            .Set(v, e) => {
+                emit_expr(mut code, e)
+                code.push(.Store(v))
+            }
+            .Put(v, i, e) => {
+                emit_expr(mut code, i)
+                emit_expr(mut code, e)
+                code.push(.Put(v))
+            }
+            .Array(v, size) => {
+                emit_expr(mut code, size)
+                code.push(.Make(v))
+            }
+            .While(c, inner) => {
+                let top = code.len
+                emit_expr(mut code, c)
+                let out = code.len
+                code.push(.Halt)
+                emit(mut code, inner)
+                code.push(.Jump(top))
+                code[out] = .JumpIfNot(code.len)
+            }
+            .If(c, yes, no) => {
+                emit_expr(mut code, c)
+                let skip = code.len
+                code.push(.Halt)
+                emit(mut code, yes)
+                let end = code.len
+                code.push(.Halt)
+                code[skip] = .JumpIfNot(code.len)
+                emit(mut code, no)
+                code[end] = .Jump(code.len)
+            }
+            .Print(e) => {
+                emit_expr(mut code, e)
+                code.push(.Print)
+            }
+        }
+    }
+}
+
+fn run(code: List<Op>, slots: i64) {
+    var vars = [0; slots]
+    var arrays: List<List<i64>> = [[]; slots]
+    var stack = [0; 256]
+    var sp = 0
+    var pc = 0
+    while true {
+        let op = code[pc]
+        pc += 1
+        match op {
+            .Push(n) => {
+                stack[sp] = n
+                sp += 1
+            }
+            .Load(v) => {
+                stack[sp] = vars[v]
+                sp += 1
+            }
+            .Store(v) => {
+                sp -= 1
+                vars[v] = stack[sp]
+            }
+            .Get(v) => stack[sp - 1] = arrays[v][stack[sp - 1]],
+            .Put(v) => {
+                sp -= 2
+                arrays[v][stack[sp]] = stack[sp + 1]
+            }
+            .Make(v) => {
+                sp -= 1
+                arrays[v] = [0; stack[sp]]
+            }
+            .Add => {
+                sp -= 1
+                stack[sp - 1] += stack[sp]
+            }
+            .Sub => {
+                sp -= 1
+                stack[sp - 1] -= stack[sp]
+            }
+            .Mul => {
+                sp -= 1
+                stack[sp - 1] *= stack[sp]
+            }
+            .Div => {
+                sp -= 1
+                stack[sp - 1] /= stack[sp]
+            }
+            .Rem => {
+                sp -= 1
+                stack[sp - 1] %= stack[sp]
+            }
+            .Less => {
+                sp -= 1
+                stack[sp - 1] = if stack[sp - 1] < stack[sp] { 1 } else { 0 }
+            }
+            .Equal => {
+                sp -= 1
+                stack[sp - 1] = if stack[sp - 1] == stack[sp] { 1 } else { 0 }
+            }
+            .Jump(to) => pc = to,
+            .JumpIfNot(to) => {
+                sp -= 1
+                if stack[sp] == 0 { pc = to }
+            }
+            .Print => {
+                sp -= 1
+                print(stack[sp])
+            }
+            .Halt => { return }
+        }
+    }
+}
+
+const SOURCE = `
+n = 3000000;
+array composite n;
+i = 2; count = 0;
+while i < n {
+    if composite[i] == 0 {
+        count = count + 1;
+        j = i * i;
+        while j < n { composite[j] = 1; j = j + i; }
+    }
+    i = i + 1;
+}
+print count;
+k = 1; best = 0; longest = 0;
+while k < 200000 {
+    x = k; steps = 0;
+    while 1 < x {
+        if x % 2 == 0 { x = x / 2; } else { x = 3 * x + 1; }
+        steps = steps + 1;
+    }
+    if longest < steps { longest = steps; best = k; }
+    k = k + 1;
+}
+print best; print longest;
+`
+
+fn main() {
+    var p = Parser{toks: tokens(SOURCE)}
+    var program: List<Stmt> = []
+    while p.toks[p.at] != .End { program.push(p.stmt()) }
+    var code: List<Op> = []
+    emit(mut code, program)
+    code.push(.Halt)
+    print(code.len)
+    run(code, p.names.len())
+}

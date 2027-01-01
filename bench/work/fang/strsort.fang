@@ -1,0 +1,24 @@
+struct Random { s: i64 }
+fn Random.next(mut self, n: i64) -> i64 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) % n
+}
+fn main() {
+    var r = Random{s: 1234}
+    let places = ["north/", "south/", "east/hill/", "west/river/", ""]
+    var names: List<str> = []
+    for i in 0..1000000 {
+        var b: List<u8> = []
+        b.add(places[r.next(5)])
+        for k in 0..r.next(12) + 3 { b.push('a' + r.next(if k < 2 { 26 } else { 6 }) as u8) }
+        names.push(b.str())
+    }
+    sort(mut names)
+    var unique: List<str> = []
+    for n in names { if unique.len == 0 or unique[unique.len - 1] != n { unique.push(n) } }
+    let all = unique.join(",")
+    var h = 0
+    for c in all { h = (h * 31 + c as i64) % 1000000007 }
+    print("{names.len} {unique.len} {all.len} {h}")
+    print("{unique[0]} {unique[unique.len / 2]} {unique[unique.len - 1]}")
+}

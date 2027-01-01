@@ -1,0 +1,6 @@
+// `[x; 64]` is a list on the heap, also where the size is known: only the type makes an array of it.
+fn main() {
+    var w = [0 as u32; 64]
+    w.push(1)
+    print(w.len)
+}

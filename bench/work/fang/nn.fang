@@ -1,0 +1,88 @@
+// A network with one hidden layer, trained one example at a time. Weights of a layer lie in one list, a row for each input.
+struct Random { s: i64 }
+fn Random.float(mut self) -> f32 {
+    self.s = (self.s * 1103515245 + 12345) % 2147483648
+    return (self.s >> 8) as f32 / 4194304.0 - 1.0
+}
+struct Layer { ins: i64, outs: i64, weights: List<f32>, bias: List<f32> }
+
+fn layer(ins: i64, outs: i64, mut r: Random) -> Layer {
+    var l = Layer{ins: ins, outs: outs, weights: [0.0; ins * outs], bias: [0.0; outs]}
+    for i in 0..ins * outs { l.weights[i] = r.float() * 0.1 }
+    return l
+}
+fn Layer.forward(self, x: []f32, out: [mut]f32) {
+    for j in 0..self.outs { out[j] = self.bias[j] }
+    for i in 0..self.ins {
+        let row = self.weights[i * self.outs..(i + 1) * self.outs]
+        let v = x[i]
+        for j in 0..self.outs { out[j] += v * row[j] }
+    }
+}
+// `err` is what each output should change by; `out` gets the same for the inputs.
+fn Layer.back(self, err: []f32, out: [mut]f32) {
+    for i in 0..self.ins {
+        let row = self.weights[i * self.outs..(i + 1) * self.outs]
+        var sum: f32 = 0.0
+        for j in 0..self.outs { sum += row[j] * err[j] }
+        out[i] = sum
+    }
+}
+fn Layer.learn(mut self, x: []f32, err: []f32, rate: f32) {
+    for i in 0..self.ins {
+        let row = self.weights.view_mut()[i * self.outs..(i + 1) * self.outs]
+        let v = x[i] * rate
+        for j in 0..self.outs { row[j] += v * err[j] }
+    }
+    for j in 0..self.outs { self.bias[j] += err[j] * rate }
+}
+fn best(x: []f32) -> i64 {
+    var at = 0
+    for i in 0..x.len { if x[i] > x[at] { at = i } }
+    return at
+}
+
+fn main() {
+    let ins = 128
+    let hidden = 96
+    let outs = 10
+    let count = 2000
+    var r = Random{s: 31}
+    let teacher = layer(ins, outs, mut r)
+    var data = [0.0 as f32; count * ins]
+    for i in 0..data.len { data[i] = r.float() }
+    var labels = [0; count]
+    var out = [0.0 as f32; outs]
+    for n in 0..count {
+        teacher.forward(data[n * ins..(n + 1) * ins], mut out)
+        labels[n] = best(out)
+    }
+    var first = layer(ins, hidden, mut r)
+    var second = layer(hidden, outs, mut r)
+    var mid = [0.0 as f32; hidden]
+    var err = [0.0 as f32; outs]
+    var mid_err = [0.0 as f32; hidden]
+    var loss: f32 = 0.0
+    var right = 0
+    for epoch in 0..90 {
+        loss = 0.0
+        right = 0
+        for n in 0..count {
+            let x = data[n * ins..(n + 1) * ins]
+            first.forward(x, mut mid)
+            for j in 0..hidden { mid[j] = max(mid[j], 0.0) }
+            second.forward(mid, mut out)
+            if best(out) == labels[n] { right += 1 }
+            for j in 0..outs {
+                let want: f32 = if j == labels[n] { 1.0 } else { 0.0 }
+                err[j] = want - out[j]
+                loss += err[j] * err[j]
+            }
+            second.back(err, mut mid_err)
+            second.learn(mid, err, 0.01)
+            for j in 0..hidden { if mid[j] <= 0.0 { mid_err[j] = 0.0 } }
+            first.learn(x, mid_err, 0.01)
+        }
+    }
+    print("{loss / count as f32:.5} {right}")
+}

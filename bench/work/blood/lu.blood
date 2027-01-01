@@ -1,0 +1,72 @@
+priv fn next_float(mut s: i64) -> f64 {
+    s = (s * 1103515245 + 12345) % 2147483648
+    (s >> 8).to_f64() / 4194304.0 - 1.0
+}
+// a = L * U in place, with rows swapped; gives the order of the rows, or nothing if the matrix is singular.
+priv fn factor(mut a: Vec<f64>, n: u64) -> Option<Vec<u64>> {
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    for k in 0..n {
+        let p = k
+        for i in k + 1..n { if a[i * n + k].abs() > a[p * n + k].abs() { p = i } }
+        if a[p * n + k] == 0.0 { return .None }
+        if p != k {
+            for j in 0..n { a.swap(k * n + j, p * n + j) }
+            order.swap(k, p)
+        }
+        for i in k + 1..n {
+            let f = a[i * n + k] / a[k * n + k]
+            a[i * n + k] = f
+            for j in k + 1..n { a[i * n + j] -= f * a[k * n + j] }
+        }
+    }
+    .Some(order)
+}
+priv fn solve(lu: [f64], order: [u64], b: [f64]) -> Vec<f64> {
+    let n = b.len()
+    let x = Vec.filled<f64>(n, 0.0)
+    for i in 0..n {
+        let s = b[order[i]]
+        for j in 0..i { s -= lu[i * n + j] * x[j] }
+        x[i] = s
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let s = x[i]
+        for j in i + 1..n { s -= lu[i * n + j] * x[j] }
+        x[i] = s / lu[i * n + i]
+    }
+    x
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let n: u64 = 1400
+        let s: i64 = 8
+        let a = Vec.filled<f64>(n * n, 0.0)
+        for i in 0..n * n { a[i] = next_float(mut s) }
+        let b = Vec.filled<f64>(n, 0.0)
+        for i in 0..n { b[i] = next_float(mut s) }
+        let lu = a.clone()
+        let .Some(order) = factor(mut lu, n) else {
+            std.sys.Stdio.write_out("singular\n")?
+            return
+        }
+        let total: f64 = 0.0
+        let worst: f64 = 0.0
+        for round in 0..20u64 {
+            let x = solve(lu, order, b)
+            for i in 0..n {
+                let t = -b[i]
+                for j in 0..n { t += a[i * n + j] * x[j] }
+                worst = worst.max(t.abs())
+            }
+            for v in x { total += v }
+            b[round] += 1.0
+        }
+        let all = (total * 1000000.0).round().to_i64()
+        let part = "${all % 1000000 + 1000000}"
+        let good = worst < 0.00000001
+        std.sys.Stdio.write_out("${all / 1000000}.${part[1..7]} $good\n")?
+    }
+}
