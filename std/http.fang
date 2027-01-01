@@ -694,6 +694,8 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
         r.__header(name, value)
     }
     if not old and not r.headers.has("host") { return __refuse(s, fd, 400) }
+    // `GET http://name/` is asked of proxies; the name in it would count more than `Host` (RFC 9112, 3.2.2)
+    if __load(s + 224) > 0 and first[1][0] != '/' and first[1] != "*" { return __refuse_with(s, fd, 421, "this server is no proxy") }
     if __load(s + 224) > 0 { if let host = r.headers.get("host") {
         let name = __host_name(host)
         if not __plain_host(host) or not __is_here(name) and (name.contains(" ") or not __buf_text(s + 208).contains(" {name} ")) { return __refuse_with(s, fd, 421, "this server does not answer to this name: its program allows names with `only_hosts`") }

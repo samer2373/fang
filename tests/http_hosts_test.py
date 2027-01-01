@@ -32,6 +32,7 @@ try:
     for h in AWAY + ["shop.example.org"]:
         for p in ("", f":{port}"): ok("another name", ask(h + p) == 421, h + p)
     ok("no name, as old programs ask", ask(None, version="1.0") == 200); ok("old, with a name", ask("evil.example", version="1.0") == 421)
+    for t in ("http://evil.example/", "http://localhost/", "evil.example:80"): ok("an address where the path belongs", ask("localhost", t) == 421, t)
     ok("what comes behind it is not read", ask("evil.example", extra="Content-Length: 40\r\n", body=b"GET /again HTTP/1.1\r\nHost: localhost\r\n\r\n") == 421)
     # the page and the name it came by agree, so the look at `Origin` alone lets it in
     for path in ("/live", "/any"): ok("a WebSocket for another name", ask(f"evil.example:{port}", path, WS + f"Origin: http://evil.example:{port}\r\n") == 421, path)
