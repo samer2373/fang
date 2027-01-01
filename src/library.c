@@ -186,7 +186,11 @@ static int rt_call(void (*go)(void *), void *with) {
   if (rt_t[0].slot[5]) rt_flush();
   rt_clear_out(&rt_t[0]);
 #ifdef FANG_PAR
-  if (rt_ran) for (i64 i = 1; i < rt_nthreads; i++) { rt_clear_out(&rt_t[i]); rt_fresh(&rt_t[i]); }
+  if (rt_ran) { // whoever woke up late must be out before the next call, or the host, changes what it looks at
+    __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) rt_pause();
+    for (i64 i = 1; i < rt_nthreads; i++) rt_clear_out(&rt_t[i]);
+  }
 #endif
   g->inside = 0;
   RT_EXIT();

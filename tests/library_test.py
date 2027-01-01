@@ -448,11 +448,33 @@ const sly = [1, 2]; Object.defineProperty(sly, 1, { get: () => fast.add(1, 1) })
 const before = process.memoryUsage().rss; for (let i = 0; i < 1e6; i++) { fast.add(i, 1); if (i % 4 == 0) fast.slug('Some Words'); if (i % 50 == 0) try { fast.at([1], 5); } catch { } } const more = (process.memoryUsage().rss - before) / 1048576; assert(more < 80, `${more} MB more`);
 log('fine');
 '''
+# calls from six threads with loops that share the work, and mistakes in them, watched by ThreadSanitizer
+TS = r'''#include "fast.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+static int64_t xs[100000];
+static void *go(void *p) { int64_t k = (int64_t)p, r, n; char *s;
+  for (int i = 0; i < 40; i++) {
+    assert(!fast_total(xs, 100000, &r) && r == 4999950000ll);
+    assert(fast_all_in(xs, 100000, 2, &r) == FAST_FAILED && strstr(fast_error(), "out of bounds"));
+    assert(!fast_heavy(200, -1, &r)); assert(!fast_slug("A b", 3, &s, &n) && n == 3); fast_free(s);
+    assert(!fast_add(k, i, &r) && r == k + i); assert(fast_stop("x", 1) == FAST_FAILED && !strcmp(fast_error(), "panic: x"));
+  } return 0; }
+int main(void) { for (int i = 0; i < 100000; i++) xs[i] = i; pthread_t t[6]; for (int64_t i = 0; i < 6; i++) pthread_create(&t[i], 0, go, (void *)i); for (int i = 0; i < 6; i++) pthread_join(t[i], 0); puts("fine"); }
+'''
+def races():
+    write("ok.c", "int main(void) { return 0; }"); write("cc-tsan", '#!/bin/bash\na=(); for x; do [ "$x" = -s ] || a+=("$x"); done\nexec clang "${a[@]}" -fsanitize=thread -g -Wl,-z,undefs\n'); os.chmod(f"{tmp}/cc-tsan", 0o755); os.mkdir(f"{tmp}/ts"); write("ts/ts.c", TS)
+    if run("clang", "-fsanitize=thread", "ok.c", "-o", "ok").returncode or run(f"{tmp}/ok").returncode: print("library_test: clang has no ThreadSanitizer here, so not looked for races"); return
+    b = run(fang, "build", "--lib", "fast.fang", "-o", "ts/fast", env={**os.environ, "FANG_CC": f"{tmp}/cc-tsan"}); check("build for races", b.returncode == 0, b.stderr)
+    b = run("clang", "-fsanitize=thread", "-g", "-UNDEBUG", "ts.c", "-o", "ts", "-L.", "-lfast", "-pthread", f"-Wl,-rpath,{tmp}/ts", cwd=f"{tmp}/ts"); check("host for races", b.returncode == 0, b.stderr)
+    r = run(f"{tmp}/ts/ts"); check("races", r.returncode == 0 and "ThreadSanitizer" not in r.stderr, r.stderr[:2500])
 def native():
     with cf.ThreadPoolExecutor(2) as ex: made = list(ex.map(lambda x: build(f"{x}.fang", x), ["fast", "other"]))
     for r in made: check("build", r.returncode == 0, r.stdout + r.stderr)
     if any(r.returncode for r in made): return
-    jobs = [lambda a=a: one_py(a) for a in PY.items()] + [lambda a=a: one_c(a) for a in [("host.c", C, ["-std=gnu99"], False), ("host.cpp", CPP, [], True)]] + [permissions]
+    jobs = [lambda a=a: one_py(a) for a in PY.items()] + [lambda a=a: one_c(a) for a in [("host.c", C, ["-std=gnu99"], False), ("host.cpp", CPP, [], True)]] + [permissions] + ([races] if sys.platform == "linux" and shutil.which("clang") else [])
     with cf.ThreadPoolExecutor(4) as ex: [f.result() for f in [ex.submit(j) for j in jobs]]
 def wasm():
     if not shutil.which("node") or not shutil.which("zig"):

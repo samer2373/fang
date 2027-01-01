@@ -348,6 +348,9 @@ INL void rt_chunk(i64 c) {
   i64 lo = c * q + (c < r ? c : r), hi = lo + q + (c < r);
   rt_job.fn(rt_job.ctx, c, rt_job.lo + lo, rt_job.lo + hi);
 }
+#ifdef FANG_LIB
+static void rt_fresh(rt_thread *t);
+#endif
 #if defined(FANG_LIB) && !defined(__wasm__)
 // A part that fails is given up, and so are all that have not begun; `rt_par` then leaves the call, in the thread that it came from.
 static jmp_buf *rt_jump[RT_MAXT];
@@ -409,9 +412,14 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
     }
     seen = e;
     __atomic_fetch_add(&rt_active, 1, __ATOMIC_SEQ_CST);
-    t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know,
-    t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; t->slot[19] = rt_t[0].slot[19]; // and what was printed before and has not gone out yet
-    if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) rt_drain();
+    if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) { // only now does the first thread wait for this one, and leaves these alone:
+#ifdef FANG_LIB
+      rt_fresh(t);
+#endif
+      t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know,
+      t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; t->slot[19] = rt_t[0].slot[19]; // and what was printed before and has not gone out yet
+      rt_drain();
+    }
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
   }
 }
@@ -527,7 +535,7 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   if (!rt_started) rt_pool_start();
   if (rt_nthreads == 1) { rt_set(11, 1); while (c < k) { i64 b = a + q + (c < r); fn(ctx, c, a, b); a = b; c++; } rt_set(11, 0); return k; }
   // epoch odd = closed for joining; wait for stragglers of the previous job, then publish
-  __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
+  if (!(__atomic_load_n(&rt_epoch, __ATOMIC_RELAXED) & 1)) __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST); // (a library closes after each call)
   while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) rt_pause();
 #if defined(FANG_LIB) && !defined(__wasm__)
   rt_ran = 1;
