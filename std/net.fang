@@ -242,6 +242,7 @@ fn __net_text(code: i64) -> str {
         1, 13 => "not permitted"
         1000001 => "the other side broke off an encrypted connection"
         1000002 => "something was changed on the way"
+        1000003 => "an encrypted connection works only in the program that opened it, not in a copy made by std/work"
         1000000 => "what was waited for did not come"
         else => if code < -1000099 { "the other side ended an encrypted connection (TLS alert {-code - 1000100})" } else { "the connection failed (error {-code})" }
     }

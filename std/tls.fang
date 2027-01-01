@@ -273,7 +273,10 @@ fn __hex_of(v: i64) -> str {
     return "0x{hex(b)}"
 }
 fn __not_for(leaf: Certificate__, host: str) -> str {
-    let all = leaf.names.join(", ")
+    // from a stranger, and for a terminal or a log: nothing that could do something there
+    var clean = List<u8>{}
+    for ch in leaf.names.join(", ") { clean.push(if ch < 32 or ch >= 127 { '?' } else { ch }) }
+    let all = clean.str()
     return "the certificate is not for `{host}`{if all != "" { " but for {all[0..min(all.len, 200)]}" } else { "" }}"
 }
 fn Handshake__.hello(self, mine: KeyPair__, chance: str, session: str, cookie: str) -> str {
@@ -406,6 +409,7 @@ fn Handshake__.hear(mut self, kind: i64) -> ?str {
             self.inward.count += 1
             what = open[open.len - 1] as i64
             body = open[0..open.len - 1]
+            if body.len > 16384 { return none }
         } else if self.hidden and what != 21 { return none }
         if what == 21 {
             self.wrong = if body.len == 2 { "the server refused: {__alert(body[1] as i64)}" } else { "a broken answer" }
@@ -438,13 +442,15 @@ fn __alert(code: i64) -> str {
 
 // ---- afterwards ----
 // Words of the state: 0 suite, 1-3 records as they arrive, 4 how much of them was read, 5 and 9 number of records read and written,
-// 6-8 and 10-12 secret, key and iv of the two directions one after the other, 13-15 a message that is not complete yet.
-const __STATE = 16
+// 6-8 and 10-12 secret, key and iv of the two directions one after the other, 13-15 a message that is not complete yet,
+// 16 the process that it belongs to.
+const __STATE = 17
 fn Handshake__.__settle(self) {
     let c = __handle(self.c.__id, "connection")
     let t = __heap_get(__STATE * 8)
     __zero(t, __STATE * 8)
     __store(t, self.suite)
+    __store(t + 128, process_id())
     __keep_lane(t + 40, self.inward)
     __keep_lane(t + 72, self.outward)
     // what came right behind the first messages
@@ -471,6 +477,10 @@ fn __lane_at(p: i64) -> TlsLane__ {
 // Reads (0), sends (1) or ends (2) for std/net.
 fn __tls_step(c: i64, what: i64, data: str, until: i64) -> bool {
     let t = __load(c + 80)
+    // A copy of the program (std/work) has the same keys and the same count: two different records under one number would show what is in both and
+    // let others forge more. So only the one that opened the connection talks.
+    let mine = __load(t + 128) == process_id()
+    if not mine and what != 2 { return __gave_up(c, 0 - 1000003) }
     var good = true
     scratch {
         if what == 0 { good = __tls_read(c, t, until) } else if what == 1 {
@@ -481,7 +491,7 @@ fn __tls_step(c: i64, what: i64, data: str, until: i64) -> bool {
                 at += n
             }
         } else {
-            if __load(c + 64) == 0 { __tls_write(c, t, 21, "\x01\0", until) }
+            if mine and __load(c + 64) == 0 { __tls_write(c, t, 21, "\x01\0", until) }
             for p in [t + 48, t + 80] {
                 if __load(p + 16) > 0 { __zero(__load(p), __load(p + 16)) }
                 __buf_free(p)
@@ -494,7 +504,16 @@ fn __tls_step(c: i64, what: i64, data: str, until: i64) -> bool {
     }
     return good
 }
+// The other side learns that new keys come, and they come.
+fn __tls_new_keys(c: i64, t: i64, until: i64) -> bool {
+    if not __tls_write(c, t, 22, "\x18\0\0\x01\0", until) { return false }
+    let w = __lane_at(t + 72)
+    __keep_lane(t + 72, __lane(__expand(w.secret, "traffic upd", "", 32), __load(t)))
+    return true
+}
 fn __tls_write(c: i64, t: i64, kind: i64, data: str, until: i64) -> bool {
+    // long before AES would need it
+    if kind == 23 and __load(t) < 0x2000 and __load(t + 72) > 1 << 23 and not __tls_new_keys(c, t, until) { return false }
     var good = false
     scratch {
         let l = __lane_at(t + 72)
@@ -543,6 +562,11 @@ fn __tls_open(c: i64, t: i64, head: str, sealed: str, until: i64) -> i64 {
     __store(t + 40, l.count + 1)
     let kind = all[all.len - 1] as i64
     let data = all[0..all.len - 1]
+    // more than a record may hold, or something in the middle of a message that comes in parts
+    if data.len > 16384 or kind != 22 and __load(t + 120) > 0 {
+        __gave_up(c, 0 - 1000002)
+        return 2
+    }
     if kind == 23 {
         __buf_add(c + 8, data)
         return if data.len > 0 { 1 } else { 0 }
@@ -563,11 +587,7 @@ fn __tls_open(c: i64, t: i64, head: str, sealed: str, until: i64) -> i64 {
         if m.len < 4 + n { break }
         if m[0] == 24 and __load(t) < 0x2000 and n == 1 and m[4] < 2 and m.len == 5 {
             __keep_lane(t + 40, __lane(__expand(l.secret, "traffic upd", "", 32), __load(t)))
-            if m[4] == 1 {
-                if not __tls_write(c, t, 22, "\x18\0\0\x01\0", max(until, clock_ns() + 10000000000)) { return 2 }
-                let w = __lane_at(t + 72)
-                __keep_lane(t + 72, __lane(__expand(w.secret, "traffic upd", "", 32), __load(t)))
-            }
+            if m[4] == 1 and not __tls_new_keys(c, t, max(until, clock_ns() + 10000000000)) { return 2 }
         } else if m[0] != (if __load(t) < 0x2000 { 4 } else { 0 }) as u8 {
             __gave_up(c, 0 - 1000002)
             return 2
@@ -644,17 +664,23 @@ fn __read_certificate(d: str) -> ?Certificate__ {
         all: d, signed: d[three[0].from..three[0].to], issuer: d[f[3].from..f[3].to], subject: d[f[5].from..f[5].to], from: try __moment(d[dates[0].at..dates[0].to], dates[0].kind),
         until: try __moment(d[dates[1].at..dates[1].to], dates[1].kind), key: d[f[6].from..f[6].to], how: d[three[1].at..three[1].to], signature: d[three[2].at + 1..three[2].to], depth: 100, may_sign: true, for_servers: true, may_serve: true,
     }
+    var seen = List<str>{}
     for x in f[7..f.len] {
         if x.kind != 0xA3 { continue }
         let list = try __inside(d, x, 0xA3)
         if list.len != 1 { return none }
         for e in try __inside(d, list[0], 0x30) {
             let p = try __inside(d, e, 0x30)
-            if p.len < 2 or p[0].kind != 6 or p[p.len - 1].kind != 4 { return none }
+            if p.len < 2 or p.len > 3 or p[0].kind != 6 or p[p.len - 1].kind != 4 { return none }
+            if p.len == 3 and (p[1].kind != 1 or p[1].to - p[1].at != 1) { return none }
             let serious = p.len == 3 and d[p[1].at] != 0
             let value = p[p.len - 1]
             let inner = __pieces(d, value.at, value.to) ?? []
-            match hex(d[p[0].at..p[0].to]) {
+            let what = hex(d[p[0].at..p[0].to])
+            // twice the same: which one would count?
+            if seen.has(what) { return none }
+            seen.push(what)
+            match what {
                 "551d11" => {
                     if inner.len != 1 { return none }
                     for n in try __inside(d, inner[0], 0x30) {
@@ -666,7 +692,13 @@ fn __read_certificate(d: str) -> ?Certificate__ {
                     if inner.len != 1 { return none }
                     let b = try __inside(d, inner[0], 0x30)
                     if b.len > 0 and b[0].kind == 1 and b[0].to > b[0].at and d[b[0].at] != 0 { c.authority = true }
-                    if b.len > 1 and b[1].kind == 2 and b[1].to - b[1].at == 1 { c.depth = d[b[1].at] as i64 }
+                    // how many authorities may come below this one, in the first or the second place
+                    for x in b {
+                        if x.kind != 2 { continue }
+                        if x.to == x.at or d[x.at] >= 128 { return none }
+                        let n = __bare(d[x.at..x.to])
+                        c.depth = if n.len > 1 { 100 } else if n == "" { 0 } else { min(n[0] as i64, 100) }
+                    }
                 }
                 "551d0f" => {
                     if inner.len != 1 or inner[0].kind != 3 or inner[0].to - inner[0].at < 2 { return none }
@@ -854,6 +886,12 @@ fn __bare(s: str) -> str {
     while i < s.len and s[i] == 0 { i += 1 }
     return s[i..s.len]
 }
+// Takes as long for every text of this length.
+fn __only_zeros(s: str) -> bool {
+    var d: u8 = 0
+    for c in s { d = d | c }
+    return d == 0
+}
 fn __hash(bits: i64, data: str) -> str { return if bits == 256 { sha256(data).str() } else if bits == 384 { sha384(data).str() } else { sha512(data).str() } }
 fn __verify(key: str, bits: i64, scheme: i64, data: str, signature: str) -> bool {
     var good = false
@@ -978,7 +1016,7 @@ fn __curve_key_of(curve: i64, secret: str) -> ?PrivateKey {
 // A new key. Text for a file: `key_text`.
 fn new_key(curve: i64) -> PrivateKey {
     if curve != 256 and curve != 384 { panic("new_key: 256 or 384") }
-    while true { if let k = __curve_key_of(curve, random_bytes(curve / 8).str()) { if __bare(k.secret) != "" { return k } } }
+    while true { if let k = __curve_key_of(curve, random_bytes(curve / 8).str()) { if not __only_zeros(k.secret) { return k } } }
     return PrivateKey{}
 }
 fn key_text(k: PrivateKey) -> str {
@@ -1123,7 +1161,7 @@ fn Curve__.quick(self, k: []u64, table: i64) -> str {
         let digit = d[i / 16] >> (i % 16 * 4) as u64 & 15
         var at = table + (3 + i * 32) * n * 8
         for j in 0..16 {
-            let mask = __same(j as u64, digit)
+            let mask = __blind(__same(j as u64, digit))
             for w in 0..n {
                 qx[w] = qx[w] ^ (qx[w] ^ __load(at + w * 8) as u64) & mask
                 qy[w] = qy[w] ^ (qy[w] ^ __load(at + (n + w) * 8) as u64) & mask
@@ -1240,8 +1278,11 @@ fn __minus(out: [mut]u64, a: []u64, b: []u64) -> u64 {
     }
     return low
 }
-// `b` where every bit of `mask` is set, else what is in `out` already.
-fn __choose(out: [mut]u64, b: []u64, mask: u64) { for i in 0..out.len { out[i] = out[i] ^ (out[i] ^ b[i]) & mask } }
+// `b` where every bit of `mask` is set, else what is in `out` already. (`__blind`: or else the C compiler makes an `if` of it again.)
+fn __choose(out: [mut]u64, b: []u64, mask: u64) {
+    let m = __blind(mask)
+    for i in 0..out.len { out[i] = out[i] ^ (out[i] ^ b[i]) & m }
+}
 fn __modulus(s: str) -> Modulus__ {
     let n = (s.len + 7) / 8
     let m = __limbs(s, n)
@@ -1308,7 +1349,7 @@ fn Modulus__.add(self, a: []u64, b: []u64) -> [mut]u64 {
 }
 fn Modulus__.sub(self, a: []u64, b: []u64) -> [mut]u64 {
     var out = [0 as u64; self.n]
-    let mask = 0 -% __minus(mut out, a, b)
+    let mask = __blind(0 -% __minus(mut out, a, b))
     var c: u64 = 0
     for i in 0..self.n {
         let u = out[i] +% (self.m[i] & mask)
@@ -1450,7 +1491,8 @@ fn Curve__.times(self, secret: str, s: CurveSpot__) -> str {
 }
 fn __one_of(a: []u64, b: []u64, mask: u64) -> [mut]u64 {
     var out = [0 as u64; a.len]
-    for i in 0..a.len { out[i] = a[i] ^ (a[i] ^ b[i]) & mask }
+    let m = __blind(mask)
+    for i in 0..a.len { out[i] = a[i] ^ (a[i] ^ b[i]) & m }
     return out
 }
 // k plus once or twice the order, whichever has the bit above the words set. That bit is left out.
@@ -1491,7 +1533,7 @@ fn __key_pair(group: i64) -> KeyPair__ {
     var secret = random_bytes(n).str()
     if group == 0x1D { return KeyPair__{group: group, secret: secret, open: x25519(secret, "\x09{"\0".repeat(31)}")} }
     let c = __tls_curve(n * 8)
-    while not __less(__limbs(secret, c.p.n), c.q.m) or __bare(secret) == "" { secret = random_bytes(n).str() }
+    while not __less(__limbs(secret, c.p.n), c.q.m) or __only_zeros(secret) { secret = random_bytes(n).str() }
     return KeyPair__{group: group, secret: secret, open: "\x04{c.times(secret, c.g)}"}
 }
 fn __common(mine: KeyPair__, theirs: str) -> ?str {
@@ -1499,7 +1541,7 @@ fn __common(mine: KeyPair__, theirs: str) -> ?str {
     if mine.group == 0x1D {
         if theirs.len != 32 { return none }
         let s = x25519(mine.secret, theirs)
-        return if __bare(s) == "" { none } else { s }
+        return if __only_zeros(s) { none } else { s }
     }
     if theirs.len != 2 * n + 1 or theirs[0] != 4 { return none }
     let c = __tls_curve(n * 8)
@@ -1518,6 +1560,8 @@ fn __verify_curve(k: PublicKey, hash: str, signature: str) -> bool {
     for v in rs { if v.to == v.at or signature[v.at] >= 128 or __bare(signature[v.at..v.to]).len > p.n * 8 { return false } }
     let r = __limbs(__bare(signature[rs[0].at..rs[0].to]), p.n)
     let s = __limbs(__bare(signature[rs[1].at..rs[1].to]), p.n)
+    // written in the one way there is: another way to write the same signature would be a second signature
+    if signature != __der(0x30, "{__der_number(signature[rs[0].at..rs[0].to])}{__der_number(signature[rs[1].at..rs[1].to])}") { return false }
     if __nothing_there(r) or __nothing_there(s) or not __less(r, q.m) or not __less(s, q.m) { return false }
     let key = v.spot(k.a, k.b) else { return false }
     let g = v.g
@@ -1545,6 +1589,7 @@ fn __verify_curve(k: PublicKey, hash: str, signature: str) -> bool {
 
 // ---- X25519: a common secret from my secret and your public number ----
 // Every step is the same whatever the secret is. The public number of a secret is `x25519(secret, "\x09" and 31 zero bytes)`.
+// Some public numbers give 32 zero bytes with every secret: a result that is all zeros was sent by somebody who cheats. Refuse it.
 // Numbers modulo 2^255 - 19 in five words of 51 bits, with a little room above.
 const __LOW51: u64 = 0x7FFFFFFFFFFFF
 fn x25519(secret: str, point: str) -> str {
@@ -1630,7 +1675,7 @@ fn __fsub(a: [5]u64, b: [5]u64) -> [5]u64 {
     ]
 }
 fn __swap_if(mut p: [5]u64, mut q: [5]u64, yes: u64) {
-    let mask = 0 -% yes
+    let mask = __blind(0 -% yes)
     for i in 0..5 {
         let t = (p[i] ^ q[i]) & mask
         p[i] = p[i] ^ t

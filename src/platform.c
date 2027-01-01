@@ -467,9 +467,9 @@ static i64 rt_happened(i64 out, i64 most, i64 ms) {
 static i64 rt_trusted(u8 *p, i64 n, char *name) {
   HCERTSTORE all = CRYPT(CertOpenStore)(CERT_STORE_PROV_MEMORY, 0, 0, 0, 0); PCCERT_CONTEXT first = 0; PCCERT_CHAIN_CONTEXT way = 0; i64 r = -1;
   for (i64 at = 0; at + 4 <= n;) { u32 k; __builtin_memcpy(&k, p + at, 4); at += 4; CRYPT(CertAddEncodedCertificateToStore)(all, X509_ASN_ENCODING, p + at, k, CERT_STORE_ADD_ALWAYS, first ? 0 : &first); at += k; }
-  WCHAR host[300]; MultiByteToWideChar(CP_UTF8, 0, name, -1, host, 300); host[299] = 0;
+  WCHAR host[300]; b8 fits = MultiByteToWideChar(CP_UTF8, 0, name, -1, host, 300) != 0;
   char *use = "1.3.6.1.5.5.7.3.1"; CERT_CHAIN_PARA want = {0}; want.cbSize = sizeof want; want.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND; want.RequestedUsage.Usage.cUsageIdentifier = 1; want.RequestedUsage.Usage.rgpszUsageIdentifier = &use;
-  if (first && CRYPT(CertGetCertificateChain)(0, first, 0, all, &want, 0, 0, &way)) {
+  if (first && fits && CRYPT(CertGetCertificateChain)(0, first, 0, all, &want, 0, 0, &way)) {
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl = {0}; ssl.cbSize = sizeof ssl; ssl.dwAuthType = AUTHTYPE_SERVER; ssl.pwszServerName = host;
     CERT_CHAIN_POLICY_PARA how = {0}; how.cbSize = sizeof how; how.pvExtraPolicyPara = &ssl; CERT_CHAIN_POLICY_STATUS s = {0}; s.cbSize = sizeof s;
     if (CRYPT(CertVerifyCertificateChainPolicy)(CERT_CHAIN_POLICY_SSL, way, &how, &s)) r = s.dwError;

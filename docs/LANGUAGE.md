@@ -834,7 +834,8 @@ let d = try start_tls(open_connection, "db.example.org")          // for protoco
 ```
 
 TLS 1.3 and 1.2 written in Fang, without OpenSSL: X25519, P-256 and P-384, ChaCha20-Poly1305 and AES-128-GCM, certificates with RSA or ECDSA.
-Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `sign(key, data)`, `check_signature` and `x25519` can be used alone. It does not
+Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `sign(key, data)`, `check_signature` and `x25519` can be used alone (refuse a result of `x25519` that is all zeros). An encrypted connection works only in the program that
+opened it: in a copy made by `start` or `at_once` of std/work it fails, so open one there. It does not
 ask whether a certificate was revoked, offers no certificate of its own as a client, and nobody outside has examined it yet: where lives or
 fortunes hang on it, use a proxy with a proven library.
 

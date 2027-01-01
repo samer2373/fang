@@ -1830,6 +1830,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.rr(0x66, 0, if self.types[nd.ty].bits == 32 { 0x0F3A0A } else { 0x0F3A0B }, 0, 0)
             self.b(9)
         }
+        .Blind => { self.gen(nd.a) }
         .MulHigh => {
             let t = self.slot(8)
             self.gen(nd.a)
