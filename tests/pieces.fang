@@ -1,0 +1,41 @@
+// `for` over `split` and `lines` goes piece by piece, and `split(..)[k]` stops early: the same pieces in the same order.
+fn sep() -> u8 {
+    print("sep")
+    return ','
+}
+fn txt() -> str {
+    print("txt")
+    return "a,b,,c"
+}
+fn first(t: str) -> str {
+    for w in t.split(' ') { if w != "" { return w } }
+    return "none"
+}
+fn main() {
+    for t in ["", "\n", "a", "a\n", "a\r\nb\r\n\r\n", "a\r", "a\n\nb", "\r\n", "\r", "a\r\r\n"] {
+        var n = 0
+        for i, l in t.lines() {
+            assert l == t.lines()[i]
+            n += 1
+        }
+        assert t.lines().len == n
+        for l in t.lines() {
+            if l == "a" { continue }
+            print("<{l.len}>")
+        }
+    }
+    for i, w in txt().split(sep()) {
+        if w == "" { continue }
+        print("{i} {w}")
+    }
+    for w in "a--b".split("--") { for x in "x y".split(' ') { print("{w}{x}") } }
+    for w in "".split(' ') { print("[{w}]") }
+    print("a b c".split(' ')[1] + "a".split(' ')[0] + first("  z y") + first(""))
+    var s = "a b c"
+    for w in s.split(' ') { s += w }
+    print(s)
+    var words: Map<str, i64> = {}
+    for l in "x y\nx z\ny".lines() { for w in l.split(' ') { words.bump(w, 1) } }
+    print("{words}")
+    print("a b".split(' ')[2])
+}

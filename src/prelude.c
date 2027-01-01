@@ -762,6 +762,14 @@ COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8
 #endif
 COLD static void rt_slice(const char *at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(rt_text(at), b, n); rt_fail(at, "slice start is past its end"); }
 // for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
+// see src/carry.fang: what clang makes of `a < b ? a : b` may be a jump
+#if RT_CPU == 0 && !defined(__wasm__)
+INL i64 rt_min(i64 a, i64 b) { __asm__("cmpq %1,%0\n\tcmovgq %1,%0" : "+r"(a) : "r"(b) : "cc"); return a; }
+INL i64 rt_max(i64 a, i64 b) { __asm__("cmpq %1,%0\n\tcmovlq %1,%0" : "+r"(a) : "r"(b) : "cc"); return a; }
+#else
+INL i64 rt_min(i64 a, i64 b) { return a < b ? a : b; }
+INL i64 rt_max(i64 a, i64 b) { return a > b ? a : b; }
+#endif
 INL u64 rt_plus(u64 a, u64 b) { return a + b < a ? ~0ull : a + b; }
 INL b8 rt_room(i64 x, u64 n, u64 m, u64 most) { u64 p, a = x < 0 ? 0 - (u64)x : (u64)x; return !__builtin_mul_overflow(n, m, &p) && a <= most && p <= most - a; }
 INL b8 rt_fits(u64 a, u64 b) { u64 p; return !__builtin_mul_overflow(a + 1, b + 1, &p) && p <= 9223372036854775807ull; }

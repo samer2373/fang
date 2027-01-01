@@ -1,5 +1,21 @@
 # Changes that may concern your programs
 
+## 1.1.0
+
+Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same. It is about speed. We looked in the machine code for why other languages were ahead
+where they were, and these were the reasons:
+
+- `text += "{a}, {b}"` and `bytes.add("{a}, {b}")` put the new piece together where the text ends. Until now it was made elsewhere and copied. Texts that grow next to others get room to grow after they are
+  joined for the second time, and keep it when a loop gives memory back; before, each of them left copies of itself behind. Building a large page takes half the time.
+- Whole numbers become text eight digits at a time. Printing numbers takes half the time.
+- `for w in line.split(' ')` and `for line in text.lines()` go from piece to piece and make no list of them, and `line.split(' ')[0]` stops after the first one.
+- A loop that gives memory back looks only at what came since the last time, not at all it holds.
+- `Map.remove` looks the key up once, not twice.
+- A number that one round of a loop stores and the next one reads stays in a register (`cur[j] = min(cur[j - 1] + 1, ...)`, `sums[i + 1] = sums[i] + x`): edit distances take two thirds of the time.
+- The processor no longer guesses where a search goes on (`if xs[mid] < x { lo = mid + 1 } else { hi = mid }`): a binary search in 1000 numbers takes a third of the time. `Heap.pop` does the same.
+- In programs of ordinary size jumps lead to places at multiples of 32 bytes. Functions that call themselves ran up to a fifth slower if they happened to lie badly.
+- The compiler needs a quarter less memory and checks large programs a seventh faster.
+
 ## 1.0.0
 
 From here on, what compiles goes on compiling and doing the same; what that covers is in the last chapter of `fang guide`. This is the last version with changes that can refuse programs written for an older one (0.4). Each error says what to write.

@@ -312,6 +312,10 @@ fn Comp.bin_c(mut self, n: i64, nd: Node) {
 }
 
 fn Comp.index_c(mut self, n: i64, nd: Node) {
+    if self.carry.on and self.is_carried(nd, self.carry) {
+        self.w("h{self.carry.k}")
+        return
+    }
     let bt = self.nodes[nd.a].ty as i64
     let isarr = self.types[bt].kind == TyK.Array
     // an index with side effects runs first; the place it indexes is read afterwards
@@ -419,6 +423,19 @@ fn Comp.slice_c(mut self, nd: Node) {
 }
 
 fn Comp.call_c(mut self, nd: Node) {
+    if self.carry.on and nd.flag != 4 and nd.ty as i64 == self.t_i64 {
+        // (see src/carry.fang)
+        let d = self.fns[self.insts[nd.x].decl]
+        let name = self.syms[d.sym]
+        if self.files[d.file].is_std and (name == "min" or name == "max") {
+            self.w("rt_{name}(")
+            self.ex(nd.b)
+            self.w(",")
+            self.ex(self.nodes[nd.b].next)
+            self.w(")")
+            return
+        }
+    }
     var cnt = 0
     var imp = 0
     var a = nd.b as i64
@@ -1126,9 +1143,10 @@ fn Comp.st(mut self, n: i64) {
                 self.rare_c(nd)
                 return
             }
-            self.w("if(")
+            let open = self.undecided(nd)
+            self.w(if open { "if(__builtin_unpredictable(" } else { "if(" })
             self.ex(nd.a)
-            self.w(")")
+            self.w(if open { "))" } else { ")" })
             self.st(nd.b)
             if nd.c != 0 {
                 self.w("else ")
@@ -1205,13 +1223,27 @@ fn Comp.st(mut self, n: i64) {
             self.w("a{k};l{nd.x}<e{k};l{nd.x}++)")
             let head = self.out.str()
             self.out = saved
+            let carry = self.carried(nd.x, nd.c)
+            if let c = carry {
+                self.carry = c
+                self.carry.k = k
+                self.carry_start(self.carry)
+                self.carry.on = true
+                self.w("if(y{k})\{ ")
+            }
             if quick {
                 self.w("b8 g{k}=0; u64 n{k}=(u64)e{k}-(u64)a{k}; if(a{k}<e{k}&&n{k}>=16&&n{k}<(1ull<<62)")
                 self.quick_c(k, nd.c, q, head)
                 self.w("if(!g{k})")
             }
             self.w(head)
-            self.st(nd.c)
+            self.round_c(nd.c)
+            if self.carry.on {
+                self.carry.on = false
+                self.w("\} else ")
+                self.w(head)
+                self.st(nd.c)
+            }
             self.w("\}\n")
             self.loops.truncate(self.loops.len - 1)
             self.loop_marks.pop()
@@ -1764,7 +1796,8 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         let title = self.syms[self.fns[self.insts[i].decl].sym]
         let last_words = (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std
         if last_words { self.w("COLD ") } else if not usual[i] { self.w("__attribute__((cold)) ") }
-        if " __more __regrow ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
+        if " __more __regrow __text_room ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
+        if self.unfold(i) > 0 { self.w("__attribute__((aligned(64))) ") }
         self.proto_c(i)
         self.w(";\n")
         for k in 1..self.unfold(i) + 1 {

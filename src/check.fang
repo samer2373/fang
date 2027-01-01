@@ -2440,6 +2440,15 @@ fn Comp.check_kind(mut self, n: i64, nd: Node, exp: i64) -> i64 {
                 bt = self.types[bt].elem
             }
             if self.is_map(bt) { return self.check_key(n, exp) }
+            let k = self.nodes[nd.b]
+            if k.kind == NK.Int and k.x >= 0 and k.x < 32 and self.calls_text(nd.a, "split") {
+                // `line.split(' ')[0]`: no more pieces than are asked for
+                let args = self.nodes[nd.a].b as i64
+                self.link(args, self.int_node(nd.pos, k.x + 1, self.t_i64))
+                let some = self.mk_call(self.nodes[nd.a].pos, "__split_some", args)
+                self.check(some, 0)
+                self.nodes[n].a = some as i32
+            }
             if nd.c != 0 {
                 if bt != self.t_err { self.err(nd.pos, "map-place", "`[key, start]` is for maps, and this is a `{self.type_name(bt)}`", "") }
                 return self.t_err
@@ -3548,6 +3557,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             return self.t_err
         }
     }
+    if m != 0 and nd.b != 0 and self.nodes[nd.b].kind == NK.Interp and self.nodes[nd.b].next == 0 and self.syms[nd.sym] == "add" and self.is_list(t) and self.files[self.fns[m].file].is_std and self.adds_parts(n, recv, nd.b) { return self.t_void }
     var di = m
     if m == 0 {
         // a field holding a function
@@ -3781,7 +3791,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     }
     if k == IN.Syscall or k == IN.Store {
         let nm = self.syms[self.fns[self.insts[self.cur_inst].decl].sym]
-        if nm != "clock_ns" and nm != "__clock" and nm != "process_id" and nm != "__init" and nm != "panic" and not nm.starts_with("__trap") { self.insts[self.cur_inst].io = true }
+        if nm != "clock_ns" and nm != "__add_u64" and nm != "__clock" and nm != "process_id" and nm != "__init" and nm != "panic" and not nm.starts_with("__trap") { self.insts[self.cur_inst].io = true }
     }
     if k == IN.Syscall and nd.b != 0 {
         let nr = self.nodes[nd.b]
@@ -4272,12 +4282,25 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
     let ln = self.node(NK.TName, nd.pos, u8n, 0)
     self.nodes[ln].sym = self.std_sym("List") as i32
     var init = self.node(NK.StructLit, nd.pos, ln, 0)
+    let first = init
     // it begins with a text: the one that this list may go on with
     var p = nd.a as i64
     if es.len > 0 and self.nodes[es[0]].kind != NK.Str {
         p = self.nodes[p].next
         self.nodes[es[0]].next = 0
         init = self.mk_call(nd.pos, "__text_from", es[0])
+        self.in_std = true
+        self.check(init, 0)
+        self.in_std = std0
+    }
+    if es.len == 0 or init == first {
+        var room = 0
+        var r = p
+        while r != 0 {
+            room += if self.nodes[r].kind == NK.Str { self.strs[self.nodes[r].x].len } else { 24 + (self.nodes[r].x / 256 & 4095) }
+            r = self.nodes[r].next
+        }
+        init = self.mk_call(nd.pos, "__text_new", self.int_node(nd.pos, room + 8, self.t_i64))
         self.in_std = true
         self.check(init, 0)
         self.in_std = std0
@@ -4348,6 +4371,107 @@ fn Comp.check_interp(mut self, n: i64, nd: Node) -> i64 {
     self.nodes[n].a = stmts as i32
     self.nodes[n].b = sm as i32
     return self.t_str
+}
+// `b.add("{a}: {n}")` as `b.add(a)`, `b.add(": ")`, `b.add_int(n)`: nothing is put together only to be copied. Not if a part could tell that `b` already has
+// the ones before it, so only with what is made of variables, and nowhere a `List<u8>` among them.
+fn Comp.adds_parts(mut self, n: i64, recv: i64, interp: i64) -> bool {
+    if not self.plain_path(recv) { return false }
+    var q = self.nodes[interp].a as i64
+    while q != 0 {
+        let x = self.nodes[q]
+        if x.kind != NK.Str and (x.x / 256 != 0 or x.b != 0 or not self.plain_part(x.a, false)) { return false }
+        q = x.next
+    }
+    q = self.nodes[interp].a
+    while q != 0 {
+        let x = self.nodes[q]
+        if x.kind != NK.Str {
+            let k = self.types[self.check(x.a, 0)].kind
+            if k != TyK.Str and k != TyK.Int and k != TyK.Float and k != TyK.Bool or not self.plain_part(x.a, true) { return false }
+        }
+        q = x.next
+    }
+    let std0 = self.in_std
+    var stmts = 0
+    var last = 0
+    q = self.nodes[interp].a
+    while q != 0 {
+        let x = self.nodes[q]
+        self.nodes[q].next = 0
+        let r = self.path_again(recv)
+        let s = if x.kind == NK.Str { self.mk_method(x.pos, r, "add", q) } else { self.show_stmt(x.pos, r, x.a, self.nodes[x.a].ty, x.x % 256) }
+        self.in_std = true
+        if last != 0 { stmts = self.link(stmts, last) }
+        self.check_stmt(s)
+        self.in_std = std0
+        last = s
+        q = x.next
+    }
+    if last == 0 { return false }
+    self.nodes[n].kind = NK.Seq
+    self.nodes[n].a = stmts as i32
+    self.nodes[n].b = self.nodes[last].a
+    return true
+}
+// Does `s += "..."` stay the same if `s` is read before the parts are worked out? A variable of this function that they do not mention is safe from what
+// they call, too.
+fn Comp.goes_on(self, to: i64, interp: i64) -> bool {
+    if not self.plain_path(to) { return false }
+    let l = self.nodes[to]
+    let own = l.kind == NK.Local and not self.locals[l.x].by_ref and self.locals[l.x].region as i64 == self.cur_region
+    var q = self.nodes[interp].a as i64
+    while q != 0 {
+        let x = self.nodes[q]
+        if x.kind != NK.Str and not (x.b == 0 and self.plain_part(x.a, false)) and not (own and self.unnamed(self.locals[l.x].sym, x.a) and self.unnamed(self.locals[l.x].sym, x.b)) { return false }
+        q = x.next
+    }
+    return true
+}
+// An expression not checked yet, in which `sym` does not turn up
+fn Comp.unnamed(self, sym: i64, n: i64) -> bool {
+    if n == 0 { return true }
+    let x = self.nodes[n]
+    return match x.kind {
+        .Name => x.sym as i64 != sym,
+        .Int, .Float, .Str, .Bool, .None => true,
+        .Field, .Un, .Cast, .Unwrap => self.unnamed(sym, x.a),
+        .Bin, .Index, .OrElse => self.unnamed(sym, x.a) and self.unnamed(sym, x.b),
+        .Slice, .IfExpr => self.unnamed(sym, x.a) and self.unnamed(sym, x.b) and self.unnamed(sym, x.c),
+        .Call, .Method => self.unnamed(sym, x.a) and self.unnamed_all(sym, x.b),
+        .Interp => self.unnamed_all(sym, x.a),
+        .FieldInit => self.unnamed(sym, x.a) and self.unnamed(sym, x.b),
+        else => false,
+    }
+}
+fn Comp.unnamed_all(self, sym: i64, first: i64) -> bool {
+    var a = first
+    while a != 0 {
+        if not self.unnamed(sym, a) { return false }
+        a = self.nodes[a].next
+    }
+    return true
+}
+// A variable, or a field of one
+fn Comp.plain_path(self, n: i64) -> bool {
+    var x = self.nodes[n]
+    while x.kind == NK.Field { x = self.nodes[x.a] }
+    return x.kind == NK.Local
+}
+fn Comp.path_again(mut self, n: i64) -> i64 {
+    var x = self.nodes[n]
+    if x.kind == NK.Field { x.a = self.path_again(x.a) as i32 }
+    self.nodes.push(x)
+    return self.nodes.len - 1
+}
+fn Comp.plain_part(self, n: i64, known: bool) -> bool {
+    let x = self.nodes[n]
+    if known and self.is_list(x.ty) and self.elem_of(x.ty) == self.t_u8 { return false }
+    return match x.kind {
+        .Name, .Local, .Int, .Float, .Str, .Bool => true,
+        .Field, .Un, .Cast, .Len, .Deref => self.plain_part(x.a, known),
+        .Bin, .Index => self.plain_part(x.a, known) and self.plain_part(x.b, known),
+        else => false,
+    }
 }
 // The same for a whole number by its bits, `{x:x}`: base 1 = ff, 2 = FF, 4 = 11111111.
 fn Comp.base_stmt(mut self, pos: i64, recv: i64, e: i64, t: i64, base: i64) -> i64 {
@@ -4970,7 +5094,7 @@ fn Comp.check_plain(mut self, n: i64, nd: Node) {
             let un = self.nodes[nd.b]
             var yes = false
             let us = if un.kind == NK.TName { self.syms[un.sym] } else { "" }
-            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else if us == "Zeros" { yes = self.zeroable(t) } else if us == "Tuples" { yes = self.is_tuple(t) } else { yes = t == self.resolve(nd.b, false) }
+            if us == "Int" { yes = self.types[t].kind == TyK.Int } else if us == "Float" { yes = self.types[t].kind == TyK.Float } else if us == "Lists" { yes = self.listy(t) } else if us == "Zeros" { yes = self.zeroable(t) } else if us == "Large" and self.in_std { yes = self.sized(t) > 24 } else if us == "Tuples" { yes = self.is_tuple(t) } else { yes = t == self.resolve(nd.b, false) }
             let pick = (if yes { nd.c } else { nd.d }) as i64
             self.nodes[n].kind = NK.Block
             self.nodes[n].a = 0
@@ -5214,11 +5338,18 @@ fn Comp.check_assign(mut self, n: i64, nd: Node) {
     var op = nd.op
     if op == Op.Add and t == self.t_str {
         // `s += x`
+        let whole = self.nodes[nd.b].kind == NK.Interp and self.goes_on(nd.a, nd.b)
+        if whole {
+            // `s += "{n}, "` as `s = "{s}{n}, "`: put together where `s` ends
+            let p = self.node(NK.FieldInit, nd.pos, self.path_again(nd.a), 0)
+            self.nodes[p].next = self.nodes[nd.b].a
+            self.nodes[nd.b].a = p as i32
+        }
         let more = self.check_to(nd.b, t, "assignment")
         if self.nodes[more].ty == self.t_err { return }
         self.nodes[nd.a].next = more as i32
         self.nodes[nd.a].flag = 1
-        let c = self.mk_call(nd.pos, "__extend", nd.a)
+        let c = self.mk_call(nd.pos, if whole { "__put_text" } else { "__extend" }, nd.a)
         self.check(c, 0)
         self.nodes[n] = Node{kind: NK.ExprStmt, pos: nd.pos, a: c as i32, next: nd.next, ty: self.t_void as i32}
         return
@@ -5438,6 +5569,18 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
         return
     }
     var src = nd.a as i64
+    // `for x in [a, b]`: a few plain values need no memory of their own in every round of what is around
+    let few = self.nodes[src]
+    if few.kind == NK.ArrayLit and self.types[t0].kind == TyK.Slice and few.x > 0 {
+        let el = self.types[t0].elem as i64
+        self.layout(el)
+        if few.x * self.types[el].size <= 256 and (self.types[el].kind == TyK.Str or not self.has_ptr(el, 0)) {
+            let arr = self.mk_type(Ty{kind: TyK.Array, elem: el as i32, n: few.x})
+            self.layout(arr)
+            self.nodes[src].ty = arr as i32
+        }
+    }
+    if self.by_pieces(n, nd) { return }
     if self.is_list(t0) { src = self.tnode(NK.Slice, nd.pos, src, 0, self.slice_of(self.elem_of(t0), false)) }
     let ls = self.node(NK.Let, nd.pos, 0, src)
     self.nodes[ls].sym = self.s_it as i32
@@ -5463,6 +5606,61 @@ fn Comp.check_forin(mut self, n: i64, nd: Node) {
     self.nodes[n].c = 0
     self.check_block(n)
 }
+
+// Is `n` a call of this method of the library on a text?
+fn Comp.calls_text(self, n: i64, name: str) -> bool {
+    let c = self.nodes[n]
+    if c.kind != NK.Call or c.flag == 4 { return false }
+    let d = self.fns[self.insts[c.x].decl]
+    return self.syms[d.sym] == name and self.files[d.file].is_std and d.recv != 0 and self.nodes[c.b].ty == self.t_str
+}
+// `for w in line.split(' ')` and `for line in text.lines()`: piece by piece, without a list of them all
+//     { let $s = line; let $c = ' '; var $a = 0; while __piece_left($s, $a) { let $e = __piece_end($s, $c, $a); let w = __piece($s, $a, $e); $a = $e + 1; body } }
+fn Comp.by_pieces(mut self, n: i64, nd: Node) -> bool {
+    let lines = self.calls_text(nd.a, "lines")
+    if not lines and not self.calls_text(nd.a, "split") { return false }
+    let pos = nd.pos as i64
+    let s = self.nodes[nd.a].b as i64
+    let c = if lines { self.int_node(pos, 10, self.t_u8) } else { self.nodes[s].next as i64 }
+    self.nodes[s].next = 0
+    let ss = self.intern("$s")
+    let sc = self.intern("$c")
+    let sa = self.intern("$a")
+    let se = self.intern("$e")
+    let sk = self.intern("$k")
+    let all = self.new_let(pos, ss, s, false)
+    self.link(all, self.new_let(pos, sc, c, false))
+    self.link(all, self.new_let(pos, sa, self.int_node(pos, 0, self.t_i64), true))
+    if nd.x != 0 { self.link(all, self.new_let(pos, sk, self.int_node(pos, 0, self.t_i64), true)) }
+    let body = self.new_let(pos, se, self.mk_call(pos, "__piece_end", self.link(self.name_node(pos, ss), self.link(self.name_node(pos, sc), self.name_node(pos, sa)))), false)
+    let piece = self.mk_call(pos, if lines { "__line" } else { "__piece" }, self.link(self.name_node(pos, ss), self.link(self.name_node(pos, sa), self.name_node(pos, se))))
+    self.link(body, self.new_let(pos, nd.sym, piece, false))
+    self.link(body, self.step_node(pos, sa, Op.None, self.node_of(NK.Bin, Op.Add, pos, self.name_node(pos, se), self.int_node(pos, 1, self.t_i64))))
+    if nd.x != 0 {
+        self.link(body, self.new_let(pos, nd.x, self.name_node(pos, sk), false))
+        self.link(body, self.step_node(pos, sk, Op.Add, self.int_node(pos, 1, self.t_i64)))
+    }
+    self.link(body, nd.c)
+    let more = self.mk_call(pos, if lines { "__line_left" } else { "__piece_left" }, self.link(self.name_node(pos, ss), self.name_node(pos, sa)))
+    self.link(all, self.node(NK.While, pos, more, self.node(NK.Block, pos, body, 0)))
+    self.nodes[n].kind = NK.Block
+    self.nodes[n].a = all as i32
+    self.nodes[n].c = 0
+    self.check_block(n)
+    return true
+}
+fn Comp.new_let(mut self, pos: i64, sym: i64, init: i64, changes: bool) -> i64 {
+    let l = self.node(NK.Let, pos, 0, init)
+    self.nodes[l].sym = sym as i32
+    self.nodes[l].flag = if changes { 1 } else { 0 }
+    return l
+}
+fn Comp.node_of(mut self, kind: NK, op: Op, pos: i64, a: i64, b: i64) -> i64 {
+    let n = self.node(kind, pos, a, b)
+    self.nodes[n].op = op
+    return n
+}
+fn Comp.step_node(mut self, pos: i64, sym: i64, op: Op, x: i64) -> i64 { return self.node_of(NK.Assign, op, pos, self.name_node(pos, sym), x) }
 
 // Is this place a list in a variable, reached without going through a slice or a reference? Then only a slice or a reference can lead
 // there from elsewhere: whatever else holds lists holds its own.
@@ -5785,6 +5983,10 @@ fn Comp.passes_c(self, t: i64, out: bool, mutable: bool) -> bool {
         return ty.elem == self.t_void or self.plain_c(ty.elem)
     }
     return t == self.t_err
+}
+fn Comp.sized(mut self, t: i64) -> i64 {
+    self.layout(t)
+    return self.types[t].size
 }
 fn Comp.layout_fn(mut self, t: i64) {
     let ty = self.types[t]

@@ -1,0 +1,80 @@
+// Texts put together piece by piece, in place: the same as if every one were made anew.
+struct Box { text: str, b: List<u8>, n: i64 }
+fn Box.more(mut self) -> i64 {
+    self.text += "!"
+    self.n += 1
+    return self.n
+}
+fn Box.line(mut self) {
+    self.text += "{self.n}:{self.text.len};"
+    self.b.add("{self.n},{self.b.len};")
+    self.text += "{self.more()}"
+}
+fn grow(mut s: str) -> i64 {
+    s += "g{s.len}"
+    return s.len
+}
+fn noisy(mut log: List<str>, x: i64) -> i64 {
+    log.push("n{x}")
+    return x
+}
+fn both(mut a: str, mut b: str) {
+    a += "{b}{a}"
+    b += "{a}-{b}"
+}
+fn safe(xs: List<i64>, i: i64) -> ?i64 { return xs.get(i) }
+fn main() {
+    var s = "a"
+    s += "{s}{s}"
+    s += "{grow(mut s)}|{s}"
+    print(s)
+    let old = s
+    s += "{1}{2}"
+    s += "{old}"
+    print("{old} {s}")
+    var log: List<str> = []
+    s += "{noisy(mut log, 1)}{noisy(mut log, 2)}"
+    print("{s} {log}")
+    var box = Box{text: "t", n: 0}
+    for _ in 0..3 { box.line() }
+    print("{box.text} {box.b.str()} {box.n}")
+    var p = "p"
+    var q = "q"
+    both(mut p, mut q)
+    both(mut q, mut p)
+    print("{p} {q}")
+    var b: List<u8> = []
+    b.add("x{b.len}y{b.len}")
+    b.add("{b.str()}{b.len}")
+    b.add("{true} {1.5} {'c'} {-7:4}|{7:03}|{255:x}|{1234567:,}|{1.25:.1}")
+    let all = [3, 4]
+    b.add("{all}{all.len}{safe(all, 5) ?? -1}")
+    print(b.str())
+    // long ones, two at a time, so that neither can stay the newest
+    var one = ""
+    var two = ""
+    var keep: List<str> = []
+    for i in 0..60000 {
+        one += "{i},"
+        two += "<{i}>"
+        if i % 20000 == 7 { keep.push(one) }
+    }
+    print("{one.len} {two.len} {keep[0]} {keep[1].len} {keep[2].len}")
+    var sum = 0
+    for w in one.split(',') { sum += w.parse_int() ?? 0 }
+    print("{sum} {one.ends_with("59998,59999,")} {two.ends_with("<59999>")} {one.starts_with(keep[2])} {keep[2].starts_with(keep[1])}")
+    // what a loop gives back must not take the room of a text with it
+    var kept = "start;"
+    for i in 0..300000 {
+        let waste = "{i} is thrown away, {i * 2} too".upper()
+        if i % 100 == 0 { kept += "{waste.len}{i};" }
+    }
+    print("{kept.len} {kept[..40]} {kept[kept.len - 20..]}")
+    scratch {
+        var inner = "i"
+        for i in 0..5 { inner += "{i}" }
+        print(inner)
+    }
+    for v in [0, 9, 10, 99, 9999, 10000, 99999999, 100000000, 1234567890123456, 9999999999999999, 10000000000000000, 9223372036854775807] { print("{v} {-v}") }
+    print("{1 << 63} {0 as u64 -% 1} {200 as u8} {-128 as i8}")
+}

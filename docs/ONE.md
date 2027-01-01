@@ -13,11 +13,13 @@
 | 7 | Programs run for hours without growing or stopping | a server under load, and a program that allocates all the time | done: `tests/long_test.py` ran for 4 hours with a build of a few hours earlier and for 2 hours with one that differs from 1.0.0 only in the version and one hint of the compiler: 7.2 million rounds of requests, none wrong, and the memory at the end was that of the beginning |
 | 8 | What is not promised is said: no outside security audit, no large user base yet, what is slower than elsewhere | README, guide | done |
 
-## First things for 1.1
+## First things for what comes next
 
-- `d[j] = min(d[j - 1], ...)`: loops that read what the round before has written, as in tables of dynamic programming. LLVM reads it back from memory, in C and Rust with an array on the heap, too.
-  Keeping it in a register halves the time of an edit distance (0.19 s to 0.10 s when it is written that way by hand).
+Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[j - 1], ...)`) keep it in a register. Still open:
+
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
+- Memory: a list or map that grows leaves its old, smaller block behind until a loop gives it back, where Rust uses it again at once. That looks like a large part of what Fang needs more in `bench/memory` (reckoned for `longlive`, not measured for the others). Using it again
+  is safe only where nothing can still point into it, and the compiler has to know that for certain. (How long loops wait before they give back hardly matters: waiting a third as long changed seven of the eight programs by nothing.)
 - An attack by people who do that for a living.
 - Optimized builds of large programs in several pieces at once: the compiler itself takes 26 s in one piece.
 - The checks of slices and shared memory, and the proofs, take about two thirds of the time that the compiler needs for large programs.

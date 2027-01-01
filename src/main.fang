@@ -17,6 +17,7 @@ use "keys"
 use "prove"
 use "emit_c"
 use "quick"
+use "carry"
 use "emit_x86"
 use "hunt"
 use "derive"
@@ -26,7 +27,7 @@ use "profile"
 use "bind"
 use "lsp"
 
-const VERSION = "1.0.0"
+const VERSION = "1.1.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
@@ -368,6 +369,11 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
     // about as many as it will be in the end, so that they need not move while there are more and more of them
     c.nodes = [Node{}; c.src.len / 3 + 1000]
     c.nodes.truncate(1)
+    var longest = 0
+    for f in c.files { longest = max(longest, f.len) }
+    c.toks = [Tok{}; longest / 3 + 1000]
+    c.lines = [0; c.src.len / 32 + 1000]
+    c.lines.clear()
     c.lines.push(0)
     for k in 0..c.src.len { if c.src[k] == '\n' { c.lines.push(k + 1) } }
     // the library first: a program's own method beside one of the library's is known by the one that is there already
@@ -859,6 +865,12 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
             if native and linux { cc.push("-fno-asynchronous-unwind-tables") }
         }
         if target == "linux-x64" { cc.push("-fstack-clash-protection") }
+        // Where jumps lead to begins at multiples of 32 bytes: how fast tight code runs is no matter of luck then, up to a tenth. (`emit_c` does it for where functions
+        // begin that call themselves.) A big program gets a fifth bigger by it, and no faster.
+        if target.ends_with("x64") and not zig and level > 1 and c.insts.len < 1000 {
+            cc.push("-mllvm")
+            cc.push("-align-all-nofallthru-blocks=5")
+        }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
         if wasm { cc.push("-Wl,-z,stack-size=8388608") }
         if target != "macos-arm64" and target != "macos-x64" and not c.debug and not c.notes_for_trace { cc.push("-s") }

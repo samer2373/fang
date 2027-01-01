@@ -89,7 +89,8 @@ fn Heap<T>.pop(mut self) -> ?T {
     var i = 0
     while i * 2 + 2 < n {
         let l = i * 2 + 1
-        let k = if less(self.__at.items[l + 1], self.__at.items[l]) { l + 1 } else { l }
+        // (a number and no jump: which of the two comes first is anybody's guess)
+        let k = l + if less(self.__at.items[l + 1], self.__at.items[l]) { 1 } else { 0 }
         self.__at.items[i] = self.__at.items[k]
         i = k
     }

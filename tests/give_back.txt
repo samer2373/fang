@@ -17,7 +17,7 @@ fn main() {
 //// counting words
 fn main() {
     var known = Map<str, i64>{}
-    for i in 0..300000 {
+    for i in 0..700000 {
         for w in "alpha beta{i % 100} gamma delta{i % 7} epsilon".split(' ') { known.bump(w.upper(), 1) }
     }
     print(known.len)

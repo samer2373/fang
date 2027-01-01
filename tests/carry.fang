@@ -1,0 +1,88 @@
+// What a round stores and the next one reads stays in a register in release builds: the same results, and the same stops at the same places.
+struct Grid { rows: List<List<i32>>, sums: List<f64> }
+fn edits(a: str, b: str) -> i64 {
+    var prev = [0; b.len + 1]
+    var cur = [0; b.len + 1]
+    for j in 0..b.len + 1 { prev[j] = j }
+    for i in 1..a.len + 1 {
+        cur[0] = i
+        for j in 1..b.len + 1 {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            cur[j] = min(min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+        }
+        let t = prev
+        prev = cur
+        cur = t
+    }
+    return prev[b.len]
+}
+fn common(a: str, b: str) -> i64 {
+    var t: List<List<i64>> = []
+    for _ in 0..a.len + 1 { t.push([0; b.len + 1]) }
+    for i in 1..a.len + 1 {
+        for j in 1..b.len + 1 { if a[i - 1] == b[j - 1] { t[i][j] = t[i - 1][j - 1] + 1 } else { t[i][j] = max(t[i - 1][j], t[i][j - 1]) } }
+    }
+    return t[a.len][b.len]
+}
+fn running(mut xs: List<i64>) { for i in 1..xs.len { xs[i] += xs[i - 1] } }
+fn sums(xs: []i64) -> List<i64> {
+    var out = [0; xs.len + 1]
+    for i in 0..xs.len { out[i + 1] = out[i] + xs[i] }
+    return out
+}
+fn paths(mut g: Grid, n: i64) {
+    for y in 1..n {
+        for x in 1..n {
+            g.rows[y][x] = (g.rows[y - 1][x] + g.rows[y][x - 1]) % 1000003
+            if x % 7 == 3 { g.rows[y][x] += 1 }
+        }
+    }
+    for i in 2..g.sums.len { g.sums[i] = g.sums[i - 1] * 0.5 + g.sums[i - 2] }
+}
+fn last_seen(xs: []i64) -> List<i64> {
+    var at = [-1; xs.len]
+    var n = 0
+    for i in 0..xs.len {
+        if xs[i] % 5 == 0 { n = i }
+        at[i] = if i > 0 and xs[i] % 2 == 0 { at[i - 1] } else { n }
+    }
+    return at
+}
+fn flags(n: i64) -> i64 {
+    var on = [false; n]
+    var small = [1 as u8; n]
+    for i in 3..n {
+        on[i] = not on[i - 1]
+        small[i] = small[i - 1] / 2 + small[i - 2] % 7 + 3
+    }
+    var c = 0
+    for i in 0..n { if on[i] { c += small[i] as i64 } }
+    return c
+}
+// two slices of the same list: what is stored to one shows in the other
+fn overlap(mut xs: List<i64>) {
+    let all: [mut]i64 = xs.all_of()
+    let a = all[1..]
+    for i in 1..a.len { a[i] = a[i - 1] + all[i] % 1000 }
+}
+fn List<T>.all_of(mut self) -> [mut]T { return self.view_mut() }
+fn none_at_all(mut xs: List<i64>, from: i64, to: i64) { for i in from..to { xs[i] = xs[i - 1] + 1 } }
+fn main() {
+    print("{edits("kitten sitting", "sitting kitten")} {edits("", "abc")} {edits("abc", "")} {edits("a", "a")}")
+    print("{common("the quick brown fox jumps", "a lazy dog quickly jumped")} {common("", "x")}")
+    var xs = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4, 6]
+    print("{sums(xs)}")
+    print("{last_seen(xs)}")
+    running(mut xs)
+    print("{xs}")
+    overlap(mut xs)
+    print("{xs}")
+    none_at_all(mut xs, 5, 5)
+    none_at_all(mut xs, 30, 20)
+    none_at_all(mut xs, 20, 21)
+    print("{xs[20]} {flags(40)}")
+    var g = Grid{rows: [], sums: [1.0, 2.0, 0.0, 0.0, 0.0, 0.0]}
+    for y in 0..40 { g.rows.push([1 as i32; 40]) }
+    paths(mut g, 40)
+    print("{g.rows[39][39]} {g.rows[1]} {g.sums}")
+}

@@ -20,9 +20,12 @@ fn List<T>.push(mut self, x: T) {
 // does not leave a copy of itself behind at every step on its way (slices may still look into it, so nobody can take it back).
 fn __more<T>(xs: [mut]T) -> i64 {
     when T is Zeros { if xs.len >= 4096 { return __wide_room(xs.len, __ptr(xs[1..1]) - __ptr(xs[0..0])) } }
+    when T is Large { return xs.len * 2 + 4 }
     return xs.len * 2 + 8
 }
-// Slot 44: where the address space ends if there is plenty of it, else 0.
+// The same for a text of `n` bytes that is joined again and again
+fn __text_room(n: i64) -> i64 { return if n >= 1 << 18 and n < 1 << 24 and __slot(44) - __slot(0) > 7 << 35 { n * 128 } else { __wide_room(n, 1) } }
+// Slot 44: where the address space ends if there is plenty of it, else 0. As long as hardly any of it is taken, it is given out generously.
 fn __wide_room(n: i64, size: i64) -> i64 {
     return if n * size >= 1 << 20 and n * size < (__slot(44) - __slot(0)) >> 7 { n * 8 } else { n * 2 + 8 }
 }
@@ -119,7 +122,7 @@ fn __join_long(a: str, b: str) -> str {
     if i > 0 and p + n <= __slot(i + 1) or __at_top(p + a.len, i) {
         if p + n > __slot(0) { __alloc_up_to(p + n) }
     } else {
-        q = __alloc(if i > 0 or __slot(43) == p + a.len { n * 2 } else { n })
+        q = __alloc(if i > 0 or __slot(43) == p + a.len { __text_room(n) } else { n })
         __copy(q, p, a.len)
     }
     __copy(q + a.len, __ptr(b.bytes), b.len)
@@ -173,10 +176,11 @@ fn __text_from(a: str) -> List<u8> {
             return List<u8>{items: all, len: a.len}
         }
         if not __at_top(e, i) {
-            let n = if i > 0 or __slot(43) == e { a.len * 2 } else { a.len + 256 }
+            let grows = i > 0 or __slot(43) == e
+            let n = if grows { __text_room(a.len) } else { a.len + 256 }
             let q = __alloc(n)
             __copy(q, p, a.len)
-            if n == a.len * 2 { __set_slot(56, q) }
+            if grows { __set_slot(56, q) }
             if i > 0 { __set_slot(i, 0) }
             let all: [mut]u8 = __mem(q, n)
             return List<u8>{items: all, len: a.len}
@@ -195,6 +199,8 @@ fn __text_from(a: str) -> List<u8> {
     let all: [mut]u8 = __mem(p, room)
     return List<u8>{items: all, len: a.len}
 }
+// The list in which a text of about `n` bytes is put together. What lies in its room is never looked at; `__text_end` gives back the rest.
+fn __text_new(n: i64) -> List<u8> { return List<u8>{items: __mem(__alloc(n), n), len: 0} }
 fn __text_end(b: List<u8>) -> str {
     let p = __ptr(b.items)
     if b.len >= 1024 {
@@ -220,11 +226,12 @@ fn __text_end(b: List<u8>) -> str {
 }
 // `s += x`
 fn __extend(mut s: str, x: str) { s = __join2(s, x) }
+fn __put_text(mut s: str, x: str) { s = x }
 fn __join3(a: str, b: str, c: str) -> str { return __join2(__join2(a, b), c) }
 fn __join4(a: str, b: str, c: str, d: str) -> str { return __join2(__join2(__join2(a, b), c), d) }
 fn List<T>.add(mut self, s: str) {
     let need = self.len + s.len
-    if need > self.items.len { self.items = __grow(self.items, __wide_room(need, 1) + 16, 0) }
+    if need > self.items.len { self.items = __grow(self.items, __text_room(need) + 16, 0) }
     __copy(__ptr(self.items) + self.len, __ptr(s.bytes), s.len)
     self.len = need
 }
@@ -235,23 +242,38 @@ fn List<T>.add_int(mut self, v: i64) {
     } else { self.__add_u64(v as u64) }
 }
 fn List<T>.__add_u64(mut self, v: u64) {
-    var n = 1
-    var t = v / 10
-    while t != 0 {
-        n += 1
-        t = t / 10
+    let need = self.len + 24
+    if need > self.items.len { self.items = __grow(self.items, __text_room(need) + 16, 0) }
+    let p = __ptr(self.items)
+    if v < 100000000 {
+        // (the first digit is the lowest byte: the zeros in front are shifted out)
+        let d = __digits8(v)
+        let skip = ctz(d | 1 << 56) & 56
+        __store(p + self.len, ((d | 0x3030303030303030) >> skip) as i64)
+        self.len += 8 - (skip >> 3)
+        return
     }
-    let need = self.len + n
-    if need > self.items.len { self.items = __grow(self.items, __wide_room(need, 1) + 16, 0) }
-    self.len = need
-    var i = need
-    var x = v
-    while n > 0 {
-        i -= 1
-        self.items[i] = ('0' + x % 10) as u8
-        x = x / 10
-        n -= 1
+    let high = v / 100000000
+    if high < 100000000 {
+        let d = __digits8(high)
+        let skip = ctz(d | 1 << 56) & 56
+        __store(p + self.len, ((d | 0x3030303030303030) >> skip) as i64)
+        self.len += 8 - (skip >> 3)
+    } else {
+        self.__add_u64(high / 100000000)
+        __store(p + self.len, (__digits8(high % 100000000) | 0x3030303030303030) as i64)
+        self.len += 8
     }
+    __store(p + self.len, (__digits8(v % 100000000) | 0x3030303030303030) as i64)
+    self.len += 8
+}
+// The eight digits of `v`, one in each byte: first two halves of four digits, then four times two, then all
+fn __digits8(v: u64) -> u64 {
+    let a = v / 10000 | (v % 10000) << 32
+    let h = ((a *% 10486) >> 20) & 0x0000007F0000007F
+    let b = h | (a -% h *% 100) << 16
+    let t = ((b *% 103) >> 10) & 0x000F000F000F000F
+    return t | (b -% t *% 10) << 8
 }
 
 // a Unicode character, as UTF-8
@@ -482,6 +504,24 @@ fn str.split(self, sep: u8) -> List<str> {
     __no_room(mut out)
     return out
 }
+// The first `most` of them
+fn __split_some(s: str, sep: u8, most: i64) -> List<str> {
+    var out = List<str>{}
+    var a = 0
+    while a <= s.len and out.len < most {
+        let i = s.index_from(sep, a) ?? s.len
+        out.push(s[a..i])
+        a = i + 1
+    }
+    __no_room(mut out)
+    return out
+}
+// What `for w in s.split(c)` and `for line in s.lines()` are made of
+fn __piece_left(s: str, a: i64) -> bool { return a <= s.len }
+fn __piece_end(s: str, c: u8, a: i64) -> i64 { return s.index_from(c, a) ?? s.len }
+fn __piece(s: str, a: i64, e: i64) -> str { return s[a..e] }
+fn __line_left(s: str, a: i64) -> bool { return a < s.len }
+fn __line(s: str, a: i64, e: i64) -> str { return s[a..if e < s.len and e > a and s[e - 1] == '\r' { e - 1 } else { e }] }
 fn str.lines(self) -> List<str> {
     var out = self.split('\n')
     for i in 0..out.len - 1 { if out[i].ends_with("\r") { out[i] = out[i][..out[i].len - 1] } } // from Windows
@@ -659,12 +699,23 @@ fn Map<K, V>.bump(mut self, k: K, by: V) {
 }
 // Removes `k` and returns its value. The last entry takes its place in `keys` and `vals`.
 fn Map<K, V>.remove(mut self, k: K) -> ?V {
-    let e = self.index_of(k)
-    if e < 0 { return none }
+    if self.__slots.len == 0 { return none }
     let mask = self.__slots.len - 1
+    // (the search of `__find_slot`; here the slot is needed, too)
+    let tag = hash(k) >> 32
+    var i = (tag & mask as u64) as i64
+    var e = -1
+    while true {
+        let s = self.__slots[i]
+        if s == 0 { return none }
+        if (s >> 32) == tag {
+            e = (s & 0xFFFFFFFF) as i64 - 1
+            if self.keys[e] == k { break }
+        }
+        i = (i + 1) & mask
+    }
     let was = self.vals[e]
     // empty the slot, then close the gap in the probe sequence
-    var i = self.__slot_of(k, e)
     var j = i
     while true {
         j = (j + 1) & mask
@@ -1315,9 +1366,12 @@ fn __zero_room(p: i64, n: i64) {
 // Since the loop began (`mark`) more than `limit` bytes were asked for. Phase 1 goes through what is still needed and adds it up (`seen`; `walked`: how
 // much there was to go through, at most `far`); 2 copies it to the end of the arena, from `top` to `to`; 3 lets everything point to where it will be, `by` bytes
 // before that, and then it is moved there. 0: not worth it.
-struct Moved__ { mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, far: i64, each: i64, long: i64, wide: i64, deep: i64, top: i64, to: i64, by: i64, old: i64, end: i64, work: ?&mut Keeping__ }
+// Most of what a loop makes is soon of no use, and what lasted for a while stays. So what was moved once (or was not worth it) counts as old, and `mark` goes
+// on behind it: the next time only what came since is looked at and moved. `held`: how much is old by now; where that is more than `major`, it is all gone through
+// again, from `first` on.
+struct Moved__ { first: i64, held: i64, major: i64, gen: bool, mark: i64, limit: i64, base: i64, phase: i64, seen: i64, room: i64, walked: i64, most: i64, far: i64, each: i64, long: i64, wide: i64, deep: i64, top: i64, to: i64, by: i64, old: i64, end: i64, work: ?&mut Keeping__ }
 fn __moved(base: i64) -> Moved__ {
-    return Moved__{mark: __slot(0), limit: base, base: base}
+    return Moved__{mark: __slot(0), limit: base, base: base, first: __slot(0), major: max(base * 4, 4096), gen: true}
 }
 fn __full(mut m: Moved__) -> bool { return __slot(0) - m.mark > m.limit }
 fn __carry<T>(mut x: T, mut m: Moved__) {}
@@ -1329,9 +1383,10 @@ fn __give_back(to: i64, base: i64) {
     if end > __slot(2) { __set_slot(2, end) }
     __set_slot(0, to)
     __set_slot(43, 0)
-    __set_slot(47, 0)
+    if __slot(47) > to { __set_slot(47, 0) }
 }
 fn __keep_start(mut m: Moved__) {
+    if m.gen and m.held > m.major { m.mark = m.first }
     m.phase = 1
     m.seen = 0
     m.room = 0
@@ -1343,12 +1398,25 @@ fn __keep_start(mut m: Moved__) {
     m.far = m.most
     m.each = 256
 }
+// From here on, all of it is old, `n` bytes of it in use.
+fn __keep_old(mut m: Moved__, n: i64, to: i64) {
+    if m.mark == m.first {
+        m.major = max(n * 2, max(m.base * 4, 4096))
+        m.held = 0
+    }
+    m.held += n
+    m.mark = to
+}
 fn __keep_worth(mut m: Moved__) -> bool {
     let end = m.top + m.seen + 65536
     // room that nobody has touched yet is no waste
     let real = max(m.top - m.mark - m.room, 0)
     if m.phase == 1 and m.room > 0 and (real <= m.limit - m.wide or m.seen > real / 2) {
         m.phase = 0
+        if m.gen {
+            __keep_old(mut m, real, m.top)
+            return false
+        }
         // (`wide`: so much of the limit is such room, and says nothing about what was made)
         m.limit = (if real <= m.limit - m.wide { m.limit - m.wide } else { real * 2 }) + m.room
         m.wide = m.room
@@ -1364,6 +1432,11 @@ fn __keep_worth(mut m: Moved__) -> bool {
     m.wide = 0
     // it is asked again soon if asking costs little
     let used = m.top - m.mark
+    if m.gen {
+        if m.walked >= used / 8 or m.seen > used / 4 { m.limit = m.limit * 2 }
+        __keep_old(mut m, real, m.top)
+        return false
+    }
     m.limit = if m.each > 0 and m.walked < used / 8 { used + used / 2 } else { used * 2 }
     return false
 }
@@ -1376,7 +1449,22 @@ fn __keep_end(mut m: Moved__) {
     let n = m.to - m.top
     m.wide = 0
     __copy(m.mark, m.top, n)
+    // Which long texts have room now: those from before the loop, and what `__keep_text` has marked (less than 0). The others are gone.
+    var ends = 0
+    if __slot(47) != 0 {
+        for i in [48, 50, 52, 54] {
+            let e = __slot(i)
+            if e < 0 { __set_slot(i, -e) } else if e > m.mark or __slot(i + 1) > m.mark { __set_slot(i, 0) }
+            if __slot(i) != 0 { ends = max(ends, __slot(i + 1)) }
+        }
+    }
     __give_back(m.mark + n, m.base)
+    __set_slot(47, ends)
+    if m.gen {
+        m.limit = if m.base == 0 { 0 } else { m.long * 4 + max(m.base, max(m.walked * 4, n * 3)) }
+        __keep_old(mut m, n, m.mark + n)
+        return
+    }
     // (a list that grows on takes three times its size at first; a long text loses its room here, and takes four times its size until it has some again)
     m.limit = if m.base == 0 { n } else { n * 3 + m.long * 4 + max(m.base, m.walked * 2) }
 }
@@ -1419,13 +1507,24 @@ fn __keep_text(s: str, mut m: Moved__) -> str {
     if m.phase == 3 { return if p >= m.top and p < m.to { __mem(p - m.by, s.len) } else { s } }
     if p >= m.top or p + s.len <= m.mark or m.phase == 0 { return s }
     if m.phase == 1 {
-        m.seen += (s.len + 15) & -16
-        if s.len >= 1 << 16 { m.long += s.len }
+        let i = if s.len >= 4096 { __room_of(p + s.len) } else { 0 }
+        let free = if i > 0 { __slot(i + 1) - p - s.len } else { 0 }
+        m.seen += (s.len + min(free, s.len) + 15) & -16
+        if free >= 6 << 20 { m.room += free }
+        if free == 0 and s.len >= 1 << 16 { m.long += s.len }
         if m.seen > m.most { m.phase = 0 }
         return s
     }
-    let q = __alloc(s.len)
+    // (one that grows keeps room for that, as a list does)
+    let i = if s.len >= 4096 { __room_of(p + s.len) } else { 0 }
+    let hold = if i > 0 { s.len + min(max(__slot(i + 1) - p - s.len, 0), s.len) } else { s.len }
+    let q = __alloc(hold)
     __copy(q, p, s.len)
+    if i > 0 {
+        let by = m.top - m.mark
+        __set_slot(i, by - q - s.len)
+        __set_slot(i + 1, q + hold - by)
+    }
     return __mem(q, s.len)
 }
 

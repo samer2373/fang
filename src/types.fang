@@ -272,7 +272,16 @@ fn Comp.is_map(self, t: i64) -> bool { return self.types[t].kind == TyK.Struct a
 // Does a value of this type contain a List or Map directly, so that copying it means copying their elements?
 fn Comp.listy(mut self, t: i64) -> bool {
     if t == 0 { return false }
+    if t < self.listy_known.len and self.listy_known[t] != 0 { return self.listy_known[t] == 2 }
     self.layout(t)
+    let yes = self.listy_new(t)
+    if not self.bad_layout and self.types[t].done {
+        while self.listy_known.len <= t { self.listy_known.push(0) }
+        self.listy_known[t] = if yes { 2 } else { 1 }
+    }
+    return yes
+}
+fn Comp.listy_new(mut self, t: i64) -> bool {
     let ty = self.types[t]
     match ty.kind {
         .Array, .Opt => { return self.listy(ty.elem) }

@@ -1,0 +1,257 @@
+// What one round of a loop stores and the next one reads stays in a register.
+//
+//     for j in 1..m { cur[j] = min(cur[j - 1] + 1, prev[j - 1] + cost) }
+//
+// The next round waits until what was just stored can be read again, some five steps of the processor, and that is most of the time such a loop
+// takes: edit distances, running totals, paths through a grid. C compilers give up on it where a store or a check is in between. Here it is known that
+// no two lists share their memory, and that the place was looked at when it was stored to.
+//
+// The smaller or larger of two numbers is taken without a jump in such a loop (`rt_min`, `rt_max`): which one it is cannot be guessed there.
+//
+// `path[j + off]` is what every round stores to, in any case, and nothing else is stored to but plain variables. Then `path[j + off - 1]` is what
+// the round before has left in `h`. Before the first round it is read from memory, if that place is there; if not, the loop runs as it is written.
+use "types"
+
+struct Carry { k: i64, path: i64, j: i64, off: i64, ty: i64, on: bool }
+struct OneStore { to: i64 = 0, reads: i64, size: i64, j: i64, off: i64 }
+
+// `j`, `j + 2`, `j - 1`: how far from `j`
+fn Comp.from_j(self, n: i64, j: i64) -> ?i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local { return if nd.x == j { 0 } else { none } }
+    if nd.kind != NK.Bin or nd.op != Op.Add and nd.op != Op.Sub { return none }
+    let a = self.nodes[nd.a]
+    let b = self.nodes[nd.b]
+    if a.kind != NK.Local or a.x != j or b.kind != NK.Int or b.x < 0 or b.x > 1000000 { return none }
+    return if nd.op == Op.Add { b.x } else { 0 - b.x }
+}
+// `xs`, `s.xs`, `grid[i]`: a list or slice that is the same in every round if none of its variables is given another value
+fn Comp.same_row(self, a: i64, b: i64) -> bool {
+    let x = self.nodes[a]
+    let y = self.nodes[b]
+    if x.kind != y.kind { return false }
+    return match x.kind {
+        .Local => x.x == y.x,
+        .Int => x.x == y.x,
+        .Field => x.x == y.x and self.same_row(x.a, y.a),
+        .Index => self.same_row(x.a, y.a) and self.same_row(x.b, y.b),
+        else => false,
+    }
+}
+fn Comp.is_row(self, n: i64, w: Map<i64, bool>) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Local { return not w.has(nd.x) }
+    if nd.kind == NK.Field { return self.types[self.nodes[nd.a].ty].kind == TyK.Struct and self.is_row(nd.a, w) }
+    if nd.kind != NK.Index { return false }
+    let at = self.nodes[nd.b]
+    return self.runs_on(self.nodes[nd.a].ty) and (at.kind == NK.Int or at.kind == NK.Local and not w.has(at.x)) and self.is_row(nd.a, w)
+}
+fn Comp.runs_on(self, t: i64) -> bool { return self.is_list(t) or self.types[t].kind == TyK.Slice }
+
+// The one place that is stored to, if all else in the body is plain: nothing is called, nobody leaves the loop.
+fn Comp.only_store(self, n: i64, mut f: OneStore, mut w: Map<i64, bool>) -> bool {
+    if n == 0 { return true }
+    let nd = self.nodes[n]
+    f.size += 1
+    if f.size > 200 { return false }
+    match nd.kind {
+        .Int, .Float, .Bool, .Local => { return true }
+        .Field, .Len, .Cast, .Un => { return self.only_store(nd.a, mut f, mut w) }
+        .Bin, .Index => { return self.only_store(nd.a, mut f, mut w) and self.only_store(nd.b, mut f, mut w) }
+        .IfExpr => { return self.only_store(nd.a, mut f, mut w) and self.only_store(nd.b, mut f, mut w) and self.only_store(nd.c, mut f, mut w) }
+        .If => { return nd.flag == 0 and self.only_store(nd.a, mut f, mut w) and self.only_store(nd.b, mut f, mut w) and self.only_store(nd.c, mut f, mut w) }
+        .Call => {
+            if nd.flag == 4 { return false }
+            let d = self.fns[self.insts[nd.x].decl]
+            if not self.files[d.file].is_std or not " min max abs ".contains(" {self.syms[d.sym]} ") or not self.is_num(nd.ty) { return false }
+            var a = nd.b as i64
+            while a != 0 {
+                if not self.only_store(a, mut f, mut w) { return false }
+                a = self.nodes[a].next
+            }
+            return true
+        }
+        .Block => {
+            var s = nd.a as i64
+            while s != 0 {
+                if not self.only_store(s, mut f, mut w) { return false }
+                s = self.nodes[s].next
+            }
+            return true
+        }
+        .Let => {
+            w[nd.x] = true
+            return nd.c == 0 and self.is_num_or_bool(self.locals[nd.x].ty) and self.only_store(nd.b, mut f, mut w)
+        }
+        .Assign => {
+            let to = self.nodes[nd.a]
+            if not self.is_num_or_bool(to.ty) or not self.only_store(nd.b, mut f, mut w) { return false }
+            if to.kind == NK.Local {
+                w[to.x] = true
+                return not self.locals[to.x].by_ref
+            }
+            if to.kind != NK.Index or not self.runs_on(self.nodes[to.a].ty) { return false }
+            let off = self.from_j(to.b, f.j) else { return false }
+            if f.to == 0 {
+                f.to = nd.a
+                f.off = off
+                return true
+            }
+            return off == f.off and self.same_row(to.a, self.nodes[f.to].a)
+        }
+        else => { return false }
+    }
+    return false
+}
+fn Comp.is_num_or_bool(self, t: i64) -> bool { return self.is_num(t) or t == self.t_bool }
+// Does every way through `n` store to it?
+fn Comp.stores_to(self, n: i64) -> bool {
+    if n == 0 { return false }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Assign { return self.nodes[nd.a].kind == NK.Index }
+    if nd.kind == NK.If { return self.stores_to(nd.b) and self.stores_to(nd.c) }
+    if nd.kind != NK.Block { return false }
+    var s = nd.a as i64
+    while s != 0 {
+        if self.stores_to(s) { return true }
+        s = self.nodes[s].next
+    }
+    return false
+}
+fn Comp.reads_back(self, n: i64, c: Carry) -> i64 {
+    if n == 0 { return 0 }
+    let nd = self.nodes[n]
+    if nd.kind == NK.Index { if self.is_carried(nd, c) { return 1 } }
+    if nd.kind == NK.Int or nd.kind == NK.Float or nd.kind == NK.Bool or nd.kind == NK.Local { return 0 }
+    var all = self.reads_back(nd.a, c)
+    if nd.kind != NK.Field and nd.kind != NK.Len and nd.kind != NK.Cast and nd.kind != NK.Un and nd.kind != NK.Block { all += self.reads_back(nd.b, c) }
+    if nd.kind == NK.If or nd.kind == NK.IfExpr { all += self.reads_back(nd.c, c) }
+    // what follows in a block, or among the arguments
+    var s = (if nd.kind == NK.Block { self.nodes[nd.a].next as i64 } else if nd.kind == NK.Call and nd.b != 0 { self.nodes[nd.b].next as i64 } else { 0 })
+    while s != 0 {
+        all += self.reads_back(s, c)
+        s = self.nodes[s].next
+    }
+    return all
+}
+fn Comp.is_carried(self, nd: Node, c: Carry) -> bool {
+    let off = self.from_j(nd.b, c.j) else { return false }
+    return off == c.off - 1 and self.same_row(nd.a, c.path)
+}
+fn Comp.carried(self, j: i64, body: i64) -> ?Carry {
+    if self.debug or self.carry.on or self.types[self.locals[j].ty].kind != TyK.Int or self.locals[j].ty as i64 != self.t_i64 { return none }
+    var f = OneStore{j: j}
+    var w: Map<i64, bool> = {j: true}
+    if not self.only_store(body, mut f, mut w) or f.to == 0 or not self.stores_to(body) { return none }
+    let to = self.nodes[f.to]
+    if not self.is_row(to.a, w) { return none }
+    let c = Carry{path: to.a, j: j, off: f.off, ty: to.ty}
+    return if self.reads_back(body, c) > 0 { c } else { none }
+}
+// `b8 y=0; T h; if (the place before the first is there) { h = it; y = 1; }`
+fn Comp.carry_start(mut self, c: Carry) {
+    self.cty(c.ty)
+    self.w(" h{c.k}=0; b8 y{c.k}=0; if(a{c.k}<e{c.k})\{ i64 j{c.k}=(i64)((u64)a{c.k}+{c.off - 1}ull); ".replace("+-", "-"))
+    self.carry_row(c, c.path, c.k, 0)
+    self.w("\}\n")
+}
+fn Comp.carry_row(mut self, c: Carry, path: i64, k: i64, depth: i64) {
+    // the rows on the way, from the outermost on
+    var ways: List<i64> = []
+    var p = path
+    while p != 0 {
+        let nd = self.nodes[p]
+        if nd.kind == NK.Index { ways.push(p) }
+        p = if nd.kind == NK.Index or nd.kind == NK.Field { nd.a as i64 } else { 0 }
+    }
+    var i = ways.len - 1
+    while i >= 0 {
+        let nd = self.nodes[ways[i]]
+        self.w("if((u64)")
+        self.ex(nd.b)
+        self.w("<(u64)(")
+        self.plain_row(nd.a)
+        self.w("){self.len_field(self.nodes[nd.a].ty)}) ")
+        i -= 1
+    }
+    self.w("if((u64)j{k}<(u64)(")
+    self.plain_row(path)
+    self.w("){self.len_field(self.nodes[path].ty)})\{ h{k}=(")
+    self.plain_row(path)
+    self.w("){self.ptr_field(self.nodes[path].ty)}[j{k}]; y{k}=1; \}")
+}
+// The same as `ex`, without a check
+fn Comp.plain_row(mut self, n: i64) {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Index {
+        self.w("(")
+        self.plain_row(nd.a)
+        self.w("){self.ptr_field(self.nodes[nd.a].ty)}[")
+        self.ex(nd.b)
+        self.w("]")
+        return
+    }
+    if nd.kind == NK.Field {
+        self.w("(")
+        self.plain_row(nd.a)
+        self.w(").f{nd.x - self.types[self.nodes[nd.a].ty].fields as i64}")
+        return
+    }
+    self.ex(n)
+}
+// The body of a loop
+fn Comp.round_c(mut self, body: i64) {
+    if not self.carry.on {
+        self.st(body)
+        return
+    }
+    self.w("\{ ")
+    self.st(body)
+    self.carry_on()
+    self.w("\}\n")
+}
+// At the end of a round: what was stored
+fn Comp.carry_on(mut self) {
+    let c = self.carry
+    self.w("h{c.k}=(")
+    self.plain_row(c.path)
+    self.w("){self.ptr_field(self.nodes[c.path].ty)}[l{c.j}{if c.off < 0 { "" } else { "+" }}{c.off}]; ")
+}
+
+// The processor guesses which way an `if` goes and is mostly right, but not where a search halves what is left, or where two ends move towards each other:
+//     if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+// There it is better to work out both and take one. The C compiler does that if it is told, and only then: for the largest number in a list, say,
+// guessing is three times as fast.
+fn Comp.undecided(self, nd: Node) -> bool {
+    if nd.c == 0 or not self.looks_up(nd.a) { return false }
+    let a = self.sets_one(nd.b)
+    let b = self.sets_one(nd.c)
+    return a >= 0 and b >= 0 and a != b
+}
+fn Comp.looks_up(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Index, .Call => true,
+        .Bin => nd.op != Op.LAnd and nd.op != Op.LOr and (self.looks_up(nd.a) or self.looks_up(nd.b)),
+        .Un, .Cast, .Field => self.looks_up(nd.a),
+        else => false,
+    }
+}
+// The one variable that gets a new number in the block `n`, worked out from others; else -1
+fn Comp.sets_one(self, n: i64) -> i64 {
+    var s = self.nodes[n]
+    if s.kind == NK.Block {
+        if s.a == 0 { return -1 }
+        s = self.nodes[s.a]
+    }
+    if s.kind != NK.Assign or s.next != 0 and self.nodes[n].kind == NK.Block or self.nodes[s.a].kind != NK.Local or self.types[self.nodes[s.a].ty].kind != TyK.Int { return -1 }
+    return if self.at_hand(s.b) { self.nodes[s.a].x } else { -1 }
+}
+fn Comp.at_hand(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Int, .Local => true,
+        .Bin => nd.op != Op.Div and nd.op != Op.Rem and nd.op != Op.LAnd and nd.op != Op.LOr and self.at_hand(nd.a) and self.at_hand(nd.b),
+        else => false,
+    }
+}

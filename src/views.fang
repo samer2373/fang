@@ -1112,9 +1112,10 @@ fn Comp.kept_in_lists(mut self, mut v: Views, n: i64, t: i64, looks: List<Look>)
 // The function called by `nd` does this to what it is given.
 fn Comp.vw_effects(mut self, mut v: Views, nd: Node, inst: i64, known: bool) {
     self.guessed_right(mut v, nd, inst)
+    var at: List<Look> = []
     for i in 0..v.effects[inst].len {
         let e = v.effects[inst][i]
-        var at: List<Look> = []
+        at.clear()
         let a = if e.from >= 0 { self.arg_of(nd, e.from) } else { 0 }
         if a != 0 { if e.seed { self.held_by(v, a, mut at) } else { self.places(v, a, if e.far { 0 } else { e.path }, mut at) } }
         if a == 0 and e.far { at.push(Look{far: true, path: e.path}) }
@@ -1211,7 +1212,7 @@ fn Comp.guess_at(mut self, mut v: Views, l: i64, p: i64) {
 fn Comp.beside(mut self, mut v: Views, nd: Node, a: i64, p: Look, e: Effect) {
     var b = nd.b as i64
     while b != 0 {
-        if b != a and not self.in_library(nd.pos) {
+        if b != a and self.holds_slice(self.nodes[b].ty, -1) and not self.in_library(nd.pos) {
             var looks: List<Look> = []
             self.held_by(v, b, mut looks)
             for l in looks {

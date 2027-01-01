@@ -213,7 +213,7 @@ fn Comp.quick_c(mut self, k: i64, body: i64, q: Quick, head: str) {
     self.w(head)
     self.quick = k
     self.plans = q
-    self.st(body)
+    self.round_c(body)
     self.quick = 0
     if q.stores { self.w("g{k}=1") } else { self.w("if(0)\{ x{k}: z{k}=1; \} g{k}=!z{k}") }
     for l, rough in totals { if rough { self.room_c(q, l, k, "s{k}_{l}") } }
