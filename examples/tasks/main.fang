@@ -56,13 +56,14 @@ fn body_of<T>(req: Request) -> ?T {
     return none
 }
 
-// Checking a password is slow on purpose, so there is a limit: 20 in 10 seconds. It happens beside the server (`work`).
+// Checking a password is slow on purpose, so there is a limit: 20 in 10 seconds from one address, 200 from all. It happens beside the server (`work`).
 fn too_many(req: Request, db: Store) -> bool {
     if req.again() { return false }        // counted when it first came
-    let key = "limit:{now() / 10}"
-    let n = (db.get(key) ?? "0").parse_int() ?? 0
-    if n == 0 { for k in db.keys("limit:") { db.remove(k) } }
-    if db.put(key, "{n + 1}") and n < 20 { return false }
+    let time = "limit:{now() / 10}:"
+    for k in db.keys("limit:") { if not k.starts_with(time) { db.remove(k) } }
+    let mine = (db.get("{time}{req.address()}") ?? "0").parse_int() ?? 0
+    let all = (db.get("{time}all") ?? "0").parse_int() ?? 0
+    if mine < 20 and all < 200 and db.put("{time}{req.address()}", "{mine + 1}") and db.put("{time}all", "{all + 1}") { return false }
     req.set_header("Retry-After", "10")
     req.error(429, "too many attempts, try again in a moment")
     return true
@@ -157,8 +158,11 @@ fn handle(req: Request, db: Store) {
         "/" => { req.html(PAGE) }
         "/api/signup", "/api/login", "/api/logout" => {
             if req.method != "POST" { req.error(405, "use POST") } else if req.path == "/api/signup" { sign_up(req, db) } else if req.path == "/api/login" { log_in(req, db) } else {
-                if let t = req.cookie("session") { db.remove(session_key(t)) }
-                req.set_cookie("session", "", 0)
+                // without the cookie it comes from another site, which shall not log anybody out
+                if let t = req.cookie("session") {
+                    db.remove(session_key(t))
+                    req.set_cookie("session", "", 0)
+                }
                 req.json("bye")
             }
         }

@@ -79,7 +79,7 @@ if not lock:
     for i, p in enumerate(["/trap?n=3", "/half?n=7", "/par?n=1", "/both", "/deep?n=1", "/deep?n=2", "/trap?n=9"]):
         s, d = get(p); ok("trap", s == 500, (p, s, d)); s, d = get("/fast"); ok("started again", s == 200 and int(d.split()[1]) < 5, d)
         l = srv.stdout.readline().split(); ok("same process, same port", l == ["port", str(port), l[2] if win else pid], l)
-    ok("log", "fang: `GET /half?n=7 HTTP/1.1` was answered with 500" in errors() and "X-Secret" not in errors())
+    ok("log", "fang: `GET /half?...` was answered with 500" in errors() and "n=7" not in errors() and "X-Secret" not in errors())
     get("/sleep?n=1"); slow = pool.submit(lambda: rest(raw(m % (b"sleep?n=3000", b"")))); time.sleep(.2); get("/trap?n=3"); slow.result()
     threading.Thread(target=srv.stdout.read, daemon=True).start()          # every start prints a line: a full pipe would stop the server
     # nobody is turned away meanwhile: connections made during the restart are served

@@ -154,10 +154,12 @@ fn __restart(s: i64) {
     // only fails where a program may not do this (--allow): then it ends
     __syscall(59, exe, __ptr(argv.view()), __ptr(envp.view()), 0, 0, 0)
 }
+// For a message about a request. What follows the `?` is left out: it may be a secret, and messages are kept in logs.
 fn __first_line(c: i64) -> str {
     let t = __buf_text(c + 8)
     let l = t[0..min(t.len, 200)].trim()
-    return __plain(l[0..l.index('\r') ?? l.len])
+    let line = __plain(l[0..l.index('\r') ?? l.len])
+    return if let q = line.index('?') { "{line[0..q]}?..." } else { line }
 }
 // The port in use, for `listen(0)`, which picks a free one.
 fn Server.port(self) -> i64 {
@@ -1344,7 +1346,7 @@ fn Request.set_cookie(self, name: str, value: str, seconds: i64) {
         let ch = value[i]
         if ch <= 32 or ch >= 127 or ch == ';' or ch == ',' or ch == '"' or ch == '\\' or ch == '%' { v.add(url_encode(value[i..i + 1])) } else { v.push(ch) }
     }
-    self.set_header("Set-Cookie", "{name}={v.str()}; Path=/; Max-Age={max(seconds, 0)}; HttpOnly; SameSite=Lax{if __load(__handle(self.__srv, "server") + 176) != 0 { "; Secure" } else { "" }}")
+    self.set_header("Set-Cookie", "{name}={v.str()}; Path=/; Max-Age={max(seconds, 0)}; HttpOnly; SameSite=Lax{if __load(__handle(self.__srv, "server") + 176) != 0 or self.headers.get("x-forwarded-proto") == "https" { "; Secure" } else { "" }}")
 }
 fn Request.cookie(self, name: str) -> ?str {
     for part in (self.headers.get("cookie") ?? "").split(';') {
