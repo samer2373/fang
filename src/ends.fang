@@ -518,7 +518,7 @@ fn Comp.tests_c(mut self, e: Ends) {
 
 // ---- which loops ----
 
-const FEWEST = 12               // rounds that make up for looking ahead
+const FEWEST = 8                // rounds that make up for looking ahead
 const FEW_PLACES = 32           // an array so short that going along it does not
 // `while i < n`, `while i + k <= n and ..`, `while i >= 0`: what stands first in the condition
 struct Head { l: i64, plus: i64, end: i64, op: Op = .None }

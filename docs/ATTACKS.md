@@ -54,7 +54,7 @@ What other languages had, and how it stood here:
 
 | Elsewhere | Here |
 |---|---|
-| Arguments for `.bat` files start other programs ([Rust, CVE-2024-43402](https://blog.rust-lang.org/2024/09/04/cve-2024-43402/)) | the same mistake, since the first version for Windows |
+| Arguments for `.bat` files start other programs ([Rust, CVE-2024-43402](https://blog.rust-lang.org/2024/09/04/cve-2024-43402/)) | the same mistake, since the first version for Windows. The first repair worked under Wine and failed on a real Windows; the tests on GitHub now run it there |
 | Git dependencies that run code while they are fetched ([pnpm, CVE-2025-69264](https://github.com/advisories/GHSA-379q-355j-w6rj)) | the same kind: settings inside `vendor/NAME/.git` started programs |
 | A length of 32 bits that wraps, so that data is read as commands (PostgreSQL drivers, CVE-2024-27304) | possible by reading the code with more than 4 GB; now limited to 1 GB |
 | A server and the proxy before it read a request differently ([Crystal](https://crystal-lang.org/2026/05/26/http-request-smuggling-vulnerability-in-http-server/)) | the case itself was refused, but control characters in lengths and chunks were not |
@@ -69,6 +69,8 @@ The worst of what was there in 1.0 and 1.1:
 - After a `scratch` block with a `par for` in it, a text made in another thread could be changed later by joining onto a slice of its beginning.
 - A store file made to do harm led to memory errors when it was opened.
 - A project or package from a stranger could start programs, or write outside its folder, when `fang add` or `fang check --locked` looked at it; and changed code could pass `--locked`.
+- While this version was made, its new speed work was attacked on its own and together (`tests/fuzz_mixed.py`, `tests/fuzz_index.py`). One missing index check turned up, in a loop where the list was also handed to a call
+  as `mut`. It was repaired before any release.
 - RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
 
 Left as it is, and worth knowing: keys and passwords are not reliably wiped from memory; whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic

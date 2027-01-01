@@ -259,7 +259,7 @@ fixed, and almost all have a regression test. [What they found](docs/ATTACKS.md)
 - Copies are invisible in the source. A function that starts with `var out = page` and is called once per row copies the page every time,
   and until a loop or `scratch` gives that memory back it adds up: one test app used 8.7 GB this way before 0.4.3. The compiler warns about the
   common forms, and `fang copies FILE` lists all copies of lists and maps. `FANG_MEMORY` limits the damage.
-- Loops give memory back only where that is certain to be safe. A loop that changes a variable that holds slices or functions does not, nor does any in a program that calls C, and recursion without a loop gives nothing back until it is over: an interpreter that walks over a tree and works out `fib(32)` that way takes 1.1 GB.
+- Loops give memory back only where that is certain to be safe. A loop that changes a variable that holds slices or functions does not, nor does any in a program that calls C, and recursion without a loop gives nothing back until it is over: an interpreter that walks over a tree and works out `fib(32)` that way takes 0.2 to 1.1 GB, depending on how it keeps its variables.
 - After a power cut, a store can refuse to open because changes that were never synced reached the disk in part. It says where to cut the file; everything up to the last `db.sync()` is there.
 - There are no interfaces or traits; a struct of functions does that job. Debuggers work on `-g` builds, which are not optimized.
 - The dev backend runs `par for` on one thread.

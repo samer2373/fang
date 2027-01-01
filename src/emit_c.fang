@@ -311,7 +311,11 @@ fn Comp.bin_c(mut self, n: i64, nd: Node) {
         self.w(")")
     }
     self.w("(")
+    // whether memory is given back: asked in every round, and the answer is mostly no. Clang is to know it for the first half, too, or each round takes a jump more.
+    let seldom = nd.op == Op.LAnd and self.asks_slot(nd.b)
+    if seldom { self.w("UNLIKELY(") }
     if hoist { self.w("a{k}") } else { self.ex(nd.a) }
+    if seldom { self.w(")") }
     self.w(op_c(nd.op))
     if shift {
         self.w("(")
@@ -320,6 +324,14 @@ fn Comp.bin_c(mut self, n: i64, nd: Node) {
     } else { self.ex(nd.b) }
     self.w(")")
     if hoist { self.w("; \})") }
+}
+
+// Is it `__slot(..) == 0`?
+fn Comp.asks_slot(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind != NK.Bin or nd.op != Op.Eq { return false }
+    let of = self.nodes[nd.a]
+    return of.kind == NK.Intrin and of.x as IN == IN.Slot
 }
 
 fn Comp.index_c(mut self, n: i64, nd: Node) {

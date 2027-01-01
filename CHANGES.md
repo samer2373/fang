@@ -61,6 +61,7 @@ Faster and smaller:
 - Chains such as `xs.filter(..).map(..).sum()` run as one loop without lists in between, up to 7 times faster. `xs = xs.filter(..)` works in the list itself.
 - Loops with computed indices (`a[i * n + j]`, strides, neighbours, small loops inside) check their indices once before the loop in release builds: matrix, image and big-number code runs
   1.4 to 4 times faster, with the same stops and messages. Overflow checks that can never fail are left out for numbers from smaller types.
+- Loops that give memory back ask for it with one jump less in every round, and loops of 8 to 11 rounds check their indices once, too.
 - Large structs are passed by address where nobody can notice, and checks take less room: the compiler checks programs about a quarter faster, and some programs run 4 to 10 % faster.
 - Floats with many digits are printed and read 60 to 80 times faster, also in JSON; the text and the value of every `f64` are the same as before.
 - Sorting is several times faster for texts, for `sort_by_key` with numbers and for lists with many equal values. Numbers that are nearly in order take about a tenth longer.

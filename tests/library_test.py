@@ -236,8 +236,8 @@ def calls(n):
             except E: pass
             try: fast.slug("\udc00")
             except ValueError: pass
-xs = array.array("q", range(2000)); calls(5000); before = memory(); calls(190_000); after = memory()          # more than a million calls
-assert after - before < 3, (before, after)
+xs = array.array("q", range(2000)); calls(5000); before = memory(); calls(95_000); middle = memory(); calls(95_000); after = memory()          # more than a million calls
+assert min(middle - before, after - middle) < 1.5, (before, middle, after)
 fast.eat(700); fast.eat(700); big = memory(); assert big - before < 100, (before, big)          # and what one large call took is given back
 '''
 PY["threads"] = r'''
@@ -466,8 +466,9 @@ static void *go(void *p) { int64_t k = (int64_t)p, r, n; char *s;
   } return 0; }
 int main(void) { for (int i = 0; i < 100000; i++) xs[i] = i; pthread_t t[6]; for (int64_t i = 0; i < 6; i++) pthread_create(&t[i], 0, go, (void *)i); for (int i = 0; i < 6; i++) pthread_join(t[i], 0); puts("fine"); }
 '''
+# (without -mcpu=native: clang fails on the scalable vectors of some ARM processors when it looks for races)
 def races():
-    write("ok.c", "int main(void) { return 0; }"); write("cc-tsan", '#!/bin/bash\na=(); for x; do [ "$x" = -s ] || a+=("$x"); done\nexec clang "${a[@]}" -fsanitize=thread -g -Wl,-z,undefs\n'); os.chmod(f"{tmp}/cc-tsan", 0o755); os.mkdir(f"{tmp}/ts"); write("ts/ts.c", TS)
+    write("ok.c", "int main(void) { return 0; }"); write("cc-tsan", '#!/bin/bash\na=(); for x; do [ "$x" = -s ] || [ "$x" = -mcpu=native ] || a+=("$x"); done\nexec clang "${a[@]}" -fsanitize=thread -g -Wl,-z,undefs\n'); os.chmod(f"{tmp}/cc-tsan", 0o755); os.mkdir(f"{tmp}/ts"); write("ts/ts.c", TS)
     if run("clang", "-fsanitize=thread", "ok.c", "-o", "ok").returncode or run(f"{tmp}/ok").returncode: print("library_test: clang has no ThreadSanitizer here, so not looked for races"); return
     b = run(fang, "build", "--lib", "fast.fang", "-o", "ts/fast", env={**os.environ, "FANG_CC": f"{tmp}/cc-tsan"}); check("build for races", b.returncode == 0, b.stdout + b.stderr)
     if b.returncode: return

@@ -37,7 +37,7 @@ use "bind"
 use "lsp"
 use "library"
 
-const VERSION = "1.1.0"
+const VERSION = "1.2.0"
 const CORE = embed("../std/core.fang")
 const PRELUDE = embed("prelude.c")
 const PLATFORM = embed("platform.c")
