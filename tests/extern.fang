@@ -1,3 +1,4 @@
+use "std/c"
 struct V2 { x: f32, y: f32 }
 struct Color { r: u8, g: u8, b: u8, a: u8 }
 struct Box { ptr: i64 }
@@ -56,4 +57,32 @@ test "functions from C" {
     var t = 0
     par for i in 0..100000 { t += i }
     assert t == 4999950000
+}
+
+// C reads and writes these where they lie, so their fields stay in the order they are written in
+struct Gaps { a: bool, b: i64, c: i8, d: f64, e: i16 }
+struct Seen { a: bool, b: i64, c: i8, d: f64, e: i16 }      // no declaration below says that C has this one
+enum Count { One, Two, Three }
+struct Counted { a: u8, k: Count, n: i64 }
+struct Ours { a: bool, b: ?str, c: u8, d: Gaps, e: ?Count }
+extern "./extern.c" {
+    fn gaps(g: Gaps) -> Gaps
+    fn gaps_at() -> i64
+    fn gaps_sum(g: []Gaps, n: i64) -> i64
+    fn after(c: Count) -> i32
+    fn counted_at() -> i64
+}
+test "structs with gaps, as C has them" {
+    let g = gaps(Gaps{a: true, b: 5, c: 6, d: 1.5, e: 7})
+    assert g == Gaps{a: false, b: 6, c: 7, d: 3.0, e: 8}
+    assert gaps_sum([g, Gaps{a: true, b: 1, c: 2, d: 0.0, e: 3}], 2) == 678 + 1123
+    var two = [Seen{a: false, b: 0, c: 0, d: 0.0, e: 0}; 2]
+    c_read(gaps_at(), mut two)
+    assert "{two[1]}" == "Seen\{a: false, b: -2, c: -3, d: -4.5, e: -5\}" and two[0].a and two[0].d == 4.5
+    assert after(.Two) == 2
+    var c = [Counted{a: 0, k: .One, n: 0}]
+    c_read(counted_at(), mut c)
+    assert c[0].k == .Three and c[0].n == 9
+    let o = Ours{a: true, b: "", c: 3, d: g, e: .Three}
+    assert o.b != none and o.d.e == 8 and o.e! == .Three and "{o.e}" == "Three"
 }

@@ -158,13 +158,14 @@ fn Comp.layout(mut self, t: i64) {
     if ty.kind == TyK.Array {
         self.layout(ty.elem)
         let e = self.types[ty.elem]
-        size = e.size * ty.n
+        size = e.size * max(ty.n, 1)       // (C has no empty ones, and both backends shall agree)
         align = e.align
     } else if ty.kind == TyK.Opt {
         self.layout(ty.elem)
         let e = self.types[ty.elem]
-        if e.kind == TyK.Ref { size = 8 } else { size = 8 + e.size }
-        align = 8
+        align = max(e.align, 1)
+        // the flag, and the value behind it; or no flag where the value leaves room to say `none`
+        size = if self.is_scalar(t) or self.niche(ty.elem).kind != 0 { e.size as i64 } else { align + e.size }
     } else if ty.kind == TyK.Struct or ty.kind == TyK.Enum {
         let td = self.tdecls[ty.decl]
         // a type that mentions itself with ever larger types would never be done
@@ -200,41 +201,58 @@ fn Comp.layout(mut self, t: i64) {
             for i in 0..td.nfields {
                 let ft = self.resolve(self.fields[at + i].node, false)
                 self.layout(ft)
-                let fl = self.types[ft]
-                let al = max(fl.align, 1) as i64
-                size = (size + al - 1) & (0 - al)
                 self.fields[at + i].ty = ft as i32
-                self.fields[at + i].off = size as i32
-                size += fl.size
-                align = max(align, al)
+                align = max(align, self.types[ft].align)
             }
+            // the widest first, those alike as written: no gaps but at the end
+            let sorted = not self.for_c(at, td.nfields)
+            var al = align
+            while al > 0 {
+                for i in 0..td.nfields {
+                    let fl = self.types[self.fields[at + i].ty]
+                    let a = max(fl.align, 1) as i64
+                    if sorted and a != al { continue }
+                    size = (size + a - 1) & (0 - a)
+                    self.fields[at + i].off = size as i32
+                    size += fl.size
+                }
+                al = if sorted { al / 2 } else { 0 }
+            }
+            if td.nfields == 0 { size = 1 }
+            self.types[t].spare = self.best_spare(at, td.nfields) as i32
         } else {
+            var holds = false
             for i in 0..td.nfields {
                 var p = self.fields[at + i].node as i64
                 var tys = List<i32>{}
-                var off = 8
                 while p != 0 {
                     let ft = self.resolve(p, false)
                     self.layout(ft)
-                    let fl = self.types[ft]
-                    let al = max(fl.align, 1) as i64
-                    off = (off + al - 1) & (0 - al)
+                    align = max(align, self.types[ft].align)
                     tys.push(ft as i32)
-                    tys.push(off as i32)
-                    off += fl.size
+                    tys.push(0)
                     p = self.nodes[p].next
                 }
                 self.fields[at + i].ptys = self.tylist.len as i32
                 self.fields[at + i].nptys = (tys.len / 2) as i32
                 for q in tys { self.tylist.push(q) }
-                if tys.len > 0 { size = max(size, off) }
+                if tys.len > 0 { holds = true }
             }
-            // payload-free enums are plain integers
-            if size == 0 {
-                size = 4
-                align = 4
-                self.types[t].bits = 32
-            } else { align = 8 }
+            let least = if td.nfields < 256 { 1 } else if td.nfields < 65536 { 2 } else { 4 }
+            if not holds {
+                // payload-free enums are plain integers, for C an `int`
+                size = if self.externs.len > 0 { 4 } else { least }
+                align = size
+                self.types[t].bits = (size * 8) as i32
+            } else {
+                // the number of the variant is as wide as it can be for nothing: whole registers are faster to copy
+                var tag = least
+                size = self.place_variants(at, td.nfields, tag, align)
+                for w in [2, 4, 8] { if w > least and w <= align and self.place_variants(at, td.nfields, w, align) == size { tag = w } }
+                self.place_variants(at, td.nfields, tag, align)
+                align = max(align, tag)
+                self.types[t].tag = tag as i32
+            }
         }
         self.bind_sym.truncate(top)
         self.bind_ty.truncate(top)
@@ -243,6 +261,88 @@ fn Comp.layout(mut self, t: i64) {
     self.types[t].size = ((size + align - 1) & (0 - align)) as i32
     self.types[t].align = align as i32
     self.types[t].done = true
+}
+
+// Gives the values of all variants their places behind a number of `tag` bytes, the narrowest first: they fill the gap behind it. Returns the size of the enum.
+fn Comp.place_variants(mut self, at: i64, n: i64, tag: i64, align: i64) -> i64 {
+    var size = tag
+    for i in 0..n {
+        let f = self.fields[at + i]
+        var off = tag
+        for al in [1, 2, 4, 8] {
+            for j in 0..f.nptys {
+                let fl = self.types[self.tylist[f.ptys + j * 2]]
+                if max(fl.align, 1) != al { continue }
+                off = (off + al - 1) & (0 - al)
+                self.tylist[f.ptys + j * 2 + 1] = off as i32
+                off += fl.size
+            }
+        }
+        size = max(size, off)
+    }
+    let al = max(align, tag)
+    return (size + al - 1) & (0 - al)
+}
+// May C read these fields? In a program that calls C all structs without pointers keep the order they are written in: `extern` takes no others, and
+// std/c copies them to addresses without saying so in a type.
+fn Comp.for_c(self, at: i64, n: i64) -> bool {
+    if self.externs.len == 0 { return false }
+    for i in 0..n { if not self.flat(self.fields[at + i].ty) { return false } }
+    return true
+}
+fn Comp.flat(self, t: i64) -> bool {
+    let ty = self.types[t]
+    return match ty.kind {
+        .Int, .Float, .Bool => true,
+        .Enum => self.is_scalar(t),
+        .Array => self.flat(ty.elem),
+        .Struct => self.for_c(ty.fields, ty.nfields),
+        else => false,
+    }
+}
+
+// What no value of a type ever looks like, so that an optional needs no flag: 0 in the `size` bytes at `off`, and for the whole optional to be zeros
+// (as fresh memory is) is `none` always. `kind` 0: there is nothing like that.
+struct Niche { kind: i64, off: i64, size: i64 }
+const NEVER_NULL = 1    // a reference or a function
+const NULL_EMPTY = 2    // a text or slice: where it is empty its pointer may be 0, and then `Wrap` lets it point to something
+const COUNTS = 3        // the number of a variant: in the optional it is one higher
+fn Comp.niche(self, t: i64) -> Niche {
+    let ty = self.types[t]
+    if self.bad_layout { return Niche{} }
+    return match ty.kind {
+        .Ref, .Fn => Niche{kind: NEVER_NULL, size: 8},
+        .Str, .Slice => Niche{kind: NULL_EMPTY, size: 8},
+        .Enum => {
+            let w = if ty.bits != 0 { ty.size } else { ty.tag } as i64
+            if w < 8 and ty.nfields as i64 >= 1 << (w * 8) { Niche{} } else { Niche{kind: COUNTS, size: w} }
+        }
+        .Struct => {
+            if ty.spare == 0 { return Niche{} }
+            let f = self.fields[ty.fields + ty.spare - 1]
+            let n = self.niche(f.ty)
+            Niche{kind: n.kind, off: f.off + n.off, size: n.size}
+        }
+        else => Niche{},
+    }
+}
+// 1 + the field that an optional struct tells `none` by, or 0
+fn Comp.best_spare(self, at: i64, n: i64) -> i64 {
+    var best = 0
+    var kind = 9
+    for i in 0..n {
+        let k = self.niche(self.fields[at + i].ty).kind
+        if k != 0 and k < kind {
+            best = i + 1
+            kind = k
+        }
+    }
+    return best
+}
+// An optional of this type is a number: 0 for `none`, else one more than the value.
+fn Comp.counts(self, t: i64) -> bool {
+    let e = self.types[self.types[t].elem].kind
+    return e == TyK.Bool or e == TyK.Enum
 }
 
 // Does this expression do more than compute with numbers and constants?
@@ -258,8 +358,12 @@ fn Comp.is_scalar(self, t: i64) -> bool {
     let ty = self.types[t]
     match ty.kind {
         .Int, .Float, .Bool, .Ref, .Fn => { return true }
-        .Enum => { return ty.bits == 32 }
-        .Opt => { return self.types[ty.elem].kind == TyK.Ref }
+        .Enum => { return ty.bits != 0 }
+        .Opt => {
+            let e = self.types[ty.elem]
+            // (256 variants leave no number free)
+            return e.kind == TyK.Ref or e.kind == TyK.Fn or e.kind == TyK.Bool or e.kind == TyK.Enum and e.bits != 0 and e.nfields as i64 < 1 << e.bits
+        }
         else => { return false }
     }
     return false

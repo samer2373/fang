@@ -113,6 +113,8 @@ typedef float f32; typedef double f64; typedef _Bool b8;
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 typedef struct { u8 *p; i64 n; } str;
+// where the pointer of an empty text or list leads to in an optional, in which 0 is `none`
+__attribute__((unused)) static const u64 rt_empty[1];
 typedef struct { void *p; i64 n; } anyslice;
 #define NOIDIOM __attribute__((no_builtin("memcpy", "memset", "memmove", "memcmp")))
 typedef long long v32 __attribute__((vector_size(32), aligned(1), may_alias));

@@ -5974,7 +5974,7 @@ fn Comp.passes_c(self, t: i64, out: bool, mutable: bool) -> bool {
     if mutable { return false }
     if ty.kind == TyK.Str { return true }
     if out { return t == self.t_void or t == self.t_err or ty.kind == TyK.Opt and self.types[ty.elem].kind == TyK.Str }
-    if ty.kind == TyK.Enum { return ty.bits == 32 }
+    if ty.kind == TyK.Enum { return self.is_scalar(t) }
     if ty.kind == TyK.Slice { return self.plain_c(ty.elem) }
     // `none` is NULL
     if ty.kind == TyK.Opt { return self.types[ty.elem].kind == TyK.Str or self.types[ty.elem].kind == TyK.Fn and self.passes_c(ty.elem, false, false) }
