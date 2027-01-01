@@ -210,9 +210,14 @@ fn JsonReader__.fail(mut self, why: str) {
     }
     self.__p = self.__s.len
 }
-// Where in the value something went wrong, put together from the inside: `rooms[2].name`
-fn JsonReader__.in_field(mut self, name: str) {
-    if self.__err.len > 0 { self.__at = if self.__at.len == 0 or self.__at[0] == '[' { "{name}{self.__at}" } else { "{name}.{self.__at}" } }
+// Where in the value something went wrong, put together from the inside: `rooms[2].name`. Names can be long, and come from whoever sent this:
+// each is cut off, and of a long way only the end is kept.
+fn JsonReader__.in_field(mut self, all: str) {
+    if self.__err.len == 0 or self.__at.starts_with("...") { return }
+    var n = min(all.len, 80)
+    while n < all.len and n > 0 and all[n] & 0xC0 == 0x80 { n -= 1 }
+    let name = if n < all.len { "{all[..n]}..." } else { all }
+    if self.__at.len + name.len > 300 { self.__at = "...{self.__at}" } else { self.__at = if self.__at.len == 0 or self.__at[0] == '[' { "{name}{self.__at}" } else { "{name}.{self.__at}" } }
 }
 fn JsonReader__.in_item(mut self, i: i64) { self.in_field("[{i}]") }
 fn JsonReader__.peek(mut self) -> u8 {
