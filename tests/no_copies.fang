@@ -21,6 +21,13 @@ fn done(n: i64) -> Done {
     if n % 2 == 0 { return Done{left: w.left, right: w.right} }
     return Done{left: w.right, right: w.left}
 }
+fn deep() {
+    var t = Tree{all: [0; 1000], kids: []}
+    for i in 0..100_000 { t = Tree{all: [], kids: [t]} }
+    var w = Work{left: [0; 100_000], right: []}
+    for i in 0..20_000 { w = Work{left: w.left, right: w.right, n: w.n + 1} }
+    print("{t.kids.len} {w.n}")
+}
 fn walks() {
     // looks only
     let t = Tree{all: [0; 1000], kids: [Tree{all: [0; 1000], kids: [Tree{all: [0; 1000], kids: []}]}]}
@@ -49,6 +56,7 @@ fn parts() {
     print("{vm.out.len} {db.all[0]} {db.all.len}")
 }
 fn main() {
+    deep()
     walks()
     parts()
     let n = 40_000

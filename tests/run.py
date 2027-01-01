@@ -167,7 +167,7 @@ crashed("threads", "crash:3:55: index 2 out of bounds")
 crashed("deep threads", "fang: stack overflow")
 tool("a failing test", ["test", crash], 101, "adds up \033[31mfailed\033[0m\n", "crash.fang:3:55: index 1 out of bounds", "in total", 'in test "adds up"')
 # loops that read what the round before stored, texts that grow in place and texts taken apart piece by piece give what version 1.0.0 gave; the last line of `pieces` stops the program
-for name, code in (("text_parts", 0), ("pieces", 101), ("carry", 0)):
+for name, code in (("text_parts", 0), ("pieces", 101), ("carry", 0), ("into", 0)):
     want = open(f"{here}/{name}.out", encoding="utf-8").read()
     for m in ("--dev", "--release"):
         n += 1; subprocess.run([fang, "build", m, f"{here}/{name}.fang", "-o", f"{tmp}/{name}"], timeout=120)
@@ -293,7 +293,7 @@ for m in ("--dev", "--release"):
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
     if r.returncode != 101 or "out of memory" not in r.stderr: bad.append(f"memory limit {m}: {r}")
     n += 1; r = subprocess.run([fang, "build", m, "--quiet", f"{here}/no_copies.fang", "-o", f"{tmp}/w"], env=off); r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "50"})
-    if r.stdout != "42080000\n20000 20000 20001\n40000 40000 40000 20000 40000\n": bad.append(f"no copies {m}: {r}")
+    if r.stdout != "1 20000\n42080000\n20000 20000 20001\n40000 40000 40000 20000 40000\n": bad.append(f"no copies {m}: {r}")
     # the same with objects that lead to each other
     n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/ref_memory.fang", "-o", f"{tmp}/w"])
     r = subprocess.run([f"{tmp}/w"], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FANG_MEMORY": "60"})

@@ -1,0 +1,63 @@
+// A variable that goes into its own new value: `t = Tree{kids: [t]}`. The results are those of 1.0, which copied.
+struct Tree { kids: List<Tree>, n: i64 }
+struct St { xs: List<i64>, ys: List<i64>, n: i64 }
+enum L { Nil, Cons(i64, List<L>) }
+fn id(t: Tree) -> Tree { return t }
+fn two(a: Tree, b: Tree) -> Tree { return Tree{kids: [a, b], n: a.n + b.n} }
+fn nest(mut t: Tree) { t = Tree{kids: [t], n: t.n + 1} }
+fn maybe(i: i64) -> ?i64 { return if i == 3 { none } else { i } }
+fn tries(mut t: Tree) -> ?i64 {
+    for i in 0..5 { t = Tree{kids: [t], n: try maybe(i)} }
+    return 1
+}
+fn depth(t: Tree) -> i64 { var at = t; var n = 0; while at.kids.len > 0 { at = at.kids[0]; n += 1 } return n }
+fn main() {
+    var t = Tree{}
+    for i in 0..5 { t = Tree{kids: [t], n: i} }
+    print(t)
+    t = Tree{kids: [t; 3], n: 9}
+    t.kids[0].n = 77
+    t.kids[1].kids[0].n = 66
+    print(t)
+    t = Tree{kids: [t, t], n: 9}
+    t.kids[0].n = 1
+    print("{t.kids[1].n} {t.kids[0].n}")
+    t = two(t, t)
+    t.kids[0].kids[0].n = 5
+    print(t.kids[1].kids[0].n)
+    t = Tree{kids: t.kids, n: t.n + 1}; print("{t.n} {t.kids.len}")
+    t = Tree{kids: t.kids[0].kids}
+    t.kids[0].n = 3
+    print(t)
+    let keep = t
+    t = Tree{kids: [t]}
+    t.kids[0].n = 1000
+    print("{keep.n} {t.kids[0].n}")
+    let first = t.kids
+    t = Tree{kids: [t], n: first.len}
+    t.kids[0].kids[0].n = 2000
+    print("{first[0].n} {t.kids[0].kids[0].n}")
+    var s = St{xs: [1, 2], ys: [3]}
+    for i in 0..4 { s = St{xs: s.ys, ys: s.xs, n: s.n + s.xs.len}; s.xs.push(i) }
+    print(s)
+    s = St{xs: s.xs, ys: s.xs}
+    s.xs[0] = 99
+    print(s)
+    var l: L = .Nil
+    for i in 0..4 { l = .Cons(i, [l]) }
+    print(l)
+    for k in t.kids { t = Tree{kids: [t], n: k.n}; t.kids[0].kids[0].n += 1; print(k.n) }
+    nest(mut t); nest(mut t); print("{depth(t)} {t.n}")
+    var q = Tree{n: 1}
+    print("{tries(mut q)} {q}")
+    var rows = [[1], [2]]
+    for i in 0..3 { rows = if i % 2 == 0 { [rows[0], [i]] } else { [[i], rows[1]] }; rows[0].push(i) }
+    print(rows)
+    t = Tree{kids: [t], n: if t.n > 0 { t.kids.len } else { 0 }}
+    print(t.n)
+    var fs = Tree{n: 4}
+    let g = |x: i64| x + fs.n
+    fs = Tree{kids: [fs], n: g(1)}
+    fs.kids[0].n = 50
+    print("{g(1)} {fs}")
+}

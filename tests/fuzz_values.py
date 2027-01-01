@@ -102,6 +102,7 @@ class G:
     def st(g, d=2):
         r = g.r; k = r.random(); x = r.randint(0, 9)
         if r.random() < .12: return g.hand_over()
+        if r.random() < .08: return g.into_itself()
         if k < .22:
             ty = r.choice(list(TY)); e, v = g.ex(ty); m = r.random() < .6; g.n += 1
             g.w(f"{'var' if m else 'let'} v{g.n}: {TY[ty]} = {e}"); g.v.append((f"v{g.n}", ty, m, [v])); return
@@ -202,6 +203,25 @@ class G:
         q = g.place(ty, True)
         if q and q[0].split(".")[0].split("[")[0] != p[0].split(".")[0].split("[")[0]:
             g.n += 1; g.w(f"let t{g.n} = {p[0]}"); g.w(f"{p[0]} = {q[0]}"); g.w(f"{q[0]} = t{g.n}"); p[1][p[2]], q[1][q[2]] = q[1][q[2]], v
+    # `b = Box{n: b.n + 1, xs: b.xs, names: b.names}`: a variable, or parts of it, go into its own new value
+    def into_itself(g):
+        r = g.r; own = [v for v in g.v if v[2] and v[1] in ("B", "D", "LL", "LB", "L")]
+        if not own: return
+        name, ty, _, h = r.choice(own); v = h[0]; x = r.randint(0, 9)
+        def of(t, d=1):       # something of type t, most often from in there
+            k = r.random()
+            if k < .75:
+                c = {("B", "L"): [("xs", lambda: v["xs"])], ("D", "B"): [("a", lambda: v["a"])] + [("bs[0]", lambda: v["bs"][0])] * (len(v["bs"]) > 0 if ty == "D" else 0), ("D", "LB"): [("bs", lambda: v["bs"])], ("D", "OL"): [("o", lambda: v["o"])], ("D", "L"): [("a.xs", lambda: v["a"]["xs"])]}.get((ty, t), [])
+                if c: e, f = r.choice(c); return f"{name}.{e}", cp(f())
+                if ty == "L" + t and v: i = r.randrange(len(v)); return f"{name}[{i}]", cp(v[i])
+                if ty == t: return name, cp(v)
+            return g.ex(t, d)
+        if ty == "B": e, xs = of("L"); g.w(f"{name} = Box{{n: {name}.n + 1, xs: {e}, names: {name}.names}}"); new = {**cp(v), "n": v["n"] + 1, "xs": xs}
+        elif ty == "D": a, av = of("B"); b, bv = of("LB"); o, ov = of("OL"); g.w(f"{name} = Deep{{a: {a}, bs: {b}, o: {o}, m: {name}.m}}"); new = {"a": av, "bs": bv, "m": cp(v["m"]), "o": ov}
+        elif ty == "L": e, xs = of("L"); f, ys = of("L"); g.w(f"{name} = {r.choice(['Box{n: 1, xs: ' + e + '}.xs', '[' + e + ', ' + f + '][0]'])}"); new = xs
+        else: q = [of(ty[1]) for _ in range(r.randint(1, 3))]; g.w(f"{name} = [{', '.join(e for e, _ in q)}]"); new = [w for _, w in q]
+        h[0] = new
+        if ty == "B" and r.random() < .5: g.w(f"{name}.xs.push({x})"); new["xs"].append(x)
     def place_value(g, p):
         try: return p[1][p[2]]
         except (KeyError, IndexError): return None

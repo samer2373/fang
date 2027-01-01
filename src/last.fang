@@ -142,6 +142,7 @@ fn Comp.can_take(mut self, n: i64) -> bool {
         let end = if st.kind == NK.Return { min(self.ret_end, v.until as i64) } else { v.until as i64 }
         if not self.asked(x, self.line_begins(self.cur_stmt, at), at) and not self.asked(x, at + 1, end) and not self.slices_about(l, self.nodes[x].ty, false) { return true }
     }
+    if self.into_itself(x, root) { return not self.slices_about(l, self.nodes[x].ty, false) }
     // the statement must not mention it a second time: not before, in a place that is worked out after the value ...
     let at = self.nodes[root].pos as i64
     let line = self.line_begins(self.cur_stmt, at)
@@ -166,6 +167,19 @@ fn Comp.can_take(mut self, n: i64) -> bool {
     }
     // or it gets a new value before anybody looks
     return self.renewed(x, at) and not self.slices_about(l, ty, false)
+}
+// `t = Tree{kids: [t]}`, `s = State{xs: s.xs, n: s.n + 1}`: the variable gets a new value as a whole, and `x`, in it or all of it, goes into that.
+fn Comp.into_itself(mut self, x: i64, root: i64) -> bool {
+    let st = self.nodes[self.cur_stmt]
+    let l = self.nodes[root].x
+    if st.kind != NK.Assign or st.op != Op.None or self.nodes[st.a].kind != NK.Local or self.nodes[st.a].x != l { return false }
+    let v = self.locals[l]
+    if not v.mutable or v.moves != 0 or self.leaves(self.cur_stmt) { return false }
+    let at = self.nodes[root].pos as i64
+    let end = if st.next == 0 { self.scope_to } else { self.stmt_begins(st.next, self.nodes[st.next].pos) }
+    // (the place of an assignment is that of its `=`)
+    if root != x and self.only_fields(x) { return not self.asked(x, st.pos, at) and not self.asked(x, at + 1, end) }
+    return not self.needed(v.name, st.pos, at) and not self.needed(v.name, at + 1, end)
 }
 // Is the variable of `x`, a field in it, written between these places, other than for one of its other fields?
 fn Comp.asked(mut self, x: i64, from: i64, to: i64) -> bool {

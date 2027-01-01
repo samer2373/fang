@@ -310,7 +310,7 @@ fn HuntStateInternal__.child(mut self, k: i64, trials: i64, ms: i64) -> i64 {
         __syscall(33, null, 1, 0, 0, 0, 0)
         __syscall(33, self.fd, 2, 0, 0, 0, 0)
         __set_slot(1, __slot(0) + 268435456)
-        if __host() < 16 { __lock(0) }
+        if __host() < 16 { __lock(0, "") }
         self.trials(k, trials, ms)
     }
     if pid < 0 {
