@@ -807,14 +807,14 @@ INL u64 rt_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64)
 #endif
 // `b` if `c` is not 0, else `a`, where nobody can guess which: without this clang often makes a jump of it
 INL i64 rt_pick(i64 c, i64 a, i64 b) { return __builtin_unpredictable(c != 0) ? b : a; }
-// From `p` on, 32 places at a time: where neither `a` is at a place nor `b` at the one `far` bytes behind it, nobody needs to look. `a` and `b`
+// From `p` on, 32 places at a time: where neither `a` is at a place nor `b` at the one `apart` bytes behind it, nobody needs to look. `a` and `b`
 // are eight times the same byte, what is looked at ends before `end`.
-INL i64 rt_skip(i64 p, i64 end, i64 far, i64 a, i64 b) {
+INL i64 rt_skip(i64 p, i64 end, i64 apart, i64 a, i64 b) {
 #ifndef __wasm__
   typedef u8 v32u __attribute__((vector_size(32))); typedef u8 v32a __attribute__((vector_size(32), aligned(1), may_alias));
   v32u x = (v32u)(v32){a, a, a, a}, y = (v32u)(v32){b, b, b, b};
-  while (p + far + 32 <= end) {
-    v32 m = (v32)((*(const v32a *)p == x) & (*(const v32a *)(p + far) == y));
+  while (p + apart + 32 <= end) {
+    v32 m = (v32)((*(const v32a *)p == x) & (*(const v32a *)(p + apart) == y));
     if (m[0] | m[1] | m[2] | m[3]) break;
     p += 32;
   }
