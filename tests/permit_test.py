@@ -9,7 +9,8 @@ def put(name, text):
 def go(name, args, src=None, rc=0, says="", env={}, stdin=None):
     global n; n += 1
     if src is not None: put("p.fang", src)
-    r = subprocess.run([fang, *args], cwd=top, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env={**clean, **env}, input=stdin)
+    try: r = subprocess.run([fang, *args], cwd=top, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env={**clean, **env}, input=stdin)
+    except subprocess.TimeoutExpired: bad.append(f"{name}: too slow"); return None
     if r.returncode != rc or says not in r.stdout + r.stderr: bad.append(f"{name}: exit {r.returncode}, wanted {rc} and `{says}`\n{(r.stdout + r.stderr)[-700:]}")
     return r
 def run(name, allow, src, *rest, **k): return go(name, ["run", mode, *allow, "p.fang", *rest], src, **k)
