@@ -1,0 +1,92 @@
+// A `match` whose arms do nearly the same: release builds look up what differs (src/alike.fang). What they print is in alike.out.
+enum Way { East, West, South, North }
+enum Ask { Up, Down(i64), Stay }
+struct Spot { x: i64, y: i64 }
+struct Ant { x: i64, y: i64, small: u8, at: Spot, way: Way }
+
+fn walk(mut ants: List<Ant>, i: i64) {
+    match ants[i].way {
+        .East => ants[i].x = (ants[i].x + 1) % 10,
+        .West => ants[i].x = (ants[i].x + 10 - 1) % 10,
+        .South => ants[i].y = (ants[i].y + 1) % 10,
+        .North => ants[i].y = (ants[i].y + 10 - 1) % 10,
+    }
+}
+fn nested(mut ants: List<Ant>, i: i64, k: i64) {
+    match k {
+        -1 => ants[i].at.x -= 3,
+        0, 7 => ants[i].at.x += 3,
+        2 => ants[i].at.y = 5,
+        else => ants[i].at.y += 2,
+    }
+}
+fn narrow(mut a: Ant, k: i64) {
+    match k { 0 => a.small += 100, 1 => a.small -= 100, 2 => a.small += 1, else => {} }
+}
+fn through(a: &mut Ant, k: i64) { match k { 0 => a.x += 1, 1 => a.y += 1, 2 => a.x -= 1, else => a.y -= 1 } }
+fn letters(s: str) -> str {
+    var depth = 0
+    var deepest = 0
+    var words = 1
+    var marks = 0
+    for c in s {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ' ' => words += 1,
+            ',', '.' => marks += 1,
+            else => {}
+        }
+        deepest = max(deepest, depth)
+    }
+    return "{depth} {deepest} {words} {marks}"
+}
+fn both(asks: List<Ask>) -> str {
+    var p = Spot{x: 0, y: 0}
+    for a in asks { match a {
+        .Up => {
+            p.x += 1
+            p.y += 10
+        }
+        .Down(_) => {
+            p.y -= 10
+            p.x -= 2
+        }
+        .Stay => p.x += 100,
+    } }
+    return "{p.x} {p.y}"
+}
+// the sum before the one that is taken away does not fit: that is a mistake, though the whole would fit
+fn edge(mut s: List<Spot>, k: i64) {
+    match k {
+        0 => s[0].x = s[0].x + 5 - 5,
+        1 => s[0].x = s[0].x - 5 + 5,
+        else => s[0].y = s[0].y + 1,
+    }
+}
+
+fn main() {
+    var ants = [Ant{x: 9, y: 0, small: 50, at: Spot{x: 1, y: 2}, way: .East}, Ant{x: 0, y: 0, small: 5, at: Spot{x: 1, y: 2}, way: .West}]
+    for w in [Way.East, .West, .West, .North, .South, .South, .East] {
+        for i in 0..2 {
+            ants[i].way = w
+            walk(mut ants, i)
+        }
+        print("{ants[0].x} {ants[0].y} {ants[1].x} {ants[1].y}")
+    }
+    for k in -2..9 { nested(mut ants, (k & 1), k) }
+    print("{ants[0].at} {ants[1].at}")
+    for k in [0, 1, 2, 3, 0] { narrow(mut ants[0], k) }
+    print(ants[0].small)
+    let a = new Ant{x: 0, y: 0, small: 0, at: Spot{x: 0, y: 0}, way: .East}
+    for k in [0, 0, 1, 2, 3, 3] { through(a, k) }
+    print("{a.x} {a.y}")
+    print(letters("a (small, (odd)) text. It ends here"))
+    print(both([.Up, .Down(3), .Stay, .Up, .Up]))
+    var far = [Spot{x: 9223372036854775804, y: 1}]
+    edge(mut far, 1)
+    edge(mut far, 2)
+    print("{far[0].x} {far[0].y}")
+    edge(mut far, 0)
+    print("not reached")
+}

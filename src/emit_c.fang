@@ -964,6 +964,24 @@ fn Comp.array_lit_c(mut self, nd: Node) {
     }
 }
 
+// The patterns of an arm; is it the one for everything else?
+fn Comp.cases_c(mut self, first: i64) -> bool {
+    var all = false
+    var p = first
+    while p != 0 {
+        let pd = self.nodes[p]
+        if pd.x == -1 and pd.b == 0 {
+            self.w("default: ")
+            all = true
+        } else if pd.b != 0 {
+            self.w("case ")
+            self.ex(pd.b)
+            self.w(": ")
+        } else { self.w("case {pd.x}: ") }
+        p = pd.next
+    }
+    return all
+}
 fn Comp.match_c(mut self, n: i64, nd: Node) {
     let st = self.nodes[nd.a].ty as i64
     let value = nd.ty != self.t_void
@@ -975,10 +993,11 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
     }
     let isstr = self.types[st].kind == TyK.Str
     if not isstr {
-        self.w("switch(")
+        let same = if value { "" } else { self.alike_arms(nd, k) }
+        self.w(if same == "" { "switch(" } else { "i64 u{k}=(i64)" })
         self.ex(nd.a)
         if self.types[st].kind == TyK.Enum and not self.is_scalar(st) { self.w(".tag") }
-        self.w(")\{ ")
+        self.w(if same == "" { ")\{ " } else { "; {same}switch(u{k})\{ " })
     }
     var arm = nd.b as i64
     var has_else = false
@@ -1000,18 +1019,7 @@ fn Comp.match_c(mut self, n: i64, nd: Node) {
                 self.w(")\{")
             }
         } else {
-            while p != 0 {
-                let pd = self.nodes[p]
-                if pd.x == -1 and pd.b == 0 {
-                    self.w("default: ")
-                    has_else = true
-                } else if pd.b != 0 {
-                    self.w("case ")
-                    self.ex(pd.b)
-                    self.w(": ")
-                } else { self.w("case {pd.x}: ") }
-                p = pd.next
-            }
+            if self.cases_c(p) { has_else = true }
             self.w("\{ ")
         }
         if ad.flag == 1 {
@@ -1832,9 +1840,47 @@ fn Comp.few_nodes(self, n: i64, i: i64, mut size: i64) -> bool {
     }
     return true
 }
+// The same goes for a function whose loops run as often as a parameter says, `for j in 0..self.outs`, if few places call it: where the caller knows that there
+// are ten rounds the C compiler writes them out, or takes eight at a time without asking about the rest. It would do so by itself only with functions half as
+// long, and here every loop that looks ahead (src/ends.fang) is there twice.
+fn Comp.find_sized(mut self, usual: List<bool>) {
+    self.sized = [false; self.insts.len]
+    if not self.is_small() { return }
+    var times = [0; self.insts.len]
+    var calls: List<i64> = []
+    for i in 1..self.insts.len { if usual[i] and self.insts[i].done { self.calls_under(self.insts[i].body, mut calls) } }
+    for c in calls { if c > 0 { times[c] += 1 } }
+    for i in 1..self.insts.len {
+        let f = self.insts[i]
+        if not usual[i] or not f.done or times[i] == 0 or times[i] > 6 or self.fns[f.decl].ext != 0 or self.files[self.fns[f.decl].file].is_std { continue }
+        var size = 0
+        self.sized[i] = self.few_nodes(f.body, i, mut size) and size * times[i] <= MOST_SIZED and self.runs_by_param(f.body, f.body)
+    }
+}
+const MOST_SIZED = 900          // nodes, of all copies together
+fn Comp.runs_by_param(self, n: i64, body: i64) -> bool {
+    var s = n
+    while s != 0 {
+        let nd = self.nodes[s]
+        if nd.kind == NK.ForRange and self.by_param(nd.b, body, 0) { return true }
+        if self.runs_by_param(nd.a, body) or self.runs_by_param(nd.b, body) or self.runs_by_param(nd.c, body) { return true }
+        s = nd.next
+    }
+    return false
+}
+// A number that is worked out from numbers among the parameters
+fn Comp.by_param(self, n: i64, body: i64, depth: i64) -> bool {
+    let nd = self.nodes[n]
+    return match nd.kind {
+        .Local => self.locals[nd.x].is_param or not self.locals[nd.x].mutable and depth < 3 and self.by_param(self.first_value(body, nd.x), body, depth + 1),
+        .Field, .Cast => self.by_param(nd.a, body, depth),
+        .Bin => self.by_param(nd.a, body, depth) or self.by_param(nd.b, body, depth),
+        else => false,
+    }
+}
 fn Comp.proto_c(mut self, i: i64) {
     let f = self.insts[i]
-    self.w(if self.level > 0 or self.takes_fn(i) { "static inline __attribute__((always_inline)) " } else { "static " })
+    self.w(if self.level > 0 or self.takes_fn(i) or i < self.sized.len and self.sized[i] { "static inline __attribute__((always_inline)) " } else { "static " })
     self.cty(f.ret)
     self.w(if self.level > 0 { " F{i}_{self.level}(" } else { " F{i}(" })
     for j in 0..f.nparams {
@@ -1957,6 +2003,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     }
     for t in 1..self.types.len { self.emit_type(t) }
     let usual = self.usual_fns()
+    self.find_sized(usual)
     for i in 1..self.insts.len {
         if not self.insts[i].done { continue }
         let title = self.syms[self.fns[self.insts[i].decl].sym]

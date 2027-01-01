@@ -625,7 +625,72 @@ fn Comp.looked_into(mut self, l: Loop, roots: List<i64>, inst: i64) -> bool {
     return false
 }
 
-// Puts what is needed at the start of every round: there, no value is on its way.
+// Where in the round is the question asked? At its start it costs something in every round, and many loops make something only now and then: an interpreter
+// runs hundreds of instructions between two that do, a reader looks at many letters before a word is over. So if a single statement makes something, and it is an
+// `if` or a `match`, the question goes to the end of those branches that do. There it is as good as at the start of the next round if no variable of this round
+// that leads to memory is used later. `at`: the blocks that get it at their end. `clear`: after this block there is no such variable. False: ask at the start.
+fn Comp.spots(mut self, block: i64, clear: bool, mut at: List<i64>) -> bool {
+    var maker = 0
+    var several = false
+    var holds = false
+    var s = self.nodes[block].a as i64
+    while s != 0 {
+        let nd = self.nodes[s]
+        if self.makes_one(s) {
+            if maker != 0 { several = true }
+            maker = s
+        } else if maker == 0 and nd.kind == NK.Let and self.has_ptr(self.locals[nd.x].ty, 0) { holds = true }
+        s = nd.next
+    }
+    if maker == 0 { return true }
+    if not several and clear and (self.nodes[maker].next == 0 or not holds) {
+        let before = at.len
+        if self.spots_under(maker, mut at) { return true }
+        at.truncate(before)
+    }
+    // (whoever goes on with the next round from in here would pass the end by)
+    if not clear or at.len > 3 or self.has_continue(self.nodes[block].a) { return false }
+    at.push(block)
+    return true
+}
+fn Comp.spots_under(mut self, n: i64, mut at: List<i64>) -> bool {
+    let nd = self.nodes[n]
+    match nd.kind {
+        .Block => { return self.spots(n, true, mut at) }
+        .If, .IfLet => {
+            if self.makes_any(nd.a) { return false }
+            for k in [nd.b, nd.c] { if k != 0 and not (if self.nodes[k].kind == NK.Block { self.spots(k, true, mut at) } else { self.spots_under(k, mut at) }) { return false } }
+            return true
+        }
+        .ExprStmt => {
+            var m = nd.a as i64
+            if self.nodes[m].kind == NK.Seq {
+                if self.makes_any(self.nodes[m].a) { return false }
+                m = self.nodes[m].b
+            }
+            if self.nodes[m].kind != NK.Match or self.makes_any(self.nodes[m].a) { return false }
+            var arm = self.nodes[m].b as i64
+            while arm != 0 {
+                let ad = self.nodes[arm]
+                if self.makes_any(ad.a) or self.makes_any(ad.b) and (ad.flag == 1 or self.nodes[ad.b].kind != NK.Block or not self.spots(ad.b, true, mut at)) { return false }
+                arm = ad.next
+            }
+            return true
+        }
+        else => { return false }
+    }
+    return false
+}
+// `makes_any` for one statement, without those after it
+fn Comp.makes_one(mut self, n: i64) -> bool {
+    let next = self.nodes[n].next
+    self.nodes[n].next = 0
+    let makes = self.makes_any(n)
+    self.nodes[n].next = next
+    return makes
+}
+
+// Puts what is needed at the start of every round: there, no value is on its way. (Or at the end of what makes something, see `spots`.)
 //     if __full(m) { __keep_start(mut m); __carry(mut a, mut m); if __keep_worth(mut m) { __carry(mut a, mut m); __keep_put(mut m); __carry(mut a, mut m); __keep_end(mut m) } }
 fn Comp.tidy(mut self, l: Loop, inst: i64) {
     let n = l.node as i64
@@ -645,6 +710,8 @@ fn Comp.tidy(mut self, l: Loop, inst: i64) {
     }
     if refs and self.keeps_fn or not refs and self.looked_into(l, roots, inst) { return }
     self.tidied += 1
+    var at: List<i64> = []
+    if nd.kind == NK.While and self.makes_any(nd.a) or self.nodes[body].kind != NK.Block or not self.spots(body, true, mut at) or at.has(body) or at.len == 0 { at = [body] }
     let pos = nd.pos as i64
     let k = l.keep as i64
     let std0 = self.in_std
@@ -667,12 +734,15 @@ fn Comp.tidy(mut self, l: Loop, inst: i64) {
         more = self.link(more, self.link(self.keep_walk(pos, roots, k), self.keep_stmt(pos, "__keep_end", k)))
         run = self.link(run, self.tnode(NK.If, pos, self.keep_call(pos, "__keep_worth", k, 0), self.tnode(NK.Block, pos, more, 0, self.t_void), self.t_void))
     }
-    let check = self.tnode(NK.If, pos, self.keep_call(pos, if refs { "__full_refs" } else if alone { "__full_alone" } else { "__full" }, k, 0), self.tnode(NK.Block, pos, run, 0, self.t_void), self.t_void)
     var own = self.local_node(pos, k)
     for v in roots { if not self.locals[v].by_ref { own = self.link(own, self.local_node(pos, v)) } }
-    self.nodes[check].c = own as i32
-    self.nodes[check].flag = 1
-    let whole = self.tnode(NK.Block, pos, self.link(check, body), 0, self.t_void)
+    var whole = body
+    for i, b in at {
+        let check = self.tnode(NK.If, pos, self.keep_call(pos, if refs { "__full_refs" } else if alone { "__full_alone" } else { "__full" }, k, 0), self.tnode(NK.Block, pos, run, 0, self.t_void), self.t_void)
+        self.nodes[check].c = own as i32
+        self.nodes[check].flag = 1
+        if b == body { whole = self.tnode(NK.Block, pos, self.link(check, body), 0, self.t_void) } else { self.nodes[b].a = self.link(self.nodes[b].a, check) as i32 }
+    }
     let loop = self.tnode(nd.kind, pos, 0, 0, self.t_void)
     self.nodes[loop] = nd
     self.nodes[loop].next = 0

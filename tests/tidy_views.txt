@@ -332,3 +332,36 @@ fn main() {
         print("{w} {w3} {zs.len}")
     }
 }
+//// the branch that makes something gives back at its end: not while something of this round is used after it
+// a slice of this round looks into a list that the branch changes and that is moved when memory is given back
+fn main() {
+    var names = ["first name of all", "second"]
+    var bad = 0
+    for i in 0..20000 {
+        let s = names[0]
+        if i % 2 == 1 { names[0] = "name number {i} of many" }
+        if i > 2 and not s.starts_with("name number ") and not s.starts_with("first") { bad += 1 }
+        if i > 2 and s.len > 0 and s[s.len - 1] != 'y' and s[s.len - 1] != 'l' { bad += 1 }
+    }
+    print("{bad} {names[0]}")
+}
+//// what a branch made is gone, what it put away stays, and a continue goes round the question
+// what a branch made is gone, what it put away stays, and a `continue` goes round the question
+fn main() {
+    var keep: List<str> = []
+    for i in 0..3000 {
+        match i % 7 {
+            0 => {
+                let w = "w{i} and more".split(' ')
+                if i % 2 == 0 { keep.push(w[0].upper()) }
+                if keep.len > 5 { keep.remove(0) }
+            }
+            3 => {
+                if i % 3 == 0 { continue }
+                keep = keep.map(|k| "{k}.")
+            }
+            else => {}
+        }
+    }
+    print(keep.map(|k| k.len))
+}
