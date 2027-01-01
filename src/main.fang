@@ -10,6 +10,7 @@ use "types"
 use "check"
 use "last"
 use "tidy"
+use "tables"
 use "apart"
 use "rows"
 use "views"
@@ -795,6 +796,7 @@ fn main() {
         prove_report(mut c)
         exit(0)
     }
+    c.make_tables()
     c.tidy_loops()
     if c.diags.len > 0 {
         // nothing that the program has done wrong

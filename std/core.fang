@@ -2338,18 +2338,68 @@ fn clamp<T>(x: T, lo: T, hi: T) -> T { return if x < lo { lo } else if x > hi { 
 
 // ---- floating point <-> text (correctly rounded) ----
 
-fn __pow10(n: i64) -> f64 {
-    var r = 1.0
-    var i = n
-    while i >= 10 {
-        r = r * 1e10
-        i -= 10
+// Powers of ten, 128 bits of each: every 27th from 10^-351 on, high half first; 5^0 to 5^26; and what the product of two of them is short of
+// the right one, two bits for each power.
+const __TENS: [52]u64 = [0x8049A4AC0C5811AE, 0x205B896D777D6278, 0xCF42894A5DCE35EA, 0x52064CAC828675B9, 0xA76C582338ED2621, 0xAF2AF2B80AF6F24E, 0x873E4F75E2224E68, 0x5A7744A6E804A291, 0xDA7F5BF590966848, 0xAF39A475506A899E, 0xB080392CC4349DEC, 0xBD8D794D96AACFB3, 0x8E938662882AF53E, 0x547EB47B7282EE9C, 0xE65829B3046B0AFA, 0xCB4A5A3112A5112, 0xBA121A4650E4DDEB, 0x92F34D62616CE413, 0x964E858C91BA2655, 0x3A6A07F8D510F86F, 0xF2D56790AB41C2A2, 0xFAE27299423FB9C3, 0xC428D05AA4751E4C, 0xAA97E14C3C26B886, 0x9E74D1B791E07E48, 0x775EA264CF55347D, 0x8000000000000000, 0x0, 0xCECB8F27F4200F3A, 0x0, 0xA70C3C40A64E6C51, 0x999090B65F67D924, 0x86F0AC99B4E8DAFD, 0x69A028BB3DED71A3, 0xDA01EE641A708DE9, 0xE80E6F4820CC9495, 0xB01AE745B101E9E4, 0x5EC05DCFF72E7F8F, 0x8E41ADE9FBEBC27D, 0x14588F13BE847307, 0xE5D3EF282A242E81, 0x8F1668C8A86DA5FA, 0xB9A74A0637CE2EE1, 0x6D953E2BD7173692, 0x95F83D0A1FB69CD9, 0x4ABDAF101564F98E, 0xF24A01A73CF2DCCF, 0xBC633B39673C8CEC, 0xC3B8358109E84F07, 0xA862F80EC4700C8, 0x9E19DB92B4E31BA9, 0x6C07A2C26A8346D1]
+const __FIVES: [27]u64 = [0x8000000000000000, 0xA000000000000000, 0xC800000000000000, 0xFA00000000000000, 0x9C40000000000000, 0xC350000000000000, 0xF424000000000000, 0x9896800000000000, 0xBEBC200000000000, 0xEE6B280000000000, 0x9502F90000000000, 0xBA43B74000000000, 0xE8D4A51000000000, 0x9184E72A00000000, 0xB5E620F480000000, 0xE35FA931A0000000, 0x8E1BC9BF04000000, 0xB1A2BC2EC5000000, 0xDE0B6B3A76400000, 0x8AC7230489E80000, 0xAD78EBC5AC620000, 0xD8D726B7177A8000, 0x878678326EAC9000, 0xA968163F0A57B400, 0xD3C21BCECCEDA100, 0x84595161401484A0, 0xA56FA5B99019A5C8]
+const __TENS_MORE: [22]u64 = [0x56A56566540000, 0x1401461814405404, 0x996A116444281045, 0x9119215104ABA5AA, 0x54969D4D55564815, 0x215586600185246, 0x105401000550041, 0x55F5994050400410, 0x141005A966585, 0x9204641459600040, 0x25924419479925A5, 0x0, 0x4100100000000000, 0xA7A55A6900450050, 0x65965915545B6EB6, 0x5668615158455244, 0x5040554405410045, 0x1451155191555455, 0x4100114950511058, 0x10010000041451, 0x40040040001000, 0x50]
+// The upper 64 of the first 128 bits of 10^q, for q from -342 to 324, cut off behind them; the lower 64 go to `low`.
+fn __ten_to(q: i64, mut low: u64) -> u64 {
+    let at = q + 351
+    let five = __FIVES[at % 27]
+    let big = __TENS[at / 27 * 2]
+    let more = __mul_high(__TENS[at / 27 * 2 + 1], five)
+    var l = big *% five +% more
+    var h = __mul_high(big, five) + (if l < more { 1 } else { 0 })
+    if h >> 63 == 0 {
+        h = h << 1 | l >> 63
+        l = l << 1
     }
-    while i > 0 {
-        r = r * 10.0
-        i -= 1
+    let short = (__TENS_MORE[at >> 5] >> ((at & 31) * 2)) & 3
+    low = l +% short
+    return if l +% short < short { h + 1 } else { h }
+}
+// The bits of w0 * 10^q, rounded once, as an f64 or (`single`) as an f32; -1 if 128 bits of the power do not decide it.
+// (Lemire, Number Parsing at a Gigabyte per Second, 2021)
+fn __fast_float(w0: u64, q: i64, single: bool) -> i64 {
+    let inf = if single { 255 } else { 2047 }
+    let digits = if single { 23 } else { 52 }
+    if w0 == 0 or q < (if single { -65 } else { -342 }) { return 0 }
+    if q > (if single { 38 } else { 308 }) { return inf << digits }
+    let lz = clz(w0)
+    let w = w0 << lz
+    var low: u64 = 0
+    var high = __ten_to(q, mut low)
+    if q < 0 {
+        low = low +% 1
+        if low == 0 { high += 1 }
     }
-    return r
+    var h = __mul_high(w, high)
+    var l = w *% high
+    // the lower half of the power counts only if all bits behind those needed are set
+    let rest = (1 as u64 << (61 - digits)) - 1
+    if h & rest == rest {
+        let more = __mul_high(w, low)
+        l = l +% more
+        if l < more { h += 1 }
+        if l == 0xFFFFFFFFFFFFFFFF and (q < -27 or q > 55) { return -1 }
+    }
+    let up = (h >> 63) as i64
+    let drop = up + 61 - digits
+    var m = h >> drop
+    var e = ((217706 * q) >> 16) + 63 + up - lz + (inf >> 1)
+    if e <= 0 {
+        // below the smallest normal number, where no value lies in the middle
+        if e < -62 { return 0 }
+        m = m >> (1 - e)
+        return ((m + (m & 1)) >> 1) as i64
+    }
+    if e >= inf { return inf << digits }
+    // exactly in the middle: to the even one
+    if l <= 1 and m & 3 == 1 and q >= (if single { -17 } else { -4 }) and q <= (if single { 10 } else { 23 }) and m << drop == h { m -= 1 }
+    m = (m + (m & 1)) >> 1
+    // (the bit in front of the digits adds 1 to the exponent, and one digit more, by rounding up, another 1)
+    return ((e - 1) << digits) + m as i64
 }
 fn __big_mul(a: [mut]u64, m: u64) {
     var c: u64 = 0
@@ -2367,15 +2417,18 @@ fn __big_geq(a: []u64, b: []u64) -> bool {
     }
     return true
 }
-// mant * 10^e10, correctly rounded
+// The bits of mant * 10^e10 as an f64 or f32, correctly rounded
 // `text` is empty, or the full decimal digits whose first 19 significant ones are `mant`
-fn __to_f64(mant: u64, text: str, e0: i64) -> f64 {
+fn __to_float(mant: u64, text: str, e0: i64, single: bool) -> i64 {
     var e10 = e0
-    if mant == 0 or e10 < -345 { return 0.0 }
-    if text.len == 0 and mant < 1 << 53 and e10 >= -22 and e10 <= 22 {
-        return if e10 < 0 { mant as f64 / __pow10(0 - e10) } else { mant as f64 * __pow10(e10) }
+    if text.len == 0 {
+        let fast = __fast_float(mant, e10, single)
+        if fast >= 0 { return fast }
     }
-    if e10 > 310 { return 1e308 * 10.0 }
+    let digits = if single { 23 } else { 52 }
+    let inf = if single { 255 } else { 2047 }
+    if mant == 0 or e10 < -345 { return 0 }
+    if e10 > 310 { return inf << digits }
     // 800 digits decide any case; a 1 stands for whatever follows
     let words = if text.len == 0 { 76 } else { 180 }
     let num = [0 as u64; words]
@@ -2440,13 +2493,14 @@ fn __to_f64(mant: u64, text: str, e0: i64) -> f64 {
     q = q << lz
     e2 -= lz
     // q has its top bit set; value = q * 2^e2
-    var exp = e2 + 63 + 1023
-    var drop = 11
+    var exp = e2 + 63 + (inf >> 1)
+    var drop = 63 - digits
+    if exp >= inf { return inf << digits }
     if exp <= 0 {
-        drop = 12 - exp
-        exp = 0
+        drop += 1 - exp
+        exp = 1
     }
-    if drop > 64 { return 0.0 }
+    if drop > 64 { return 0 }
     var m: u64 = 0
     var rest = q
     if drop < 64 {
@@ -2455,37 +2509,38 @@ fn __to_f64(mant: u64, text: str, e0: i64) -> f64 {
     }
     let half: u64 = 1 as u64 << 63
     if rest > half or (rest == half and (sticky or (m & 1) == 1)) { m += 1 }
-    if exp == 0 { return bits_f64(m) }
-    if m >> 53 != 0 {
-        m = m >> 1
-        exp += 1
-    }
-    if exp >= 2047 { return 1e308 * 10.0 }
-    return bits_f64((exp as u64 << 52) | (m & 0xFFFFFFFFFFFFF))
+    return ((exp - 1) << digits) + m as i64
 }
 
 fn str.parse_float(self) -> ?f64 {
+    let b = __read_float(self, false)
+    if b == -1 { return none }
+    return bits_f64(b as u64)
+}
+// The same for an f32, rounded once: by way of an f64 some would end up beside the nearest one.
+fn __parse_f32(s: str) -> ?f32 {
+    let b = __read_float(s, true)
+    if b == -1 { return none }
+    return bits_f32((b & 0xFFFFFFFF) as u32)
+}
+// Its bits; -1, which no number has, if `s` is none
+fn __read_float(s: str, single: bool) -> i64 {
     var i = 0
     var neg = false
-    if self.len > 0 and (self[0] == '-' or self[0] == '+') {
-        neg = self[0] == '-'
+    if s.len > 0 and (s[0] == '-' or s[0] == '+') {
+        neg = s[0] == '-'
         i = 1
     }
-    let sign: u64 = if neg { 1 as u64 << 63 } else { 0 }
-    let word = self[i..self.len]
-    if word == "inf" { return bits_f64(sign | 0x7FF0000000000000) }
-    if word == "nan" { return bits_f64(sign | 0x7FF8000000000000) }
+    let sign = if neg { if single { 1 << 31 } else { 1 << 63 } } else { 0 }
     var m: u64 = 0
     var e = 0
     var digits = 0
-    var seen = 0
     var dot = false
     var more = false                       // a nonzero digit after the first 19
     let from = i
-    while i < self.len {
-        let c = self[i]
-        if c == '.' and not dot { dot = true } else if c >= '0' and c <= '9' {
-            seen += 1
+    while i < s.len {
+        let c = s[i]
+        if c >= '0' and c <= '9' {
             if digits < 19 {
                 m = m *% 10 +% (c - '0') as u64
                 if m != 0 { digits += 1 }
@@ -2494,33 +2549,38 @@ fn str.parse_float(self) -> ?f64 {
                 if c != '0' { more = true }
                 if not dot { e += 1 }
             }
-        } else { break }
+        } else if c == '.' and not dot { dot = true } else { break }
         i += 1
     }
-    if seen == 0 { return none }
+    if i - from == (if dot { 1 } else { 0 }) {
+        let word = s[from..]
+        if word == "inf" { return sign | (if single { 0x7F800000 } else { 0x7FF0000000000000 }) }
+        if word == "nan" { return sign | (if single { 0x7FC00000 } else { 0x7FF8000000000000 }) }
+        return -1
+    }
     let to = i
-    if i < self.len {
-        if self[i] != 'e' and self[i] != 'E' { return none }
+    if i < s.len {
+        if s[i] != 'e' and s[i] != 'E' { return -1 }
         i += 1
         var down = false
-        if i < self.len and (self[i] == '-' or self[i] == '+') {
-            down = self[i] == '-'
+        if i < s.len and (s[i] == '-' or s[i] == '+') {
+            down = s[i] == '-'
             i += 1
         }
-        if i == self.len { return none }
+        if i == s.len { return -1 }
         var x = 0
-        while i < self.len {
-            let c = self[i]
-            if c < '0' or c > '9' { return none }
+        while i < s.len {
+            let c = s[i]
+            if c < '0' or c > '9' { return -1 }
             if x < 100000000000 { x = x * 10 + (c - '0') as i64 }
             i += 1
         }
         e = if down { e - x } else { e + x }
     }
-    var v = __to_f64(m, "", e)
+    var v = __to_float(m, "", e, single)
     // the digits cut off matter only when they decide the rounding
-    if more and __to_f64(m + 1, "", e) != v { v = __to_f64(m, self[from..to], e) }
-    return bits_f64(f64_bits(v) | sign)
+    if more and __to_float(m + 1, "", e, single) != v { v = __to_float(m, s[from..to], e, single) }
+    return v | sign
 }
 
 // How many characters stand behind place `from`? (The later bytes of a character are 10xxxxxx.)
@@ -2630,6 +2690,36 @@ fn List<T>.__add_fixed(mut self, x: f64, prec: i64) {
     let m = (b & 0xFFFFFFFFFFFFF) | (if be > 0 { 1 as u64 << 52 } else { 0 })
     let e = max(be, 1) - 1075
     let pr = min(max(prec, 0), 1100)
+    if pr <= 18 and be < 1075 {
+        // m * 10^pr has less than 128 bits, and 2^-e cuts some of them off
+        var ten: u64 = 1
+        for i in 0..pr { ten = ten *% 10 }
+        let h = __mul_high(m, ten)
+        let l = m *% ten
+        let s = 0 - e
+        var q: u64 = 0
+        var rest: u64 = 0                  // what is cut off, its first bit on top
+        var last = false
+        if s < 64 {
+            q = l >> s | h << (64 - s)
+            rest = l << (64 - s)
+        } else if s < 128 {
+            q = if s == 64 { h } else { h >> (s - 64) }
+            rest = if s == 64 { l } else { h << (128 - s) | l >> (s - 64) }
+            last = s > 64 and l << (128 - s) != 0
+        }
+        if h >> min(s, 63) == 0 and q >> 63 == 0 {
+            if rest >> 63 == 1 and (rest << 1 != 0 or last or q & 1 == 1) { q += 1 }
+            self.__add_u64(q / ten)
+            if pr > 0 {
+                // the 1 in front keeps the zeros behind it, and makes room for the dot
+                let at = self.len
+                self.__add_u64(q % ten + ten)
+                self.items[at] = '.'
+            }
+            return
+        }
+    }
     var buf: [1500]u8 = [0; 1500]
     var n = 0
     scratch {
@@ -2699,100 +2789,45 @@ fn List<T>.__add_fixed(mut self, x: f64, prec: i64) {
 fn List<T>.__add_float(mut self, x: f64) { self.__add_shortest(x, false) }
 fn List<T>.__add_f32(mut self, x: f64) { self.__add_shortest(x, true) }
 
-// a + b >= c, or > when `strict`
-fn __big_sum_geq(a: []u64, b: []u64, c: []u64, strict: bool) -> bool {
-    var i = a.len - 1
-    var d: i64 = 0
-    while i >= 0 {
-        d = d * 4294967296 + a[i] as i64 + b[i] as i64 - c[i] as i64
-        if d > 1 { return true }
-        if d < -1 { return false }
-        i -= 1
+// c * (high and low) / 2^128, with the last bit set if anything was cut off
+fn __odd(high: u64, low: u64, c: u64) -> u64 {
+    let h = __mul_high(high, c)
+    let m = high *% c
+    let l = m +% __mul_high(low, c)
+    return h + (if l < m { 1 } else { 0 }) | (if l > 1 { 1 } else { 0 })
+}
+// The shortest digits that only c * 2^q has among its neighbours, and of those the nearest; the power of ten for them goes to `ten`. `edge`: the
+// neighbour below is only half as far away. (Giulietti, The Schubfach way to render doubles, 2020)
+fn __shortest(c: u64, q: i64, edge: bool, mut ten: i64) -> u64 {
+    let odd = c & 1
+    let k = (q * 1262611 - (if edge { 524031 } else { 0 })) >> 22
+    let h = q + ((0 - k) * 1741647 >> 19) + 1
+    var low: u64 = 0
+    var high = __ten_to(0 - k, mut low)
+    if k > 0 or k < -55 {
+        // rounded up where it is not exact
+        low = low +% 1
+        if low == 0 { high += 1 }
     }
-    return if strict { d > 0 } else { d >= 0 }
-}
-fn __big_pow10(a: [mut]u64, n: i64) {
-    for i in 0..n / 9 { __big_mul(a, 1000000000) }
-    for i in 0..n % 9 { __big_mul(a, 10) }
-}
-fn __big_shl(a: [mut]u64, n: i64) {
-    for i in 0..n / 31 { __big_mul(a, 1 << 31) }
-    __big_mul(a, 1 as u64 << (n % 31))
-}
-// Shortest digits that identify m * 2^e among its neighbours (Steele & White / Dragon4).
-fn __shortest(m: u64, e: i64, edge: bool, v: f64, mut ds: [20]u8, mut n: i64) -> i64 {
-    var k = 0
-    scratch {
-        let w = 40
-        let r = [0 as u64; w]
-        let s = [0 as u64; w]
-        let lo = [0 as u64; w]
-        let hi = [0 as u64; w]
-        let zero = [0 as u64; w]
-        r[0] = m & 0xFFFFFFFF
-        r[1] = m >> 32
-        s[0] = 1
-        lo[0] = 1
-        hi[0] = 1
-        let x = if edge { 2 } else { 1 }
-        __big_shl(r, max(e, 0) + x)
-        __big_shl(s, max(0 - e, 0) + x)
-        __big_shl(lo, max(e, 0))
-        __big_shl(hi, max(e, 0) + x - 1)
-        // decimal exponent estimate from the bit length, then corrected
-        let bits = 64 - clz(m) + e
-        k = floor((bits - 1) as f64 * 0.30102999566398 - 1e-10) as i64 + 1
-        if k >= 0 { __big_pow10(s, k) } else {
-            __big_pow10(r, 0 - k)
-            __big_pow10(lo, 0 - k)
-            __big_pow10(hi, 0 - k)
-        }
-        let even = (m & 1) == 0
-        if __big_sum_geq(r, hi, s, not even) { k += 1 } else {
-            __big_mul(r, 10)
-            __big_mul(lo, 10)
-            __big_mul(hi, 10)
-        }
-        while n < 19 {
-            var d: u8 = 0
-            while __big_geq(r, s) {
-                var borrow: u64 = 0
-                for i in 0..w {
-                    let t = r[i] +% 0x100000000 -% s[i] -% borrow
-                    r[i] = t & 0xFFFFFFFF
-                    borrow = 1 -% (t >> 32)
-                }
-                d += 1
-            }
-            // close enough to the value below / above?
-            let low = not __big_sum_geq(r, zero, lo, even)
-            let high = __big_sum_geq(r, hi, s, not even)
-            if low or high {
-                if high and (not low or __big_sum_geq(r, r, s, (d & 1) == 0)) { d += 1 }
-                ds[n] = d
-                n += 1
-                break
-            }
-            ds[n] = d
-            n += 1
-            __big_mul(r, 10)
-            __big_mul(lo, 10)
-            __big_mul(hi, 10)
+    let lower = __odd(high, low, (c * 4 - (if edge { 1 } else { 2 })) << h) + odd
+    let value = __odd(high, low, (c * 4) << h)
+    let upper = __odd(high, low, (c * 4 + 2) << h) - odd
+    let s = value >> 2
+    if s >= 10 {
+        let t = s / 10 * 10
+        let below = lower <= t * 4
+        let above = t * 4 + 40 <= upper
+        if below != above {
+            ten = k
+            return if above { t + 10 } else { t }
         }
     }
-    // rounding up may have produced a 10
-    var i = n - 1
-    while i >= 0 and ds[i] == 10 {
-        if i == 0 {
-            ds[0] = 1
-            n = 1
-            return k + 1
-        }
-        n = i
-        ds[i - 1] += 1
-        i -= 1
-    }
-    return k
+    ten = k
+    let below = lower <= s * 4
+    let above = s * 4 + 4 <= upper
+    if below != above { return if above { s + 1 } else { s } }
+    let half = s * 4 + 2
+    return if value > half or value == half and s & 1 == 1 { s + 1 } else { s }
 }
 // shortest decimal that reads back as the same value
 fn List<T>.__add_shortest(mut self, x: f64, single: bool) {
@@ -2808,66 +2843,64 @@ fn List<T>.__add_shortest(mut self, x: f64, single: bool) {
         self.add(".0")
         return
     }
-    var ds: [20]u8 = [0; 20]
-    var n = 0
-    var e = 0
-    if v > 1e-5 and v < 1e15 and not single {
-        // up to 15 digits and powers of ten up to 10^22 are exact in f64
-        var k = 0
-        var pw = 1.0
-        while k < 20 {
-            k += 1
-            pw = pw * 10.0
-            let t = v * pw
-            if t >= 1e15 { break }
-            let c = floor(t + 0.5)
-            if c / pw == v {
-                var q = c as u64
-                var digits: [20]u8 = [0; 20]
-                while q > 0 {
-                    digits[n] = (q % 10) as u8
-                    q /= 10
-                    n += 1
-                }
-                for i in 0..n { ds[i] = digits[n - 1 - i] }
-                e = n - k
-                break
-            }
+    var ten = 0
+    var q: u64 = 0
+    // prices and the like: no two numbers of up to 15 digits are the same f64, so nothing shorter reads back as this one
+    let few = if single or v >= 1e12 { 0.0 } else { floor(v * 1000.0 + 0.5) }
+    if few > 0.0 and few / 1000.0 == v {
+        q = few as u64
+        ten = -3
+    } else if single {
+        let b = f32_bits(x as f32) as u64
+        let be = ((b >> 23) & 255) as i64
+        let f = b & 0x7FFFFF
+        q = __shortest(f | (if be > 0 { 1 << 23 } else { 0 }), max(be, 1) - 150, f == 0 and be > 1, mut ten)
+    } else {
+        let b = f64_bits(x)
+        let be = ((b >> 52) & 2047) as i64
+        let f = b & 0xFFFFFFFFFFFFF
+        q = __shortest(f | (if be > 0 { 1 << 52 } else { 0 }), max(be, 1) - 1075, f == 0 and be > 1, mut ten)
+    }
+    if q % 10 == 0 {
+        if q % 100000000 == 0 {
+            q /= 100000000
+            ten += 8
+        }
+        while q % 10 == 0 {
+            q /= 10
+            ten += 1
         }
     }
-    if n == 0 {
-        if single {
-            let b = f32_bits(x as f32) as i64
-            let be = (b >> 23) & 255
-            let f = b & 0x7FFFFF
-            e = __shortest((f | (if be > 0 { 1 << 23 } else { 0 })) as u64, max(be, 1) - 150, f == 0 and be > 1, v, mut ds, mut n)
-        } else {
-            let b = f64_bits(x)
-            let be = ((b >> 52) & 2047) as i64
-            let f = b & 0xFFFFFFFFFFFFF
-            e = __shortest(f | (if be > 0 { 1 as u64 << 52 } else { 0 }), max(be, 1) - 1075, f == 0 and be > 1, v, mut ds, mut n)
-        }
-    }
-    while n > 1 and ds[n - 1] == 0 { n -= 1 }
+    // (room for what follows, so that whole words can be moved)
+    let need = self.len + 48
+    if need > self.items.len { self.items = __grow(self.items, __text_room(need) + 16, 0) }
+    let from = self.len
+    self.__add_u64(q)
+    let n = self.len - from
+    let e = n + ten
     // value = 0.d1d2d3... * 10^e
     if e > 16 or e < -4 {
-        self.push('0' + ds[0] as T)
-        if n > 1 {
-            self.push('.')
-            for i in 1..n { self.push('0' + ds[i] as T) }
-        }
+        if n > 1 { self.__dot(from + 1) }
         self.push('e')
         self.add_int(e - 1)
     } else if e <= 0 {
-        self.add("0.")
-        for i in 0..0 - e { self.push('0') }
-        for i in 0..n { self.push('0' + ds[i] as T) }
-    } else {
-        for i in 0..max(n, e + 1) {
-            if i == e { self.push('.') }
-            self.push(if i < n { '0' + ds[i] as T } else { '0' })
-        }
+        self.len = from
+        self.add("0.0000"[0..2 - e])
+        self.__add_u64(q)
+    } else if e < n { self.__dot(from + e) } else {
+        for i in n..e { self.push('0') }
+        self.add(".0")
     }
+}
+// A dot at place `at`, in front of at most 16 digits, with room behind them
+fn List<T>.__dot(mut self, at: i64) {
+    let p = __ptr(self.items) + at
+    let a = __load(p)
+    let b = __load(p + 8)
+    __store(p + 1, a)
+    __store(p + 9, b)
+    self.items[at] = '.'
+    self.len += 1
 }
 
 // ---- math ----

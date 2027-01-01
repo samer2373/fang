@@ -55,8 +55,9 @@ fn Comp.rm(mut self, pre: i64, w: i64, op: i64, reg: i64, m: AM, byte: bool) {
     self.opbytes(op)
     let r = (reg & 7) << 3
     if m.base < 0 {
+        let sc = if m.scale == 8 { 0xC0 } else if m.scale == 4 { 0x80 } else if m.scale == 2 { 0x40 } else { 0 }
         self.b(r | 4)
-        self.b(0x25)
+        self.b(if m.idx >= 0 { sc | (m.idx & 7) << 3 | 5 } else { 0x25 })
         if m.base == -2 { self.rofix.push(self.code.len) }
         self.d32(m.disp)
         return
@@ -305,7 +306,7 @@ fn Comp.stable_mode(self, n: i64) -> bool {
         let p = self.nodes[nd.a]
         return p.kind == NK.Local and self.locals[p.x].reg >= 0 and not self.is_indirect(p.x)
     }
-    return nd.kind == NK.Str
+    return nd.kind == NK.Str or nd.kind == NK.Table
 }
 // Memory operand for a value; non-places are first evaluated into the frame.
 fn Comp.mode(mut self, n: i64) -> AM {
@@ -315,6 +316,7 @@ fn Comp.mode(mut self, n: i64) -> AM {
             if self.locals[nd.x].reg < 0 or self.is_indirect(nd.x) { return self.local_mode(nd.x) }
         }
         .Str => { return self.str_ro(self.strs[nd.x]) }
+        .Table => { return mem(-2, self.table_ro(nd.x) + (if self.types[nd.ty].kind == TyK.Array { 24 } else { 0 })) }
         .Field => {
             let m = self.mode(nd.a)
             return m.plus(self.fields[nd.x].off)
@@ -799,7 +801,7 @@ fn Comp.gen(mut self, n: i64) {
         .Float => {
             let v = self.strs[nd.x].parse_float() ?? 0.0
             if self.types[nd.ty].bits == 32 {
-                self.movi(RAX, f32_bits(v as f32) as i64)
+                self.movi(RAX, f32_literal(self.strs[nd.x]))
                 self.rr(0x66, 0, 0x0F6E, 0, RAX)
             } else if v == 0.0 { self.rr(0, 0, 0x0F57, 0, 0) } else {
                 self.movi(RAX, f64_bits(v) as i64)
@@ -1274,7 +1276,7 @@ fn Comp.rest_pure(self, n: i64) -> bool {
 // Is this aggregate stored in our own frame (or passed to us by pointer), i.e. unreachable for the callee?
 fn Comp.path_in_frame(self, n: i64) -> bool {
     let nd = self.nodes[n]
-    if nd.kind == NK.Str { return true }
+    if nd.kind == NK.Str or nd.kind == NK.Table { return true }
     if nd.kind == NK.Local { return not self.locals[nd.x].by_ref }
     if nd.kind == NK.Field or nd.kind == NK.Retype { return self.path_in_frame(nd.a) }
     return false
@@ -1454,7 +1456,7 @@ fn Comp.into(mut self, n: i64, off: i64) {
     let save = self.frame
     match nd.kind {
         .None => { self.zero_mem(off, ty.size) }
-        .Local, .Str, .Field, .Index, .Payload, .Deref => {
+        .Local, .Str, .Table, .Field, .Index, .Payload, .Deref => {
             let m = self.mode(n)
             self.copy_mem(mem(RBP, off), m, ty.size)
         }
@@ -1557,6 +1559,11 @@ fn Comp.into(mut self, n: i64, off: i64) {
             self.store(mem(RBP, p), RAX)
             let s2 = self.frame
             var a = nd.a as i64
+            if nd.c > 0 {
+                let from = self.table_ro(nd.c - 1) + 24
+                self.copy_mem(mem(RAX, 0), mem(-2, from), nd.x * es)
+                a = 0
+            }
             var i = 0
             while a != 0 {
                 if self.is_scalar(ty.elem) {
@@ -2711,6 +2718,8 @@ fn Comp.fn_x(mut self, i: i64) {
 
 fn le(mut b: List<u8>, v: i64, n: i64) { for i in 0..n { b.push(((v >> (i * 8)) & 255) as u8) } }
 
+fn put_bytes_at(b: [mut]u8, at: i64, v: i64) { for k in 0..8 { b[at + k] = ((v >> (k * 8)) & 255) as u8 } }
+
 // For every call in the program itself: the address after it, its line, and the text around the line number.
 fn Comp.trace_table(mut self, base: i64, robase: i64) {
     var rows = List<u8>{}
@@ -2808,6 +2817,7 @@ fn Comp.emit_x86(mut self) -> str {
         let v = at + 16 + robase
         for k in 0..8 { rv[at + k] = ((v >> (k * 8)) & 255) as u8 }
     }
+    for q in 0..self.ropts.len / 2 { put_bytes_at(rv, self.ropts[q * 2], self.ropts[q * 2 + 1] + robase) }
     for q in 0..self.rofns.len / 2 {
         let v = base + self.fnpos[self.rofns[q * 2 + 1]]
         for k in 0..8 { rv[self.rofns[q * 2] + k] = ((v >> (k * 8)) & 255) as u8 }

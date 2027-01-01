@@ -1,0 +1,368 @@
+// Lists and arrays that are written down in full, such as `const CRC: [256]u32 = [...]`, lie once in the read-only part of the program.
+// A constant stands at every place that uses it, so each of them would make it again.
+//
+// Where such a value is only read, the place becomes a `Table`, which is the one in there. Lists are values, and what is made new may be handed on
+// without a copy (see `is_new` in src/check.fang), so all ways that the value can take from there are looked at, also by way
+// of variables. Everywhere else the list is made as before, but copied in one piece. Arrays are copied with each value and may always be read there.
+use "ast"
+use "types"
+
+// `first`: the first element; `text`: all of them as C writes them; `at`: where the program of src/emit_x86.fang has it, with the pointer and the length in front
+struct Table { elem: i32, n: i64, first: i32, text: str, at: i64 }
+
+// What can happen to the value of a node?
+const KEPT = 0          // it may be handed on
+const ONLY = 1          // it is read and forgotten
+const PLACE = 2         // something in it gets a new value
+
+fn Comp.make_tables(mut self) {
+    let n = self.insts.len
+    for i in 1..n {
+        let body = self.insts[i].body as i64
+        if body == 0 or not self.has_lit(body) { continue }
+        var kept = self.kept_in(body)
+        self.find_kept(body, KEPT, true, mut kept)
+    }
+}
+// The variables that may be changed or kept: each of them may make others so that it was taken from.
+fn Comp.kept_in(mut self, body: i64) -> Map<i64, bool> {
+    var kept = Map<i64, bool>{}
+    var before = -1
+    while kept.len() != before {
+        before = kept.len()
+        self.find_kept(body, KEPT, false, mut kept)
+    }
+    return kept
+}
+fn Comp.has_lit(self, first: i64) -> bool {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return false }
+        if nd.kind == NK.ArrayLit and nd.x > 0 { return true }
+        for c in [nd.a, nd.b, nd.c, if nd.kind == NK.Assert { 0 } else { nd.d }] { if c != 0 and self.has_lit(c) { return true } }
+        n = nd.next
+    }
+    return false
+}
+// Is there a way from a value of this type to memory that others have as well? Texts never change. A slice that may only be read counts, too:
+// the library and C can ask where it lies, and write there.
+fn Comp.changeable(mut self, t: i64) -> bool {
+    return t != 0 and t != self.t_void and (self.types[t].kind == TyK.Slice or self.listy(t) or self.has_ptr(t, 1))
+}
+// What happens to the child `k` (0 to 3 for a, b, c, d) of `nd`, to which `how` happens?
+fn Comp.child_how(mut self, nd: Node, k: i64, how: i64) -> i64 {
+    match nd.kind {
+        .Index, .Field, .Len, .Slice, .Retype => {
+            if k > 0 { return ONLY }
+            return if how == KEPT and not self.changeable(nd.ty) { ONLY } else { how }
+        }
+        .Deref, .Unwrap, .Payload => { return if how == PLACE { PLACE } else { KEPT } }
+        .Assign => { return if k == 0 { PLACE } else { KEPT } }
+        .Bin, .Un => { return ONLY }
+        .IfExpr => { return if k == 0 { ONLY } else { how } }
+        .Seq => { return if k == 1 { how } else { KEPT } }
+        else => { return KEPT }
+    }
+    return KEPT
+}
+// May the arguments of this call, other than those that are `mut`, lie in read-only memory? Only if the function does nothing but read them.
+fn Comp.reads_args(mut self, nd: Node) -> bool {
+    if nd.flag == 4 or self.changeable(nd.ty) { return false }
+    while self.reads_all.len <= nd.x { self.reads_all.push(0) }
+    if self.reads_all[nd.x] == 0 {
+        self.reads_all[nd.x] = 2           // also the answer for one that calls itself
+        if self.just_reads(nd.x) { self.reads_all[nd.x] = 1 }
+    }
+    return self.reads_all[nd.x] == 1
+}
+fn Comp.just_reads(mut self, i: i64) -> bool {
+    let f = self.insts[i]
+    if self.fns[f.decl].ext != 0 or f.body == 0 { return false }
+    var some = false
+    for l in f.first_local as i64..f.first_local as i64 + f.nparams {
+        let v = self.locals[l]
+        if v.by_ref or v.mutable or self.types[v.ty].kind == TyK.Fn or self.has_ptr(v.ty, 1) { return false }
+        if self.changeable(v.ty) { some = true }
+    }
+    if not some { return true }
+    let kept = self.kept_in(f.body)
+    for l in f.first_local as i64..f.first_local as i64 + f.nparams { if kept.has(l) and self.changeable(self.locals[l].ty) { return false } }
+    return true
+}
+// The `[...]` that `n` is, or is a list of; 0 if it is something else
+fn Comp.written_out(self, n: i64) -> i64 {
+    let nd = self.nodes[n]
+    if nd.kind == NK.ArrayLit { return if nd.x > 0 { n } else { 0 } }
+    if nd.kind != NK.Call or nd.flag == 4 or nd.b == 0 or not self.is_list(nd.ty) { return 0 }
+    let d = self.fns[self.insts[nd.x].decl]
+    let a = self.nodes[nd.b]
+    return if a.kind == NK.ArrayLit and a.x > 0 and self.files[d.file].is_std and self.syms[d.sym] == "__list_of" { nd.b as i64 } else { 0 }
+}
+
+// Goes through all ways a value can take, and notes the variables among them; with `put`, when these are known, it puts the tables in their places.
+fn Comp.find_kept(mut self, first: i64, how0: i64, put: bool, mut kept: Map<i64, bool>) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 >= NK.TName as i64 { return }
+        // (an argument for a `mut` parameter)
+        let how = if nd.flag == 1 and is_path(nd.kind) { PLACE } else { how0 }
+        if nd.kind == NK.Local and how != ONLY { kept[nd.x] = true }
+        if put and how != PLACE and self.put_table(n, how == ONLY) {
+            n = nd.next
+            continue
+        }
+        let args = nd.kind == NK.Call and self.reads_args(nd)
+        for k in 0..4 {
+            let c = if k == 0 { nd.a } else if k == 1 { nd.b } else if k == 2 { nd.c } else if nd.kind == NK.Assert { 0 } else { nd.d }
+            if c == 0 { continue }
+            let named = nd.kind == NK.Let and k == 1 and nd.c == 0 and not self.locals[nd.x].mutable and not kept.has(nd.x)
+            self.find_kept(c, if named or args and k == 1 { ONLY } else { self.child_how(nd, k, how) }, put, mut kept)
+        }
+        n = nd.next
+    }
+}
+fn Comp.put_table(mut self, n: i64, only: bool) -> bool {
+    let lit = self.written_out(n)
+    if lit == 0 { return false }
+    let nd = self.nodes[lit]
+    let ty = self.types[nd.ty]
+    let size = nd.x * self.types[ty.elem].size
+    if not only and (size < 48 or self.changeable(ty.elem)) { return false }
+    let text = self.fixed_text(lit) else { return false }
+    let t = self.table_of(lit, text)
+    if only or ty.kind == TyK.Array {
+        self.nodes[n] = Node{kind: NK.Table, pos: self.nodes[n].pos, x: t, next: self.nodes[n].next, ty: self.nodes[n].ty}
+    } else { self.nodes[lit].c = (t + 1) as i32 }
+    return true
+}
+fn Comp.table_of(mut self, lit: i64, text: str) -> i64 {
+    let nd = self.nodes[lit]
+    let elem = self.types[nd.ty].elem
+    let key = "{elem} {nd.x} {text}"
+    if let t = self.table_ids.get(key) { return t }
+    self.tables.push(Table{elem: elem, n: nd.x, first: nd.a, text: text, at: -1})
+    self.table_ids[key] = self.tables.len - 1
+    return self.tables.len - 1
+}
+// The elements of `lit` as C writes them where a value must not be computed, if all of them are fixed
+fn Comp.fixed_text(mut self, lit: i64) -> ?str {
+    var b = List<u8>{}
+    var a = self.nodes[lit].a as i64
+    while a != 0 {
+        if not self.put_fixed(a, mut b) { return none }
+        b.push(',')
+        a = self.nodes[a].next
+    }
+    return b.str()
+}
+fn Comp.put_fixed(mut self, n: i64, mut b: List<u8>) -> bool {
+    let nd = self.nodes[n]
+    let ty = self.types[nd.ty]
+    if let v = self.fixed_int(n) {
+        if ty.kind != TyK.Int { b.add_int(v) } else if not ty.signed { b.add("{v as u64}ull") } else if v == 1 << 63 { b.add("-0x7fffffffffffffffll-1") } else { b.add("{v}ll") }
+        return true
+    }
+    if let t = self.fixed_float(n) {
+        b.add(float_c(t, ty.bits))
+        return true
+    }
+    if nd.kind == NK.Str {
+        let out = self.out
+        self.out = List<u8>{}
+        self.c_string(self.strs[nd.x])
+        b.add("\{(u8*){self.out.str()},{self.strs[nd.x].len}\}")
+        self.out = out
+        return true
+    }
+    if nd.kind == NK.StructLit {
+        let base = ty.fields as i64
+        b.add("\{")
+        if nd.b == 0 { b.add("0") }
+        var f = nd.b as i64
+        while f != 0 {
+            b.add(".f{self.nodes[f].x - base}=")
+            if not self.put_fixed(self.nodes[f].a, mut b) { return false }
+            b.push(',')
+            f = self.nodes[f].next
+        }
+        b.push('}')
+        return true
+    }
+    let lit = self.written_out(n)
+    if lit == 0 { return false }
+    let inside = self.fixed_text(lit) else { return false }
+    if ty.kind == TyK.Array { b.add("\{\{{inside}\}\}") } else {
+        if not self.is_list(nd.ty) { return false }
+        let t = self.table_of(lit, inside)
+        b.add("\{\{(void*)Y{t},{self.tables[t].n}\},{self.tables[t].n}\}")
+    }
+    return true
+}
+// A number of a whole type, `true` and `false`, and a variant without values
+fn Comp.fixed_int(self, n: i64) -> ?i64 {
+    let nd = self.nodes[n]
+    let ty = self.types[nd.ty]
+    if nd.kind == NK.Int or nd.kind == NK.Bool { return nd.x }
+    if nd.kind == NK.Ctor and self.is_scalar(nd.ty) { return nd.x }
+    if ty.kind != TyK.Int { return none }
+    var v = 0
+    if nd.kind == NK.Cast {
+        if self.types[self.nodes[nd.a].ty].kind != TyK.Int { return none }
+        v = try self.fixed_int(nd.a)
+    } else if nd.kind == NK.Un and nd.op == Op.Neg {
+        v = 0 -% (try self.fixed_int(nd.a))
+    } else { return none }
+    // one that does not fit is for the program to find out
+    return if ty.bits < 64 and v >= (if ty.signed { 0 - (1 << (ty.bits - 1)) } else { 0 }) and v < 1 << (if ty.signed { ty.bits - 1 } else { ty.bits }) or ty.bits == 64 and ty.signed and v != 1 << 63 { v } else { none }
+}
+fn Comp.fixed_float(self, n: i64) -> ?str {
+    let nd = self.nodes[n]
+    if nd.kind == NK.Float { return self.strs[nd.x] }
+    if nd.kind == NK.Un and nd.op == Op.Neg and self.types[nd.ty].kind == TyK.Float {
+        let t = try self.fixed_float(nd.a)
+        return if t.starts_with("-") { none } else { "-{t}" }
+    }
+    return none
+}
+// For C an f32 has an `f` behind it, or it is rounded twice: first to a double.
+fn float_c(t: str, bits: i64) -> str {
+    if bits != 32 { return t }
+    return if t.contains(".") or t.contains("e") or t.contains("E") { "{t}f" } else { "{t}.0f" }
+}
+fn Comp.tables_c(mut self) {
+    for i, t in self.tables {
+        self.w("static const ")
+        self.cty(t.elem)
+        self.w(" Y{i}[{t.n}]=\{{t.text}\};\n")
+    }
+}
+// The value of a table as a place that can be read
+fn Comp.table_c(mut self, nd: Node) {
+    let n = self.tables[nd.x].n
+    if self.types[nd.ty].kind == TyK.Array {
+        self.w("(*(T{nd.ty}*)Y{nd.x})")
+        return
+    }
+    self.w("((")
+    self.cty(nd.ty)
+    self.w(if self.is_list(nd.ty) { ")\{\{(void*)Y{nd.x},{n}\},{n}\})" } else { ")\{(void*)Y{nd.x},{n}\})" })
+}
+// ... and in the program of src/emit_x86.fang: a pointer, the length twice, for lists, and the elements
+fn Comp.table_ro(mut self, i: i64) -> i64 {
+    if self.tables[i].at >= 0 { return self.tables[i].at }
+    let t = self.tables[i]
+    let size = self.types[t.elem].size as i64
+    var b = List<u8>{}
+    for _ in 0..t.n * size { b.push(0) }
+    var links: List<i64> = []
+    var a = t.first as i64
+    var to = 0
+    while a != 0 {
+        self.fixed_ro(a, to, mut b, mut links)
+        to += size
+        a = self.nodes[a].next
+    }
+    while self.ro.len & 7 != 0 { self.ro.push(0) }
+    let at = self.ro.len
+    self.ropts.push(at)
+    self.ropts.push(at + 24)
+    self.ro64(0)
+    self.ro64(t.n)
+    self.ro64(t.n)
+    self.ro.append(b)
+    for k in 0..links.len / 2 {
+        self.ropts.push(at + 24 + links[k * 2])
+        self.ropts.push(links[k * 2 + 1])
+    }
+    self.tables[i].at = at
+    return at
+}
+// Writes the value `n` to place `to` of `b`. `links`: places for pointers, and where in the read-only part they lead to
+fn Comp.fixed_ro(mut self, n: i64, to: i64, mut b: List<u8>, mut links: List<i64>) {
+    let nd = self.nodes[n]
+    let ty = self.types[nd.ty]
+    if nd.kind == NK.Str {
+        links.push(to)
+        links.push(self.str_ro(self.strs[nd.x]).disp + 16)
+        put_bytes(mut b, to + 8, self.strs[nd.x].len, 8)
+        return
+    }
+    if nd.kind == NK.StructLit {
+        var f = nd.b as i64
+        while f != 0 {
+            self.fixed_ro(self.nodes[f].a, to + self.fields[self.nodes[f].x].off, mut b, mut links)
+            f = self.nodes[f].next
+        }
+        return
+    }
+    if let t = self.fixed_float(n) {
+        put_bytes(mut b, to, if ty.bits == 32 { f32_literal(t) } else { f64_bits(t.parse_float() ?? 0.0) as i64 }, ty.bits / 8)
+        return
+    }
+    if let v = self.fixed_int(n) {
+        put_bytes(mut b, to, v, ty.size)
+        return
+    }
+    let lit = self.written_out(n)
+    if ty.kind == TyK.Array {
+        var a = self.nodes[lit].a as i64
+        var k = to
+        while a != 0 {
+            self.fixed_ro(a, k, mut b, mut links)
+            k += self.types[ty.elem].size
+            a = self.nodes[a].next
+        }
+        return
+    }
+    let inside = self.fixed_text(lit) ?? ""
+    let t = self.table_of(lit, inside)
+    links.push(to)
+    links.push(self.table_ro(t) + 24)
+    put_bytes(mut b, to + 8, self.tables[t].n, 8)
+    put_bytes(mut b, to + 16, self.tables[t].n, 8)
+}
+fn put_bytes(mut b: List<u8>, at: i64, v: i64, n: i64) { for k in 0..n { b[at + k] = ((v >> (k * 8)) & 255) as u8 } }
+// The bits of a literal as an f32, rounded once. `as f32` rounds what `parse_float` has rounded already, which is wrong if that lies exactly in the
+// middle between two of them and the literal does not.
+fn f32_literal(t: str) -> i64 {
+    let v = t.parse_float() ?? 0.0
+    let x = abs(v)
+    let sign = if t.starts_with("-") { 1 << 31 } else { 0 }
+    let near = f32_bits(x as f32) as i64
+    for low in [near - 1, near] {
+        if low < 0 or low >= 0x7F800000 { continue }
+        let a = bits_f32(low as u32) as f64
+        let b = if low + 1 == 0x7F800000 { 3.402823669209385e38 } else { bits_f32((low + 1) as u32) as f64 }
+        if a + (b - a) / 2.0 != x { continue }
+        // 160 digits behind the dot are all that it has
+        let more = compare_digits(t, "{x:.160}")
+        return sign | (if more < 0 or more == 0 and low & 1 == 0 { low } else { low + 1 })
+    }
+    return sign | near
+}
+// -1, 0 or 1: is the number `a` less than `b`, the same or more, without their signs?
+fn compare_digits(a: str, b: str) -> i64 {
+    let x = plain_digits(a)
+    let y = plain_digits(b)
+    if x.1 != y.1 { return if x.1 < y.1 { -1 } else { 1 } }
+    return if x.0 < y.0 { -1 } else if x.0 == y.0 { 0 } else { 1 }
+}
+// The digits of a number without zeros around them, and the power of ten for a dot in front of them
+fn plain_digits(t: str) -> (str, i64) {
+    let e = t.lower().find("e") ?? t.len
+    var b = List<u8>{}
+    var point = 0
+    var dot = false
+    for c in t[..e] {
+        if c == '.' { dot = true } else if c.is_digit() {
+            if b.len > 0 or c != '0' {
+                b.push(c)
+                if not dot { point += 1 }
+            } else if dot { point -= 1 }
+        }
+    }
+    while b.len > 0 and b[b.len - 1] == '0' { b.pop() }
+    return (b.str(), point + (if e < t.len { t[e + 1..].parse_int() ?? 0 } else { 0 }))
+}

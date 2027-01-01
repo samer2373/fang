@@ -1,0 +1,215 @@
+// Constant lists and arrays lie once in read-only memory. Whoever changes or keeps one must get a copy.
+use "std/json"
+use "std/collections"
+use "std/c"
+
+const CRC: [5]u32 = [1, 2, 3, 4, 4000000000]
+const TENS = [10, 20, 30, 40, 50, 60, 70, 80]
+const MORE = [1, 2, 3, 4, 5, 6, 7, 8]
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "a \"text\"\n", ""]
+const BYTES: [7]u8 = ['a', 'b', 0, 255, '"', '\\', 10]
+const SIGNED: [6]i16 = [-32768, 32767, -1, 0, 1, 7]
+const WIDE: [4]i64 = [-9223372036854775807, 9223372036854775807, 1 - 2, -5]
+const BIG: [2]u64 = [18446744073709551615, 9223372036854775808]
+const HALVES: [4]f64 = [0.5, -1.5, 1e-320, 1e300]
+const SINGLES: [4]f32 = [7.038531e-26, -1.5, 3, 16777217]
+enum Color { Red, Green, Blue }
+struct Item { name: str, n: i32, x: f32 = 2.5, ok: bool, c: Color, at: [2]i16 }
+const ITEMS = [Item{name: "a", n: -1, ok: true, c: .Blue, at: [1, -2]}, Item{name: "bc", n: 2, x: -1.5, ok: false, c: .Green, at: [3, 4]}, Item{name: "", n: 3, x: 7.038531e-26, ok: true, c: .Red, at: [5, 6]}]
+const GRID = [[1, 2], [3, 4], [5, 6, 7]]
+const PAIRS = [("one", 1), ("two", 2), ("three", 3)]
+struct Conf { list: List<i64>, by: [3]i64 }
+const CONF = Conf{list: [1, 2, 3, 4, 5, 6, 7], by: [7, 8, 9]}
+struct Box { xs: List<i64> }
+
+fn total(xs: List<i64>) -> i64 {
+    var t = 0
+    for x in xs { t += x }
+    return t
+}
+fn total_of(xs: []i64) -> i64 { return sum(xs) }
+fn grown(xs: List<i64>) -> List<i64> {
+    var r = xs
+    r.push(1)
+    r[0] = 1000
+    return r
+}
+fn itself(xs: List<i64>) -> List<i64> { return xs }
+fn put(mut b: Box, xs: List<i64>) { b.xs = xs }
+fn part(xs: []i64) -> []i64 { return xs[1..3] }
+fn pick(c: bool) -> List<i64> { return if c { TENS } else { MORE } }
+fn first_row(rows: []List<i64>) -> List<i64> { return rows[0] }
+fn seen() -> str { return "{TENS} {MORE} {GRID} {DAYS.len}" }
+const SEEN = "[10, 20, 30, 40, 50, 60, 70, 80] [1, 2, 3, 4, 5, 6, 7, 8] [[1, 2], [3, 4], [5, 6, 7]] 8"
+
+test "what is in them" {
+    assert CRC[0] == 1 and CRC[4] == 4000000000
+    var i = 3
+    assert CRC[i] == 4 and BYTES[i] == 255 and BYTES[i + 1] == '"' and BYTES[i - 1] == 0
+    assert SIGNED[0] == -32768 and SIGNED[1] == 32767 and SIGNED[i - 1] == -1
+    assert WIDE[0] == -9223372036854775807 and WIDE[i - 1] == -1 and WIDE[i] == -5
+    assert BIG[0] == 18446744073709551615 and BIG[i - 2] == 9223372036854775808
+    assert HALVES[1] == -1.5 and "{HALVES[i - 1]} {HALVES[i]}" == "1e-320 1e300"
+    assert f32_bits(SINGLES[i - 3]) == 363742205 and SINGLES[1] == -1.5 and SINGLES[2] == 3.0 and SINGLES[3] == 16777216.0
+    assert DAYS[6] == "a \"text\"\n" and DAYS[7] == "" and DAYS.join(",").starts_with("mon,tue,")
+    let it = ITEMS[i - 1]
+    assert it.name == "" and it.n == 3 and it.ok and it.c == .Red and it.at[1] == 6 and f32_bits(it.x) == 363742205
+    assert ITEMS[0].x == 2.5 and ITEMS[0].n == -1 and ITEMS[0].c == .Blue and ITEMS[0].at[1] == -2
+    assert GRID[2][i - 1] == 7 and GRID[2].len == 3 and GRID.len == 3
+    assert PAIRS[i - 1].0 == "three" and PAIRS[1].1 == 2
+    assert CONF.list[6] == 7 and CONF.by[i - 1] == 9
+    var n = 0
+    for c in CRC { n += c as i64 % 1000 }
+    for d in DAYS { n += d.len }
+    for t in ITEMS { n += t.n }
+    for row in GRID { for x in row { n += x } }
+    assert n == 10 + 27 + 4 + 28
+}
+test "asked, not changed" {
+    assert total(TENS) == 360 and total_of(TENS) == 360 and sum(MORE) == 36
+    assert TENS.has(30) and not TENS.has(31) and TENS.index_of(40) == 3 and TENS.last() == 80 and TENS.get(99) == none
+    assert TENS.map(|x| x * 2)[7] == 160 and TENS.filter(|x| x > 60) == [70, 80]
+    assert part(TENS)[1] == 30 and part(TENS).len == 2
+    assert TENS == [10, 20, 30, 40, 50, 60, 70, 80] and TENS != MORE
+    assert to_json(TENS) == "[10,20,30,40,50,60,70,80]"
+    var out = [0; 100]
+    par for i in 0..100 { out[i] = TENS[i % 8] + CRC[i % 4] as i64 }
+    assert sum(out) == 4420 + 250 and out[7] == 84
+}
+test "changed after being put into a variable" {
+    var a = TENS
+    a[0] = 1
+    a.push(2)
+    assert a.len == 9 and a[0] == 1
+    let b = TENS
+    var c = b
+    c[1] = 0
+    assert b[1] == 20 and c[1] == 0
+    var d = itself(TENS)
+    d[2] = 0
+    var e = grown(TENS)
+    e.push(3)
+    assert e.len == 10 and e[0] == 1000
+    var f = pick(true)
+    f[3] = 0
+    var g = pick(false)
+    g[3] = 0
+    var h = if a.len > 3 { MORE } else { TENS }
+    h[4] = 0
+    var k = CRC
+    k[0] = 9
+    assert CRC[0] == 1 and k[0] == 9
+    var l = ITEMS
+    l[0].n = 5
+    l[1].at[0] = 9
+    assert ITEMS[0].n == -1 and ITEMS[1].at[0] == 3 and l[0].n == 5
+    assert seen() == SEEN
+}
+test "changed inside of something else" {
+    var b = Box{xs: TENS}
+    b.xs[0] = 0
+    put(mut b, MORE)
+    b.xs[0] = 0
+    b.xs.push(1)
+    var all = [TENS, MORE]
+    all[0][0] = 0
+    all.push(TENS)
+    all[2][1] = 0
+    var m = Map<str, List<i64>>{}
+    m["a"] = TENS
+    m["a"].push(4)
+    m.set("b", MORE)
+    if let x = m.get("b") {
+        var y = x
+        y[0] = 0
+    }
+    var maybe: ?List<i64> = TENS
+    if let x = maybe {
+        var y = x
+        y[0] = 0
+    }
+    let t = (TENS, 1)
+    var u = t.0
+    u[0] = 0
+    var c = CONF
+    c.list[0] = 0
+    c.by[0] = 0
+    assert CONF.list[0] == 1 and CONF.by[0] == 7
+    let r = new Box{xs: TENS}
+    r.xs[0] = 0
+    let add = |x: i64| {
+        var z = TENS
+        z.push(x)
+        return z
+    }
+    var q = add(3)
+    q[0] = 0
+    assert add(4).len == 9 and seen() == SEEN
+}
+test "lists in lists" {
+    for row in GRID {
+        var r = row
+        r[0] = 100
+        r.push(2)
+    }
+    var g = GRID
+    g[0][0] = 55
+    g[1].push(8)
+    var f = GRID.filter(|r| r.len > 2)
+    f[0][0] = 9
+    var one = GRID[1]
+    one[0] = 9
+    var two = first_row(GRID)
+    two[0] = 9
+    let rows = GRID
+    var three = rows[2]
+    three[0] = 9
+    var four = GRID.first()!
+    four[0] = 9
+    var five = GRID
+    five.sort_by(|a, b| a.len > b.len)
+    five[0][0] = 9
+    var six = GRID.map(|r| r)
+    six[0][0] = 9
+    assert seen() == SEEN
+}
+test "sorted and turned around" {
+    var a = MORE
+    a.sort_by(|x, y| x > y)
+    assert a[0] == 8
+    a.reverse()
+    assert a == MORE
+    assert MORE.sorted()[7] == 8
+    var d = DAYS
+    d.sort()
+    assert d[0] == "" and DAYS[0] == "mon"
+    let s: [mut]i64 = TENS
+    s[0] = 7
+    let w = copy(TENS)
+    w[0] = 7
+    assert seen() == SEEN
+}
+test "many times over" {
+    var all = List<List<i64>>{}
+    for i in 0..2000 {
+        var a = TENS
+        a[i % 8] = i
+        a.push(i)
+        all.push(a)
+        let few = [i, 2, 3]
+        assert few[0] == i and TENS[i % 8] == (i % 8 + 1) * 10
+    }
+    assert all[1999][7] == 1999 and all[1999][0] == 10 and all[8][0] == 8 and seen() == SEEN
+}
+// whoever knows where something lies can write there
+fn raw(xs: []i64) -> i64 { return c_address(xs) }
+test "by its address" {
+    let a = [0, 0, 0, 0, 0, 0, 0, 0]
+    c_write(c_address(a), TENS)
+    let b = [0, 0, 0, 0, 0, 0, 0, 0]
+    c_write(raw(b), MORE)
+    let c = MORE
+    c_write(raw(c[2..]), [0, 0])
+    assert a == TENS and b == MORE and c == [1, 2, 0, 0, 5, 6, 7, 8]
+    assert [0, 0, 0, 0, 0, 0, 0, 0][3] == 0 and seen() == SEEN
+}
