@@ -1,0 +1,17 @@
+// The two fonts of std/draw keep their handles where nothing else writes: not the table of calls of a development build, not what JSON and servers note down.
+use "std/draw"
+use "std/json"
+struct Kept { a: i64, t: str }
+test "the fonts that come with Fang stay open" {
+    let ui = ui_font()
+    let mono = mono_font()
+    assert mono.width(12.0, "iii") == mono.width(12.0, "mmm")
+    assert ui.width(12.0, "iii") < ui.width(12.0, "mmm")
+    let got: ?Kept = from_json(to_json(Kept{a: 1, t: "x"}))
+    assert got!.t == "x"
+    let c = canvas(80, 40)
+    c.text(mono_font(), 12.0, 4, 14, "Fang", 0xFFFFFF)
+    c.text(mono, 12.0, 40, 14, "Fang", 0xFFFFFF)
+    c.text(ui, 12.0, 40, 30, "Fang", 0xFFFFFF)
+    assert c.png().len > 100
+}

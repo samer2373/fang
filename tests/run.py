@@ -406,6 +406,10 @@ for m in ("--dev", "--release"):
         odd = f"{tmp}/$(touch hacked);q"; shutil.copy(f"{tmp}/queue", odd); r = subprocess.run([odd, "--completions", "bash"], capture_output=True, text=True, timeout=20)
         if r.returncode != 2 or r.stdout or "completions need" not in r.stderr: bad.append(f"completions of an odd name {m}: {r}")
 import glob
+# a thread has so many places for what the runtime keeps; a number beyond them would write into the next thread
+n += 1; room = int(re.search(r"i64 slot\[(\d+)\]", open(f"{here}/../src/prelude.c", encoding="utf-8").read())[1])
+far = {int(x) for f in glob.glob(f"{here}/../src/*.*") + glob.glob(f"{here}/../std/*.fang") for x in re.findall(r"\b(?:__slot|__set_slot|__own_font|rt_get|rt_set)\((\d+)", open(f, encoding="utf-8").read())}
+if max(far) >= room: bad.append(f"slots: {max(far)} is used, there are {room}")
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)
 open(f"{tmp}/f.fang", "w", encoding="utf-8").write("fn main() {\nif true {\n\t\tprint(\"{ if true { 1 } else { 2 } }\")   \n\n\n\n}\n  }\n")
 tool("format", ["fmt", f"{tmp}/f.fang"], 0)

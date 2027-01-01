@@ -273,7 +273,7 @@ static u64 rt_ticks(void) { i64 t[2]; rt_syscall(228, 1, (i64)t, 0, 0, 0, 0); re
 #endif
 #endif
 // ---- per-thread runtime slots, addressed through a register where there is one ----
-typedef struct rt_thread { struct rt_thread *self; i64 slot[60]; } rt_thread;
+typedef struct rt_thread { struct rt_thread *self; i64 slot[63]; } rt_thread; // 512 bytes; tests/run.py looks that no number is beyond
 #define RT_MAXT 256
 static rt_thread rt_t[RT_MAXT];
 #if RT_FREE && RT_CPU == 0
@@ -303,7 +303,7 @@ INL i64 rt_get(i64 i) { return rt_me->slot[i]; }
 INL void rt_set(i64 i, i64 v) { rt_me->slot[i] = v; }
 #endif
 // slots: 0 arena cur, 1 arena end, 2 dirty high-water, 3 initial sp, 4.. stdout buffer, 10 worker id, 11 in-parallel, 20 seed of maps, 21 output closed,
-// 22 crash hook, 23 inside `work`, 25-26 trace, 27-28 the guard's stack (only here), 29 in a test, 30 std/net and hunt, 31 std/regex, 32 std/zip, 33-39 see rt_there
+// 22 crash hook, 23 inside `work`, 25-26 trace, 27-28 the guard's stack (only here), 29 in a test, 30 std/net and hunt, 31 std/regex, 32 std/zip, 33-39 see rt_there, 59 std/revoked, 60-61 the fonts of std/draw
 #if RT_GROWS || RT_ASKS
 __attribute__((cold, noinline)) static void rt_oom(i64 e);
 #else

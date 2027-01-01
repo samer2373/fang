@@ -329,10 +329,11 @@ fn __png_part(mut out: List<u8>, kind: str, data: str) {
 struct Font { __id: i64 }
 const __GLYPHS = 4096
 
-fn ui_font() -> Font { return __own_font(24) }
-fn mono_font() -> Font { return __own_font(25) }
+// Slots 60 and 61 are for these two alone.
+fn ui_font() -> Font { return __own_font(60) }
+fn mono_font() -> Font { return __own_font(61) }
 fn __own_font(slot: i64) -> Font {
-    if __slot(slot) == 0 { __set_slot(slot, must(open_font(if slot == 24 { embed("fonts/sans.ttf") } else { embed("fonts/mono.ttf") })).__id) }
+    if __slot(slot) == 0 { __set_slot(slot, must(open_font(if slot == 60 { embed("fonts/sans.ttf") } else { embed("fonts/mono.ttf") })).__id) }
     return Font{__id: __slot(slot)}
 }
 fn __be16(p: i64) -> i64 {
