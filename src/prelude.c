@@ -954,7 +954,7 @@ INL void rt_scratch_end(rt_scratch *m) { rt_mark_put(m->cur);
     i64 to = i < m->n ? m->w[i] : rt_t[i].slot[6], c = rt_t[i].slot[0];
     if (c > rt_t[i].slot[2]) rt_t[i].slot[2] = c;
     RT_POISON(to, c);
-    rt_t[i].slot[0] = to; if (rt_t[i].slot[47] > to) rt_t[i].slot[47] = 0;
+    rt_t[i].slot[0] = to; rt_t[i].slot[43] = 0; if (rt_t[i].slot[47] > to) rt_t[i].slot[47] = 0; // (43: or a text made there later could grow into its neighbour)
   }
 #endif
 }
