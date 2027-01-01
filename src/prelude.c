@@ -1,11 +1,11 @@
 // Fang release runtime. On Linux it stands alone; elsewhere it uses the system's C library (see platform.c).
-// A Linux program that uses C libraries (FANG_C) has one too, but still talks to the kernel by itself.
+// A Linux program that uses C libraries (FANG_C) has one too, but still talks to the kernel by itself; so does a library for other languages (FANG_LIB).
 #ifdef __linux__
 #define RT_LINUX 1
 #else
 #define RT_LINUX 0
 #endif
-#if RT_LINUX && !defined(FANG_C)
+#if RT_LINUX && !defined(FANG_C) && !defined(FANG_LIB)
 #define RT_FREE 1
 #else
 #define RT_FREE 0
@@ -70,6 +70,10 @@ BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);
 #endif
 #endif
 #endif
+#if defined(FANG_LIB) && !defined(__wasm__)
+#define __USE_MINGW_SETJMP_NON_SEH 1
+#include <setjmp.h>
+#endif
 typedef signed char i8; typedef short i16; typedef int i32; typedef long long i64;
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 #if __SIZEOF_POINTER__ == 8
@@ -111,6 +115,17 @@ typedef float f32; typedef double f64; typedef _Bool b8;
 #endif
 #ifndef COLD
 #define COLD __attribute__((cold, noinline, noreturn))
+#endif
+// A library is a guest in somebody else's process, see src/library.c: what would end a program only ends the call, its last words are kept for the
+// host, and nothing is changed that belongs to the host: signals, limits, other processes.
+#ifdef FANG_LIB
+static i32 rt_failing; // a call is being given up
+COLD static void rt_leave(i64 code);
+static i64 rt_note(i64 p, i64 n);
+#define RT_GUEST(n, a, b, c) do { if (n == 231) rt_leave(a); if (n == 1 && a == 2 && __atomic_load_n(&rt_failing, __ATOMIC_RELAXED)) return rt_note(b, c); \
+  if (n == 13 || n == 33 || n == 38 || n == 57 || n == 59 || n == 62 || n == 131 || n == 157 || n == 302 || n == 1002) return -38; } while (0)
+#else
+#define RT_GUEST(n, a, b, c) (void)0
 #endif
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
@@ -191,6 +206,7 @@ __attribute__((cold, noinline)) static i64 rt_more(i64 e);
 #endif
 #if RT_LINUX && RT_CPU == 0
 INL i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  RT_GUEST(n, a, b, c);
   if (n == 1004) return rt_more(a);
 #ifdef FANG_C
   if (n == 231) fflush(0); // what C code printed
@@ -246,7 +262,11 @@ INL void rt_set(i64 i, i64 v) { ((i64 __seg_fs *)8)[i] = v; }
 #define rt_become(t) __asm__ volatile("mv tp, %0" :: "r"(t))
 #endif
 #elif defined(FANG_PAR) && (!defined(__wasi__) || defined(FANG_THREADS))
+#if defined(FANG_LIB) && RT_LINUX // found without a call; a few bytes of this kind are free for what is loaded later
+static __thread rt_thread *rt_me __attribute__((tls_model("initial-exec")));
+#else
 static __thread rt_thread *rt_me;
+#endif
 #define rt_become(t) (rt_me = (t))
 #else
 #define rt_me (&rt_t[0])
@@ -299,8 +319,16 @@ INL f32 red_mul_f32(f32 a, f32 b) {
 static void fang_main(void);
 static void rt_guard(i64 size); // a full stack ends this thread's work with a message; `size` is the most the stack takes
 static i64 rt_first; // the thread that failed first speaks for all
+#ifdef FANG_LIB
+INL i64 rt_claim(i64 me) { // a second thread that fails has nothing to add
+  i64 was = 0; __atomic_compare_exchange_n(&rt_first, &was, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); if (was && was != me) rt_leave(-1);
+  __atomic_store_n(&rt_failing, 1, __ATOMIC_SEQ_CST); return 0;
+}
+#define RT_ARENA (1ll << 36)
+#else
 INL i64 rt_claim(i64 me) { i64 was = 0; __atomic_compare_exchange_n(&rt_first, &was, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return was == me ? 0 : was; }
 #define RT_ARENA (1ll << 38)
+#endif
 static i64 rt_arena;
 #ifdef __wasi__
 static i64 rt_pages(i64 n);
@@ -320,6 +348,23 @@ INL void rt_chunk(i64 c) {
   i64 lo = c * q + (c < r ? c : r), hi = lo + q + (c < r);
   rt_job.fn(rt_job.ctx, c, rt_job.lo + lo, rt_job.lo + hi);
 }
+#if defined(FANG_LIB) && !defined(__wasm__)
+// A part that fails is given up, and so are all that have not begun; `rt_par` then leaves the call, in the thread that it came from.
+static jmp_buf *rt_jump[RT_MAXT];
+static b8 rt_ran;
+static void rt_drain(void) {
+  jmp_buf here, **mine = &rt_jump[rt_get(10)], *was = *mine;
+  if (setjmp(here)) __atomic_fetch_sub(&rt_left, 1, __ATOMIC_ACQ_REL);
+  *mine = &here;
+  for (;;) {
+    i64 c = __atomic_fetch_add(&rt_next, 1, __ATOMIC_ACQ_REL);
+    if (c >= rt_job.chunks) break;
+    if (!__atomic_load_n(&rt_failing, __ATOMIC_RELAXED)) rt_chunk(c);
+    __atomic_fetch_sub(&rt_left, 1, __ATOMIC_ACQ_REL);
+  }
+  *mine = was;
+}
+#else
 static void rt_drain(void) {
   for (;;) {
     i64 c = __atomic_fetch_add(&rt_next, 1, __ATOMIC_ACQ_REL);
@@ -328,6 +373,7 @@ static void rt_drain(void) {
     __atomic_fetch_sub(&rt_left, 1, __ATOMIC_ACQ_REL);
   }
 }
+#endif
 static i32 rt_active; // workers currently inside a job
 #if RT_LINUX
 #define rt_sleep(seen) rt_syscall(202, (i64)&rt_epoch, 128, seen, 0, 0, 0)
@@ -394,7 +440,11 @@ static b8 rt_thread_start(i64 i) {
 }
 #elif defined(_WIN32)
 static DWORD WINAPI rt_worker_entry(void *id) { rt_worker((i64)id); }
-static b8 rt_thread_start(i64 i) { HANDLE h = CreateThread(0, 64 << 20, rt_worker_entry, (void *)i, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (h) CloseHandle(h); return h != 0; }
+static b8 rt_thread_start(i64 i) {
+#ifdef FANG_LIB // its threads stay, so the code has to
+  static HMODULE me; if (!me) GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (void *)rt_worker_entry, &me);
+#endif
+  HANDLE h = CreateThread(0, 64 << 20, rt_worker_entry, (void *)i, STACK_SIZE_PARAM_IS_A_RESERVATION, 0); if (h) CloseHandle(h); return h != 0; }
 #elif defined(FANG_THREADS)
 // A thread is another instance of the same program over the same memory. It gets a stack, and room for what each thread has of its own.
 __attribute__((import_module("threads"), import_name("start"))) i32 rt_web_start(i32 id, i32 stack);
@@ -412,8 +462,21 @@ static b8 rt_thread_start(i64 i) {
 static b8 rt_thread_start(i64 i) { return 0; }
 #else
 static void *rt_worker_entry(void *id) { rt_worker((i64)id); }
+#ifdef FANG_LIB
+#include <signal.h>
+#include <dlfcn.h>
+static b8 rt_thread_plain(i64 i);
+static b8 rt_thread_start(i64 i) { // signals are for the threads of the host
+#ifdef __APPLE__ // (on Linux the library says so itself, see `make_c`)
+  Dl_info me; static b8 stays; if (!stays && dladdr((void *)rt_worker_entry, &me)) { stays = 1; dlopen(me.dli_fname, RTLD_NOW | RTLD_NODELETE); }
+#endif
+  sigset_t all, was; sigfillset(&all); pthread_sigmask(SIG_SETMASK, &all, &was); b8 ok = rt_thread_plain(i); pthread_sigmask(SIG_SETMASK, &was, 0); return ok;
+}
+#define rt_thread_start rt_thread_plain
+#endif
 static b8 rt_thread_start(i64 i) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 << 20); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); return !pthread_create(&t, &a, rt_worker_entry, (void *)i); }
 #endif
+#undef rt_thread_start
 static void rt_pool_start(void) {
   rt_started = 1;
   u64 mask[16] = {0}; i64 r = rt_syscall(204, 0, sizeof mask, (i64)mask, 0, 0, 0), n = 0;
@@ -433,7 +496,8 @@ static void rt_pool_start(void) {
     }
 #endif
     rt_t[i].self = &rt_t[i];
-    if (!(rt_arena == RT_ARENA && rt_arena_init(&rt_t[i], RT_ARENA)) && !rt_arena_init(&rt_t[i], (rt_arena / n / (rt_arena == RT_ARENA ? 4 : 1)) & -65536)) { rt_nthreads = i; break; }
+    if (rt_t[i].slot[6]) ; // (a copy of a process has the memory, but not the threads)
+    else if (!(rt_arena == RT_ARENA && rt_arena_init(&rt_t[i], RT_ARENA)) && !rt_arena_init(&rt_t[i], (rt_arena / n / (rt_arena == RT_ARENA ? 4 : 1)) & -65536)) { rt_nthreads = i; break; }
     rt_t[i].slot[20] = rt_t[0].slot[20]; rt_t[i].slot[10] = i; rt_t[i].slot[11] = 1;
     if (!rt_thread_start(i)) { rt_nthreads = i; break; }
   }
@@ -465,12 +529,18 @@ static i64 rt_par(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
   // epoch odd = closed for joining; wait for stragglers of the previous job, then publish
   __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
   while (__atomic_load_n(&rt_active, __ATOMIC_SEQ_CST)) rt_pause();
+#if defined(FANG_LIB) && !defined(__wasm__)
+  rt_ran = 1;
+#endif
   rt_job.fn = fn; rt_job.ctx = ctx; rt_job.lo = lo; rt_job.n = n; rt_job.chunks = k;
   rt_left = k - c; __atomic_store_n(&rt_next, c, __ATOMIC_RELEASE);
   __atomic_fetch_add(&rt_epoch, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&rt_sleepers, __ATOMIC_SEQ_CST)) rt_wake();
   rt_set(11, 1); rt_drain(); rt_set(11, 0);
   while (__atomic_load_n(&rt_left, __ATOMIC_ACQUIRE) > 0) rt_pause();
+#ifdef FANG_LIB
+  if (rt_failing) rt_leave(-1);
+#endif
   *cheap = rt_ticks() - t0 < 200000;
   return k;
 }
@@ -483,7 +553,11 @@ static i64 rt_par_here(rt_body fn, void *ctx, i64 lo, i64 hi, i64 maxchunks) {
 #define rt_par_here rt_par
 #endif
 #endif
-COLD static void rt_die(const char *m, i64 n) { rt_syscall(1, 2, (i64)m, n, 0, 0, 0); rt_syscall(231, 1, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+COLD static void rt_die(const char *m, i64 n) {
+#ifdef FANG_LIB
+  rt_failing = 1;
+#endif
+  rt_syscall(1, 2, (i64)m, n, 0, 0, 0); rt_syscall(231, 1, 0, 0, 0, 0, 0); __builtin_unreachable(); }
 #if RT_ASKS
 // Past its first MBs an arena goes on in steps, and for each it asks for pages of 2 MB, which make much memory faster to use. But
 // only for as many as lie ready, by what the system says: if it has to make room for one first, that takes longer than it ever saves.
@@ -560,11 +634,15 @@ static void rt_arena_main(void) {
     i64 p = rt_syscall(9, 0, rt_arena, 0, 0x4022, -1, 0);
     if (p < 0 && p > -4096) continue;
     rt_syscall(11, p, rt_arena, 0, 0, 0, 0);
+#ifdef FANG_LIB
+    rt_arena >>= 1; // most of it is for the host
+#endif
     rt_arena >>= 1;
     if (rt_arena_init(&rt_t[0], rt_arena)) return;
   }
   rt_die("fang: cannot reserve memory\n", 28);
 }
+#ifndef FANG_LIB
 __attribute__((used, noreturn)) static void rt_start(i64 *sp) {
   rt_t[0].self = &rt_t[0]; rt_t[0].slot[3] = (i64)sp;
   rt_become(&rt_t[0]);
@@ -586,6 +664,7 @@ __asm__(".globl _start\n_start:\n xor %ebp,%ebp\n mov %rsp,%rdi\n and $-16,%rsp\
 __asm__(".globl _start\n_start:\n mov x29,xzr\n mov x30,xzr\n mov x0,sp\n and x1,x0,#-16\n mov sp,x1\n bl rt_start\n");
 #elif RT_FREE
 __asm__(".globl _start\n_start:\n.option push\n.option norelax\n la gp,__global_pointer$\n.option pop\n li s0,0\n mv a0,sp\n andi sp,sp,-16\n call rt_start\n");
+#endif
 #endif
 #if !RT_FREE || RT_CPU != 0
 //PLATFORM
@@ -667,7 +746,12 @@ __attribute__((noinline)) static void rt_there(void *more) {
 #define rt_there_from(more) (void)(more)
 #endif
 __attribute__((cold, noinline, unused)) static void rt_fault(i64 addr, b8 deep) { F@2(deep ? rt_get(27) - 1 : addr, rt_get(27), rt_get(28)); }
-#ifdef _WIN32
+#ifdef FANG_LIB
+// Who owns the process decides what happens when memory is touched that is not there. That it does not come to this, functions that may call
+// themselves look whether the stack still has room, see src/library.fang: slot 27 is the address below which it has not, and 28 keeps it while a
+// call is given up for that.
+static void rt_guard(i64 size) { i64 low = (i64)__builtin_frame_address(0) - size + (256 << 10); rt_set(27, low); rt_set(28, low); }
+#elif defined(_WIN32)
 static void rt_crashed(void *more) { rt_there_from(more); }
 static void rt_guard(i64 size) { ULONG keep = 65536; SetThreadStackGuarantee(&keep); rt_set(27, (i64)&keep); rt_set(28, size); }
 #elif defined(__wasi__)

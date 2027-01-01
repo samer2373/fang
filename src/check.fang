@@ -6182,7 +6182,7 @@ fn Comp.check_all(mut self, all: bool) {
             if not f.is_test or self.files[f.file].is_std or self.files[f.file].unit != 0 { continue }
             if self.strs[self.nodes[f.name_str].x].contains(self.tests_like) { self.tests.push(self.instantiate(i, [0 as i32]) as i32) }
         }
-    } else if m != 0 {
+    } else if self.lib != "" { self.check_exports() } else if m != 0 {
         if self.fns[m].nparams != 0 { self.err(self.fns[m].pos, "main-args", "`main` takes no parameters", "use `args()`") } else {
             self.main_inst = self.instantiate(m, [0 as i32])
             if self.insts[self.main_inst].ret != self.t_void { self.err(self.fns[m].pos, "main-ret", "`main` returns nothing", "use `exit(code)`") }
@@ -6194,6 +6194,7 @@ fn Comp.check_all(mut self, all: bool) {
         self.err(at, "no-main", "no `main` function", "add `fn main() \{ \}`")
     }
     if all {
+        self.check_exports()
         // tests/whole.fang looks at the whole library
         let inner = self.files[..].any(|f| f.inside)
         for i in 1..self.fns.len { if self.fns[i].ntparams == 0 and (inner or not self.files[self.fns[i].file].is_std) { self.instantiate(i, [0 as i32]) } }

@@ -45,6 +45,7 @@ static i64 rt_flags(i64 f) { // O_DIRECTORY has another bit on arm64
   return f;
 }
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  RT_GUEST(n, a, b, c);
   enum { HERE = -100 }; i64 r;
   switch (n) {
   case 1000: return RT_HOST;
@@ -479,6 +480,7 @@ static i64 rt_trusted(u8 *p, i64 n, char *name) {
   CRYPT(CertCloseStore)(all, 0); return r;
 }
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  RT_GUEST(n, a, b, c);
   static WCHAR w[33000], v[33000]; HANDLE h; LARGE_INTEGER at, to; DWORD k;
   rt_file *x = a >= 0 && a < RT_FILES ? &rt_f[a] : &rt_f[RT_FILES - 1];
 #define NEED(t) if (!x->kind) return -9
@@ -816,6 +818,7 @@ __attribute__((import_module("fang"), import_name("paste"))) int rt_web_paste(vo
 __attribute__((import_module("fang"), import_name("events"))) int rt_web_events(double *out, int most, int ms);
 #endif
 static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+  RT_GUEST(n, a, b, c);
   struct stat s;
   switch (n) {
   case 0: return RT_R(read(a, (void *)b, c > 1 << 30 ? 1 << 30 : c));
@@ -952,7 +955,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   return -38;
 }
 #endif
-#if !RT_FREE
+#if !RT_FREE && !defined(FANG_LIB)
 // ---------------------------------------------------------------- the start of a program that has a C library
 // Lays out what Linux gives to every program: count, arguments, 0, environment, 0, and a random number under key 25.
 static i64 *rt_block(i64 n, char **a, i64 m, char **v) {

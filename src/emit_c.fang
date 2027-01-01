@@ -1844,6 +1844,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     if self.has_sha { self.w("#define FANG_SHA 1\n") }
     if self.notes_for_trace { self.w("#define FANG_TRACE 1\n") }
     if self.uses_c() { self.w("#define FANG_C 1\n") }
+    if self.lib != "" { self.w("#define FANG_LIB 1\n") }
     if self.profile != "" { self.w("#define FANG_PROFILE \"{self.profile.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n{if self.by_memory { "#define FANG_PROFILE_MEMORY 1\n" } else { "" }}") }
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
@@ -1893,6 +1894,8 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.tables_c()
     self.values_c()
     self.glue_c(glue)
+    if self.lib != "" { self.w(LIBRARY_C) }
+    let deep = if self.lib != "" { self.may_recur() } else { [] }
     let head = self.out
     self.out = List<u8>{}
     for i in 1..self.insts.len {
@@ -1906,19 +1909,23 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         self.proto_c(i)
         if last_words { self.w("\{ rt_here(); ") }
         self.levels = self.unfold(i)
+        if deep.len > 0 and deep[i] { self.room_left_c(i) }
         if self.fns[self.insts[i].decl].ext != 0 { self.extern_c(i) } else { self.st(self.insts[i].body) }
+        if deep.len > 0 and deep[i] { self.w("\}\n") }
         if last_words { self.w(" __builtin_unreachable(); \}\n") }
         for k in 1..self.levels + 1 {
             self.level = k
             self.proto_c(i)
+            if deep.len > 0 and deep[i] { self.room_left_c(i) }
             self.st(self.insts[i].body)
+            if deep.len > 0 and deep[i] { self.w("\}\n") }
         }
         self.level = 0
         self.levels = 0
         if self.notes_for_trace { self.w("\n#line 1 \"-\"\n") }
     }
-    self.w("static void fang_main(void) \{ ")
-    if self.test_mode {
+    if self.lib != "" { self.gates_c() } else { self.w("static void fang_main(void) \{ ") }
+    if self.lib != "" {} else if self.test_mode {
         for i, t in self.tests {
             let d = self.fns[self.insts[t].decl]
             self.w("if (F{self.rt[8]}(")
@@ -1929,7 +1936,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         self.str_lit_c("")
         self.w(",{self.tests.len});\n")
     } else { self.w("F{self.main_inst}(); ") }
-    self.w("F{self.rt[6]}(0); \}\n")
+    if self.lib == "" { self.w("F{self.rt[6]}(0); \}\n") }
     let body = self.out.str()
     self.out = head
     self.w(self.pre.str())
@@ -1945,6 +1952,7 @@ fn Comp.usual_fns(self) -> List<bool> {
     for i, f in self.rt { if i != 4 and i != 5 and i != 10 { todo.push(f as i64) } }        // these three: see glue_c
     for f in self.fnvals { todo.push(f as i64) }
     for t in self.tests { todo.push(t as i64) }
+    for g in self.gates { todo.push(g as i64) }
     while todo.len > 0 {
         let i = todo.pop() ?? 0
         if i <= 0 or i >= usual.len or usual[i] { continue }

@@ -113,6 +113,8 @@ struct Comp {
     among: bool,                // the statement being read stands where a comma means something else
     noting: bool, notes: List<Note>, here: i64, open: Map<str, str>,
     externs: List<Extern>,
+    // `export fn`, see library.fang: these functions, what stands for each at the border, the name of the library that is being built
+    exports: List<i32>, gates: List<i32>, lib: str,
     // packages (0 is the program itself), names that more than one of them defines ("NAME PACKAGE"), and what these are called instead
     units: List<str>, clash: Map<str, i64>, renamed: Map<i64, i64>, deps: Map<i64, i64>, brought: Map<str, bool>, missed: Map<str, bool>, all_there: i64, own: Map<i64, i64>, again: bool,
     // lambdas: may the one being checked share lists with its surroundings, and which variables the same call changes;
