@@ -469,8 +469,10 @@ int main(void) { for (int i = 0; i < 100000; i++) xs[i] = i; pthread_t t[6]; for
 def races():
     write("ok.c", "int main(void) { return 0; }"); write("cc-tsan", '#!/bin/bash\na=(); for x; do [ "$x" = -s ] || a+=("$x"); done\nexec clang "${a[@]}" -fsanitize=thread -g -Wl,-z,undefs\n'); os.chmod(f"{tmp}/cc-tsan", 0o755); os.mkdir(f"{tmp}/ts"); write("ts/ts.c", TS)
     if run("clang", "-fsanitize=thread", "ok.c", "-o", "ok").returncode or run(f"{tmp}/ok").returncode: print("library_test: clang has no ThreadSanitizer here, so not looked for races"); return
-    b = run(fang, "build", "--lib", "fast.fang", "-o", "ts/fast", env={**os.environ, "FANG_CC": f"{tmp}/cc-tsan"}); check("build for races", b.returncode == 0, b.stderr)
-    b = run("clang", "-fsanitize=thread", "-g", "-UNDEBUG", "ts.c", "-o", "ts", "-L.", "-lfast", "-pthread", f"-Wl,-rpath,{tmp}/ts", cwd=f"{tmp}/ts"); check("host for races", b.returncode == 0, b.stderr)
+    b = run(fang, "build", "--lib", "fast.fang", "-o", "ts/fast", env={**os.environ, "FANG_CC": f"{tmp}/cc-tsan"}); check("build for races", b.returncode == 0, b.stdout + b.stderr)
+    if b.returncode: return
+    b = run("clang", "-fsanitize=thread", "-g", "-UNDEBUG", "ts.c", "-o", "ts", "-L.", "-lfast", "-pthread", f"-Wl,-rpath,{tmp}/ts", cwd=f"{tmp}/ts"); check("host for races", b.returncode == 0, b.stdout + b.stderr)
+    if b.returncode: return
     r = run(f"{tmp}/ts/ts"); check("races", r.returncode == 0 and "ThreadSanitizer" not in r.stderr, r.stderr[:2500])
 def native():
     with cf.ThreadPoolExecutor(2) as ex: made = list(ex.map(lambda x: build(f"{x}.fang", x), ["fast", "other"]))
