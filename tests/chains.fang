@@ -1,0 +1,106 @@
+// Chains of list methods become one loop where nobody can notice (src/chains.fang). The same lines come out with FANG_CHAINS=off.
+struct P { name: str, age: i64, tags: List<str> }
+fn P.loud(self) -> i64 {
+    print("loud {self.name}")
+    return self.age
+}
+fn say(x: i64) -> i64 {
+    print("say {x}")
+    return x
+}
+fn deep(x: i64) -> i64 { return if x <= 0 { 0 } else { 1 + deep(x - 2) } }
+fn above<T>(xs: []T, lo: T) -> List<T> { return xs.filter(|x| x > lo).map(|x| x + lo) }
+fn first_big(xs: []i64, k: i64) -> ?i64 {
+    for x in xs.map(|x| x + k).filter(|x| x % 2 == 0) { if x > 4 { return x } }
+    return none
+}
+fn numbers() -> List<i64> {
+    print("numbers")
+    return [5, 6, 7]
+}
+fn quiet(k: i64) {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    let none_of: List<i64> = []
+    print(xs.filter(|x| x % 3 == 0).map(|x| x * 2 + k).sum())
+    print(xs.map(|x| x + 1).map(|x| x * 3).filter(|x| x > 10).len)
+    print(xs.map(|x| x * 2).filter(|x| x > 4))
+    print(xs.filter(|x| x > 4))
+    print(xs.map(|x| "{x}").join("-"))
+    print(xs.map(|x| x * 1.5 as i64).largest())
+    print("{xs.filter(|x| x > 100).smallest()} {none_of.map(|x| x + 1).largest()} {none_of.map(|x| x + 1).sum()}")
+    print("{xs.map(|x| x + k).any(|x| x == 7)} {xs.map(|x| x + k).all(|x| x > 7)} {none_of.filter(|x| x > 0).all(|x| x > 7)}")
+    print("{xs.filter(|x| x > 3).find(|x| x % 2 == 1)} {xs.filter(|x| x > 3).first()} {xs.map(|x| x * x).last()}")
+    print("{xs.map(|x| x * x).index_of(25)} {xs.map(|x| x * x).has(26)} {xs.map(|x| deep(x)).sum()}")
+    print(xs.map(|x| x * x).sorted())
+    print(xs.filter(|x| x > 1).fold(0.5, |a, x| a + 1.0))
+    print(xs.filter_map(|x| if x > 3 { "a{x}" } else { none }).count(|s| s != "a9"))
+    print("{above(xs, 2)} {above([1.5, 2.5], 2.0)} {first_big(xs, 3)} {first_big(xs, -9)}")
+    print(xs[2..6].map(|x| x - 1).filter(|x| xs.filter(|y| y == x).len > 0))
+    let ps = [P{name: "ann", age: 30, tags: ["a", "b"]}, P{name: "bob", age: 10, tags: ["c"]}]
+    print(ps.filter(|p| p.age > 18).map(|p| p.name).join(","))
+    print(ps.filter(|p| p.tags.has("c")).map(|p| p.tags))
+    print("1,2,x,4".split(',').map(|s| s.parse_int() ?? 0).sum())
+    print("a\nbb\r\n\nccc\n".lines().filter(|l| l.len > 0).map(|l| l.upper()))
+    for i, x in xs.filter(|x| x > 2) { print("{i} {x}") }
+}
+// all of one step runs before the next one begins
+fn loud() {
+    print(numbers().map(|x| say(x)).filter(|x| x > 5).sum())
+    print([1, 2].map(|x| say(x)).map(|x| say(x * 10)).sum())
+    print([1, 2, 3].map(|x| say(x)).any(|x| x == 2))
+    print([1, 2, 3].map(|x| say(x)).first())
+    for x in [1, 2].map(|x| say(x + 20)) { print("in {x}") }
+    let ps = [P{name: "ann", age: 30}, P{name: "bob", age: 10}]
+    print(ps.filter(|p| p.loud() > 5).map(|p| p.loud()).sum())
+}
+// the lambdas look at what the variables held when the chain began, and the list is as it was then
+fn changing() {
+    var xs = [1, 2, 3, 4]
+    var k = 1
+    for x in xs.map(|x| x + k).filter(|x| x > 2) {
+        k += 10
+        xs.push(x)
+        xs[0] = 100
+        write("{x} ")
+    }
+    print("{xs} {k}")
+    for x in xs.filter(|x| x > 3) {
+        if x == 4 { continue }
+        xs.clear()
+        write("{x} ")
+        if x < 100 { break }
+    }
+    print(xs)
+    xs = [1, 2, 3]
+    xs = xs.map(|x| xs.len + x).filter(|x| x != 5)
+    print(xs)
+    let fs = xs.map(|x| |y: i64| x * y).map(|f| f(3))
+    print(fs)
+}
+struct B { xs: List<i64> }
+fn through(xs: [mut]i64) { for x in xs.filter(|x| x > 0) { xs[2] = 50; write("{x} ") } }
+fn inside(mut b: B) { for x in b.xs[0..3].map(|x| x + 1).filter(|x| x > 0) { b.xs[2] = 50; write("{x} ") } }
+// a write to what comes later in the list does not show in the loop
+fn ahead() {
+    var a = [1, 2, 3, 4]
+    for x in a.filter(|x| x > 0) { a[2] = 50; write("{x} ") }
+    for x in a[0..3].filter(|x| x > 0) { a[2] = 60; write("{x} ") }
+    through(a.view_mut())
+    var b = B{xs: [1, 2, 3, 4]}
+    inside(mut b)
+    let v = a[0..3]
+    for x in v.filter(|x| x > 0) { a[1] = 70; write("{x} ") }
+    var m = {"a": 1, "b": 2, "c": 3}
+    for k in m.keys.filter(|k| k != "b") { m["new{k}"] = 1; write("{k} ") }
+    for v in m.vals.map(|k| k + 1).filter(|v| v > 1) { m["a"] = 9; m["c"] = 9; write("{v} ") }
+    print("{a} {b} {m}")
+}
+fn main() {
+    quiet(3)
+    loud()
+    changing()
+    ahead()
+    // the failure comes before anything that follows it is printed, and behind what came before
+    let zero = [2, 1, 0, 3]
+    print(zero.map(|x| say(x)).map(|x| 6 / x).map(|x| say(x)).sum())
+}

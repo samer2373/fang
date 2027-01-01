@@ -2144,6 +2144,19 @@ fn filter<T>(xs: []T, f: fn(T) -> bool) -> List<T> {
     for x in xs { if f(x) { when T is Lists { out.push(__dup(x)) } else { out.push(x) } } }
     return out
 }
+// What a chain of these is made of when it becomes one loop, see src/chains.fang. `room`: no more than so many will come, if that is known.
+fn __chain_put<T>(mut out: List<T>, x: T, room: i64) {
+    if out.len == out.items.len { out.items = __grow(out.items, if room > out.len { room } else { __more(out.items) }, x) }
+    out.items[out.len] = x
+    out.len += 1
+}
+fn __join_one<T>(mut b: List<u8>, x: T, sep: str, mut more: bool) {
+    if more { b.add(sep) }
+    more = true
+    b.add("{x}")
+}
+fn __joined(b: List<u8>) -> str { return b.str() }
+fn __sort_own<T>(mut xs: List<T>) { xs.sort() }
 // Tuples are compared from the first part on.
 fn __cmp<T>(a: T, b: T) -> i64 { return if a < b { -1 } else if b < a { 1 } else { 0 } }
 fn __cmp2<A, B>(a: (A, B), b: (A, B)) -> i64 {

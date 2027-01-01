@@ -8,6 +8,7 @@ use "lex"
 use "parse"
 use "types"
 use "check"
+use "chains"
 use "last"
 use "tidy"
 use "apart"
@@ -715,6 +716,7 @@ fn main() {
     // (to try things out: after how many bytes a loop gives memory back; 0: in every round)
     c.tidy_after = (env("FANG_TIDY") ?? "").parse_int() ?? 1048576
     c.no_tidy = env("FANG_TIDY") == "off"
+    c.no_chains = env("FANG_CHAINS") == "off"
     let t1 = clock_ns()
     if c.diags.len == 0 { c.check_all(cmd == "check" or cmd == "prove" or cmd == "copies") }
     if c.diags.len == 0 and (allow >= 0 or envs != "") { refuse(mut c, allow, envs) }

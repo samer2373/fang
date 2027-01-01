@@ -1,0 +1,60 @@
+45
+5
+[6, 8, 10, 18, 12]
+[5, 9, 6]
+3-1-4-1-5-9-2-6
+9
+none none 0
+true false true
+5 4 36
+4 false 18
+[1, 1, 4, 9, 16, 25, 36, 81]
+6.5
+3
+[5, 6, 7, 11, 8] [4.5] 6 none
+[3, 4]
+ann
+[[c]]
+7
+[A, BB, CCC]
+0 3
+1 4
+2 5
+3 9
+4 6
+numbers
+say 5
+say 6
+say 7
+13
+say 1
+say 2
+say 10
+say 20
+30
+say 1
+say 2
+say 3
+true
+say 1
+say 2
+say 3
+1
+say 21
+say 22
+in 21
+in 22
+loud ann
+loud bob
+loud ann
+loud bob
+40
+3 4 5 [100, 2, 3, 4, 3, 4, 5] 31
+100 5 []
+[4, 6]
+[12, 18]
+1 2 3 4 1 2 50 1 2 60 4 2 3 4 1 2 50 a c 2 3 4 2 2 [1, 70, 50, 4] B{xs: [1, 2, 50, 4]} {a: 9, b: 2, c: 9, newa: 1, newc: 1}
+say 2
+say 1
+say 0
+say 3

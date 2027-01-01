@@ -54,6 +54,7 @@ fn Comp.resolve(mut self, n: i64, soft: bool) -> i64 {
     let nd = self.nodes[n]
     match nd.kind {
         .TName => {
+            if nd.ty != 0 { return nd.ty }
             let b = self.lookup_bind(nd.sym)
             if b > 0 { return b }
             if b < 0 and soft { return 0 }
