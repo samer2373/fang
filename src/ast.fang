@@ -151,7 +151,7 @@ struct Comp {
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
     kept: List<i64>, guarded: i64, cur_stmt: i64, line_asked: i64, line_begun: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, reach_slice: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, writes: i64, parts: List<Given>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
     quick: i64, plans: Quick, carry: Carry, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, by_memory: bool, noted: str, in_expr: i64,
-    has_par: bool, test_mode: bool, tests_like: str, entry: str,
+    has_par: bool, has_sha: bool, test_mode: bool, tests_like: str, entry: str,
     // code generation
     out: List<u8>, pre: List<u8>, tmp: i64, marks: List<i64>, loops: List<i64>, loop_marks: List<i64>, nest: i64, ifs: i64, heights: List<i32>, tdone: List<i32>, call_pos: i64, bad_layout: bool, has_prove: bool,
     code: List<u8>, ro: List<u8>, strtab: Map<str, i64>, callfix: List<i64>, rofix: List<i64>, fnpos: List<i64>,
