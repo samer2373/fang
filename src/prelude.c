@@ -775,6 +775,12 @@ INL i64 rt_max(i64 a, i64 b) { return a > b ? a : b; }
 INL u64 rt_plus(u64 a, u64 b) { return a + b < a ? ~0ull : a + b; }
 INL b8 rt_room(i64 x, u64 n, u64 m, u64 most) { u64 p, a = x < 0 ? 0 - (u64)x : (u64)x; return !__builtin_mul_overflow(n, m, &p) && a <= most && p <= most - a; }
 INL b8 rt_fits(u64 a, u64 b) { u64 p; return !__builtin_mul_overflow(a + 1, b + 1, &p) && p <= 9223372036854775807ull; }
+// see src/ends.fang: sums and products that are only worked out to see whether they fit
+INL i64 rt_sum(i64 a, i64 b, b8 *o) { i64 r; *o |= __builtin_add_overflow(a, b, &r); return r; }
+INL i64 rt_less(i64 a, i64 b, b8 *o) { i64 r; *o |= __builtin_sub_overflow(a, b, &r); return r; }
+INL i64 rt_times(i64 a, i64 b, b8 *o) { i64 r; *o |= __builtin_mul_overflow(a, b, &r); return r; }
+INL i64 rt_within(i64 x, i64 least, i64 most, b8 *o) { *o |= x < least || x > most; return x; }
+INL void rt_inside(i64 i, i64 n, b8 *o) { *o |= (u64)i >= (u64)n; }
 INL i64 rt_len(i64 n, str at) { if (UNLIKELY((u64)n > (1ull << 40))) rt_trap(at, (str){(u8 *)"invalid array length", 20}); return n; }
 INL void rt_copy(i64 d, i64 s, i64 n) { __builtin_memcpy((void *)d, (void *)s, n); }
 INL void rt_store(i64 p, i64 v) { __builtin_memcpy((void *)p, &v, 8); }
