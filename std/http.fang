@@ -46,6 +46,8 @@ const __FILES = 65536
 const __SERVER = 25
 const __JOB = 6
 
+// Only programs on this computer reach it, but the pages in its browser are among them, also under a name of their own that leads here: what
+// needs no login should look at `req.headers.get("host")` before it gives something away.
 fn listen(port: i64) -> Result<Server, str> { return listen_on("127.0.0.1", port) }
 // `listen_on("0.0.0.0", 80)` accepts connections from other machines, `listen_on("::", 80)` those by IPv6 as well.
 fn listen_on(address: str, port: i64) -> Result<Server, str> {
@@ -486,13 +488,14 @@ fn __next(id: i64, s: i64, until: i64) -> ?Request {
 }
 
 // All that has come of requests that are not complete yet may take 256 MB, or that of four of the largest: many who send large ones slowly
-// must not fill the memory. Small ones always get through.
-fn __crowded(s: i64, c: i64) -> bool {
-    if __load(c + 24) < 1 << 17 { return false }
+// must not fill the memory. Small ones always get through. The same again for messages over WebSockets that come in pieces: `room` is the word
+// with the size of the buffer.
+fn __crowded(s: i64, size: i64, room: i64) -> bool {
+    if size < 1 << 17 { return false }
     var all = 0
     for fd in 0..__load(s + 144) {
         let o = __load(__load(s + 16) + fd * 8)
-        if o > 0 { all += __load(o + 16) }
+        if o > 0 { all += __load(o + room) }
     }
     return all > max(1 << 28, 4 * __load(s + 24))
 }
@@ -508,6 +511,11 @@ fn __token(s: str) -> bool {
     for ch in s { if not (ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch >= '0' and ch <= '9' or "!#$%&'*+-.^_`|~".index(ch) != none) { return false } }
     return s.len > 0
 }
+// No line feed or other control character: others may take one for the end of a line, and then see another request than we do.
+fn __no_controls(s: str) -> bool {
+    for ch in s { if ch < 32 and ch != 9 or ch == 127 { return false } }
+    return true
+}
 // The request is not complete yet: come back when the input has `need` bytes. What arrived is not read again each time.
 fn __later(s: i64, c: i64, need: i64) -> ?Request {
     if __load(c + 144) == 1 { __hang_up(s, c) } else { __store(c + 152, need) }
@@ -521,8 +529,10 @@ fn __chunks(s: i64, c: i64) -> i64 {
         if __load(c + 184) == 1 {
             // trailing headers, up to an empty line
             let tail = text[at..text.len]
-            if tail.starts_with("\r\n") or tail.find("\r\n\r\n") != none { return 0 }
-            return if tail.len > 65536 { 431 } else { 1 }
+            if tail.starts_with("\r\n") { return 0 }
+            let end = tail.find("\r\n\r\n") else { return if tail.len > 65536 { 431 } else { 1 } }
+            for l in tail[0..end].__split_on("\r\n") { if not __token(l[0..l.index(':') ?? 0]) or not __no_controls(l) { return 400 } }
+            return 0
         }
         let rest = text[at..text.len]
         let nl = rest[0..min(rest.len, 1024)].find("\r\n") else { return if rest.len >= 1024 { 400 } else if text.len > __load(s + 24) + 65536 { 413 } else { 1 } }
@@ -535,7 +545,7 @@ fn __chunks(s: i64, c: i64) -> i64 {
             n = n * 16 + d as i64
             digits += 1
         }
-        if digits == 0 { return 400 }
+        if digits == 0 or not __no_controls(rest[0..nl]) { return 400 }
         if __load(c + 176) + n > __load(s + 24) { return 413 }
         if n == 0 {
             __store(c + 168, at + nl + 2)
@@ -570,7 +580,7 @@ fn Request.__target(mut self, text: str) {
 fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     let c = __load(__load(s + 16) + fd * 8)
     if c <= 0 or __load(c + 24) == 0 or __load(c + 48) > 0 or __busy(c) { return none }
-    if __load(c + 24) < __load(c + 152) and __crowded(s, c) {
+    if __load(c + 24) < __load(c + 152) and __crowded(s, __load(c + 24), 16) {
         if __load(c + 280) == 0 {
             __buf_free(c + 8)
             return __refuse(s, fd, 503)
@@ -605,6 +615,7 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     if lines.len > 200 { return __refuse(s, fd, 431) }
     let first = lines[0].split(' ')
     if first.len != 3 or not __token(first[0]) or first[1].len == 0 { return __refuse(s, fd, 400) }
+    for ch in first[1] { if ch < 32 or ch == 127 { return __refuse(s, fd, 400) } }
     let old = first[2] == "HTTP/1.0"
     if not old and first[2] != "HTTP/1.1" { return __refuse(s, fd, if first[2].starts_with("HTTP/") { 505 } else { 400 }) }
     var size = -1
@@ -614,8 +625,9 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
         let colon = l.index(':') ?? 0
         if not __token(l[0..colon]) { return __refuse(s, fd, 400) }
         let name = l[0..colon].lower()
+        // (before `trim`, which takes more than spaces away)
+        if not __no_controls(l) { return __refuse(s, fd, 400) }
         let value = l[colon + 1..l.len].trim()
-        for ch in value { if ch < 32 and ch != 9 or ch == 127 { return __refuse(s, fd, 400) } }
         if name == "content-length" {
             var n = if value.len > 0 and value.len < 16 { 0 } else { -1 }
             for ch in value {
@@ -677,7 +689,8 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
     r.method = __keep(first[0])
     r.__target(first[1])
     let conn = (r.headers.get("connection") ?? "").lower()
-    __store(c + 72, if ended and __load(c + 24) <= skip + used or conn.contains("close") or old and not conn.contains("keep-alive") { 1 } else { 0 })
+    // a proxy may take what follows a CONNECT for something else than requests
+    __store(c + 72, if first[0] == "CONNECT" or ended and __load(c + 24) <= skip + used or conn.contains("close") or old and not conn.contains("keep-alive") { 1 } else { 0 })
     __store(c + 120, if r.method == "HEAD" { 1 } else { 0 })
     __store(c + 400, if __load(s + 192) == 1 and __takes_gzip(r.headers.get("accept-encoding") ?? "") { 1 } else { 0 })
     __zero(c + 152, 40)
@@ -1208,6 +1221,11 @@ fn __message(id: i64, s: i64, c: i64) -> ?Request {
             continue
         }
         if not last {
+            let size = __load(c + 328) + n
+            if size > __load(c + 320) and __crowded(s, size, 320) {
+                __live_end(s, c, 1013)
+                return none
+            }
             if kind != 0 { __store(c + 336, kind) }
             __buf_add(c + 312, body.str())
             at += need
@@ -1299,6 +1317,7 @@ fn Request.cookie(self, name: str) -> ?str {
 fn Request.form(self) -> Map<str, str> { return parse_query(self.body) }
 
 // Answers with the file `path` (as in the request, starting with `/`) from the folder `dir`; 404 if there is none.
+// Links in the folder are followed, wherever they lead.
 fn serve_file(req: Request, dir: str, path: str) {
     let windows = platform().starts_with("windows")
     for part in path.split('/') {

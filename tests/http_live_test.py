@@ -51,6 +51,16 @@ bad("nothing to go on with", frame("a", 0), 1002); bad("new one in between", fra
 bad("ping in pieces", frame("a", 9, False), 1002); bad("long ping", frame("a" * 126, 9), 1002); bad("broken text", frame(b"\xc3("), 1007)
 bad("too long", frame(b"")[:1] + b"\xff" + struct.pack(">Q", 1 << 62) + b"mask", 1009); bad("negative length", frame(b"")[:1] + b"\xff" + b"\xff" * 8 + b"mask", 1009)
 x = WS("/echo"); x.s.sendall(b"".join(frame("a" * 1000000, 1 if i == 0 else 0, False) for i in range(12))); ok("too long in pieces", code(x.frame()) == 1009)
+# many that never finish their message must not fill the memory: some are sent away, short messages and new long ones still get through
+part = [frame("a" * 1000000, 1 if i == 0 else 0, False) for i in range(5)]; many = [WS("/echo") for i in range(50)]
+for x in many:
+    try:
+        for m in part: x.s.sendall(m)
+    except OSError: pass                 # sent away already
+x = WS("/echo"); x.send("short"); ok("short ones get through", x.frame() == (0x81, b"short"))
+if os.path.exists(f"/proc/{pid}/status"): held = int(next(l for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS")).split()[1]) // 1024; ok("unfinished messages", held < 230, held)
+for q in many: q.s.close()
+time.sleep(.3); x.s.sendall(part[0] + part[1] + frame("!", 0)); ok("room again", x.frame() == (0x81, b"a" * 2000000 + b"!"))
 # the end, from both sides, told once
 before = int(http("/closed").split()[-1]); w.send(struct.pack(">H", 1000) + b"done", 8); ok("goodbye", w.frame() == (0x88, struct.pack(">H", 1000)) and w.end())
 f.s.close(); time.sleep(.2); ok("told", int(http("/closed").split()[-1]) == before + 2, before)

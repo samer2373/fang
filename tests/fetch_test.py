@@ -21,6 +21,8 @@ def read(k):
     while len(body) < int(h.get("content-length", 0)): body += k.recv(65536)
     return head.decode().split("\r\n"), h, body
 seen = []
+# lengths that contradict each other, and a coding that is not the one we know
+odd = {"/two": b"Content-Length: 3\r\nContent-Length: 6\r\n\r\nabcdef", "/two-in-one": b"Content-Length: 3, 6\r\n\r\nabcdef", "/plus": b"Content-Length: +3\r\n\r\nabc", "/xchunked": b"Transfer-Encoding: xchunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", "/same": b"Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc"}
 def answer(k, tls):
     lines, h, body = read(k); path = lines[0].split()[1]; seen.append((lines, h, body)); say = k.sendall
     if path == "/echo": b = json.dumps([lines[0], h, body.decode()]).encode(); say(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(b) + b)
@@ -44,6 +46,7 @@ def answer(k, tls):
         if path == "/gzip-cut": b = b[:len(b) // 2]
         if path == "/gzip-bomb": z = zlib.compressobj(9, 8, 31); b = b"".join(z.compress(bytes(1 << 24)) for _ in range(20)) + z.flush()
         say(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(b) + (b if not lines[0].startswith("HEAD") else b""))
+    elif path in odd: say(b"HTTP/1.1 200 OK\r\n" + odd[path])
     elif path == "/early": say(b"HTTP/1.1 413 Too Large\r\nContent-Length: 2\r\n\r\nno")
 def serve(what, tls=False):
     s = socket.create_server(("127.0.0.1", 0)); c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(f"{tmp}/ok-rsa-p384")
@@ -71,7 +74,8 @@ for base in (H, X):
     a = fetch(f"{base}/gzip"); ok("packed", len(a["body"]) > 400000 and a["body"] == fetch(f"{base}/chunks")["body"] and "content-encoding" not in a["headers"], str(a)[:300])
     a = fetch(f"{base}/gzip", headers={"accept-encoding": "gzip"}); ok("packed as asked", a["headers"]["content-encoding"] == "gzip", str(a)[:300]); ok("head of packed", fetch(f"{base}/gzip", method="HEAD")["body"] == "")
     for bad in ("gzip-bad", "gzip-cut", "gzip-bomb"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and "cannot unpack" in a, str(a)[:300])
-    for bad in ("short", "badchunk", "cutchunk", "nonsense"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and a.startswith("localhost: "), a)
+    for bad in ("short", "badchunk", "cutchunk", "nonsense", "two", "two-in-one", "plus", "xchunked"): a = fetch(f"{base}/{bad}"); ok(bad, isinstance(a, str) and a.startswith("localhost: "), a)
+    ok("the same length twice", fetch(f"{base}/same")["body"] == "abc")
     for to, want in (("/a?b", "/a?b"), ("//x.org/y", None), ("https://q.org/", None), ("z", "/z"), ("?q", "/to?q?q")): a = fetch(f"{base}/to{to}"); ok("redirect", a["location"] == (base + want if want else (base.split("//")[0] if to[0] == "/" else "") + to) or to == "?q", (to, a))
     t = time.time(); a = fetch(f"{base}/slow", seconds=2); ok("time limit", isinstance(a, str) and time.time() - t < 6, (a, time.time() - t)); ok("early answer", fetch(f"{base}/early", body="x" * 1000)["status"] == 413)
 # servers that never come to an end: none of them holds the program longer than it said, or fills its memory
@@ -96,7 +100,7 @@ def endless(k, tls):
     while True: k.sendall(m)
 a = fetch(f"http://localhost:{serve(endless)}/"); ok("a body without end", isinstance(a, str), str(a)[:200])
 ok("login", json.loads(fetch(f"http://ann:p%40s@localhost:{P}/echo")["body"])[1]["authorization"] == "basic " + base64.b64encode(b"ann:p@s").decode().lower())
-for url in ("ftp://x", "http://", "http://a b/", "http://x:99999/", "http://localhost:1/", "http://no.such.name.invalid/"): ok("refused", isinstance(fetch(url), str), url)
+for url in ("ftp://x", "http://", "http://a b/", "http://x:99999/", "http://localhost:1/", f"http://x.org\\@localhost:{P}/echo", "http://no.such.name.invalid/"): ok("refused", isinstance(fetch(url), str), url)
 for h in ({"a b": "1"}, {"a": "1\r\nX: y"}, {"Content-Length": "5"}, {"": "x"}): ok("header", isinstance(fetch(f"{H}/echo", headers=h), str), h)
 # a proxy
 asked = []
