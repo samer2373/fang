@@ -20,7 +20,7 @@ class G:
         r = g.r; v = r.choice(g.names)
         k = r.random()
         if k < .2: return v
-        if k < .42: return f"y * w + {v}"
+        if k < .4: return f"y * w + {v}"
         if k < .44 and d: u = r.choice(g.names); return f"({v} - {r.choice(['2', '3', 'off'])}) * ({u} - {r.choice(['6', '9', '12'])})"
         if k < .6: return f"{v} {r.choice('+-')} {g.still()}"
         if k < .65: return f"{v} * {g.still()}"
@@ -61,6 +61,8 @@ class G:
     def kernel(g):
         r = g.r; g.names = ["j"]; body = []; pre = ""
         if r.random() < .3: g.names.append("p"); step = r.choice(["1", "1", "3", "2", "w", "off"]); pre += f"        var p = {r.choice(['0', '0', 'off', 'w', 'y'])}\n"
+        alone = "p" in g.names and g.calm and r.random() < .5
+        if alone: g.names = ["p"]
         if r.random() < .35:
             body.append(f"let at = {g.index()}"); g.names.append("at")
             if r.random() < .3: body.append(f"let far = at {r.choice('+-')} {g.still()}"); g.names.append("far")
@@ -69,10 +71,11 @@ class G:
             x = g.trouble(); body.insert(r.randint(0, len(body)), x if r.random() < .3 else f"if j == {r.choice(['1', '5', '9', 'w - 2'])} {{ {x} }}")
         if "p" in g.names:
             s = f"p {r.choice(['+=', '+=', '+=', '-='])} {step}"
-            body.insert(r.choice([len(body), len(body), r.randint(0, len(body))]), s if r.random() < .85 else f"if {g.cond()} {{ {s} }}")
+            lets = sum(x.startswith('let') for x in body)
+            body.insert(r.choice([len(body), len(body), r.randint(lets, len(body))]), s if r.random() < .85 else f"if {g.cond()} {{ {s} }}")
         g.names = ["j", "p"] if "p" in g.names else ["j"]
         odd = "p & 1 == 0" if "p" in g.names and r.random() < .6 else g.cond()
-        if "p" in g.names and r.random() < .2: pre = f"        var p = off\n"; body.insert(0, f"{r.choice(g.to)}[p - off] = t")
+        if "p" in g.names and r.random() < .25: pre = f"        var p = off\n"; body.insert(0, f"{r.choice(g.to)}[p - off] = t")
         lo = r.choice(["0", "0", "0", "1", "off", "y"]); hi = r.choice(["w", "w", "w - 1", "m", "a.len" if not g.small else "m", "w + off", "o.len" if not g.small else "w"])
         k = r.random(); c = r.choice(["1", "1", "1", "2", "3", "m"])
         if c == "m": pre += "        if m <= 0 { return }\n"
@@ -150,15 +153,15 @@ def sizes(r, n):
     most, M = 2**(bits - (wide[0] == "i")) - 1, {x: 2**(int(x[1:]) - (x[0] == "i")) - 1 for x in U}
     def edge(times=1):
         x, t = r.choice([("a", A), ("b", B), ("c", C)]); e = f"({x}[i] as {wide})"; b = M[t]; k = r.random(); c = r.choice([1, 2, 4, 7])
-        if k < .2 and t[0] == "u": e, b = f"({e} % {2**c})", 2**c - 1
-        elif k < .3: e, b = f"({e} & {2**c - 1})", 2**c - 1
-        elif k < .4: e, b = f"({e} >> {c})", b >> c
-        elif k < .5: e, b = f"({e} / {2**c})", b // 2**c
-        elif k < .6 and t[0] == "u": e, b = f"({e} | 1)", b
+        if k < .35 and t[0] == "u": e, b = f"({e} % {2**c})", 2**c - 1
+        elif k < .45: e, b = f"({e} & {2**c - 1})", 2**c - 1
+        elif k < .55: e, b = f"({e} >> {c})", b >> c
+        elif k < .65: e, b = f"({e} / {2**c})", b // 2**c
+        elif k < .7 and t[0] == "u": e, b = f"({e} | 1)", b
         K = most // max(b * times, 1) + r.choice([0, 0, 1])
         return f"{e} * ({min(K, most)} as {wide})"
     rounds = r.choice([2, 3, 9, 15])
-    near = f"        t = t ^ ({edge()})\n" if r.random() < .5 else ""
+    near = "".join(f"        t = t ^ ({edge()})\n" for _ in range(r.choice([0, 1, 2])))
     if r.random() < .5: near += f"        var far: {wide} = 0\n        for j in 0..{rounds} {{ far += {edge(rounds)} }}\n        t = t ^ far\n"
     inner = f"        var s: {wide} = {r.choice([0, 1, 128])}\n        for j in 0..{rounds} {{ s {r.choice(['+=', '+=', '-='])} {r.choice(['TABLE%d[j] as %s * ' % (n, wide), '', atom() + ' * '])}{atom()} }}\n        t = t ^ s\n" if r.random() < .6 else ""
     return f"""const TABLE{n}: [16]u32 = [{', '.join(str(r.choice([0, 1, 9, 70, 255, 65535, 4294967295 if r.random() < .2 else 3])) for _ in range(16))}]
@@ -187,10 +190,34 @@ fn run{n}(w: i64, off: i64, m: i64, h: i64, size: i64, spread: i64) {{
     k{n}(a, b, c)
 }}
 """
+# two variables that move side by side: their steps in any order, some rounds that take only one of them, and a start from where the last step just fits its type, or does not
+def steps(r, n):
+    t = r.choice(["i32", "i32", "u32", "i64"]); most = 2**(int(t[1:]) - (t[0] == "i")) - 1; c, d = r.choice([1, 1, 2, 3]), r.choice([1, 1, 1, 2])
+    at = lambda: f"xs[(p - from) as i64{r.choice(['', ' + 1', ' + 3', ' + j as i64'])}]"
+    skip = f"if {r.choice(['p', 'p', 'j', 's'])} & 1 == {r.choice('01')} {{ {r.choice(['continue', 'continue', 'break'])} }}"
+    body = [f"s = s +% {at()}", f"p += {c}", f"j += {d}"] + ([skip] if r.random() < .6 else []) + ([f"s = s ^ {at()}"] if r.random() < .3 else [])
+    if r.random() < .5: r.shuffle(body)
+    lines = "".join(f"        {x}\n" for x in body)
+    return f"""fn k{n}(xs: []i64, n: {t}, from: {t}) -> i64 {{
+    var s = 0
+    var j: {t} = 0
+    var p = from
+    while j < n {{
+{lines}    }}
+    print("{{j}} {{p}}")
+    return s
+}}
+fn run{n}(w: i64, off: i64, m: i64, h: i64, size: i64, spread: i64) {{
+    var xs: List<i64> = []
+    for i in 0..size {{ xs.push(i * 7 % 11) }}
+    let from = if m > 9 {{ {most} - (w / {d} * {c} - (off & 3) + h) }} else {{ off & 3 }}
+    print("{{k{n}(xs, w as {t}, from as {t})}}")
+}}
+"""
 def one(seed):
     r = random.Random(seed); src = ""; kinds = []
     for i in range(KERNELS):
-        plain = r.random() < .8; kinds.append(plain); src += G(r, i).kernel() if plain else sizes(r, i)
+        k = r.random(); kinds.append(k < .8); src += G(r, i).kernel() if k < .62 else steps(r, i) if k < .8 else sizes(r, i)
     src += "fn main() {\n    let n = args()[1..].map(|x| x.parse_int()!)\n" + "".join(f"    if n[0] == {i} {{ run{i}(n[1], n[2], n[3], n[4], n[5], n[6]) }}\n" for i in range(KERNELS)) + "}\n"
     p = f"{tmp}/i{seed}.fang"; exe = []
     open(p, "w").write(src)
@@ -202,7 +229,7 @@ def one(seed):
         for _ in range(7):
             w = r.choice([0, 7, 8, 9, 10, 12, 16, 20, 33]); off = r.choice([0, 0, 1, 1, 2, -1, 5]); m = r.choice([w, 1, 2, 9, 12, 30]); big = r.random()
             if big < .12: off = r.choice([2**63 - 1, 2**63 - 9, -2**63, 2**62, 2**31 - 1, 2**31 - 5, -2**31])
-            elif big < .25: off = r.choice([2**31, 2**63]) - 1 - w * r.choice([1, 1, 2, 3]) - r.choice([0, 1, 2])
+            elif big < .25: off = r.choice([2**31, 2**63]) - 1 - w * r.choice([1, 1, 1, 2, 3]) + r.choice([-2, -1, 0, 1, 2, 3])
             elif big < .3: off = r.choice([2**60, 2**61, 2**62])
             elif big < .36: m = r.choice([2**63 - 1, 2**62 + 1, 2**31 - 1, 2**31 - 2])
             h = r.choice([1, 2, 3, 6]); spread = r.choice([0, 0, 0, 1])
@@ -215,7 +242,7 @@ def one(seed):
                 lo, hi = 0, 600; fits = run(exe[0], hi, .5)[0] == 0
                 while fits and hi - lo > 1:
                     mid = (lo + hi) // 2; lo, hi = (lo, mid) if run(exe[0], mid, .5)[0] == 0 else (mid, hi)
-                tries = [hi, hi - 1, hi - 2, hi - 3, hi + 1, hi - w] if fits and kinds[i] else [w * h, 40]
+                tries = [hi, hi - 1, hi - 2, hi - 3, hi + 1, hi - w] if fits and kinds[i] else [w * h, 40, 600]
                 for size in tries:
                     if size < 0: continue
                     got = [run(exe[0], size, .5)] + [run(x, size) for x in exe[1:]]

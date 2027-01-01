@@ -1,0 +1,67 @@
+-- 0
+[6, 20, 34, 2, 16, 30, 21, 12, 26, 40, 8, 22, 36, 4, 18, 32, 23, 14, 28, 42]
+[24, 25, 26, 21, 22, 23, 18, 19, 20, 15, 16, 17, 12, 13, 14, 9, 10, 11, 6, 7, 8, 3, 4, 5, 0, 1, 2, 51, 52, 53, 48, 49, 50, 45, 46, 47, 42, 43, 44, 39, 40, 41, 36, 37, 38, 33, 34, 35, 30, 31, 32, 27, 28, 29]
+462 127 0
+[22, 0, 15, 0, 8, 0, 1, 0, 17, 0] [5, 0, 21, 0, 14, 0, 7, 0, 0, 0]
+214
+84148994
+18446744073709551615
+393214
+20 20
+exit 0
+-- 1
+begins
+fang: trap at ends.fang:9:94: index 60 out of bounds (len 60)
+exit 101
+-- 2
+begins
+fang: trap at ends.fang:9:77: index -20 out of bounds (len 60)
+exit 101
+-- 3
+begins
+fang: trap at ends.fang:15:18: index -2 out of bounds (len 60)
+exit 101
+-- 4
+begins
+fang: trap at ends.fang:24:12: index 118 out of bounds (len 118)
+exit 101
+-- 5
+begins
+fang: trap at ends.fang:33:22: integer overflow
+exit 101
+-- 6
+begins
+fang: trap at ends.fang:33:18: index 60 out of bounds (len 60)
+exit 101
+-- 7
+begins
+fang: trap at ends.fang:43:23: index 10 out of bounds (len 5)
+exit 101
+-- 8
+begins
+fang: trap at ends.fang:48:105: index 5 out of bounds (len 5)
+exit 101
+-- 9
+begins
+fang: trap at ends.fang:48:44: index 9223372036854775806 out of bounds (len 5)
+exit 101
+-- 10
+begins
+fang: trap at ends.fang:62:25: integer overflow
+exit 101
+-- 11
+begins
+fang: trap at ends.fang:68:43: integer overflow
+exit 101
+-- 12
+begins
+fang: trap at ends.fang:33:18: index 2147483640 out of bounds (len 60)
+exit 101
+-- 13
+begins
+fang: trap at ends.fang:77:18: index 20 out of bounds (len 20)
+exit 101
+-- 14
+begins
+fang: trap at ends.fang:91:11: integer overflow
+exit 101
