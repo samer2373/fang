@@ -864,6 +864,7 @@ fn Comp.coerce(mut self, n: i64, want: i64, what: str) -> i64 {
         if want == self.t_bool and self.is_num(have) { fix = if self.nodes[n].kind == NK.Bin { "to sort, say whether the first one comes before the second: `|a, b| a.x < b.x`; for a condition compare: `x != 0`" } else { "compare: `x != 0`" } }
         if want == self.t_str and self.is_list(have) and self.elem_of(have) == self.t_u8 { fix = "add `.str()`" }
         if have == self.t_str and self.is_num(want) { fix = "read a number with `x.parse_int()` or `x.parse_float()`, which give `none` if it is none; `x[i]` is one character" }
+        if want == self.t_bool and h.kind == TyK.Opt { fix = "is there a value? `x != none` and `x == none`; `if let v = x \{ ... \}` has it as `v`" }
         if h.kind == TyK.Opt and h.elem == want { fix = "unwrap it: `x!`, `x ?? default` or `if let v = x`" }
         if w.kind == TyK.Slice and w.elem == have { fix = "one where several are wanted: `[x]`; a list takes one with `push(x)`" }
         if w.kind == TyK.Fn and h.kind != TyK.Fn { fix = "a function is wanted here, such as `|x| x == 1`; `xs.index_of(x)` finds a value, `xs.has(x)` says whether it is there" }

@@ -20,7 +20,8 @@ def one_error(a):
     i, (code, src) = a
     p = f"{tmp}/e{i}.fang"; open(p, "w", encoding="utf-8").write(src)
     r = subprocess.run([fang, "check", p, "--json"], capture_output=True, text=True, encoding="utf-8", timeout=60)
-    if r.returncode != 1 or f'"code":"{code}"' not in r.stdout: fail("error", i, code, r.stdout + r.stderr, src)
+    code, _, says = code.partition(": ")     # `### code: words that the advice has`
+    if r.returncode != 1 or f'"code":"{code}"' not in r.stdout or says not in r.stdout: fail("error", i, code, r.stdout + r.stderr, src)
 def one_trap(a):
     i, mode, (msg, src) = a
     p = f"{tmp}/t{i}{mode}.fang"; open(p, "w", encoding="utf-8").write(src)

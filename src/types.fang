@@ -607,7 +607,8 @@ fn Comp.suggest(self, name: str, kind: i64) -> str {
         if kind == 1 { ok = self.sym_fn[i] != 0 or self.sym_const[i] != 0 or self.sym_local[i] != 0 }
         if ok and not self.syms[i].starts_with("__") {
             let d = edit_distance(name, self.syms[i])
-            if d < bd and d < name.len {
+            // (`name` is not a mistyped `same`: short names are close to many functions)
+            if d < bd and d < name.len and (name.len > 4 or self.sym_fn[i] == 0 or name[0] == self.syms[i][0]) {
                 bd = d
                 best = self.syms[i]
             }

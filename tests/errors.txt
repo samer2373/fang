@@ -2269,3 +2269,12 @@ fn main() { table([["a"]]) }
 fn main() { [1].map(|x| x + 1) }
 ### unknown-method
 fn main() { print([3].second()) }
+### type-mismatch: x == none
+fn main() {
+    let u = "b".parse_int()
+    if not u { print("nothing") }
+}
+### syntax: there are no exceptions
+fn main() {
+    try { print(1) }
+}
