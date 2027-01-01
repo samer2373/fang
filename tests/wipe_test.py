@@ -134,7 +134,8 @@ def ephemeral(mem, share):
     return {"the secret of the exchange": sorted(out.items())} if out else {}
 
 # ---- what is tried
-def start(*a): return subprocess.Popen([exe, *map(str, a)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "SSL_CERT_FILE": f"{tmp}/roots.pem"})
+running = []
+def start(*a): running.append(subprocess.Popen([exe, *map(str, a)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "SSL_CERT_FILE": f"{tmp}/roots.pem"})); return running[-1]
 def run(p):
     """What is in its memory when it waits, and what it says afterwards."""
     end = time.time() + 60
@@ -261,6 +262,7 @@ with cf.ThreadPoolExecutor(3) as ex:
         for what, at in out.items():
             bad += 1; where = collections.Counter(re.sub(r",.*", "", w) if len(at) > 3 else w for _, w in at); print(f"{'found' if before else 'FAILED'} {name}: {what} ({len(at)} places: {', '.join(f'{w} {n} times' if n > 1 else w for w, n in where.most_common(4))})", flush=True)
         if not out: print(f"{name}: nothing found", flush=True)
+for p in running: p.kill()   # (one that is over already does not mind)
 shutil.rmtree(tmp, ignore_errors=True)
 if bad and not before: sys.exit(1)
 print(f"{len(tests) if not before else bad} {'checks passed' if not before else 'kinds of secrets found'}"); sys.stdout.flush(); os._exit(0)
