@@ -923,7 +923,7 @@ fn Set<T>.clear(mut self) { self.__in.clear() }
 fn Set<T>.items(self) -> List<T> { return self.__in.keys }
 // What is in one of the two, in both, only in the first
 fn Set<T>.union(self, other: Set<T>) -> Set<T> {
-    var out = self
+    var out = __dup(self)       // (nothing is copied by itself in here, and what is added must not land in `self`)
     for x in other.__in.keys { out.add(x) }
     return out
 }
