@@ -154,7 +154,7 @@ fn CsvReader.next(self) -> ?List<str> {
             // once more, with what comes next
             s.place = CsvPlace__{at: 0, line: at.line, first: at.line, open: -1}
             p.at = at.at
-            __parts_more(p)
+            __parts_more(p, s.between, false)
             continue
         }
         if at.open >= 0 {
@@ -180,7 +180,9 @@ fn CsvReader.close(self) {
     self.__s.place.at = 0
 }
 
-// One line of a file, with the line break at its end.
+// One line of a file, with the line break at its end. The fields come out as they are, also those that a spreadsheet takes for a formula because they begin with
+// `=`, `+`, `-` or `@`: a mark in front of them would be wrong for everybody else who reads the file, and for every number below zero. Whoever makes a
+// file for a spreadsheet out of what strangers typed puts a `'` in front of such fields, if they are no numbers.
 fn csv_row(fields: []str) -> str { return csv_line(fields, ',') }
 fn csv_line(fields: []str, between: u8) -> str {
     var b = List<u8>{}

@@ -17,7 +17,7 @@ fn FileLines.next(self) -> ?str {
         let i = text.index_from('\n', seen) ?? text.len
         if i == text.len and not p.whole {
             seen = i - p.at
-            __parts_more(p)
+            __parts_more(p, '\n', false)
             continue
         }
         let a = p.at

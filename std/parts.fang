@@ -12,17 +12,21 @@ fn __parts_open(path: str) -> ?&mut Parts__ {
     if fd < 0 { return none }
     let p = new Parts__{fd: fd}
     // a folder can be opened as well, but not read
-    __parts_more(p)
+    __parts_more(p, '\n', true)
     return if p.code != 0 { none } else { p }
 }
-// Gets more behind the rest: as much again as there is, or one part. `whole`: this was all.
-fn __parts_more(p: &mut Parts__) {
+// Gets more behind the rest: as much again as there is, or one part. `whole`: this was all. What comes from a pipe comes in small pieces; it is passed on as soon
+// as a row can end in it, or a line if `between` is a line break. Before that nobody can use it, and to go through all of a long row again for each piece would
+// take time and memory without end. (`first`: nobody has said yet what stands between the fields.)
+fn __parts_more(p: &mut Parts__, between: u8, first: bool) {
     if p.whole { return }
     let rest = p.text.len - p.at
     let size = max(rest * 2, __PART)
     let b = [0 as u8; size]
     __copy(__ptr(b), __ptr(p.text.bytes) + p.at, rest)
     var n = rest
+    var at = RowPlace__{}
+    var seen = if between == '\n' { rest } else { 0 }
     while n < size {
         let r = __syscall(0, p.fd, __ptr(b) + n, size - n, 0, 0, 0)
         if r == -4 { continue }
@@ -33,11 +37,30 @@ fn __parts_more(p: &mut Parts__) {
             break
         }
         n += r
-        // what comes from a pipe is passed on as it comes
-        if n - rest < size - n { break }
+        if first { break }
+        if n < size {
+            if __row_ends(b[seen..n], between, mut at) { break }
+            seen = n
+        }
     }
     p.text = __str(b[0..n])
     p.at = 0
+}
+// Goes on through a row of std/csv, and says whether an end of a row was among it.
+// `how`: 0 a field begins, 1 within one without quotes or behind them, 2 within quotes, 3 behind a quote that ends them or stands for one
+struct RowPlace__ { how: i64 }
+fn __row_ends(xs: []u8, between: u8, mut p: RowPlace__) -> bool {
+    if between == '\n' { return __str(xs).index('\n') != none }
+    var ends = false
+    var how = p.how
+    for c in xs {
+        if how == 2 { if c == '"' { how = 3 } } else if c == '"' and how != 1 { how = 2 } else if c == '\n' {
+            ends = true
+            how = 0
+        } else { how = if c == between { 0 } else { 1 } }
+    }
+    p.how = how
+    return ends
 }
 fn __parts_close(p: &mut Parts__) {
     if p.fd >= 0 { __syscall(3, p.fd, 0, 0, 0, 0, 0) }
