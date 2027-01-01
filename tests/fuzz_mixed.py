@@ -87,7 +87,7 @@ fn fresh(size: i64) -> Q { var q = Q{step: 2, n: 3, name: "q", u: 7}
     for i in 0..PAD { q.pad[i] = i }
     return q }
 """
-LISTS = ("xs", "o.xs", "r.xs", "g[1]", "g[y]", "o.rows[1]", "loc.xs", "loc.rows[y]", "qs[1].xs", "h.q.xs")
+LISTS = ("xs", "o.xs", "r.xs", "g[1]", "g[y]", "o.rows[1]", "loc.xs", "loc.rows[y]", "qs[1].xs", "qs[y % 2].xs", "h.q.xs")
 class G:
     def __init__(g, r): g.r = r; g.n = 0
     def new(g, p): g.n += 1; return f"{p}{g.n}"
@@ -195,12 +195,12 @@ class G:
             x = r.choice([p for p in g.of if p in LISTS] or ["xs"]); row = x[:-3] + "[1]" if x.endswith("[y]") else x
             if r.random() < .6: keep2, g.names = g.names, [j]; body = [f"t = t +% {g.read()}"]; g.names = keep2       # (little enough to be looked at ahead)
             if x.endswith("s") or x.endswith("]"): body.append(f"t = t +% {x}[{g.some(j, j, f'{j} + {g.still()}')}]")
-            body.insert(0, f"if {j} == {g.some('1', '5', '9', 'w - 2')} {{ " + g.some(*[f"cut(mut {row})"] * 4, f"{row}.truncate(4)", f"{row} = [t, t, t]", "let was = g[0]\n g[0] = g[1]\n g[1] = was", "shorter(mut g)", "shorter(mut o.rows)", "far(mut off)", "far(mut o.n)", "bump(mut w)", "far(mut r.n)", "q_cut(mut o)", "q_cut(mut r)", "q_cut(mut loc)") + " }")
+            body.insert(0, f"if {j} == {g.some('1', '5', '9', 'w - 2')} {{ " + g.some(*[f"cut(mut {row})"] * 4, f"{row}.truncate(4)", f"{row} = [t, t, t]", "let was = g[0]\n g[0] = g[1]\n g[1] = was", *["let was = qs[1]\n qs[1] = loc\n loc = was"] * (6 if x[:2] == "qs" else 1), "shorter(mut g)", "shorter(mut o.rows)", "far(mut off)", "far(mut o.n)", "bump(mut w)", "far(mut r.n)", "q_cut(mut o)", "q_cut(mut r)", "q_cut(mut loc)") + " }")
         if other: body.insert(g.some(0, len(body)), f"{other} {g.some('+=', '+=', '-=')} {g.some('1', '1', '2', 'off', 'q.step')}")
         hi = g.some("w", "w", "m", "xs.len", "q.xs.len", "o.xs.len", "w + off", "11", "12", "13", "r.n + w", "q.rows[1].len")
         g.names = [j] + ([other] if other else [])          # (the others begin inside the loop)
         # the same number goes from round to round
-        if r.random() < .15: p = r.choice(g.to); body = [f"{p}[{j} + {g.some('1', '2')}] = {g.some('min', 'max')}({p}[{j}] +% 1, {g.read()})"] + [x for x in body if "return" not in x][:1]
+        if r.random() < .22: p = r.choice(g.to); body = [f"{p}[{j} + {g.some('1', '2')}] = {g.some('min', 'max')}({p}[{j}] +% 1, {g.read()})"] + [x for x in body if r.random() < .5 and "return" not in x and "\n" not in x and not x.endswith("{") and x != "}"][:1]
         if k < .55: loop = [f"for {j} in {g.some('0', '0', '1', 'off', '-1', 'y')}..{hi} {{"] + body + ["}"]
         else:
             n = g.new("n"); pre.append(f"var {n} = 0"); up = k < .85
@@ -211,7 +211,7 @@ class G:
         g.names = keep; g.calm = calm; g.of, g.to = of; return pre + loop
     def kernel(g, n):
         r = g.r; g.calm = .5; g.names = ["y"]; g.calls = True
-        g.to = ["o.xs", "xs", "r.xs", "g[1]", "g[y]", "o.rows[1]", "arr", "loc.xs", "loc.rows[y]", "o.pad", "qs[1].xs", "h.q.xs"]; g.of = g.to + ["q.xs", "q.xs", "q.rows[1]", "v", "v", "sub", "q.pad", "q.rows[y]"]
+        g.to = ["o.xs", "xs", "r.xs", "g[1]", "g[y]", "o.rows[1]", "arr", "loc.xs", "loc.rows[y]", "o.pad", "qs[1].xs", "qs[y % 2].xs", "h.q.xs"]; g.of = g.to + ["q.xs", "q.xs", "q.rows[1]", "v", "v", "sub", "q.pad", "q.rows[y]"]
         body = []
         for _ in range(g.some(1, 2, 3)): body += g.loop(g.some(1, 1, 2)) + ['print("{y} {t} {small} {sum(xs)} {sum(g[0])} {sum(g[1])} {show(o)} {show(r)} {show(loc)}")']
         src = "\n".join(body)

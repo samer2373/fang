@@ -149,6 +149,20 @@ fn many_loops(xs: []i64, n: i64) -> i64 {
     }
     return sum
 }
+// what holds the list changes its place, and no function is called for it
+struct Named { xs: List<i64>, k: i64 }
+fn handed(mut g: List<Named>, mut o: Named, n: i64, y: i64) -> i64 {
+    var sum = 0
+    for i in 0..n {
+        if i == 5 {
+            let was = g[1]
+            g[1] = o
+            o = was
+        }
+        sum = sum * 3 % 1000003 + g[y].xs[i]
+    }
+    return sum
+}
 fn main() {
     let which = args()[1].parse_int()!
     var a = numbers(60)
@@ -170,6 +184,9 @@ fn main() {
         print("{added([1, 2, 3, 4])}")
         let ones = [1; 40]
         print("{twice(ones[0..21], 10)} {to_the_edge(ones, 2147483627, 20)} {moved(ones, 20, 20)} {many_loops(ones, 38)}")
+        var held = [Named{xs: [1; 20]}, Named{xs: [2; 20]}]
+        var short = Named{xs: [3; 12]}
+        print("{handed(mut held, mut short, 12, 1)}")
         return
     }
     print("begins")
