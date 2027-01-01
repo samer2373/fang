@@ -956,9 +956,13 @@ fn make_c(mut c: Comp, src: str, out: str, target: str, level: i64, generic: boo
         if target == "linux-x64" { cc.push("-fstack-clash-protection") }
         // Where jumps lead to begins at multiples of 32 bytes: how fast tight code runs is no matter of luck then, up to a tenth. (`emit_c` does it for where functions
         // begin that call themselves.) A big program gets a fifth bigger by it, and no faster.
-        if target.ends_with("x64") and not zig and level > 1 and c.insts.len < 1000 {
+        if target.ends_with("x64") and not zig and level > 1 and c.is_small() {
             cc.push("-mllvm")
             cc.push("-align-all-nofallthru-blocks=5")
+        }
+        if c.is_small() and not zig and level > 1 {
+            cc.push("-mllvm")
+            cc.push("-inlinehint-threshold=400")
         }
         if target == "linux-arm64" { cc.push("-mno-outline-atomics") }
         if wasm { cc.push("-Wl,-z,stack-size=8388608") }

@@ -1902,8 +1902,10 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         if not self.insts[i].done { continue }
         let title = self.syms[self.fns[self.insts[i].decl].sym]
         let last_words = (title == "panic" or title == "__trap") and self.files[self.fns[self.insts[i].decl].file].is_std
-        if last_words { self.w("COLD ") } else if not usual[i] { self.w("__attribute__((cold)) ") }
-        if " __more __regrow __text_room ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
+        if last_words { self.w("COLD ") } else if not usual[i] { self.w("__attribute__((cold, minsize)) ") } else if self.is_small() { self.w("inline ") }
+        if " __more __regrow __text_room __no_memory __alloc_up_to ".contains(" {title} ") { self.w("__attribute__((cold, noinline)) ") }
+        // the way to the system: a call more is nothing beside that, and everybody prints
+        if " __print __write_fd write_out flush ".contains(" {title} ") { self.w("__attribute__((noinline)) ") }
         if self.unfold(i) > 0 { self.w("__attribute__((aligned(64))) ") }
         self.proto_c(i)
         self.w(";\n")
@@ -1968,6 +1970,9 @@ fn Comp.body_c(mut self, i: i64) {
     self.out = before
     self.with_stubs(body)
 }
+// Functions written into their callers are most of what a profile would gain. In a program of ordinary size clang may do more of it than usual (`inline` here, and
+// a higher limit for these in `make_c`). A big one would get a fifth bigger, take a third longer to build, and run 2 to 4% faster.
+fn Comp.is_small(self) -> bool { return self.insts.len < 1000 and not self.debug }
 // Which functions run in a program where nothing goes wrong? The others, which find out and print where a trap was, are nearly half of a
 // small program; the C compiler makes them small instead of fast, which takes it much less time.
 fn Comp.usual_fns(self) -> List<bool> {
