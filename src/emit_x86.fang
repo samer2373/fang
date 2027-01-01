@@ -2722,6 +2722,8 @@ fn Comp.fn_x(mut self, i: i64) {
         }
     }
     let fsz = (self.frame_max + self.outargs * 8 + 15) & -16
+    // places in it are counted in 32 bits
+    if fsz > 0x7FFFFFF0 { self.err(self.fns[self.insts[i].decl].pos, "type-size", "the variables of this function take {fsz / 0x40000000} GB, and there is room for less than 2", "keep so many in a `List`") }
     put32(mut self.code, framefix, fsz)
     if probefix != 0 { put32(mut self.code, probefix, 0 - fsz) }
     for q in 0..self.labfix.len / 2 {

@@ -1268,9 +1268,19 @@ fn Comp.short_name(self, t: i64) -> str {
     let s = self.type_name(t)
     return if s.len > 60 { "{s[0..60]}..." } else { s }
 }
+// Of how many types is this one made? No more than a thousand are counted.
+fn Comp.type_weight(self, t: i64, so_far: i64) -> i64 {
+    let ty = self.types[t]
+    var n = so_far + 1
+    if n > 1000 { return n }
+    if ty.elem != 0 { n = self.type_weight(ty.elem, n) }
+    if ty.kind == TyK.Struct or ty.kind == TyK.Enum { for i in 0..ty.nargs { n = self.type_weight(self.tylist[ty.args + i], n) } }
+    return n
+}
 fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
     let d = self.fns[di]
     var e = d.insts as i64
+    var many = 0
     while e != 0 {
         let o = self.insts[e]
         var same = true
@@ -1280,6 +1290,15 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
             return e
         }
         e = o.next_inst
+        many += 1
+    }
+    if self.diags.len > 0 and self.diags[self.diags.len - 1].code == "endless-types" { return d.insts }
+    // (pairs of pairs of pairs: no deeper than others, and yet each twice the size of the last)
+    var heavy = false
+    for t in bind { if self.type_weight(t, 0) > 1000 { heavy = true } }
+    if heavy or many > 5000 {
+        self.err(self.call_pos, "endless-types", "`{self.syms[d.sym]}` is used with {if heavy { "ever larger types" } else { "more than 5000 different types" }}", "a generic function that calls two others with larger types, each of which does the same, hardly comes to an end")
+        return d.insts
     }
     // a function that calls itself with ever larger types would never be done
     for i in 0..d.ntparams { if e == 0 and self.type_depth(bind[i], 0) > 30 {
@@ -2866,7 +2885,15 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
             self.nodes[n].pos = pos
             return self.nodes[n].ty
         }
+        // a constant that names another one twice, which names another one twice ...
+        if self.const_depth == 0 { self.const_uses = 0 }
+        self.const_uses += 1
+        if self.const_uses > 1000000 {
+            if self.const_uses == 1000001 { self.err(nd.pos, "const-size", "this constant is made of more than a million others", "") }
+            return self.t_err
+        }
         self.consts[c].state = 1
+        self.const_depth += 1
         if not cd.looked {
             self.consts[c].looked = true
             self.no_calls(cd.node)
@@ -2876,6 +2903,7 @@ fn Comp.check_name(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         let k = self.clone1(cd.node)
         let r = self.check_to(k, if cd.tnode != 0 { t } else { exp }, "constant")
         self.consts[c].state = 0
+        self.const_depth -= 1
         let ct = self.nodes[r].ty as i64
         if cd.tnode == 0 { t = ct }
         if self.nodes[r].kind == NK.Int or self.nodes[r].kind == NK.Float {
@@ -3501,6 +3529,13 @@ fn Comp.all_zero(self, f: FieldT) -> bool {
 }
 // What becomes of a field of type `t` that is not given: 0 its zero value, 1 a struct with defaults in it, 2 it has to be given.
 fn Comp.unset(mut self, t: i64, depth: i64, pos: i64) -> i64 {
+    // (two fields of a type with two fields of a type with ... are soon more than there is time for)
+    if depth == 0 { self.unset_known.clear() } else if let known = self.unset_known.get(t) { return known }
+    let r = self.unset_in(t, depth, pos)
+    if depth > 0 { self.unset_known.set(t, r) }
+    return r
+}
+fn Comp.unset_in(mut self, t: i64, depth: i64, pos: i64) -> i64 {
     if self.in_std or depth == 0 and self.in_library(pos) { return if self.zeroable(t) { 0 } else { 2 } }
     self.layout(t)
     let ty = self.types[t]
@@ -3782,6 +3817,29 @@ fn Comp.call_value(mut self, n: i64, callee: i64, args: i64) -> i64 {
     self.nodes[n].b = first as i32
     return ft.elem
 }
+// Is this file in that folder, wherever links lead?
+fn lies_in(path: str, dir: str) -> bool {
+    let top = real_path(dir)
+    return top != "" and real_path(path).starts_with(if top == "/" { top } else { "{top}/" })
+}
+// Where a path leads once every link in it is followed, or "" if nobody can say. Links are rare, so another program is asked about those.
+fn real_path(path: str) -> str {
+    var i = 0
+    var linked = false
+    while i <= path.len and not linked {
+        // (each piece as it is written: what `..` means behind a link depends on where that leads)
+        if i > 0 and (i == path.len or path[i] == '/') and path[i - 1] != '/' { linked = is_link(path[..i]) }
+        i += 1
+    }
+    if not linked { return full_path(path) }
+    let r = run_capture(["readlink", "-f", if path.starts_with("-") { "./{path}" } else { path }], "")
+    return if r.code == 0 and r.out.ends_with("\n") { r.out[..r.out.len - 1] } else { "" }
+}
+// A pipe or a device that is called like a file has no size, and may have no end either: it counts as empty.
+fn read_part(path: str) -> ?str {
+    let f = file_info(path) else { return none }
+    return if f.is_dir { none } else if f.size == 0 { "" } else { read_file(path) }
+}
 fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     let c = self.nodes[nd.a]
     if c.kind == NK.Name and self.sym_local[c.sym] == 0 {
@@ -3794,11 +3852,22 @@ fn Comp.check_call(mut self, n: i64, nd: Node, exp: i64) -> i64 {
         if self.syms[c.sym] == "embed" and nd.b != 0 and self.nodes[nd.b].kind == NK.Str {
             // embed("file"): the file's contents, read at compile time, relative to the source file
             var dir = ""
-            for f in self.files { if nd.pos >= f.start and nd.pos <= f.start + f.len { dir = dir_of(f.name) } }
+            var unit = 0
+            for f in self.files {
+                if nd.pos >= f.start and nd.pos <= f.start + f.len {
+                    dir = dir_of(f.name)
+                    unit = f.unit
+                }
+            }
             let path = "{dir}{self.strs[self.nodes[nd.b].x]}"
             var data = if dir.starts_with("std/") { module_data(path) } else { "" }     // comes with the compiler
             if data.len == 0 {
-                let own = read_file(path) else {
+                // a package must not carry away what lies beside it, by `..` or through a link
+                if unit != 0 and not lies_in(path, "{self.root}vendor/{self.units[unit]}") {
+                    self.err(nd.pos, "embed", "`{path}` is not in the package `{self.units[unit]}`", "a package can only embed files of its own")
+                    return self.t_str
+                }
+                let own = read_part(path) else {
                     self.err(nd.pos, "embed", "cannot read `{path}`", "the path is relative to this source file")
                     return self.t_str
                 }

@@ -453,9 +453,14 @@ fn Desk.ask_with(self, root: str, path: str, at: i64, what: str, extra: str) -> 
         let t = self.docs.get(p) ?? ""
         b.add("{p}\n{t.len}\n{t}")
     }
-    return run_capture([self.me, "look", root, path, "{at}", what], b.str())
+    let words = [self.me, "look", root, path, "{at}", what]
+    if platform().starts_with("windows") { return run_capture(words, b.str()) }
+    // what never comes to an end is stopped after a minute of work
+    var held = ["/bin/sh", "-c", "ulimit -t 60; exec \"$0\" \"$@\""]
+    for w in words { held.push(w) }
+    return run_capture(held[..], b.str())
 }
-fn Desk.text(self, path: str) -> str { return self.docs.get(path) ?? read_file(path) ?? "" }
+fn Desk.text(self, path: str) -> str { return self.docs.get(path) ?? read_part(path) ?? "" }
 // Where the library lies, so that editors can show it: written down once for each version.
 fn real_file(path: str) -> str {
     if not path.starts_with("std/") and path != "core.fang" { return path }
@@ -551,6 +556,7 @@ fn Desk.check(self, path: str) {
         by[file, []].push("\{\"range\":{to_json(span(text, at, to))},\"severity\":{if f.warning ?? false { 2 } else { 1 }},\"source\":\"fang\",\"code\":{to_json(f.code)},\"message\":{to_json(if f.fix == "" { f.message } else { "{f.message}\n{f.fix}" })}\}")
     }
     if r.out == "" and r.err.starts_with("error: ") { by.set(path, ["\{\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":0,\"character\":1\}\},\"severity\":1,\"source\":\"fang\",\"message\":{to_json(r.err.trim()[7..])}\}"]) }
+    if r.out == "" and r.code > 1 { by.set(path, ["\{\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":0,\"character\":1\}\},\"severity\":1,\"source\":\"fang\",\"message\":\"looking at this program took too much time or memory, so nothing is known about it\"\}"]) }
     // files that were marked because of this one and are fine now
     for old in (self.marked.get(path) ?? "").lines() { if not by.has(old) { by.set(old, []) } }
     let _ = self.marked.put(path, by.keys.join("\n"))

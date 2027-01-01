@@ -1,0 +1,174 @@
+// What a package may touch, told by `fang add` from its source alone, before anything of it is compiled.
+// `fang audit` follows the calls of a whole program. Here there is none yet, and a generic function that nobody calls has no types to check it
+// with, so this goes by words: each one in the code that is also the name of something in the library which reads, writes, connects ... counts, even if
+// it is only a variable called `env`. So it may say too much, and not too little.
+use "std/fs"
+use "ast"
+use "lex"
+use "hunt"
+
+const TOUCHES = ["read", "write", "run", "net", "connect", "window", "c", "embed", "env", "args", "stdin"]
+const TOUCH_WORDS = ["read files", "write or delete files", "run other programs", "accept network connections", "connect to other computers", "show a window and see what is typed in it", "run C code, which can do anything", "put files of its own into your program", "see environment variables", "see the command line", "read standard input"]
+// `may`: one bit for each of TOUCHES; `why`: the first word for it, and its file. `unsure`: why this may not be all, or "".
+struct Touch { may: i64, why: List<str>, unsure: str }
+
+fn pkg_touches(dir: str) -> Touch {
+    var t = Touch{may: 0, why: ["", "", "", "", "", "", "", "", "", "", ""]}
+    var files: List<str> = []
+    // (what everybody reads first also comes first as a reason)
+    if exists("{dir}/lib.fang") { files.push("lib.fang") }
+    sources_in(dir, "", 0, mut files, mut t)
+    var modules: List<str> = []
+    var words = Map<str, str>{}
+    for f in files {
+        let text = read_part("{dir}/{f}") else {
+            t.unsure = "{f} cannot be read"
+            continue
+        }
+        var c = new_comp()
+        c.src = text
+        c.lex(0, text.len, false)
+        if c.diags.len > 0 { t.unsure = "{f} is not Fang that can be read" }
+        for k in c.toks {
+            if k.kind == TK.Ident { if not words.has(c.syms[k.sym]) { words.set(c.syms[k.sym], f) } }
+            if k.kind != TK.Str { continue }
+            let s = text[k.pos as i64 + 1..max(k.x - 1, k.pos as i64 + 1)]
+            if s.starts_with("std/") and not modules.has(s[4..]) { modules.push(s[4..]) }
+            if s.starts_with("../") and tidy_path("{dir_of(f)}{s}").starts_with("../") { t.unsure = "{f} names `{s}`, which is not in the package" }
+            // values within a text: `"{read_file(x)!}"`
+            if text[k.pos] != '"' or not s.contains("{") { continue }
+            var i = 0
+            while i < s.len {
+                let e = word_end(s, i)
+                if e > i and not words.has(s[i..e]) { words.set(s[i..e], f) }
+                i = max(e, i + 1)
+            }
+        }
+    }
+    let known = library_touches(modules)
+    for w, f in words {
+        var may = known.get(w) ?? 0
+        if w == "extern" { may = may | 64 }
+        if w == "embed" { may = may | 128 }
+        for i in 0..TOUCHES.len {
+            if (may >> i & 1) == 1 and (t.may >> i & 1) == 0 {
+                t.may = t.may | 1 << i
+                t.why[i] = "`{w}` in {f}"
+            }
+        }
+    }
+    return t
+}
+fn sources_in(dir: str, at: str, depth: i64, mut out: List<str>, mut t: Touch) {
+    for n in list_dir(if at == "" { dir } else { "{dir}/{at}" }) ?? [] {
+        let path = "{at}{n}"
+        if path == ".git" { continue }
+        if n.lower().ends_with(".fang") {
+            if path != "lib.fang" { out.push(path) }
+            continue
+        }
+        let f = file_info("{dir}/{path}") else { continue }
+        if not f.is_dir { continue }
+        if depth > 40 or is_link("{dir}/{path}") { t.unsure = "{path} leads to another folder" } else { sources_in(dir, "{path}/", depth + 1, mut out, mut t) }
+    }
+}
+// For every name in the library and in these modules: what whoever calls something of that name may touch.
+fn library_touches(modules: List<str>) -> Map<str, i64> {
+    var c = new_comp()
+    var all = modules
+    var texts: List<str> = [CORE]
+    var i = 0
+    while i < all.len {
+        let text = module_text(all[i])
+        texts.push(text)
+        for m in comes_with(all[i]).split(' ') { if m != "" and not all.has(m) { all.push(m) } }
+        for l in text.lines() { if let m = l.after("use \"std/") { if l.starts_with("use ") and not all.has(m.split('"')[0]) { all.push(m.split('"')[0]) } } }
+        i += 1
+    }
+    var itself = Map<str, i64>{}
+    for p in POWERS.split(' ') {
+        let a = p.split(':')
+        itself.set(a[0], (itself.get(a[0]) ?? 0) | 1 << (TOUCHES.index_of(a[1]) ?? 0))
+    }
+    // who names whom
+    var from: List<i64> = []
+    var to: List<i64> = []
+    var may = Map<i64, i64>{}
+    for text in texts {
+        c.src = text
+        c.toks.clear()
+        c.lex(0, text.len, false)
+        var at = 0
+        var method = false
+        var head = false
+        for k, x in c.toks {
+            let w = if x.kind == TK.Ident or x.kind == TK.Punct { c.syms[x.sym] } else { "" }
+            if w == "fn" and (x.pos == 0 or text[x.pos as i64 - 1] == '\n') {
+                head = true
+                method = false
+                at = 0
+                continue
+            }
+            if head {
+                // `fn List<T>.push(`, `fn sort_by<T>(`
+                if w == "(" {
+                    head = false
+                    let name = c.syms[at]
+                    if not method { if let p = itself.get(name) { may.set(at, (may.get(at) ?? 0) | p) } }
+                    // what a window needs to open belongs to `window`
+                    if name == "open_window" or name == "__lock" { at = 0 }
+                } else if w == "." { method = true } else if x.kind == TK.Ident and (at == 0 or mark(c.toks[k - 1]) == P.Dot) { at = c.intern(w) }
+                continue
+            }
+            if at != 0 and x.kind == TK.Ident {
+                from.push(at)
+                to.push(c.intern(w))     // (words of the language that are names here have two numbers)
+            }
+            if at != 0 and x.kind == TK.Str {
+                let s = text[x.pos as i64..x.x]
+                var j = 0
+                while s.contains("{") and j < s.len {
+                    let e = word_end(s, j)
+                    if e > j {
+                        from.push(at)
+                        to.push(c.intern(s[j..e]))
+                    }
+                    j = max(e, j + 1)
+                }
+            }
+        }
+    }
+    var more = true
+    while more {
+        more = false
+        for k in 0..from.len {
+            let has = may.get(from[k]) ?? 0
+            let gets = has | (may.get(to[k]) ?? 0)
+            if gets != has {
+                may.set(from[k], gets)
+                more = true
+            }
+        }
+    }
+    var out = Map<str, i64>{}
+    for s, m in may { out.set(c.syms[s], m) }
+    return out
+}
+// `was`: the same of the version before, if there was one here
+fn tell_touches(name: str, now: Touch, was: ?Touch) {
+    var can: List<str> = []
+    var fresh: List<str> = []
+    for i in 0..TOUCHES.len {
+        if (now.may >> i & 1) == 0 { continue }
+        let line = "{TOUCH_WORDS[i]} ({shown(now.why[i])})"
+        if let w = was { if (w.may >> i & 1) == 0 {
+            fresh.push(line)
+            continue
+        } }
+        can.push(line)
+    }
+    for x in fresh { print("    \e[1;33mnew: it may now {x}\e[0m") }
+    for x in can { print("    it may {x}") }
+    if now.may == 0 and now.unsure == "" { print("    it only computes") }
+    if now.unsure != "" { print("    \e[1;33mand there may be more: {shown(now.unsure)}\e[0m") }
+}

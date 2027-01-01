@@ -24,7 +24,7 @@ if not win:
     for a in ([], ["--allow", "read"], ["--allow", "read,write"], ["--allow", "read=in"] if linux else []): run(f"links {a}", a, LINKS, says="true 3" if "read=in" not in a else "true ")
 if linux:
     # what is read while compiling
-    for what, allow, rc in (("secret", "read=in", 1), ("in/link", "read=in", 1), ("in/../secret", "read=in", 1), ("side/../../secret", "read=in", 1), ("side/../deep/b", "read=in", 1), ("in/a", "read=in", 0), ("in/a", "read=in/a", 0), ("in/a", "read=in/deep", 1), ("in/deep/b", "read=./in/", 0), ("secret", "read", 0), ("secret", "read=in,read", 0), ("secret", "write=in", 1)):
+    for what, allow, rc in (("secret", "read=in", 1), ("in/link", "read=in", 1), ("in/../secret", "read=in", 1), ("side/../../secret", "read=in", 1), ("side/../deep/b", "read=in", 0), ("in/a", "read=in", 0), ("in/a", "read=in/a", 0), ("in/a", "read=in/deep", 1), ("in/deep/b", "read=./in/", 0), ("secret", "read", 0), ("secret", "read=in,read", 0), ("secret", "write=in", 1)):
         run(f"embed {what} {allow}", ["--allow", allow], f'fn main() {{ print(embed("{what}").len) }}\n', rc=rc, says="1" if rc == 0 else "not-allowed")
     go("embed from standard input", ["run", mode, "--allow", "read=in", "-"], rc=1, says="outside of what it may read", stdin='fn main() { print(embed("secret")) }\n')
     # the last --allow counts

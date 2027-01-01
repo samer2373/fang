@@ -2,7 +2,18 @@
 const vscode = require('vscode');
 const { spawn } = require('child_process');
 const path = require('path');
-const fang = () => vscode.workspace.getConfiguration('fang').get('path') || 'fang';
+const fs = require('fs');
+const fang = () => find(vscode.workspace.getConfiguration('fang').get('path') || 'fang', process.platform, process.env, fs.existsSync);
+// Windows looks for a program in the current folder first, and that is the project: a `fang.exe` in there is not the one to start.
+function find(name, system, env, exists) {
+  if (system !== 'win32' || /[\\/:]/.test(name)) return name;
+  const list = env[Object.keys(env).find(k => k.toLowerCase() === 'path')] || '';
+  for (const d of list.split(';')) {
+    if (!path.win32.isAbsolute(d)) continue;
+    for (const end of ['', '.exe']) { const p = path.win32.join(d, name + end); if (p.toLowerCase().endsWith('.exe') && exists(p)) return p; }
+  }
+  return 'C:\\not in PATH\\' + name;
+}
 
 // The other end of `fang lsp`: numbered questions, and what it says by itself.
 class Server {
@@ -101,4 +112,4 @@ function activate(context) {
     } }, '(', ','));
   start();
 }
-module.exports = { activate, deactivate() {}, Server };
+module.exports = { activate, deactivate() {}, Server, find };

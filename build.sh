@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds Fang from the C seed, then has it rebuild itself until the output stops changing. Result: ./fang
+# (bootstrap/check.sh shows that the seed is made from the source and nothing else.)
 # Needs clang (Linux: apt install clang; macOS: xcode-select --install) or zig (FANG_CC="zig cc").
 set -e
 cd "$(dirname "$0")"
@@ -14,6 +15,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 echo "1/4 seed: $CC bootstrap/fang.c"
 $CC $FLAGS bootstrap/fang.c -o "$T/seed"
+[ -z "$SEED_ONLY" ] || { mv "$T/seed" ./fang; exit 0; }     # for bootstrap/check.sh
 if [ -n "$NATIVE" ]; then
     echo "2/4 the seed compiles the current source with the native backend"
     "$T/seed" build --dev src/main.fang -o "$T/a"

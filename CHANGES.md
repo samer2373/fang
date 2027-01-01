@@ -32,6 +32,14 @@ Safer, found by a round of attacks on our own code:
   variables in the program that started it (Linux with Landlock).
 - Windows: arguments for `.bat` and `.cmd` files cannot start other programs; those with `"`, `%` or a line break are refused. `--env` also holds for started programs, `is_link` works, and
   `unzip` refuses names that are no files there.
+- Packages: settings and hooks inside `vendor/` start no programs, `--locked` verifies every list of files, a pinned hash means only that commit, links in `vendor` or `fang.pkgs` are
+  refused, and a package can only embed files of its own. `fang add` says what a package may touch, and after an update what is new.
+- A type of more than 2 GB is an error, and so are more than 2 GB of variables in one function in dev builds: these sizes wrapped around, and safe code could reach memory that was not its
+  own.
+- Messages spell out control characters, and the warnings `turned-text` and `hidden-line` point at source that reads differently from how it compiles. `fang audit` says where embedded
+  links lead. Types and constants that grow without end are errors.
+- `fang release` leaves out a README.md or LICENSE that links out of the folder, and does not write through links. VS Code on Windows takes `fang` from PATH, never from the opened folder.
+- `bootstrap/check.sh` shows that the seed of the compiler comes from the source and nothing else.
 
 Easier to write:
 

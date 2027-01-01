@@ -259,6 +259,12 @@ fn Comp.layout(mut self, t: i64) {
         self.bind_ty.truncate(top)
         self.bind_base = save
     }
+    // places within a value are counted in 32 bits
+    if size > 0x7FFFFFF0 {
+        self.err(if ty.decl != 0 { self.tdecls[ty.decl].pos } else { self.call_pos }, "type-size", "`{self.short_name(t)}` would take {size / 0x40000000} GB or more, and a value has room for less than 2", "keep so many in a `List`")
+        self.bad_layout = true
+        size = align
+    }
     self.types[t].size = ((size + align - 1) & (0 - align)) as i32
     self.types[t].align = align as i32
     self.types[t].done = true

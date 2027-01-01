@@ -28,6 +28,7 @@ use "emit_x86"
 use "hunt"
 use "derive"
 use "pkg"
+use "touch"
 use "trace"
 use "profile"
 use "bind"
@@ -181,7 +182,9 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
         text = module_text(path[4..path.len - 5])
         if text.len == 0 { return false }
     } else {
-        let t = c.open.get(path) ?? read_file(path) else { return false }
+        // the program itself may come from a pipe, its parts are files
+        let it = if c.files.len == 1 { read_file(path) } else { read_part(path) }
+        let t = c.open.get(path) ?? it else { return false }
         text = t
     }
     let start = buf.len
@@ -200,10 +203,10 @@ fn load(mut c: Comp, mut buf: List<u8>, path: str, root: str) -> bool {
             if pkg { c.deps.set(c.unit_of(path, root) * 4096 + c.unit_of(dep, root), 1) }
             if not load(mut c, mut buf, dep, root) {
                 if own {
-                    eprint("error: {path}: there is no standard module `{rest[0..q]}`; there are: {MODULES}")
+                    eprint("error: {shown(path)}: there is no standard module `{shown(rest[0..q])}`; there are: {MODULES}")
                     exit(1)
                 }
-                eprint("error: {path}: cannot read `{dep}`{if pkg { "; `fang add` gets the packages listed in {root}{PKGS}" } else { "" }}")
+                eprint("error: {shown(path)}: cannot read `{shown(dep)}`{if pkg { "; `fang add` gets the packages listed in {root}{PKGS}" } else { "" }}")
                 exit(1)
             }
         }
@@ -255,12 +258,13 @@ fn report(c: Comp, list: List<Diag>, json: bool) {
         } else {
             let l = c.line_of(d.pos)
             let text = c.line_text(d.pos)
+            let before = text[..min(d.pos - c.lines[l], text.len)]
             b.add(if d.warn { "\e[1;33mwarning" } else { "\e[1;31merror" })
-            b.add("\e[0m[{d.code}]: \e[1m{d.msg}\e[0m\n  \e[34m-->\e[0m {loc}\n")
-            b.add("   \e[34m|\e[0m {text}\n   \e[34m|\e[0m ")
-            for i in 0..d.pos - c.lines[l] { b.push(if text[i] == '\t' { '\t' } else { ' ' }) }
+            b.add("\e[0m[{d.code}]: \e[1m{shown(d.msg)}\e[0m\n  \e[34m-->\e[0m {shown(loc)}\n")
+            b.add("   \e[34m|\e[0m {shown(text)}\n   \e[34m|\e[0m ")
+            for x in shown(before) { b.push(if x == '\t' { '\t' } else { ' ' }) }
             b.add("\e[31m^\e[0m\n")
-            if d.fix.len > 0 { b.add("   \e[32m= fix:\e[0m {d.fix}\n") }
+            if d.fix.len > 0 { b.add("   \e[32m= fix:\e[0m {shown(d.fix)}\n") }
         }
     }
     if json { write_out(b.str()) } else {
@@ -336,13 +340,14 @@ fn Comp.unit_of(mut self, path: str, root: str) -> i64 {
 fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map<str, str>) -> Comp {
     var c = new_comp()
     c.open = open
+    c.root = pkg_root(not_ours(file))
     c.clash = clash
     var buf = List<u8>{}
     buf.add(CORE)
     buf.push('\n')
     c.files.push(SrcFile{name: "core.fang", start: 0, len: CORE.len, is_std: true})
-    if not load(mut c, mut buf, not_ours(file), pkg_root(not_ours(file))) {
-        eprint("error: cannot read `{file}`")
+    if not load(mut c, mut buf, not_ours(file), c.root) {
+        eprint("error: cannot read `{shown(file)}`")
         exit(1)
     }
     if patch.len > 0 {
@@ -391,6 +396,7 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
     c.lines.clear()
     c.lines.push(0)
     for k in 0..c.src.len { if c.src[k] == '\n' { c.lines.push(k + 1) } }
+    c.find_tricks()
     // the library first: a program's own method beside one of the library's is known by the one that is there already
     for turn in 0..2 { for k in 0..c.files.len {
         let f = c.files[k]
@@ -403,6 +409,21 @@ fn front_with(file: str, patch: str, extra: str, clash: Map<str, i64>, open: Map
         c.parse_file()
     } }
     return c
+}
+
+// What makes an editor show something else than what is compiled: characters that turn the direction of writing around, in a comment or a text,
+// can put code where a comment seems to be; and a line that ends in a way only some editors know goes on here.
+fn Comp.find_tricks(mut self) {
+    for f in self.files {
+        if f.is_std { continue }
+        for i in f.start..f.start + f.len {
+            let c = self.src[i]
+            if c != 0xE2 and c != '\r' { continue }
+            let turn = turns(self.src, i)
+            if turn != "" { self.warns.push(Diag{warn: true, pos: i, code: "turned-text", msg: "U+{turn.upper()} turns the direction of writing around, so this line may look different from what it does", fix: "remove it"}) } else if c == '\r' and self.src[i + 1] != '\n' and self.src[i + 1] != '\r' { self.warns.push(Diag{warn: true, pos: i, code: "hidden-line", msg: "some editors begin a new line here, the compiler does not", fix: "end the line with a line feed"}) } else { continue }
+            break
+        }
+    }
 }
 
 // A program that is being tried out gets half of the computer's memory at most, unless told otherwise: one that takes
@@ -487,7 +508,7 @@ fn grade_contracts(mut c: Comp, file: str, only: str, json: bool, me: str) {
                 let was = c.src[m.pos..m.pos + m.len]
                 if json {
                     print("\{\"function\":\"{title}\",\"status\":\"unnoticed\",\"at\":\"{c.locate(m.pos)}\",\"was\":\"{was}\",\"planted\":\"{m.to}\"\}")
-                } else { missed.add("        unnoticed \e[34m{c.locate(m.pos)}\e[0m  `{was}` -> `{m.to}`   {c.line_text(m.pos).trim()}\n") }
+                } else { missed.add("        unnoticed \e[34m{c.locate(m.pos)}\e[0m  `{was}` -> `{m.to}`   {shown(c.line_text(m.pos).trim())}\n") }
             }
             i += 1
         }
@@ -501,11 +522,25 @@ fn grade_contracts(mut c: Comp, file: str, only: str, json: bool, me: str) {
     if not json { print("\n{caught} of {total} planted bugs caught in {ms(clock_ns() - t0)}. An unnoticed one is a hole in the contract, or a change that makes no difference.") }
 }
 
+fn power_json(power: str, via: str, at: str) -> str {
+    var b = List<u8>{}
+    b.add("\{\"power\":\"{power}\",\"via\":")
+    json_str(mut b, via)
+    b.add(",\"at\":")
+    json_str(mut b, at)
+    b.add("\}")
+    return b.str()
+}
+// The path, and where it leads if that is out of the project.
+fn Comp.embed_name(self, path: str) -> str {
+    let top = if self.root == "" { "." } else { self.root }
+    return if lies_in(path, top) { path } else { "{path} (that is {real_path(path)})" }
+}
 fn audit(mut c: Comp, json: bool) {
     let ps = c.powers()
     if json {
-        for i, p in c.embeds { print("\{\"power\":\"embed\",\"via\":\"{p}\",\"at\":\"{c.locate(c.embed_pos[i])}\"\}") }
-        for p in ps { print("\{\"power\":\"{p.name}\",\"via\":\"{p.chain}\",\"at\":\"{c.locate(p.pos)}\"\}") }
+        for i, p in c.embeds { print(power_json("embed", c.embed_name(p), c.locate(c.embed_pos[i]))) }
+        for p in ps { print(power_json(p.name, p.chain, c.locate(p.pos))) }
         return
     }
     print("\e[1mthis program can\e[0m\n  compute, print, read the clock and use threads")
@@ -522,9 +557,9 @@ fn audit(mut c: Comp, json: bool) {
             "env" => "see environment variables",
             else => "read standard input",
         }
-        print("  \e[33m{what}\e[0m   {p.chain}")
+        print("  \e[33m{what}\e[0m   {shown(p.chain)}")
     }
-    for i, p in c.embeds { print("  \e[33mcontain a file read while compiling\e[0m   embed {p}   ({c.locate(c.embed_pos[i])})") }
+    for i, p in c.embeds { print("  \e[33mcontain a file read while compiling\e[0m   embed {shown(c.embed_name(p))}   ({shown(c.locate(c.embed_pos[i]))})") }
     var native = false
     for p in ps { if p.name == "c" { native = true } }
     print("\e[1mand nothing else\e[0m: no other files, programs or network, no {if native { "other " } else { "" }}foreign code, no system calls of its own")
@@ -540,37 +575,22 @@ fn refuse(mut c: Comp, allow: i64, envs: str, fence: str) {
         if envs == "" and allow >= 0 { c.warns.push(Diag{code: "env", msg: "`--allow` leaves environment variables visible, and they may hold passwords: {p.chain}", pos: p.pos, fix: "add `--env none`, or name what the program may see: `--env HOME,LANG`", warn: true}) }
     }
     if allow < 0 { return }
+    if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     if fence.contains("read=") {
-        // the kernel keeps what the program reads when it runs; this was read by the compiler
+        // the kernel keeps what the program reads when it runs; this was read by the compiler. What lies beside the program is no exception: the program
+        // can come from a stranger, and so can what it asks for there.
         for i, p in c.embeds {
             var fine = false
-            for l in fence.lines() { if l.starts_with("read=") and lies_in(p, l[5..]) { fine = true } }
-            if not fine { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`, which is outside of what it may read", "remove it, or allow it: `read={p}`") }
+            for l in fence.lines() { if l.starts_with("read=") and (lies_in(p, l[5..]) or real_path(p) != "" and real_path(p) == real_path(l[5..])) { fine = true } }
+            if not fine { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{c.embed_name(p)}`, which is outside of what it may read", "remove it, or allow it: `read={p}`") }
         }
     }
-    if (allow & 1) == 0 { for i, p in c.embeds { c.err(c.embed_pos[i], "not-allowed", "the program embeds the file `{p}`", "remove it, or run with `--allow read`") } }
     for p in c.powers() {
         let need = if p.name == "read" { 1 } else if p.name == "write" { 2 } else if p.name == "run" { 4 } else if p.name == "net" { 8 } else if p.name == "window" { 16 } else if p.name == "c" { 32 } else if p.name == "connect" { 64 } else { 0 }
         if (need & allow) != need { c.err(p.pos, "not-allowed", "the program can {if need == 8 { "use the network" } else if need == 64 { "connect to other computers" } else if need == 4 { "run other programs" } else if need == 16 { "show a window" } else if need == 32 { "run C code" } else { "{p.name} files" }}: {p.chain}", "remove the call, or run with `--allow {p.name}`") }
     }
 }
 
-// Is this file that folder or file, or in it? Not if a link leads on from there, for who knows where to.
-fn lies_in(file: str, folder: str) -> bool {
-    if climbs_from_link(file) or climbs_from_link(folder) { return false }
-    let a = full_path(file)
-    let b = full_path(folder)
-    if a == b { return true }
-    let top = if b == "/" { b } else { b + "/" }
-    if not a.starts_with(top) { return false }
-    for i in top.len..a.len { if a[i] == '/' and is_link(a[0..i]) { return false } }
-    return not is_link(a)
-}
-// `link/..` is the folder above the one where the link leads, not the one that the link is in, as `full_path` has it.
-fn climbs_from_link(path: str) -> bool {
-    for i in 1..path.len { if path[i..].starts_with("/..") and is_link(path[0..i]) { return true } }
-    return false
-}
 // `read=DIR`, `connect=HOST:PORT` as `__lock` wants it.
 fn only_this(what: str, of: str) -> str {
     if what != "read" and what != "write" and what != "connect" or of.len == 0 or of.contains("`") or of.contains("\n") {
@@ -622,6 +642,8 @@ fn main() {
     if argv.len >= 2 and argv[1] == "add" { add_packages(argv[2..]) }
     if argv.len >= 2 and argv[1] == "bind" { bind_header(argv[2..]) }
     if argv.len >= 2 and argv[1] == "release" { ship(argv[0], argv[2..]) }
+    // what an editor has open must not take the computer down with it: `look` inherits this
+    if argv.len == 2 and argv[1] == "lsp" { hold_memory() }
     if argv.len >= 2 and argv[1] == "lsp" { language_server(argv[0]) }
     if argv.len == 6 and argv[1] == "look" { look(argv[2], argv[3], argv[4].parse_int() ?? 0, argv[5]) }
     if argv.len < 3 {
@@ -858,7 +880,7 @@ fn main() {
     }
     if c.warns.len > 0 and not quiet and (not json or cmd == "check") { report(c, c.warns, json) }
     if cmd == "check" {
-        if not json { print("\e[32mok\e[0m {file}: {c.lines.len} lines, {c.insts.len - 1} functions checked in {ms(t3 - t0)}") }
+        if not json { print("\e[32mok\e[0m {shown(file)}: {c.lines.len} lines, {c.insts.len - 1} functions checked in {ms(t3 - t0)}") }
         exit(0)
     }
     if cmd == "copies" {
@@ -921,9 +943,16 @@ fn main() {
         }
         if as_lib { c.write_wrappers(lib_dir, file, target) }
         if keep { drop_private_dir(tmpdir) }
-    } else if not write_exe(out, c.emit_x86()) {
-        eprint("error: cannot write `{out}`")
-        exit(1)
+    } else {
+        let exe = c.emit_x86()
+        if c.diags.len > 0 {
+            report(c, c.diags, json)
+            exit(1)
+        }
+        if not write_exe(out, exe) {
+            eprint("error: cannot write `{out}`")
+            exit(1)
+        }
     }
     let t4 = clock_ns()
     if time { eprint("parse {ms(t1 - t0)} | check {ms(t2 - t1)} | prove {ms(t3 - t2)} | codegen {ms(t4 - t3)} | total {ms(t4 - t0)}  ({c.lines.len} lines)") }

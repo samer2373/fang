@@ -1,6 +1,7 @@
 // Packages: git repositories, copied into `vendor/NAME`. `fang.pkgs` in the project's folder lists them,
 // one a line: NAME ADDRESS COMMIT. The commit is a hash of the contents, so everybody gets the same files.
 use "std/fs"
+use "std/crypto"
 
 const PKGS = "fang.pkgs"
 struct Pkg { name: str, url: str, commit: str }
@@ -10,17 +11,18 @@ fn read_pkgs(path: str) -> List<Pkg> {
     let text = read_file(path) else { return out }
     for line in text.lines() {
         let w = line.trim().split(' ')
-        if w.len == 3 and not line.starts_with("#") and pkg_name_ok(w[0]) and hash_ok(w[2]) { out.push(Pkg{name: w[0], url: w[1], commit: w[2]}) } else if line.trim().len > 0 and not line.starts_with("#") { eprint("{path}: this line is not `NAME ADDRESS COMMIT`: {line}") }
+        if w.len == 3 and not line.starts_with("#") and pkg_name_ok(w[0]) and hash_ok(w[2]) { out.push(Pkg{name: w[0], url: w[1], commit: w[2]}) } else if line.trim().len > 0 and not line.starts_with("#") { eprint("{path}: this line is not `NAME ADDRESS COMMIT`: {shown(line)}") }
     }
     return out
 }
 fn write_pkgs(list: List<Pkg>) {
+    if is_link(PKGS) { give_up("{PKGS} is a link to another file, which would be overwritten") }
     var b = List<u8>{}
     for p in list { b.add("{p.name} {p.url} {p.commit}\n") }
     if not write_file(PKGS, b.str()) { give_up("cannot write {PKGS}") }
 }
 fn give_up(why: str) {
-    eprint("error: {why}")
+    eprint("error: {shown(why)}")
     exit(1)
 }
 fn pkg_name_ok(s: str) -> bool {
@@ -33,48 +35,83 @@ fn hash_ok(s: str) -> bool {
     for ch in s { if not (ch >= 'a' and ch <= 'f' or ch >= '0' and ch <= '9') { return false } }
     return true
 }
-fn git(argv: []str) -> Output {
-    var a = List<str>{}
-    a.push("git")
+// Nothing in a repository may say which programs git starts, and nothing may stand for a commit that is not it.
+const GIT = "git --no-replace-objects -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c submodule.recurse=false"
+fn git(argv: []str) -> Output { return git_with(argv, "") }
+fn git_with(argv: []str, input: str) -> Output {
+    var a = GIT.split(' ')
     for x in argv { a.push(x) }
-    return run_capture(a[..], "")
+    return run_capture(a[..], input)
+}
+// In a package: what belongs to it is this folder, wherever its settings say that it is.
+fn git_in(dir: str, argv: []str) -> Output {
+    var a = ["-C", dir, "--work-tree=."]
+    for x in argv { a.push(x) }
+    return git(a[..])
+}
+// `vendor/NAME/.git` may have come with a project that somebody else made, and its settings can name programs: git would start them
+// for as little as `git status`. So only settings that cannot are let through.
+const GIT_MAY = "core.repositoryformatversion core.filemode core.bare core.logallrefupdates core.autocrlf core.eol core.safecrlf core.symlinks core.ignorecase core.precomposeunicode core.hidedotfiles core.longpaths core.worktree extensions.objectformat extensions.refstorage user.name user.email lfs.repositoryformatversion submodule.active"
+fn harmless(key: str) -> bool {
+    if " {GIT_MAY} ".contains(" {key} ") { return true }
+    if key.starts_with("remote.") { return key.ends_with(".url") or key.ends_with(".fetch") or key.ends_with(".pushurl") or key.ends_with(".tagopt") }
+    return key.starts_with("branch.") and (key.ends_with(".remote") or key.ends_with(".merge") or key.ends_with(".rebase"))
+}
+fn trust_repo(dir: str) {
+    // (an empty first line: this is its top folder, and not some folder in the repository of the whole project)
+    let at = git(["-C", dir, "rev-parse", "--show-prefix", "--git-common-dir"])
+    let lines = at.out.split('\n')
+    if at.code != 0 or lines.len < 2 or lines[0] != "" { give_up("{dir} is not a repository that git can read; remove the folder, and `fang add` gets it again\n{at.err.trim()}") }
+    let home = lines[1].trim_end()
+    let config = "{if home.starts_with("/") or home.len > 1 and home[1] == ':' { "" } else { "{dir}/" }}{home}/config"
+    let set = git(["config", "--file", config, "--no-includes", "--name-only", "-z", "--list"])
+    if set.code != 0 { give_up("git cannot read {config}") }
+    for key in set.out.split('\0') { if key != "" and not harmless(key) { give_up("{config} sets `{key}`, and with settings like this a project could have programs started here; remove that line, or the folder {dir}, and `fang add` gets it again") } }
 }
 fn pkg_head(dir: str) -> str {
-    let r = git(["-C", dir, "rev-parse", "HEAD"])
+    let r = git_in(dir, ["rev-parse", "HEAD"])
     return if r.code == 0 { r.out.trim() } else { "" }
 }
 // Bring `vendor/NAME` to the wanted version; gives back its commit.
 fn fetch_pkg(name: str, url: str, want: str) -> str {
     let dir = "vendor/{name}"
     if want.starts_with("-") or url.starts_with("-") { give_up("a version or address cannot start with `-`") }
+    // a project that somebody else made could lead out of its folder like this
+    if is_link("vendor") { give_up("`vendor` is a link to another folder; packages are put into the project itself") }
     // git reads a path that does not begin at the top from the folder it works in, which is another one for a second visit
     let from = if not url.contains("://") and exists(url) { full_path(url) } else { url }
     if exists("{dir}/.git") {
+        trust_repo(dir)
         if want.len > 0 and pkg_head(dir) == want { return want }
-        if git(["-C", dir, "status", "--porcelain"]).out.trim().len > 0 { give_up("{dir} has changes of your own; move them away first") }
-        let r = git(["-C", dir, "fetch", "-q", "--tags", "--", from, "+refs/heads/*:refs/remotes/origin/*", "+HEAD:refs/fang/HEAD"])
+        if is_link(dir) { give_up("{dir} is a link to another folder, which `fang add` does not change") }
+        if git_in(dir, ["status", "--porcelain"]).out.trim().len > 0 { give_up("{dir} has changes of your own; move them away first") }
+        let r = git_in(dir, ["fetch", "-q", "--tags", "--", from, "+refs/heads/*:refs/remotes/origin/*", "+HEAD:refs/fang/HEAD"])
         if r.code != 0 { give_up("cannot fetch {url}\n{r.err.trim()}") }
     } else {
-        if exists(dir) { give_up("{dir} exists and was not made by `fang add`") }
+        if exists(dir) or is_link(dir) { give_up("{dir} exists and was not made by `fang add`") }
         if not exists("vendor") and not make_dir("vendor") { give_up("cannot make the folder `vendor`") }
         let r = git(["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", "--", from, dir])
         if r.code != 0 { give_up("cannot get {url}\n{r.err.trim()}") }
     }
     var found = ""
-    // `origin/HEAD` stands for a branch, which the same `fetch` writes: git refuses to write it twice, so the newest has a place of its own
-    for t in if want == "" { ["refs/fang/HEAD", "origin/HEAD"] } else { ["origin/{want}", "refs/tags/{want}", want] } {
-        let r = git(["-C", dir, "rev-parse", "-q", "--verify", "--end-of-options", "{t}^\{commit\}"])
+    // `origin/HEAD` stands for a branch, which the same `fetch` writes: git refuses to write it twice, so the newest has a place of its own.
+    // A whole hash is that commit and nothing else, also where a branch or a tag is called like it.
+    for t in if want == "" { ["refs/fang/HEAD", "origin/HEAD"] } else if hash_ok(want) { [want] } else { ["origin/{want}", "refs/tags/{want}", want] } {
+        let r = git_in(dir, ["rev-parse", "-q", "--verify", "--end-of-options", "{t}^\{commit\}"])
         if found == "" and r.code == 0 { found = r.out.trim() }
     }
-    if found == "" { give_up("{url} has no version `{want}`") }
-    let r = git(["-C", dir, "checkout", "-q", "--detach", found])
+    if found == "" or hash_ok(want) and found != want { give_up("{url} has no version `{want}`") }
+    let r = git_in(dir, ["checkout", "-q", "--detach", found])
     if r.code != 0 { give_up("cannot check out {found} in {dir}\n{r.err.trim()}") }
     if not exists("{dir}/lib.fang") { eprint("note: {name} has no lib.fang, so only `use \"pkg/{name}/FILE\"` works") }
     return found
 }
 
 fn add_packages(argv: []str) {
+    // what the packages that are here already may touch, to see what an update adds
+    var before = Map<str, Touch>{}
     if run_quiet_git() == false { give_up("`git` is needed for packages") }
+    if is_link(PKGS) { give_up("{PKGS} is a link to another file, which would be overwritten") }
     var list = read_pkgs(PKGS)
     if argv.len > 0 {
         var url = argv[0]
@@ -93,12 +130,13 @@ fn add_packages(argv: []str) {
         if url.starts_with("github.com/") or url.starts_with("gitlab.com/") or url.starts_with("codeberg.org/") { url = "https://{url}" }
         var name = if argv.len > 1 { argv[1] } else { last_part(url) }
         if not pkg_name_ok(name) { give_up("`{name}` cannot be a package name; choose one: fang add ADDRESS NAME") }
+        if exists("vendor/{name}/.git") { before.set(name, pkg_touches("vendor/{name}")) }
         let commit = fetch_pkg(name, url, want)
         var at = -1
         for k in 0..list.len { if list[k].name == name { at = k } }
         let p = Pkg{name: name, url: url, commit: commit}
         if at >= 0 {
-            if list[at].url != url { eprint("note: {name} came from {list[at].url} before") }
+            if list[at].url != url { eprint("note: {name} came from {shown(list[at].url)} before") }
             list[at] = p
         } else { list.push(p) }
         write_pkgs(list)
@@ -107,6 +145,7 @@ fn add_packages(argv: []str) {
     var i = 0
     while i < list.len {
         let p = list[i]
+        if exists("vendor/{p.name}/.git") and not before.has(p.name) { before.set(p.name, pkg_touches("vendor/{p.name}")) }
         let _got = fetch_pkg(p.name, p.url, p.commit)
         for d in read_pkgs("vendor/{p.name}/{PKGS}") {
             var have = false
@@ -121,8 +160,11 @@ fn add_packages(argv: []str) {
         i += 1
     }
     write_pkgs(list)
-    for p in list { print("{p.name}  {p.commit[0..12]}  {p.url}") }
-    print("\nuse \"pkg/{list[list.len - 1].name}\"      `fang audit FILE` shows what a program can do with its packages")
+    for p in list {
+        print("{p.name}  {p.commit[0..12]}  {shown(p.url)}")
+        tell_touches(p.name, pkg_touches("vendor/{p.name}"), before.get(p.name))
+    }
+    print("\nuse \"pkg/{list[list.len - 1].name}\"\nWhat a package may touch is read off the names in its source, so it can be less. `fang audit FILE` shows what a program really can do with its packages")
     exit(0)
 }
 // `--locked`: is every package that the program uses in the list, and is it exactly what was written down there?
@@ -133,34 +175,117 @@ fn check_locked(root: str, used: []str) {
         let p = find(list, |p| p.name == name) else { give_up("the package `{name}` is not listed in {root}{PKGS}, so nobody else would get the same one; add it with `fang add ADDRESS {name}`") }
         let dir = "{root}vendor/{name}"
         if not exists("{dir}/.git") { give_up("{dir} was not made by `fang add`, so nothing says what it is") }
+        trust_repo(dir)
         let head = pkg_head(dir)
         if head != p.commit { give_up("{dir} is at {if head == "" { "an unknown version" } else { head[..12] }}, and {root}{PKGS} says {p.commit[..12]}; `fang add` gets that one") }
         // compared by content: what git was told to overlook in its list of files does not hide a change
-        let tree = git(["-C", dir, "ls-tree", "-r", "-z", head])
-        var names: List<str> = []
-        var wanted: List<str> = []
-        for line in tree.out.split('\0') {
-            // `100644 blob 1f7a... TAB name`; a link stands for a file somewhere else, and `extern` and `embed` would follow it
-            let tab = line.index('\t') else { continue }
-            let what = line[..tab].split(' ')
-            if what[0] == "120000" or what[1] != "blob" { give_up("{dir}/{line[tab + 1..]} is a link or another repository, which `--locked` cannot vouch for") }
-            wanted.push(what[2])
-            names.push(line[tab + 1..])
-        }
-        if tree.code != 0 { give_up("git cannot say what belongs to {dir}") }
-        for i in 0..names.len {
+        let files = pkg_files(dir, head)
+        for i in 0..files.len {
             if i % 200 != 0 { continue }
-            var ask = ["-C", dir, "hash-object", "--no-filters", "--"]
-            for name in names[i..min(i + 200, names.len)] { ask.push(name) }
-            let is = git(ask).out.split('\n')
-            for k in i..min(i + 200, names.len) {
-                if k - i >= is.len or is[k - i] != wanted[k] { give_up("{dir}/{names[k]} is not what the package's version {head[..12]} has in it") }
+            var ask = ["hash-object", "--no-filters", "--"]
+            for f in files[i..min(i + 200, files.len)] { ask.push(f.name) }
+            let is = git_in(dir, ask[..]).out.split('\n')
+            for k in i..min(i + 200, files.len) {
+                if k - i >= is.len or is[k - i] != files[k].hash { give_up("{dir}/{files[k].name} is not what the package's version {head[..12]} has in it") }
             }
         }
-        let more = git(["-C", dir, "ls-files", "-z", "--others"])
-        for file in more.out.split('\0') { if file.ends_with(".fang") or file.ends_with(".c") or file.ends_with(".h") { give_up("{dir}/{file} does not belong to the package") } }
+        // (a name that ends in `/` is a repository in the package, which git does not look into)
+        let more = git_in(dir, ["ls-files", "-z", "--others"])
+        if more.code != 0 { give_up("git cannot say what else is in {dir}") }
+        for file in more.out.split('\0') { for end in [".fang", ".c", ".h", "/"] { if file.ends_with(end) { give_up("{dir}/{file} does not belong to the package") } } }
     }
 }
+struct PkgFile { name: str, hash: str }
+// The files of a commit. git believes its own folder, which may have come from anybody: here every list of files must have the hash by which
+// the commit, or the list above it, calls it.
+fn pkg_files(dir: str, head: str) -> List<PkgFile> {
+    var out: List<PkgFile> = []
+    var todo = [PkgFile{name: "", hash: head}]
+    var kind = "commit"
+    while todo.len > 0 {
+        var ask = List<u8>{}
+        for t in todo { ask.add("{t.hash}\n") }
+        let got = git_with(["-C", dir, "cat-file", "--batch"], ask.str()).out
+        var next: List<PkgFile> = []
+        var at = 0
+        for t in todo {
+            // `HASH KIND SIZE`, the contents, and an empty line
+            let end = got.find_from("\n", at) ?? at
+            let size = got[at..end].split(' ')[got[at..end].split(' ').len - 1].parse_int() ?? -1
+            if size < 0 or end + 1 + size > got.len { give_up("git cannot say what belongs to {dir}") }
+            let data = got[end + 1..end + 1 + size]
+            at = end + 2 + size
+            let whole = "{kind} {size}\0{data}"
+            if t.hash != (if t.hash.len == 64 { hex(sha256(whole)) } else { hex(sha1(whole)) }) { give_up("{dir}/.git was tampered with: something in it is not what it is called") }
+            if kind == "commit" {
+                let tree = (data.after("tree ") ?? "").split('\n')[0]
+                if not data.starts_with("tree ") or not hash_ok(tree) { give_up("git cannot say what belongs to {dir}") }
+                next.push(PkgFile{name: "", hash: tree})
+                continue
+            }
+            // `100644 NAME`, a zero and the hash as bytes
+            var i = 0
+            while i < data.len {
+                let zero = data.find_from("\0", i) ?? data.len
+                let to = zero + 1 + t.hash.len / 2
+                let space = data.find_from(" ", i) ?? data.len
+                if to > data.len or space > zero { give_up("git cannot say what belongs to {dir}") }
+                let f = PkgFile{name: "{t.name}{data[space + 1..zero]}", hash: hex(data[zero + 1..to].bytes)}
+                // a link stands for a file somewhere else, and `extern` and `embed` would follow it
+                match data[i..space] {
+                    "40000" => { next.push(PkgFile{name: "{f.name}/", hash: f.hash}) }
+                    "100644", "100755", "100664" => { out.push(f) }
+                    else => { give_up("{dir}/{f.name} is a link or another repository, which `--locked` cannot vouch for") }
+                }
+                i = to
+            }
+        }
+        todo = next
+        kind = "tree"
+    }
+    return out
+}
+// What git calls things by; for nothing else.
+fn sha1(data: str) -> List<u8> {
+    var h: [5]u32 = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+    var m = List<u8>{}
+    m.add(data)
+    m.push(128)
+    while m.len % 64 != 56 { m.push(0) }
+    for i in 0..8 { m.push((data.len * 8 >> (56 - i * 8) & 255) as u8) }
+    var w: [80]u32 = [0; 80]
+    for block in 0..m.len / 64 {
+        for i in 0..16 {
+            let k = block * 64 + i * 4
+            w[i] = m[k] as u32 << 24 | m[k + 1] as u32 << 16 | m[k + 2] as u32 << 8 | m[k + 3] as u32
+        }
+        for i in 16..80 { w[i] = left(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1) }
+        var a = h[0]
+        var b = h[1]
+        var c = h[2]
+        var d = h[3]
+        var e = h[4]
+        for i in 0..80 {
+            let f = if i < 20 { b & c | (b ^ 0xFFFFFFFF) & d } else if i < 40 or i >= 60 { b ^ c ^ d } else { b & c | b & d | c & d }
+            let k: u32 = if i < 20 { 0x5A827999 } else if i < 40 { 0x6ED9EBA1 } else if i < 60 { 0x8F1BBCDC } else { 0xCA62C1D6 }
+            let t = left(a, 5) +% f +% e +% k +% w[i]
+            e = d
+            d = c
+            c = left(b, 30)
+            b = a
+            a = t
+        }
+        h[0] = h[0] +% a
+        h[1] = h[1] +% b
+        h[2] = h[2] +% c
+        h[3] = h[3] +% d
+        h[4] = h[4] +% e
+    }
+    var out = List<u8>{}
+    for x in h { for i in 0..4 { out.push((x >> (24 - i * 8) as u32 & 255) as u8) } }
+    return out
+}
+fn left(x: u32, n: u32) -> u32 { return x << n | x >> (32 - n) }
 fn run_quiet_git() -> bool { return git(["--version"]).code == 0 }
 fn last_part(url: str) -> str {
     var e = url.len
