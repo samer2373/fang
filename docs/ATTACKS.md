@@ -44,3 +44,30 @@ test finds the mistake in 42 of 496 programs of the version before. Tests: `test
 `tests/pairs.py`, which needs no second compiler: every way to get a list out of something, with every place to put it, and then either
 side changes in up to six ways, 78,170 programs in all. The other side must stay as it was.
 
+
+## The security round of version 1.2
+
+Six agents (Claude Opus 5.6 and Claude Fable 5.2) took one part each: the compiler, the web server with WebSocket and `fetch`, the encryption, permissions with files and processes, packages and tools, and
+everything that reads what strangers send. They first looked up what went wrong in other languages in the last years, and tried the same here. What they found was fixed and has a test wherever one is possible.
+
+What other languages had, and how it stood here:
+
+| Elsewhere | Here |
+|---|---|
+| Arguments for `.bat` files start other programs ([Rust, CVE-2024-43402](https://blog.rust-lang.org/2024/09/04/cve-2024-43402/)) | the same mistake, since the first version for Windows |
+| Git dependencies that run code while they are fetched ([pnpm, CVE-2025-69264](https://github.com/advisories/GHSA-379q-355j-w6rj)) | the same kind: settings inside `vendor/NAME/.git` started programs |
+| A length of 32 bits that wraps, so that data is read as commands (PostgreSQL drivers, CVE-2024-27304) | possible by reading the code with more than 4 GB; now limited to 1 GB |
+| A server and the proxy before it read a request differently ([Crystal](https://crystal-lang.org/2026/05/26/http-request-smuggling-vulnerability-in-http-server/)) | the case itself was refused, but control characters in lengths and chunks were not |
+| A check for a link, which is then followed ([Rust, CVE-2022-21658](https://blog.rust-lang.org/2022/01/20/cve-2022-21658/)) | `replace_file` and the store followed links under names that could be guessed |
+| Line breaks in outgoing addresses and headers ([Nim](https://consensys.io/diligence/vulnerabilities/nim-httpclient-header-crlf-injection/), [Swift](https://nvd.nist.gov/vuln/detail/CVE-2026-64785)) | refused before |
+| Searches and keys that take quadratic time | `find`, `rfind`, and not-a-number as a key |
+
+The worst of what was there in 1.0 and 1.1:
+
+- A type of more than 4 GB had a size that wrapped around, and safe code could reach memory that was not its own.
+- A store file made to do harm led to memory errors when it was opened.
+- A project or package from a stranger could start programs, or write outside its folder, when `fang add` or `fang check --locked` looked at it; and changed code could pass `--locked`.
+- RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
+
+Left as it is, and worth knowing: keys and passwords are not reliably wiped from memory; whether a certificate was revoked is not checked; a regular expression like `x*y|x` with `find_all` takes quadratic
+time, as in Go and Rust; a name that leads to another address later (DNS rebinding) is not noticed by a local server; without Landlock (Linux 5.13) a program can read the variables of the one that started it.
