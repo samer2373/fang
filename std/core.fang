@@ -447,7 +447,7 @@ fn str.find_from(self, p: str, from: i64) -> ?i64 {
             if last < 2 or self[k..k + p.len] == p { return k }
             m = m & (m -% 1)
         }
-        i += 8
+        i = __skip(at + i + 8, at + self.len, last, a, b) - at
     }
     while i + p.len <= self.len {
         if self[i..i + p.len] == p { return i }
@@ -464,7 +464,7 @@ fn str.index_from(self, c: u8, from: i64) -> ?i64 {
     while i + 8 <= self.len {
         let m = __zeros(__load(at + i) ^ a)
         if m != 0 { return i + ctz(m as u64) / 8 }
-        i += 8
+        i = __skip(at + i + 8, at + self.len, 0, a, a) - at
     }
     while i < self.len {
         if self[i] == c { return i }
@@ -2204,7 +2204,7 @@ fn __radix<T>(xs: [mut]T, tmp: [mut]T, bits: i64, low: i64) {
 // Puts texts in order: first by eight bytes of each that come after what all of them begin with, and only those that are equal there by
 // what follows. Such a key and the place of its text share one number, so the texts themselves are not touched while sorting.
 fn __sort_texts(xs: [mut]str) {
-    if xs.len < 64 or xs.len >= 1 << 31 or __in_order(xs) {
+    if xs.len < 64 or xs.len >= 1 << 31 or __texts_in_order(xs) {
         sort_by(xs, __str_less)
         return
     }
@@ -2226,13 +2226,13 @@ fn __sort_texts(xs: [mut]str) {
         for i in 0..n { xs[i] = __mem((all[i] >> 16) as i64, (all[i] & 0xFFFF) as i64) }
     } else {
         __undo(room)
-        __place(xs, all)
+        __put_in_order(xs, all)
         return
     }
     __undo(room)
     __undo(all)
 }
-fn __in_order(xs: [mut]str) -> bool {
+fn __texts_in_order(xs: [mut]str) -> bool {
     let step = max(xs.len / 128, 1)
     var i = 1
     var falls = 0
@@ -2341,7 +2341,7 @@ fn __less_from(a: str, b: str, from: i64) -> bool {
     return i < b.len and (i >= a.len or a[i] < b[i])
 }
 // `xs[from[i]]` goes to place `i`. `from` is used up, and given back if it was the last thing asked for.
-fn __place<T>(xs: [mut]T, from: [mut]u64) {
+fn __put_in_order<T>(xs: [mut]T, from: [mut]u64) {
     let n = xs.len
     if n < 1 << 31 and __ptr(xs[n..]) - __ptr(xs[0..]) <= n * 32 {
         // in the order of the places: what is asked for does not depend on what came before, so the processor fetches much at once
@@ -2514,7 +2514,7 @@ fn __place_texts<T>(xs: [mut]T, keys: []str) {
     __order_texts(all, room, keys, 0, bits, 0)
     __undo(room)
     for i in 0..n { all[i] = all[i] & ((1 as u64 << bits) - 1) }
-    __place(xs, all)
+    __put_in_order(xs, all)
 }
 fn __sort_numbers<T, K>(xs: [mut]T, key: fn(T) -> K) {
     let n = xs.len
@@ -2547,7 +2547,7 @@ fn __sort_numbers<T, K>(xs: [mut]T, key: fn(T) -> K) {
         }
         __copy_to(keys, all)
         __undo(all)
-        __place(xs, keys)
+        __put_in_order(xs, keys)
     } else { __undo(keys) }
 }
 // The lowest `bits` bits of each of `all` say which key it is, and that is all that is left in the end. What differs in the keys goes above
@@ -2616,7 +2616,7 @@ fn __sort_pairs<T, K>(xs: [mut]T, key: fn(T) -> K) {
     if all.len > 0 {
         let from: [mut]u64 = __mem(__ptr(all.view()), all.len)
         for i in 0..all.len { from[i] = all[i].1 }
-        __place(xs, from)
+        __put_in_order(xs, from)
     }
     __undo(all.items)
 }

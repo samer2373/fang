@@ -997,6 +997,7 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .MulHigh => { name = "rt_mul_high" }
         .Pick => { name = "rt_pick" }
         .Sha => { name = "rt_sha" }
+        .Skip => { name = "rt_skip" }
         .Clz => { name = "rt_clz" }
         .F64Bits => { name = "rt_f64_bits" }
         .BitsF64 => { name = "rt_bits_f64" }
