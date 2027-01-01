@@ -43,7 +43,7 @@ def times(k, a):
     while k: r = add(r, a) if k & 1 else r; a = add(a, a); k >>= 1
     return r
 sha = lambda b: hashlib.sha256(b).digest(); mac = lambda k, b: hmac.new(k, b, "sha256").digest()
-def der(t, *b): b = b"".join(b); n = len(b); return bytes([t]) + (bytes([n]) if n < 128 else b"\x82" + n.to_bytes(2, "big")) + b
+def der(t, *b): b = b"".join(b); n = len(b); return bytes([t]) + (bytes([n]) if n < 128 else b"\x82" + n.to_bytes(2, "big") if n < 65536 else b"\x83" + n.to_bytes(3, "big")) + b
 def num(n): return der(2, n.to_bytes(n.bit_length() // 8 + 1, "big"))
 def sign(d, m): k = int.from_bytes(sha(d.to_bytes(32, "big") + m), "big") % q; r = times(k, G)[0] % q; return der(0x30, num(r), num(pow(k, -1, q) * (int.from_bytes(sha(m), "big") + r * d) % q))
 # ---- certificates
@@ -174,7 +174,7 @@ def visit(a):
         except AssertionError as e: k["broken"] = e
         s.close()
     t = threading.Thread(target=go, daemon=True); t.start()
-    r = subprocess.run([client, str(l.getsockname()[1]), *k.get("args", ())], capture_output=True, text=True, timeout=60, env={**os.environ, "SSL_CERT_FILE": f}); t.join(20); l.close(); return what, want, r, k
+    t0 = time.time(); r = subprocess.run([client, str(l.getsockname()[1]), *k.get("args", ())], capture_output=True, text=True, timeout=60, env={**os.environ, "SSL_CERT_FILE": f}); k["took"] = time.time() - t0; t.join(20); l.close(); return what, want, r, k
 FINE = f"HTTP/1.1 200 OK 500 {120 * 500} "; cases = []
 def good(what, want=FINE, **k): cases.append((what, ("=", want), k))
 def refused(what, **k): cases.append((what, ("ERR", k.pop("says", "")), k))
@@ -220,10 +220,12 @@ chain("a circle", False, cert("leaf", "a", LEAF, MID, L), cert("a", "b", MID, MI
 for n, fine in (("LOCALHOST", True), ("localhost\0.evil.org", False), ("localhost.evil.org", False), ("*", False), ("*.localhost", False), ("local*", False), ("*ocalhost", False), ("localhost.", False), ("", False), ("\x1b[2Jevil", False)): chain(f"the name {n!r}", fine, one(names(n)))
 chain("only a common name", False, cert("localhost", "root", LEAF, ROOT)); chain("only an address", False, one(names(b"\x7f\0\0\1")))
 for name, l, fine in (("only here", limits(0xA0, "localhost"), True), ("only elsewhere", limits(0xA0, "other.org"), False), ("not here", limits(0xA1, "localhost"), False), ("nowhere", limits(0xA1, ""), False), ("only below", limits(0xA0, ".localhost"), False), ("another kind", ext("551d1e", der(0x30, der(0xA0, der(0x30, der(0x86, b"a")))), YES), False), ("damaged", ext("551d1e", b"\x30\x05\xa0", YES), False)): chain("limits above: " + name, fine, leaf(), mid(ca(), SIGNS, l))
-t0 = time.time()
+big = [cert("leaf", "mid", LEAF, MID, names("localhost", *["aa"] * 20000)), mid(ca(), SIGNS, limits(0xA1, *["bb"] * 11000))]; chain("more names and limits than anybody needs", False, *big, cut=16000); chain("twenty names and ten limits", True, leaf(names("localhost", *(f"a{i}" for i in range(20)))), mid(ca(), SIGNS, limits(0xA1, *(f"b{i}" for i in range(10)))), cut=9000)
+chain("thousands of extensions", False, one(L, *(ext("2a03%02x%02x" % (i >> 7, i & 127), b"") for i in range(9000))), cut=16000)
 def judge(a):
     what, (how, text), r, k = a; out = r.stdout.strip("\n"); info = (out[:200], r.stderr[:200], k.get("broken", ""))
     if r.returncode or r.stderr or "broken" in k or any(ord(c) < 32 and c != "\n" for c in out): return ok(what, False, info)
+    if "more names" in what: ok(what + ": time", k["took"] < 3, k["took"])
     ok(what, out == text if how == "=" else out.startswith("none 0 0 ") and text in out if how == "none" else out.startswith("ERR ") and text in out and "in" not in k if how == "ERR" else out.startswith("HTTP/1.1 200 OK 500 ") and text in out, info)
 ex = cf.ThreadPoolExecutor(4)
 for a in ex.map(visit, cases): judge(a)

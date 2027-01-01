@@ -678,7 +678,7 @@ fn __read_certificate(d: str) -> ?Certificate__ {
             let inner = __pieces(d, value.at, value.to) ?? []
             let what = hex(d[p[0].at..p[0].to])
             // twice the same: which one would count?
-            if seen.has(what) { return none }
+            if seen.len > 100 or seen.has(what) { return none }
             seen.push(what)
             match what {
                 "551d11" => {
@@ -740,6 +740,8 @@ fn __read_certificate(d: str) -> ?Certificate__ {
 }
 // Do the limits of an authority allow all the names of this certificate?
 fn __allows(by: Certificate__, leaf: Certificate__) -> bool {
+    // thousands of names times thousands of limits would take many seconds, and nobody has vouched for either yet
+    if (leaf.names.len + leaf.addresses.len) * (by.only.len + by.never.len) > 1000000 { return false }
     var all = List<str>{}
     for n in leaf.names { all.push("\x82{n.lower()}") }
     for a in leaf.addresses { all.push("\x87{a}") }
