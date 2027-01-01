@@ -4,9 +4,9 @@
 // `scratch` escape rules.
 
 enum IN {
-    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Shift, MulHigh, Pick, Sha, Skip, Blind, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
+    Syscall, Ptr, Mem, Load, Store, Slot, SetSlot, Claim, Copy, Zero, Grow, Str, Shift, MulHigh, Pick, Sha, Skip, Blind, Wipe, WipeStack, Ours, Sqrt, Floor, Popcount, Ctz, Clz, F64Bits, BitsF64, F32Bits, BitsF32, Count,
 }
-const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __shift __mul_high __pick __sha_fast __skip __blind sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
+const INNAMES = "__syscall __ptr __mem __load __store __slot __set_slot __claim __copy __zero __grow __str __shift __mul_high __pick __sha_fast __skip __blind __wipe __wipe_stack __ours sqrt floor popcount ctz clz f64_bits bits_f64 f32_bits bits_f32"
 
 fn Comp.clone(mut self, n: i64) -> i64 {
     if n == 0 { return 0 }
@@ -1326,6 +1326,20 @@ fn Comp.instantiate(mut self, di: i64, bind: []i32) -> i64 {
 }
 
 // ---- calls ----
+// `hmac_sha256(key.str(), data)`: functions of std/crypto and its like that keep nothing of what they are given, nor return a part of it. They read the bytes where
+// the list has them: a copy would stay in memory after `wipe(mut key)`.
+const READERS = " hmac_sha256 pbkdf2 hash_password check_password same_secret encrypt decrypt seal unseal x25519 read_key sha256 sha384 sha512 pg_open "
+fn Comp.keeps_none(self, di: i64, args: []i64, i: i64) -> bool {
+    let d = self.fns[di]
+    if self.in_std or not READERS.contains(" {self.syms[d.sym]} ") or not self.files[self.fns[di].file].is_std { return false }
+    for k, a in args {
+        let nd = self.nodes[a]
+        // (nothing among the other arguments may change the list)
+        let bare = nd.kind == NK.Method and nd.b == 0 and self.syms[nd.sym] == "str" and self.nodes[nd.a].kind == NK.Name
+        if not bare and (k == i or nd.kind != NK.Name and nd.kind != NK.Int and nd.kind != NK.Str) { return false }
+    }
+    return true
+}
 fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -> i64 {
     let d = self.fns[di]
     let pos = self.nodes[n].pos as i64
@@ -1388,6 +1402,7 @@ fn Comp.call_decl(mut self, n: i64, di: i64, args0: i64, exp: i64, recv: bool) -
                 self.ro_hint = tnode.kind == NK.TSlice and tnode.flag == 0
                 let mutarg = p.mutable
                 if mutarg { self.in_path = true }
+                if self.keeps_none(di, args, i) { self.lent_text = arg }
                 let t = self.check(arg, pt)
                 self.in_path = false
                 self.ro_hint = false
@@ -3748,6 +3763,7 @@ fn Comp.check_method(mut self, n: i64, nd: Node, exp: i64) -> i64 {
     if not self.in_std and self.syms[nd.sym] == "str" and self.is_list(t) and self.files[self.fns[di].file].is_std {
         // text never changes, so it cannot share memory with a list, unless the list is about to go
         let b = self.nodes[recv]
+        if n == self.lent_text { return t2 }
         if n == self.last_text and b.kind == NK.Local and self.locals[b.x].owned and not self.locals[b.x].is_param and self.cur_region == 0 { return t2 }
         if self.can_take(recv) {
             self.took(recv)
@@ -3921,7 +3937,7 @@ fn Comp.count_args(self, first: i64) -> i64 {
     return n
 }
 // Methods that the library got after 1.0, as `str.trim`, each between two spaces. It grows with every version that adds one.
-const LATER = " Server.limit_unread "
+const LATER = " Server.limit_unread PrivateKey.wipe "
 fn Comp.is_later(self, d: FnDecl) -> bool { return LATER.len > 1 and LATER.contains(" {self.syms[d.recv]}.{self.syms[d.sym]} ") }
 // Could a value of type `t` be the first argument of this function?
 fn Comp.fits_first(self, di: i64, t: i64) -> bool {
@@ -3975,7 +3991,7 @@ fn Comp.check_intrin(mut self, n: i64, nd: Node, k: IN, exp: i64) -> i64 {
     var any = false
     match k {
         .Mem => { ret = if exp != 0 and self.types[exp].kind == TyK.Slice { exp } else { self.t_str } }
-        .SetSlot, .Copy, .Zero, .Store => { ret = self.t_void }
+        .SetSlot, .Copy, .Zero, .Store, .Wipe, .WipeStack => { ret = self.t_void }
         .Ptr, .Str, .Grow, .Shift => { any = true }
         .Sqrt, .Floor => {
             self.check(nd.b, if exp != 0 and self.types[exp].kind == TyK.Float { exp } else { self.t_f64 })

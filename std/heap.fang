@@ -84,6 +84,11 @@ fn __buf_free(b: i64) {
     __store(b + 8, 0)
     __store(b + 16, 0)
 }
+// The same for one that held secrets.
+fn __buf_wipe(b: i64) {
+    if __load(b + 8) > 0 { __wipe(__load(b), __load(b + 8)) }
+    __buf_free(b)
+}
 // A copy in ordinary memory, freed with the caller's `scratch` block.
 fn __keep(s: str) -> str {
     var b = List<u8>{}
