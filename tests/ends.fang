@@ -104,6 +104,51 @@ fn moved(xs: []i64, n: i64, by: i64) -> i64 {
     }
     return sum
 }
+// more small loops than there is room for in one look ahead
+fn many_loops(xs: []i64, n: i64) -> i64 {
+    var sum = 0
+    for i in 0..n {
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..2 { }
+        for k in 0..3 { sum += xs[i + k] }
+        for k in 0..3 { sum += xs[i + k] + xs[k * 14] }
+    }
+    return sum
+}
 fn main() {
     let which = args()[1].parse_int()!
     var a = numbers(60)
@@ -124,7 +169,7 @@ fn main() {
         print("{widest([4294967295, 4294967295], [4294967295, 4294967295])}")
         print("{added([1, 2, 3, 4])}")
         let ones = [1; 40]
-        print("{twice(ones[0..21], 10)} {to_the_edge(ones, 2147483627, 20)} {moved(ones, 20, 20)}")
+        print("{twice(ones[0..21], 10)} {to_the_edge(ones, 2147483627, 20)} {moved(ones, 20, 20)} {many_loops(ones, 38)}")
         return
     }
     print("begins")
