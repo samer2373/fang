@@ -1,0 +1,217 @@
+// Tools for AI agents: a server of the Model Context Protocol over standard input and output. A tool is a function that takes a struct; what the agent
+// reads about its fields are their types, their defaults and the comments behind them:
+//
+//     struct Search {
+//         text: str               // what to look for
+//         limit: i64 = 20        // how many lines at most
+//     }
+//     fn search(a: Search) -> Result<str, str> { ... }
+//
+//     fn main() {
+//         serve_tools("files", "1.0", [tool("search", "Finds lines in the files of this folder.", search).read_only()])
+//     }
+//
+// `fang audit` then shows what the server can touch at all, and `fang build --allow read --env none` holds it to that.
+use "std/json"
+
+struct Tool { name: str, about: str, __takes: str, __hints: str, __run: fn(str) -> Result<str, str> }
+
+// `.Ok(text)` is the answer of the tool, `.Err(why)` tells the agent what went wrong, so that it can try again in another way.
+fn tool<A>(name: str, about: str, run: fn(A) -> Result<str, str>) -> Tool {
+    if name.len == 0 or name.len > 128 { panic("tool: the name `{name}` needs 1 to 128 characters") }
+    for c in name { if not (c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or c == '_' or c == '-' or c == '.') { panic("tool: the name `{name}` may have letters, digits and `_-.` only") } }
+    let none_yet: ?A = none
+    return Tool{name: name, about: about, __takes: json_schema(none_yet), __hints: "", __run: |given| {
+        match read_json<A>(given) {
+            .Ok(a) => { return run(a) }
+            .Err(why) => { return .Err("these arguments do not fit: {why}") }
+        }
+    }}
+}
+// What the program promises about a tool, as a hint for whoever has to approve its use.
+// It changes nothing anywhere.
+fn Tool.read_only(self) -> Tool { return self.__hint("readOnlyHint", true) }
+// It only adds: nothing is overwritten or deleted.
+fn Tool.harmless(self) -> Tool { return self.__hint("destructiveHint", false) }
+// Calling it again with the same arguments changes nothing more.
+fn Tool.repeatable(self) -> Tool { return self.__hint("idempotentHint", true) }
+// It deals with this computer only, not with the world outside.
+fn Tool.closed(self) -> Tool { return self.__hint("openWorldHint", false) }
+fn Tool.__hint(self, name: str, yes: bool) -> Tool {
+    var t = self
+    t.__hints = "{t.__hints}{if t.__hints == "" { "" } else { "," }}\"{name}\":{yes}"
+    return t
+}
+
+// What JSON has to look like to become an `A`, as a JSON Schema. The value does not matter: `json_schema(none)` does where the type is known.
+fn json_schema<A>(like: ?A) -> str {
+    var b = List<u8>{}
+    __json_schema(mut b, like)
+    return b.str()
+}
+fn __json_schema<A>(mut b: List<u8>, like: ?A) {}
+
+const __NEW = "2026-07-28"
+const __OLD = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const __META = "io.modelcontextprotocol/"
+
+// Answers requests until standard input ends. What the tools `print` goes to standard error, for standard output belongs to the protocol.
+// If a tool traps, the agent gets that as an error, and the program starts again from the beginning. It cannot do that under `--allow` (without `run`) and on
+// Windows: there it ends after the answer, and the client starts it again.
+fn serve_tools(name: str, version: str, tools: List<Tool>) {
+    __names_differ(tools)
+    flush()
+    __set_slot(19, 2)
+    __left_over()
+    let busy = [0; 2]
+    let last = [__tool_failed]
+    let hook = [0, __load(__load(__ptr(last))), __ptr(busy)]
+    __store(__ptr(hook), __ptr(hook) + 8)
+    while let line = read_line() {
+        if line.trim() == "" { continue }
+        scratch {
+            let id = __id_of(line)
+            __store(__ptr(busy), __ptr(id.bytes))
+            __store(__ptr(busy) + 8, id.len)
+            // (only while a tool is at work)
+            __set_slot(22, if id.len > 0 { __ptr(hook) } else { 0 })
+            let said = __answer_to(name, version, tools, line)
+            __set_slot(22, 0)
+            flush()
+            if let text = said { if not __write_fd(1, "{text}\n") { exit(0) } }
+        }
+    }
+    __set_slot(19, 0)
+}
+// The answer to one message, or `none` where there is none: for tests, without a process.
+fn answer_tools(tools: List<Tool>, message: str) -> ?str {
+    __names_differ(tools)
+    return __answer_to("test", "0", tools, message)
+}
+
+fn __names_differ(tools: List<Tool>) { for i, t in tools { for u in tools[..i] { if t.name == u.name { panic("there are two tools called `{t.name}`") } } } }
+fn __id_of(line: str) -> str {
+    let m = from_json<Json>(line) else { return "" }
+    let id = m.get("id") else { return "" }
+    return to_json(id)
+}
+fn __answer_to(name: str, version: str, tools: List<Tool>, line: str) -> ?str {
+    let m = match read_json<Json>(line) {
+        .Ok(m) => m,
+        .Err(why) => { return __mcp_error("null", -32700, "this is not JSON: {why}", "") }
+    }
+    let id = match m.get("id") {
+        none => "",
+        .Null => "",
+        .Str(s) => to_json(s),
+        .Int(n) => "{n}",
+        else => { return __mcp_error("null", -32600, "`id` has to be a text or a whole number", "") }
+    }
+    let method = if let v = m.get("method") { v.as_str() ?? "" } else { "" }
+    if method == "" {
+        // answers to questions that were never asked
+        if m.get("result") != none or m.get("error") != none { return none }
+        return __mcp_error(if id == "" { "null" } else { id }, -32600, "a request needs a `method`", "")
+    }
+    if id == "" { return none }                              // a notification: nobody waits for an answer
+    let params = m.get("params") ?? Json.Obj({})
+    // Since 2026 every request says by itself which version it speaks. Before, `initialize` said it once.
+    var fresh = false
+    if let meta = params.get("_meta") {
+        if let v = meta.get("{__META}protocolVersion") {
+            fresh = true
+            let asked = v.as_str() ?? ""
+            if asked != __NEW and not __OLD.has(asked) { return __mcp_error(id, -32022, "Unsupported protocol version", "\{\"supported\":{__versions()},\"requested\":{to_json(v)}\}") }
+            if meta.get("{__META}clientCapabilities") == none { return __mcp_error(id, -32602, "`{__META}clientCapabilities` is missing", "") }
+        }
+    }
+    let me = "\{\"name\":{to_json(name)},\"version\":{to_json(version)}\}"
+    let sign = if fresh { ",\"_meta\":\{\"{__META}serverInfo\":{me}\}" } else { "" }
+    let keep = ",\"ttlMs\":3600000,\"cacheScope\":\"public\"{sign}"
+    match method {
+        "server/discover" => { return __mcp_result(id, "\"resultType\":\"complete\",\"supportedVersions\":{__versions()},\"capabilities\":\{\"tools\":\{\}\}{keep}") }
+        "initialize" => {
+            let asked = if let v = params.get("protocolVersion") { v.as_str() ?? "" } else { "" }
+            return __mcp_result(id, "\"protocolVersion\":{to_json(if __OLD.has(asked) { asked } else { __OLD[0] })},\"capabilities\":\{\"tools\":\{\}\},\"serverInfo\":{me}")
+        }
+        "ping" => { return __mcp_result(id, "") }
+        "tools/list" => {
+            var b = List<u8>{}
+            b.add("\"resultType\":\"complete\",\"tools\":[")
+            for i, t in tools {
+                if i > 0 { b.push(',') }
+                b.add("\{\"name\":{to_json(t.name)},\"description\":{to_json(t.about)},\"inputSchema\":{t.__takes}")
+                if t.__hints != "" { b.add(",\"annotations\":\{{t.__hints}\}") }
+                b.push('}')
+            }
+            b.add("]{keep}")
+            return __mcp_result(id, b.str())
+        }
+        "tools/call" => {
+            let want = if let v = params.get("name") { v.as_str() ?? "" } else { "" }
+            for t in tools {
+                if t.name != want { continue }
+                let given = params.get("arguments") ?? Json.Obj({})
+                return match (t.__run)(to_json(given)) {
+                    .Ok(text) => __mcp_said(id, text, false, sign),
+                    .Err(why) => __mcp_said(id, why, true, sign),
+                }
+            }
+            return __mcp_error(id, -32602, "Unknown tool: {want}", "")
+        }
+        else => { return __mcp_error(id, -32601, "there is no method `{method}`", "") }
+    }
+}
+fn __versions() -> str {
+    var all = [__NEW]
+    for v in __OLD { all.push(v) }
+    return to_json(all)
+}
+fn __mcp_result(id: str, inner: str) -> str { return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":\{{inner}\}\}" }
+fn __mcp_said(id: str, text: str, wrong: bool, sign: str) -> str { return __mcp_result(id, "\"resultType\":\"complete\",\"content\":[\{\"type\":\"text\",\"text\":{to_json(text)}\}],\"isError\":{wrong}{sign}") }
+fn __mcp_error(id: str, code: i64, why: str, data: str) -> str { return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":\{\"code\":{code},\"message\":{to_json(why)}{if data == "" { "" } else { ",\"data\":{data}" }}\}\}" }
+
+// After a trap in a tool: the answer, and then the program from the beginning, with the input that was read already but not used.
+fn __tool_failed(busy: i64) {
+    let id = __mem(__load(busy), __load(busy + 8))
+    __write_fd(1, "{__mcp_said(id, "the tool failed: the program stopped with an error while it was at work", true, "")}\n")
+    if platform().starts_with("windows") or platform() == "wasm" { return }
+    let left = __mem(__slot(12) + __slot(13), __slot(14) - __slot(13))
+    let sp = __slot(3)
+    var argv = List<i64>{}
+    for i in 0..__load(sp) + 1 { argv.push(__load(sp + 8 + i * 8)) }
+    var envp = List<i64>{}
+    var p = sp + 16 + __load(sp) * 8
+    while __load(p) != 0 {
+        if not __from_cstr(__load(p)).starts_with("FANG_MCP=") { envp.push(__load(p)) }
+        p += 8
+    }
+    if left.len > 0 {
+        // (a pipe takes 64 KB, and so much the buffer of `read_line` has)
+        let pipe = [0]
+        if __syscall(293, __ptr(pipe), 0, 0, 0, 0, 0) != 0 { return }
+        __syscall(72, pipe[0] >> 32, 4, 2048, 0, 0, 0)
+        if not __write_fd(pipe[0] >> 32, left) { return }
+        __syscall(3, pipe[0] >> 32, 0, 0, 0, 0, 0)
+        envp.push(__cstr("FANG_MCP={process_id()}:{pipe[0] & 0xFFFFFFFF}"))
+    }
+    envp.push(0)
+    __syscall(59, __cstr("/proc/self/exe"), __ptr(argv.view()), __ptr(envp.view()), 0, 0, 0)
+}
+fn __left_over() {
+    let v = (__own_env("FANG_MCP") ?? "").split(':')
+    if v.len != 2 or v[0] != "{process_id()}" { return }
+    let fd = v[1].parse_int() ?? 0
+    if fd < 3 { return }
+    if __slot(12) == 0 { __set_slot(12, __syscall(9, 0, 65536, 3, 0x22, -1, 0)) }
+    var n = 0
+    while n < 65536 {
+        let r = __syscall(0, fd, __slot(12) + n, 65536 - n, 0, 0, 0)
+        if r == -4 { continue }
+        if r <= 0 { break }
+        n += r
+    }
+    __set_slot(13, 0)
+    __set_slot(14, n)
+    __syscall(3, fd, 0, 0, 0, 0, 0)
+}

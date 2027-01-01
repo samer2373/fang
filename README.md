@@ -20,6 +20,9 @@ trusted by people, with what a web app needs built in. Version 1.1.0. Linux, mac
 `fang new myapp` copies `examples/tasks`: accounts, sessions, a JSON API, a page and storage in one 200-line file, with
 tests that start it and talk to it. [examples/chat](examples/chat) is a live chat over WebSockets in one file and one page. `fang build` turns an app into one static file of about 290 KB.
 
+`fang new --mcp mytools` starts an MCP server, tools for an AI agent: a tool is a function that takes a struct, the schema comes from the struct and its comments. Built with `--allow read --env none`, the example is a 180 KB file that the
+Linux kernel keeps from doing anything but reading files and answering, and `fang audit` shows which calls use even that.
+
 The compiler carries these modules, so there is nothing to download: `std/http` and `std/https` (web servers), `std/acme` (certificates from Let's Encrypt, fetched and renewed by the program itself), `std/store` (storage that
 survives crashes), `std/postgres` (a PostgreSQL client in Fang alone, [example](examples/postgres)), `std/json`, `std/regex` (no pattern or text can make a search slow), `std/zip` (gzip and zip archives), `std/fetch` (calls to other servers over https, also with answers that stream), `std/live` (the client end of WebSockets), `std/net` and `std/tls` (connections for any protocol, plain or encrypted; TLS 1.3 written
 in Fang, no OpenSSL), `std/crypto`, `std/random`, `std/time`, `std/work` (several slow things at once),

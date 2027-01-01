@@ -27,4 +27,5 @@ use "std/postgres"
 use "std/work"
 use "std/growing"
 use "std/compiler"
+use "std/mcp"
 fn main() {}

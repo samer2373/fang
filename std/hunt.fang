@@ -109,7 +109,8 @@ fn __env_only(names: str) {
     while __load(p) != 0 {
         let e = __from_cstr(__load(p))
         var keep = false
-        for n in names.split(',') { if n.len > 0 and e.starts_with("{n}=") { keep = true } }
+        // (the first three are how a program hears from the one before it that it goes on for)
+        for n in "FANG_LISTEN,FANG_MCP,FANG_NAME,{names}".split(',') { if n.len > 0 and e.starts_with("{n}=") { keep = true } }
         // the text itself, not only the way to it: `/proc/self/environ` shows the same memory
         if not keep { __zero(__load(p), e.len) }
         p += 8
@@ -125,7 +126,7 @@ fn __lock(may: i64) {
     if (allow & 65) == 64 {
         // std/net looks up names with these, and cannot open them any more afterwards; std/tls trusts those in the third
         var three = [__settings("/etc/hosts"), __settings("/etc/resolv.conf"), ""]
-        let own = env("SSL_CERT_FILE") ?? ""
+        let own = __own_env("SSL_CERT_FILE") ?? ""
         for p in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"] { if three[2].len == 0 { three[2] = __settings(if own != "" { own } else { p }) } }
         __set_slot(30, __ptr(three))
     }

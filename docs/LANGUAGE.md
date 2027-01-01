@@ -477,6 +477,27 @@ These need `use "std/json"`. A missing optional field is `none`, a missing field
 What JSON does not have becomes something else: a float that is `nan` or infinite is written as `null`, bytes that are not UTF-8 as the character U+FFFD. More than 200 levels are not read.
 `Store.save` gives `false` for all three instead of saving what does not come back.
 
+### std/mcp
+
+Tools for AI agents (Model Context Protocol, over standard input and output). `fang new --mcp DIR` starts one. A tool is a function that takes a struct; the agent sees the types, defaults and comments of its fields:
+
+```
+use "std/mcp"
+struct Add {
+    a: i64             // the first number
+    b: i64 = 1         // what to add to it
+}
+fn add(x: Add) -> Result<str, str> { return .Ok("{x.a + x.b}") }
+fn main() { serve_tools("numbers", "1.0", [tool("add", "Adds two numbers.", add).read_only()]) }
+```
+
+- `.Ok(text)` is the answer, `.Err(why)` an error that the agent can react to; so are arguments that do not fit. `tool(name, about, |a: Add| ...)` takes lambdas that hold something, too.
+- `.read_only()`, `.harmless()` (only adds), `.repeatable()`, `.closed()` (this computer only) are hints for whoever approves the use of a tool. Nobody checks them: `fang audit` is what can be relied on.
+- What tools `print` goes to standard error. Programs that a tool starts with `run_process` would write into the protocol: use `run_capture`.
+- A tool that traps gives an error, and the server starts again from the beginning. Under `--allow` and on Windows it ends after that answer, and the client starts it again.
+- `answer_tools(tools, message) -> ?str` answers one message without a process, for tests. `json_schema(x)` is the JSON Schema of what `read_json` takes for the type of an optional `x`.
+- It speaks the protocol of 2026-07-28 and the older ones since 2024-11-05. Tools with text answers only: no resources, prompts, pictures or HTTP. This module is young and may change with the protocol.
+
 ### std/regex
 
 ```

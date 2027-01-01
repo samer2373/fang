@@ -360,7 +360,7 @@ __attribute__((noreturn, used)) static void rt_worker(i64 id) {
     seen = e;
     __atomic_fetch_add(&rt_active, 1, __ATOMIC_SEQ_CST);
     t->slot[3] = rt_t[0].slot[3]; t->slot[22] = rt_t[0].slot[22]; // what a trap here needs to know,
-    t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; // and what was printed before and has not gone out yet
+    t->slot[4] = rt_t[0].slot[4]; t->slot[5] = rt_t[0].slot[5]; t->slot[19] = rt_t[0].slot[19]; // and what was printed before and has not gone out yet
     if (__atomic_load_n(&rt_epoch, __ATOMIC_SEQ_CST) == e && !(e & 1)) rt_drain();
     __atomic_fetch_sub(&rt_active, 1, __ATOMIC_SEQ_CST);
   }

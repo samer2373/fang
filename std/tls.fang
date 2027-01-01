@@ -25,7 +25,7 @@ fn connect_tls(host: str, port: i64) -> Result<Connection, str> {
 // From here on everything on this connection is encrypted. After an `Err` it is of no use any more.
 fn start_tls(c: Connection, host: str) -> Result<Connection, str> {
     // Windows has no such list to read: it is asked about each certificate
-    if platform().starts_with("windows") and (env("SSL_CERT_FILE") ?? "") == "" { return __begin(c, host, []) }
+    if platform().starts_with("windows") and (__own_env("SSL_CERT_FILE") ?? "") == "" { return __begin(c, host, []) }
     return start_tls_with(c, host, try __authorities())
 }
 // The same, but trusts only these authorities: text with one or more `-----BEGIN CERTIFICATE-----`.
@@ -51,7 +51,7 @@ fn __begin(c: Connection, host: str, roots: List<str>) -> Result<Connection, str
     return .Ok(c)
 }
 fn __authorities() -> Result<str, str> {
-    let own = env("SSL_CERT_FILE") ?? ""
+    let own = __own_env("SSL_CERT_FILE") ?? ""
     if own != "" {
         if let t = __system_text(own) { return .Ok(t) }
         return .Err("cannot read {own}, which SSL_CERT_FILE names")

@@ -93,7 +93,7 @@ fn listen_on(address: str, port: i64) -> Result<Server, str> {
 }
 // What `__restart` left behind: process, socket, turn, and a pipe with what std/https needs.
 fn __kept_part(i: i64) -> i64 {
-    let v = (env("FANG_LISTEN") ?? "").split(':')
+    let v = (__own_env("FANG_LISTEN") ?? "").split(':')
     return if v.len == 4 { v[i].parse_int() ?? -1 } else { -1 }
 }
 // The listening socket that `__restart` left open for this address, or -1.

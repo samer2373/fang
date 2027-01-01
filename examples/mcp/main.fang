@@ -1,0 +1,80 @@
+// Tools for AI agents that look at the files of one folder, and can do nothing else.
+//
+//     fang build --allow read --env none main.fang -o files
+//     ./files /path/to/a/folder          (the agent's client starts it like this)
+use "std/mcp"
+use "std/fs"
+
+struct Search {
+    text: str                // what to look for, capital and small letters are not the same
+    ending: str = ""         // only in files whose name ends like this, such as ".md"
+    limit: i64 = 50          // how many lines at most
+}
+struct Read {
+    path: str                // as the other tools say it, seen from the folder
+    from: i64 = 1            // the first line
+    lines: i64 = 200         // how many
+}
+
+// A path from the agent, as long as it does not lead out of `root`, also not through a link.
+fn inside(root: str, path: str) -> Result<str, str> {
+    let real = full_path("{root}/{path}")
+    if real != root and not real.starts_with("{root}/") { return .Err("`{path}` is outside of the folder") }
+    var at = root
+    for part in real[root.len..].split('/') {
+        if part == "" { continue }
+        at += "/{part}"
+        if is_link(at) { return .Err("`{path}` is a link, and links may lead out of the folder") }
+    }
+    return .Ok(real)
+}
+fn search(root: str, a: Search) -> Result<str, str> {
+    if a.text == "" { return .Err("`text` is empty") }
+    var out = List<u8>{}
+    var n = 0
+    for path in try walk(root).ok_or("the folder cannot be read") {
+        if not path.ends_with(a.ending) or is_link(path) { continue }
+        let text = read_file(path) else { continue }
+        if text.contains("\0") { continue }                  // no text
+        for i, line in text.lines() {
+            if not line.contains(a.text) { continue }
+            if n == a.limit { return .Ok("{out.str()}... and more: `limit` is {a.limit}") }
+            out.add("{path[root.len + 1..]}:{i + 1}: {line.trim()}\n")
+            n += 1
+        }
+    }
+    return .Ok(if n == 0 { "no line has `{a.text}`" } else { out.str() })
+}
+fn read(root: str, a: Read) -> Result<str, str> {
+    let text = try read_file(try inside(root, a.path)).ok_or("`{a.path}` cannot be read")
+    let all = text.lines()
+    if a.from < 1 or a.from > max(all.len, 1) { return .Err("`from` has to be between 1 and {max(all.len, 1)}") }
+    let end = min(all.len, a.from - 1 + clamp(a.lines, 0, 5000))
+    return .Ok(all[a.from - 1..end].join("\n"))
+}
+fn tools(root: str) -> List<Tool> {
+    return [
+        tool("search", "Finds the lines that contain a text, in all files of the folder.", |a: Search| search(root, a)).read_only().closed(),
+        tool("read", "Shows a part of one file.", |a: Read| read(root, a)).read_only().closed(),
+    ]
+}
+
+fn main() {
+    let given = args()
+    let root = full_path(if given.len > 1 { given[1] } else { "." })
+    if list_dir(root) == none {
+        eprint("there is no folder `{root}`")
+        exit(2)
+    }
+    serve_tools("files", "1.0", tools(root))
+}
+
+fn ask(name: str, arguments: str) -> str {
+    return answer_tools(tools(full_path(".")), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + arguments + "}}") ?? ""
+}
+test "finds a line" { assert ask("search", `{"text":"can do nothing else","ending":"main.fang"}`).contains("main.fang:1:") }
+test "stays in the folder" {
+    assert ask("read", `{"path":"../../README.md"}`).contains("outside of the folder")
+    assert ask("read", `{"path":"/etc/passwd"}`).contains(`"isError":true`)
+}
+test "says what is wrong" { assert ask("read", `{"path":"main.fang","from":0}`).contains("has to be between 1") }

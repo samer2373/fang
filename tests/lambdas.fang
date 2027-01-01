@@ -95,3 +95,15 @@ test "in scratch" {
     } }
     assert t == 499500 + 2000
 }
+struct Ask { n: i64 }
+enum Got<T> { Yes(T), No(str) }
+fn asked<A>(like: A, run: fn(A) -> Got<str>) -> str { return match run(like) { .Yes(s) => s, .No(s) => "no {s}" } }
+fn pairs<A, B>(run: fn(A, B) -> Got<str>, a: A, b: B) -> str { return match run(a, b) { .Yes(s) => s, .No(s) => "no {s}" } }
+struct Kept { run: fn(str) -> str }
+fn kept<A>(run: fn(A) -> Got<str>, make: fn(str) -> A) -> Kept { return Kept{run: |s| match run(make(s)) { .Yes(x) => x, .No(x) => "no {x}" }} }
+test "written types of a lambda say what the function around it takes" {
+    let k = 5
+    assert kept(|a: Ask| { if a.n > 3 { return .No("big {k}") } return .Yes("{a.n}") }, |s| Ask{n: s.len}).run("abcd") == "no big 5"
+    assert pairs(|a: i64, b: str| { return .Yes("{a}{b}") }, 1, "x") == "1x"
+    assert asked(Ask{n: 2}, |a| { return .Yes("{a.n + k}") }) == "7"
+}

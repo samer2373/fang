@@ -38,9 +38,9 @@ fn __fetch_place(url: str) -> Result<UrlParts, str> {
 }
 // The proxy to use for this place, from the usual variables, or "".
 fn __proxy(p: UrlParts) -> str {
-    let all = if p.secure { env("https_proxy") ?? env("HTTPS_PROXY") ?? "" } else { env("http_proxy") ?? "" }
-    let proxy = if all != "" { all } else { env("all_proxy") ?? env("ALL_PROXY") ?? "" }
-    for n in (env("no_proxy") ?? env("NO_PROXY") ?? "").split(',') {
+    let all = if p.secure { __own_env("https_proxy") ?? __own_env("HTTPS_PROXY") ?? "" } else { __own_env("http_proxy") ?? "" }
+    let proxy = if all != "" { all } else { __own_env("all_proxy") ?? __own_env("ALL_PROXY") ?? "" }
+    for n in (__own_env("no_proxy") ?? __own_env("NO_PROXY") ?? "").split(',') {
         let x = n.trim()
         let bare = if x.starts_with(".") { x[1..x.len] } else { x }
         if x == "*" or bare != "" and (p.host == bare or p.host.ends_with(".{bare}")) { return "" }

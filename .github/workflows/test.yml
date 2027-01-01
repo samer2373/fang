@@ -33,6 +33,7 @@ jobs:
       - run: python3 tests/platform_test.py ./fang ${{ matrix.target }} /tmp/fang-work
       - run: python3 tests/tools_test.py ./fang
       - run: python3 tests/packages_test.py ./fang
+      - run: python3 tests/mcp_test.py ./fang
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -50,6 +51,7 @@ jobs:
       - run: python tests/platform_test.py fang.exe windows-x64 C:/fang-work
       - run: python tests/tools_test.py fang.exe
       - run: python tests/packages_test.py fang.exe
+      - run: python tests/mcp_test.py fang.exe
   wasm:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -90,16 +90,23 @@ const APP_MAIN = embed("../examples/tasks/main.fang")
 const APP_PAGE = embed("../examples/tasks/page.html")
 const APP_TEST = embed("../examples/tasks/test.sh")
 const APP_READ = embed("../examples/tasks/README.md")
-fn new_app(dir: str) {
+const MCP_MAIN = embed("../examples/mcp/main.fang")
+const MCP_READ = embed("../examples/mcp/README.md")
+fn new_app(dir: str, mcp: bool) {
     if dir.starts_with("-") or run_process(["mkdir", "--", dir]) != 0 {
         eprint("error: cannot create `{dir}`: choose a folder name that does not exist yet")
         exit(1)
     }
-    for file in [["main.fang", APP_MAIN], ["page.html", APP_PAGE], ["test.sh", APP_TEST], ["README.md", APP_READ], [".gitignore", "data/\napp\n"]] {
+    let files = if mcp { [["main.fang", MCP_MAIN], ["README.md", MCP_READ], [".gitignore", "files\n"]] } else { [["main.fang", APP_MAIN], ["page.html", APP_PAGE], ["test.sh", APP_TEST], ["README.md", APP_READ], [".gitignore", "data/\napp\n"]] }
+    for file in files {
         if not write_file("{dir}/{file[0]}", file[1]) {
             eprint("error: cannot write `{dir}/{file[0]}`")
             exit(1)
         }
+    }
+    if mcp {
+        print("created {dir}: an MCP server with two tools that read the files of one folder\n\n  cd {dir}\n  fang test main.fang                                     its tests\n  fang build --allow read --env none main.fang -o files   then tell your client to start it, see README.md\n")
+        exit(0)
     }
     print("created {dir}: a web app with accounts, a JSON API and storage\n\n  cd {dir}\n  fang run main.fang        then open http://127.0.0.1:8080\n  sh test.sh                its tests\n")
     exit(0)

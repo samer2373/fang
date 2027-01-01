@@ -70,7 +70,7 @@ fn read_command(all: List<List<str>>, about: str) -> str {
     return ""
 }
 // `fang run` starts a program that has no file of its own any more.
-fn __name_of(path: str) -> str { return if path.starts_with("/proc/self/fd/") { env("FANG_NAME") ?? "program" } else { __stem(path) } }
+fn __name_of(path: str) -> str { return if path.starts_with("/proc/self/fd/") { __own_env("FANG_NAME") ?? "program" } else { __stem(path) } }
 fn __stem(path: str) -> str {
     var from = 0
     for i, c in path { if c == '/' or c == '\\' { from = i + 1 } }

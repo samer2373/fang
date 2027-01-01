@@ -180,6 +180,123 @@ fn Comp.from_json_text(mut self, t: i64, pos: i64) -> str {
     return o.str()
 }
 
+// ---- std/mcp ----
+// The JSON Schema of what `from_json_text` reads. All of it but the defaults is known here.
+fn Comp.schema_text(mut self, t: i64, pos: i64) -> str {
+    var o = List<u8>{}
+    o.add("\{\n")
+    self.schema_of(mut o, t, pos, "", [])
+    o.add("\}\n")
+    return o.str()
+}
+// `s` in quotes as part of a JSON text, and that as part of a Fang text
+fn twice_quoted(s: str) -> str {
+    var b = List<u8>{}
+    json_str(mut b, s)
+    return in_text(b.str())
+}
+fn in_text(s: str) -> str { return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{") }
+// `start`: the function that makes the default, or ""
+fn Comp.schema_of(mut self, mut o: List<u8>, t: i64, pos: i64, about: str, inside: List<i64>) {
+    self.layout(t)
+    let ty = self.types[t]
+    if ty.kind == TyK.Opt or ty.kind == TyK.Ref {
+        self.schema_of(mut o, ty.elem, pos, about, inside)
+        return
+    }
+    o.add("b.add(\"\\\{{if about == "" { "" } else { "\\\"description\\\":{twice_quoted(about)}," }}\")\n")
+    match ty.kind {
+        .Str => { o.add("b.add(\"{in_text("\"type\":\"string\"")}\")\n") }
+        .Bool => { o.add("b.add(\"{in_text("\"type\":\"boolean\"")}\")\n") }
+        .Float => { o.add("b.add(\"{in_text("\"type\":\"number\"")}\")\n") }
+        .Int => {
+            let least = if not ty.signed { ",\"minimum\":0" } else if ty.bits < 64 { ",\"minimum\":{0 - (1 << ty.bits as i64 - 1)}" } else { "" }
+            let most = if ty.bits < 64 { ",\"maximum\":{(1 << (ty.bits as i64 - if ty.signed { 1 } else { 0 })) - 1}" } else { "" }
+            o.add("b.add(\"{in_text("\"type\":\"integer\"{least}{most}")}\")\n")
+        }
+        .Slice, .Array => {
+            o.add("b.add(\"{in_text("\"type\":\"array\",{if ty.kind == TyK.Array { "\"minItems\":{ty.n},\"maxItems\":{ty.n}," } else { "" }}\"items\":")}\")\n")
+            self.schema_of(mut o, ty.elem, pos, "", inside)
+        }
+        .Struct => {
+            if self.is_list(t) or self.is_map(t) {
+                o.add("b.add(\"{in_text(if self.is_list(t) { "\"type\":\"array\",\"items\":" } else { "\"type\":\"object\",\"additionalProperties\":" })}\")\n")
+                self.schema_of(mut o, self.tylist[ty.args + if self.is_list(t) { 0 } else { 1 }], pos, "", inside)
+            } else if self.is_tuple(t) {
+                o.add("b.add(\"{in_text("\"type\":\"array\",\"minItems\":{ty.nfields},\"maxItems\":{ty.nfields},\"prefixItems\":[")}\")\n")
+                for i in 0..ty.nfields {
+                    if i > 0 { o.add("b.push(',')\n") }
+                    self.schema_of(mut o, self.fields[ty.fields + i].ty, pos, "", inside)
+                }
+                o.add("b.push(']')\n")
+            } else {
+                if self.hidden(t) {
+                    self.json_err(pos, t, "it is a handle")
+                    return
+                }
+                o.add("b.add(\"{in_text("\"type\":\"object\"")}\")\n")
+                // a tree holds itself: from there on anything goes, and reading it says what is wrong
+                if not inside.has(t) {
+                    var deeper = inside
+                    deeper.push(t)
+                    o.add("b.add(\"{in_text(",\"properties\":\{")}\")\n")
+                    var must = List<u8>{}
+                    for i in 0..ty.nfields {
+                        let f = self.fields[ty.fields + i]
+                        let nm = self.syms[f.sym]
+                        o.add("b.add(\"{if i > 0 { "," } else { "" }}{in_text("\"{nm}\":")}\")\n")
+                        self.schema_of(mut o, f.ty, pos, self.note_of(f.pos), deeper)
+                        if f.init > 0 { o.add("b.truncate(b.len - 1)\nb.add(\"{in_text(",\"default\":")}\")\n__to_json(mut b, {self.syms[f.init]}())\nb.push('\}')\n") }
+                        if f.init == 0 and self.types[f.ty].kind != TyK.Opt { must.add("{if must.len > 0 { "," } else { "" }}\"{nm}\"") }
+                    }
+                    o.add("b.add(\"{in_text("\}{if must.len > 0 { ",\"required\":[{must.str()}]" } else { "" }}{if ty.nfields == 0 { ",\"additionalProperties\":false" } else { "" }}")}\")\n")
+                }
+            }
+        }
+        .Enum => {
+            if not (self.files[self.file_of(ty.decl)].module and self.syms[self.tdecls[ty.decl].sym] == "Json") {
+                if self.hidden(t) {
+                    self.json_err(pos, t, "it has a private variant")
+                    return
+                }
+                var plain = List<u8>{}
+                var rich = 0
+                for i in 0..ty.nfields {
+                    let f = self.fields[ty.fields + i]
+                    if f.nptys > 0 { rich += 1 } else { plain.add("{if plain.len > 0 { "," } else { "" }}\"{self.syms[f.sym]}\"") }
+                }
+                let names = "\"type\":\"string\",\"enum\":[{plain.str()}]"
+                if rich == 0 { o.add("b.add(\"{in_text(names)}\")\n") } else {
+                    o.add("b.add(\"{in_text("\"anyOf\":[{if plain.len > 0 { "\{{names}\}" } else { "" }}")}\")\n")
+                    var first = plain.len == 0
+                    for i in 0..ty.nfields {
+                        let f = self.fields[ty.fields + i]
+                        if f.nptys == 0 { continue }
+                        let nm = self.syms[f.sym]
+                        o.add("b.add(\"{in_text("{if first { "" } else { "," }}\{\"type\":\"object\",\"required\":[\"{nm}\"],\"additionalProperties\":false,\"properties\":\{\"{nm}\":")}\")\n")
+                        first = false
+                        if f.nptys > 1 { o.add("b.add(\"{in_text("\{\"type\":\"array\",\"minItems\":{f.nptys},\"maxItems\":{f.nptys},\"prefixItems\":[")}\")\n") }
+                        var deeper = inside
+                        deeper.push(t)
+                        for j in 0..f.nptys {
+                            if j > 0 { o.add("b.push(',')\n") }
+                            if inside.has(t) { o.add("b.add(\"{in_text("\{\}")}\")\n") } else { self.schema_of(mut o, self.tylist[f.ptys + j * 2], pos, "", deeper) }
+                        }
+                        o.add("b.add(\"{in_text("{if f.nptys > 1 { "]\}" } else { "" }}\}\}")}\")\n")
+                    }
+                    o.add("b.push(']')\n")
+                }
+            }
+        }
+        else => {
+            self.json_err(pos, t, "it has no text form")
+            return
+        }
+    }
+    // (`Json` can be anything: only what is said about it stays, without the comma)
+    o.add("if b[b.len - 1] == ',' \{ b.truncate(b.len - 1) \}\nb.push('\}')\n")
+}
+
 // ---- std/args ----
 fn Comp.args_err(mut self, pos: i64, t: i64, why: str) -> str {
     self.err(pos, "args-type", "`{self.type_name(t)}` cannot be read from a command line: {why}", "options are fields of a struct: numbers, `str`, `bool`, enums without values, `?T` and `List<T>` of these")
