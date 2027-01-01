@@ -100,7 +100,7 @@ def serve(s, k):
         if hello[0] != 22: hello = record(s)
         log = msg(254, sha(log)) + m + hello[5:]
     sh = first(); log += sh; c, sv, master = secrets(x25519(SECRET, share), log); out, inn = Lane(sv), Lane(c); s.sendall(rec(22, sh + k.get("behind_first", b"")) + k.get("ccs", rec(20, b"\1")))
-    certs = k.get("certs", GOOD); ms = {"ee": msg(8, b"\0\0"), "cert": msg(11, b"\0" + vec(3, b"".join(vec(3, x) + b"\0\0" for x in certs)))}; flight = k.get("flight", ("ee", "cert", "verify", "fin")); sent = []
+    certs = k.get("certs", GOOD); ms = {"ee": msg(8, b"\0\0"), "cert": msg(11, b"\0" + vec(3, b"".join(vec(3, x) + vec(2, e) for x, e in zip(certs, k.get("extra", ()) or [b""] * len(certs)))))}; flight = k.get("flight", ("ee", "cert", "verify", "fin")); sent = []
     for f in flight:
         if f == "verify": m = msg(15, k.get("scheme", b"\4\3") + vec(2, sign(k.get("signer", LEAF), b" " * 64 + k.get("words", b"TLS 1.3, server CertificateVerify") + b"\0" + sha(log))))
         elif f == "fin": m = msg(20, mac(expand(sv, b"finished", b""), sha(log))[:k.get("fin_len", 32)]); m = bytes(m[:-1]) + bytes([m[-1] ^ k.get("fin_flip", 0)])
@@ -143,8 +143,8 @@ def older(s, k, hello, chance): # TLS 1.2
         for _ in range(-(-n // 32)): a = mac(sec, a); yield a
     ex = {"ems": b"\0\x17\0\0", "no": b""}[k.get("bound", "ems")]; ske = b"\3\0\x1d" + vec(1, k.get("share", OPEN)) if "curve" not in k else k["curve"]; flight = k.get("flight", ("hello", "cert", "ske", "done")); data = b""
     for f in flight:
-        m = {"hello": lambda: msg(2, b"\3\3" + rand + b"\0" + k.get("suite", b"\xcc\xa9") + b"\0" + vec(2, ex)), "cert": lambda: msg(11, vec(3, b"".join(vec(3, c) for c in k.get("certs", GOOD)))),
-            "ske": lambda: msg(12, ske + b"\4\3" + vec(2, sign(k.get("signer", LEAF), (chance if "stale" not in k else b"o" * 32) + rand + ske))), "done": lambda: msg(14, b"")}[f](); log += m; data += m
+        m = {"hello": lambda: msg(2, b"\3\3" + rand + b"\0" + k.get("suite", b"\xcc\xa9") + b"\0" + vec(2, ex + k.get("more", b""))), "cert": lambda: msg(11, vec(3, b"".join(vec(3, c) for c in k.get("certs", GOOD)))),
+            "ske": lambda: msg(12, ske + b"\4\3" + vec(2, sign(k.get("signer", LEAF), (chance if "stale" not in k else b"o" * 32) + rand + ske))), "done": lambda: msg(14, b"")}.get(f, lambda: f)(); log += m; data += m
     s.sendall(rec(22, data)); m = record(s); share = None
     if m[0] != 22: raise Gone
     log += m[5:]; common = x25519(SECRET, m[10:42]); master = prf(common, b"extended master secret" + sha(log), 48) if ex else prf(common, b"master secret" + chance + rand, 48); keys = prf(master, b"key expansion" + rand + chance, 88)
@@ -222,6 +222,18 @@ chain("only a common name", False, cert("localhost", "root", LEAF, ROOT)); chain
 for name, l, fine in (("only here", limits(0xA0, "localhost"), True), ("only elsewhere", limits(0xA0, "other.org"), False), ("not here", limits(0xA1, "localhost"), False), ("nowhere", limits(0xA1, ""), False), ("only below", limits(0xA0, ".localhost"), False), ("another kind", ext("551d1e", der(0x30, der(0xA0, der(0x30, der(0x86, b"a")))), YES), False), ("damaged", ext("551d1e", b"\x30\x05\xa0", YES), False)): chain("limits above: " + name, fine, leaf(), mid(ca(), SIGNS, l))
 big = [cert("leaf", "mid", LEAF, MID, names("localhost", *["aa"] * 20000)), mid(ca(), SIGNS, limits(0xA1, *["bb"] * 11000))]; chain("more names and limits than anybody needs", False, *big, cut=16000); chain("twenty names and ten limits", True, leaf(names("localhost", *(f"a{i}" for i in range(20)))), mid(ca(), SIGNS, limits(0xA1, *(f"b{i}" for i in range(10)))), cut=9000)
 chain("thousands of extensions", False, one(L, *(ext("2a03%02x%02x" % (i >> 7, i & 127), b"") for i in range(9000))), cut=16000)
+# the word of an authority about each certificate (std/revoked; the rest of that is in revoked_test.py)
+def word(by, name, about, state):
+    h = lambda b: der(4, hashlib.sha1(b).digest()); t = time.strftime("%Y%m%d%H%M%SZ", time.gmtime()).encode()
+    d = der(0x30, der(0xA1, who(name)), der(24, t), der(0x30, der(0x30, der(0x30, der(0x30, bytes.fromhex("06052b0e03021a0500")), h(who(name)), h(spki(by)[26:]), num(about)), der(0xA1, der(24, t)) if state else b"\x80\0", der(24, t))))
+    return der(0x30, b"\x0a\1\0", der(0xA0, der(0x30, bytes.fromhex("06092b0601050507300101"), der(4, der(0x30, d, HOW, der(3, b"\0", sign(by, d)))))))
+def status(w): return b"\1" + vec(3, w)
+def e13(w): return b"\0\5" + vec(2, status(w))
+two = [leaf(), mid()]; yes, no = word(ROOT, "root", 7, 0), word(ROOT, "root", 7, 1); own, own_no = word(MID, "mid", 7, 0), word(MID, "mid", 7, 1)
+good("words: both good", certs=two, extra=[e13(own), e13(yes)]); refused("words: the server's", certs=two, extra=[e13(own_no), b""], says="the certificate was revoked"); refused("words: in between", certs=two, extra=[e13(own), e13(no)], says="in between was revoked"); good("words: about the wrong one", certs=two, extra=[e13(no), e13(own_no)]); good("words: with others", certs=two, extra=[b"\0\x12\0\2ab" + e13(own), b""])
+for name, e in (("twice", e13(own) * 2), ("of another kind", b"\0\5" + vec(2, b"\2" + vec(3, own))), ("too short", b"\0\5\0\2\1\0"), ("with something behind", b"\0\5" + vec(2, status(own) + b"x")), ("longer than there is", b"\0\5\xff\xff\1"), ("half a head", b"\0")): refused("words: " + name, certs=two, extra=[e, b""], says="cannot be read")
+SAYS = dict(more=b"\0\5\0\0", **O); W = msg(22, status(own_no)); good("1.2: words that do not come", **SAYS); good("1.2: a good word", certs=two, flight=(H_, C_, msg(22, status(own)), S_, D_), **SAYS); refused("1.2: a bad word", certs=two, flight=(H_, C_, W, S_, D_), says="the certificate was revoked", **SAYS)
+for name, f, k in (("unannounced", (H_, C_, W, S_, D_), O), ("twice", (H_, C_, msg(22, status(own)), W, S_, D_), SAYS), ("before the certificate", (H_, W, C_, S_, D_), SAYS), ("after the key", (H_, C_, S_, W, D_), SAYS), ("empty", (H_, C_, msg(22, b""), S_, D_), SAYS), ("of another kind", (H_, C_, msg(22, b"\2" + vec(3, own)), S_, D_), SAYS), ("with something behind", (H_, C_, msg(22, status(own) + b"x"), S_, D_), SAYS)): refused("1.2: a word " + name, certs=two, flight=f, **k)
 def judge(a):
     what, (how, text), r, k = a; out = r.stdout.strip("\n"); info = (out[:200], r.stderr[:200], k.get("broken", ""))
     if r.returncode or r.stderr or "broken" in k or any(ord(c) < 32 and c != "\n" for c in out): return ok(what, False, info)

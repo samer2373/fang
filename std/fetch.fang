@@ -38,33 +38,6 @@ fn __fetch_place(url: str) -> Result<UrlParts, str> {
     let path = rest[end..rest.len]
     return .Ok(UrlParts{secure: secure, host: if six > 0 { name[1..six] } else { name[0..colon] }, port: port, path: if path.starts_with("/") { path } else { "/{path}" }, login: rest[0..max(at, 0)]})
 }
-// The proxy to use for this place, from the usual variables, or "".
-fn __proxy(p: UrlParts) -> str {
-    let all = if p.secure { __own_env("https_proxy") ?? __own_env("HTTPS_PROXY") ?? "" } else { __own_env("http_proxy") ?? "" }
-    let proxy = if all != "" { all } else { __own_env("all_proxy") ?? __own_env("ALL_PROXY") ?? "" }
-    for n in (__own_env("no_proxy") ?? __own_env("NO_PROXY") ?? "").split(',') {
-        let x = n.trim()
-        let bare = if x.starts_with(".") { x[1..x.len] } else { x }
-        if x == "*" or bare != "" and (p.host == bare or p.host.ends_with(".{bare}")) { return "" }
-    }
-    return proxy
-}
-fn __login(text: str) -> str {
-    var b = List<u8>{}
-    var i = 0
-    while i < text.len {
-        if text[i] == '%' and i + 2 < text.len {
-            if let v = from_hex(text[i + 1..i + 3]) {
-                b.push(v[0])
-                i += 3
-                continue
-            }
-        }
-        b.push(text[i])
-        i += 1
-    }
-    return "Basic {base64(b.str())}"
-}
 // Any answer from the server is `Ok`, also one like 404: look at `status`. `Err` means there was no whole answer.
 // `method` is GET, or POST with a body, unless given; `seconds` is the time limit, 30 unless given.
 fn fetch(call: Call) -> Result<Answer, str> {
@@ -270,7 +243,7 @@ fn __call_as(call: Call, until: i64, how_long: str) -> Result<Stream, str> {
     if call.body.len > 0 or method != "GET" and method != "HEAD" { b.add("Content-Length: {call.body.len}\r\n") }
 
     // the way there
-    let proxy = __proxy(p)
+    let proxy = __proxy_for(p.secure, p.host)
     var c = Connection{}
     if proxy == "" { c = try connect_in(p.host, p.port, __left(until)) } else {
         let x = try __fetch_place(if proxy.contains("://") { proxy } else { "http://{proxy}" })

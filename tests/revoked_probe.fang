@@ -1,0 +1,24 @@
+//! looks inside the standard library
+// Answers about many certificates at once. Each line of standard input: KIND TIME CERTIFICATE ISSUER DATA [NAME], in hexadecimal.
+use "std/tls"
+use "std/crypto"
+
+fn bytes(s: str) -> str { return from_hex(s)!.str() }
+fn main() {
+    while let line = read_line() {
+        scratch {
+            let w = line.split(' ')
+            let of = __read_certificate(bytes(w[2]))!
+            let by = __read_certificate(bytes(w[3]))!
+            let at = w[1].parse_int()!
+            if w[0] == "staple" { print(__staple_says(bytes(w[4]), of, by, at)) } else if w[0] == "heard" { print(__heard_of(of, by)) } else if w[0] == "sha1" { print(hex(__sha1(bytes(w[4])))) } else {
+                let d = bytes(w[4])
+                let wrong = __list_wrong(d, by, at)
+                print(if wrong != "" { wrong } else {
+                    let h = __list_head(d)!
+                    if not __in_scope(h.scope, (__points_in(of.lists)!)[0], of.authority) { "about others" } else if __walk_list(d, h.at, h.to, of.serial) == 1 { "revoked" } else { "good" }
+                })
+            }
+        }
+    }
+}

@@ -841,9 +841,24 @@ let d = try start_tls(open_connection, "db.example.org")          // for protoco
 
 TLS 1.3 and 1.2 written in Fang, without OpenSSL: X25519, P-256 and P-384, ChaCha20-Poly1305 and AES-128-GCM, certificates with RSA or ECDSA.
 Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `sign(key, data)`, `check_signature` and `x25519` can be used alone (refuse a result of `x25519` that is all zeros). An encrypted connection works only in the program that
-opened it: in a copy made by `start` or `at_once` of std/work it fails, so open one there. It does not
-ask whether a certificate was revoked, offers no certificate of its own as a client, and nobody outside has examined it yet: where lives or
-fortunes hang on it, use a proxy with a proven library.
+opened it: in a copy made by `start` or `at_once` of std/work it fails, so open one there. It offers no
+certificate of its own as a client, and nobody outside has examined it yet: where lives or fortunes hang on it, use a proxy with a proven library.
+
+Whether a certificate was revoked is asked in two ways that tell nobody anything and need no network: the server may send the word of its authority along (OCSP;
+a certificate that demands it is refused without it), and if [`upki`](https://github.com/rustls/upki) keeps its files on this computer, they are looked at: they
+know the revoked certificates of all public authorities, as of a few hours ago. Without `upki`, a revoked certificate passes if the server keeps quiet about it, and most do.
+A program that wants more says so once, before it connects; it counts for `fetch`, `pg_open` and all others that encrypt:
+
+```
+check_revocation(true)          // use "std/tls": fetch the lists of the authorities (CRL) that the certificates name; no list, no connection
+check_revocation(false)         // the same, but go on if a list cannot be had: whoever can stop it on the way can also bring this about
+```
+
+It is not on by itself because the first connection takes longer, the authority sees who asks (though not for which server), and it has to be reachable: with
+`--allow connect=...` name its computer as well, with port 80. The lists come over http and are signed. Fetching takes at most 10 seconds for each connection and 100 MB for each list; one is kept in
+memory for up to a day (256 MB for all), by each program for itself: in a server, connect once before `req.work` or `at_once` make copies of it. Certificates of authorities in between are checked
+too (on Windows, where the system finds the way to the authority, only as far as the server has sent that way). Where a
+certificate names no list, `check_revocation(true)` refuses it, unless it lives for a week at most. The files of `upki` cannot be read under `--allow connect` alone: add `read`, or `read=/var/cache/upki`.
 
 ### std/postgres
 
