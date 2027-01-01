@@ -153,7 +153,7 @@ struct Comp {
     s_self: i64, s_len: i64, s_List: i64, s_Map: i64, s_items: i64, s_Result: i64, s_wild: i64, s_result: i64, s_show: i64, s_bytes: i64, s_it: i64, s_ix: i64, s_min: i64, s_max: i64, s_rows: i64, s_Ok: i64, s_Err: i64,
     // last uses: the statement being checked, the function as it was written, its first variable; types that hold slices and were written elsewhere
     kept: List<i64>, guarded: i64, cur_stmt: i64, line_asked: i64, line_begun: i64, stmts: List<i64>, cur_body: i64, first_own: i64, slice_out: List<i32>, named: List<i64>, reach: Map<i64, List<i32>>, reach_slice: Map<i64, List<i32>>, no_reach: List<u8>, later: List<Later>, writes: i64, parts: List<Given>, far_does: List<i64>, far_calls: List<Later>, sliced: Map<i64, bool>, scope_to: i64,
-    stubs_used: i64,            // which calls the checks of the function being written jump to, see stubs.fang
+    stubs_used: i64,            // which calls the checks of the function being written jump to, and how many there are, see stubs.fang
     quick: i64, plans: Quick, carry: Carry, level: i64, levels: i64, debug: bool, notes_for_trace: bool, wrote: Map<i64, List<i64>>, breaks: Map<i64, bool>, profile: str, by_memory: bool, noted: str, in_expr: i64,
     has_par: bool, has_sha: bool, test_mode: bool, tests_like: str, entry: str,
     // code generation

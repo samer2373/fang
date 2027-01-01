@@ -770,10 +770,11 @@ COLD static void rt_slice(const char *at, i64 a, i64 b, i64 n) { (void)a; rt_set
 #define RT_OOB rt_oob
 #define RT_SLICE rt_slice
 #else
-#define RT_OVER(at) do { t_ = at; goto uo_; } while (0)
-#define RT_FAIL(at, m) do { t_ = at; m_ = m; goto uf_; } while (0)
-#define RT_OOB(at, i, n) do { t_ = at; i_ = i; n_ = n; goto ub_; } while (0)
-#define RT_SLICE(at, a, b, n) do { t_ = at; i_ = a; e_ = b; n_ = n; goto us_; } while (0)
+enum { rt_far = 0 };
+#define RT_OVER(at) do { if (rt_far) rt_over(at); t_ = at; goto uo_; } while (0)
+#define RT_FAIL(at, m) do { if (rt_far) rt_fail(at, m); t_ = at; m_ = m; goto uf_; } while (0)
+#define RT_OOB(at, i, n) do { if (rt_far) rt_oob(at, i, n); t_ = at; i_ = i; n_ = n; goto ub_; } while (0)
+#define RT_SLICE(at, a, b, n) do { if (rt_far) rt_slice(at, a, b, n); t_ = at; i_ = a; e_ = b; n_ = n; goto us_; } while (0)
 #endif
 // for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
 // see src/carry.fang: what clang makes of `a < b ? a : b` may be a jump
