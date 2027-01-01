@@ -123,6 +123,7 @@ struct Comp {
     lend: bool, busy: List<i32>, taken: List<i32>, valued: List<ValueUse>, statics: Map<i64, i64>, rofns: List<i64>,
     // see tables.fang; places in the read-only part where a pointer to another place in it belongs
     tables: List<Table>, table_ids: Map<str, i64>, ropts: List<i64>, reads_all: List<u8>,
+    root: str, unset_known: Map<i64, i64>, const_depth: i64, const_uses: i64,
     src: str, lines: List<i64>, files: List<SrcFile>, diags: List<Diag>, warns: List<Diag>, copied: List<Diag>, part_copies: List<PartCopy>, in_text: bool,
     toks: List<Tok>, lazy: bool, waking: bool, p: i64, nostruct: bool, cur_file: i64, returned: bool,
     syms: List<str>, symtab: [mut]i32, strs: List<str>,
@@ -511,6 +512,45 @@ fn Comp.line_text(self, pos: i64) -> str {
     let l = self.line_of(pos)
     let end = if l + 1 < self.lines.len { self.lines[l + 1] - 1 } else { self.src.len }
     return self.src[self.lines[l]..max(end, self.lines[l])]
+}
+// Text of a source, a file name or another program, for a terminal: what would move the cursor, change colours or turn the direction of
+// writing around is spelled out instead of done.
+fn shown(s: str) -> str {
+    var odd = false
+    for c in s { if c < 32 and c != '\t' and c != '\n' or c >= 127 { odd = true } }
+    if not odd { return s }
+    var b = List<u8>{}
+    var i = 0
+    while i < s.len {
+        let c = s[i]
+        if c < 32 and c != '\t' and c != '\n' or c == 127 {
+            if c != '\r' or i + 1 < s.len and s[i + 1] != '\n' { b.add("\\x{HEXES[(c >> 4) as i64..(c >> 4) as i64 + 1]}{HEXES[(c & 15) as i64..(c & 15) as i64 + 1]}") }
+            i += 1
+            continue
+        }
+        if c == 0xC2 and i + 1 < s.len and s[i + 1] < 0xA0 {
+            b.add("\\x{HEXES[(s[i + 1] >> 4) as i64..(s[i + 1] >> 4) as i64 + 1]}{HEXES[(s[i + 1] & 15) as i64..(s[i + 1] & 15) as i64 + 1]}")
+            i += 2
+            continue
+        }
+        let turn = turns(s, i)
+        if turn != "" {
+            b.add("\\u\{{turn}\}")
+            i += 3
+            continue
+        }
+        b.push(c)
+        i += 1
+    }
+    return b.str()
+}
+const HEXES = "0123456789abcdef"
+// Is at `i` a character that makes text run the other way (U+202A to U+202E, U+2066 to U+2069)? Its number, or "".
+fn turns(s: str, i: i64) -> str {
+    if s[i] != 0xE2 or i + 2 >= s.len { return "" }
+    if s[i + 1] == 0x80 and s[i + 2] >= 0xAA and s[i + 2] <= 0xAE { return ["202a", "202b", "202c", "202d", "202e"][s[i + 2] - 0xAA] }
+    if s[i + 1] == 0x81 and s[i + 2] >= 0xA6 and s[i + 2] <= 0xA9 { return ["2066", "2067", "2068", "2069"][s[i + 2] - 0xA6] }
+    return ""
 }
 // out-of-line code for a failed check
 struct Stub { label: i64, pos: i64, kind: i64, msg: str }

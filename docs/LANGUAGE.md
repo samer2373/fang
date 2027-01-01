@@ -1011,7 +1011,9 @@ that a package needs come along; if two want different versions of a third, the 
 All names of a package are visible. If two packages define `parse`, each keeps using its own, and elsewhere they are
 `parse__colours` and `parse__shapes` (`-` in a package name becomes `_`); a name of your own wins over a package's in your files. The library's names
 are not taken either: define your own `sum` or `Server` if you like, the library goes on using its own (for a package's, write `sum__colours`).
-`fang audit FILE` lists what a program can do with everything it uses, so check it after adding a package.
+`fang add` says what each package may touch (files, the network, other programs, C), and with a new version what it may now touch that it could
+not before. It goes by the names in the source, so it may say too much. `fang audit FILE` lists what a program really can do with everything it
+uses. `embed` in a package takes only files of that package.
 `fang test` runs only your own tests.
 
 `fang build --locked FILE` (also `run`, `check`, `test`) refuses a package that is not in `fang.pkgs`, is at another commit, or has a file that differs from that commit. Use it where

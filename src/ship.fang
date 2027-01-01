@@ -69,8 +69,8 @@ main() {
     from=${INSTALL_FROM:-@U@}
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL "$from/@N@-$t.tar.gz" -o "$tmp/@N@-$t.tar.gz"
-    curl -fsSL "$from/SHA256SUMS" -o "$tmp/sums"
+    curl -fsSL --proto-redir =https "$from/@N@-$t.tar.gz" -o "$tmp/@N@-$t.tar.gz"
+    curl -fsSL --proto-redir =https "$from/SHA256SUMS" -o "$tmp/sums"
     (cd "$tmp" && grep "  @N@-$t.tar.gz\$" sums > one && if command -v sha256sum > /dev/null; then sha256sum -c one > /dev/null; else shasum -a 256 -c one > /dev/null; fi) ||
         { echo "the checksum of @N@-$t.tar.gz is wrong; nothing was installed" >&2; exit 1; }
     tar xzf "$tmp/@N@-$t.tar.gz" -C "$tmp"
@@ -83,6 +83,11 @@ main
 `
 const SYSTEMS = {"linux-x64": "Linux-x86_64", "linux-arm64": "Linux-aarch64 | Linux-arm64", "linux-riscv64": "Linux-riscv64", "macos-arm64": "Darwin-arm64", "macos-x64": "Darwin-x86_64", "freebsd-x64": "FreeBSD-amd64"}
 
+// In place of what was there; through a link it would be written over a file somewhere else.
+fn put_file(path: str, data: str) -> bool {
+    if is_link(path) { remove_file(path) }
+    return write_file(path, data)
+}
 // fang release FILE [--target NAME ...] [-o DIR] [--name NAME] [--with FILE ...] [--url ADDRESS] and what `fang build` takes
 fn ship(fang: str, words: []str) {
     var file = ""
@@ -115,7 +120,11 @@ fn ship(fang: str, words: []str) {
     if not pkg_name_ok(name) { give_up("`{name}` is no name for a program: letters, digits, `-` and `_`, 60 at most; choose one with `--name`") }
     if url != "" and not plain_url(url) { give_up("`--url` takes the address that the files will have, beginning with https://") }
     if targets.len == 0 { targets = SHIP_TO }
-    for f in ["README.md", "LICENSE"] { if exists(f) and not extra.has(f) { extra.push(f) } }
+    for f in ["README.md", "LICENSE"] { 
+        if not exists(f) or extra.has(f) { continue }
+        // nobody asked for these by name, so they do not bring in what lies elsewhere
+        if lies_in(f, ".") { extra.push(f) } else { eprint("note: {f} is a link to {real_path(f)}, which is not in this folder, and stays out; `--with {f}` takes it along") }
+    }
     var more: List<ZipFile> = []
     for f in extra {
         let text = read_file(f) else {
@@ -144,16 +153,16 @@ fn ship(fang: str, words: []str) {
         files.append(more)
         let out = "{name}-{t}{if windows { ".zip" } else { ".tar.gz" }}"
         let packed = if windows { must(zip(files)) } else { gzip(tar(files, "{name}/{exe}")) }
-        if not write_file("{dir}/{out}", packed) { give_up("cannot write {dir}/{out}") }
+        if not put_file("{dir}/{out}", packed) { give_up("cannot write {dir}/{out}") }
         sums += "{hex(sha256(packed))}  {out}\n"
         if let s = SYSTEMS.get(t) { cases += "        {s}) t={t} ;;\n" }
         print("{dir}/{out}  {packed.len / 1024} KB, unpacked {data.len / 1024} KB")
     }
-    if not write_file("{dir}/SHA256SUMS", sums) { give_up("cannot write {dir}/SHA256SUMS") }
+    if not put_file("{dir}/SHA256SUMS", sums) { give_up("cannot write {dir}/SHA256SUMS") }
     print("{dir}/SHA256SUMS")
     if url != "" and cases != "" {
         let script = INSTALL.replace("@N@", name).replace("@U@", url).replace("@C@", cases)
-        if not write_file("{dir}/install.sh", script) { give_up("cannot write {dir}/install.sh") }
+        if not put_file("{dir}/install.sh", script) { give_up("cannot write {dir}/install.sh") }
         print("{dir}/install.sh\n\nPut these files at {url}. People then install {name} with\n    curl -fsSL {url}/install.sh | sh")
     }
     exit(0)

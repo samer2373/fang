@@ -533,7 +533,10 @@ fn Comp.line_c(mut self, pos: i64) {
     let at = self.locate(pos)
     let end = at.rfind(":") ?? 0
     let mid = at[..end].rfind(":") ?? 0
-    self.w("\n#line {at[mid + 1..end]} \"{at[..mid]}\"\n")
+    // (a file can be called anything, also `"` and a line break and a piece of C)
+    var name = List<u8>{}
+    for c in at[..mid] { name.push(if c == '"' or c == '\\' or c < 32 { '_' } else { c }) }
+    self.w("\n#line {at[mid + 1..end]} \"{name.str()}\"\n")
 }
 // For debuggers: the names of the source instead of numbers. Macros do it, so that the rest of the backend need not know.
 fn Comp.names_c(mut self, glue: str) {
@@ -1998,7 +2001,7 @@ fn Comp.uses_c(self) -> bool {
     return false
 }
 fn Comp.extern_path(self, x: Extern) -> str {
-    return if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir == "" { "./" } else { x.dir }}{x.name}" } else { x.name }
+    return if (x.name.contains("/") or x.name.ends_with(".c")) and not x.name.starts_with("/") { "{if x.dir.starts_with("/") or x.dir.starts_with(".") { "" } else { "./" }}{x.dir}{x.name}" } else { x.name }
 }
 // What the C functions in use come from. A name with a `/` or an ending in `.c` is a file next to the Fang source.
 fn Comp.used_c(self) -> List<str> {
