@@ -111,6 +111,10 @@ fn main() {
 '''
 run("make damaged stores", [], MAKE, env={"FANG_INSIDE": "1"})
 for i in range(7): run(f"damaged store {i}", [], STORE, f"evil{i}.db", says="is damaged at byte 8" if i < 6 else "opened 1")
+if mode == "--release":
+    # each of its bytes seems to begin a record of a megabyte: minutes of looking, once
+    import struct
+    open(f"{top}/slow.db", "wb").write(b"FANGDB1\n" + struct.pack("<qqq", 0, -5, 0) + struct.pack("<q", 1 << 20) * (1 << 19)); run("slow store", [], STORE, "slow.db", says="is damaged at byte 8")
 if win:
     put("show.bat", "@echo off\r\necho [%1]\r\n")
     BAT = 'fn main() {\n    for a in ["a b", "x&echo bad", "x|echo bad", "^a", "q\\"&echo bad", "%PATH%", "a\\necho bad"] {\n        for p in ["./show.bat", "./show.bat. ."] {\n            let r = run_capture([p, a], "")\n            print("{r.code} {r.out.trim()}")\n        }\n    }\n}\n'

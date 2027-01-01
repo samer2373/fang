@@ -149,7 +149,18 @@ fn open_store(path: str) -> Result<Store, str> {
         p += n
     }
     // an unfinished write is the last thing in a file: good records after it mean that something else happened
-    if not bad and p >= 8 { for q in p + 1..size - __HEAD { if __sound(at + q, size - q) { bad = true } } }
+    if not bad and p >= 8 {
+        // (a file can be made so that each byte seems to begin a long record: some seconds of looking are enough, then it counts as damaged)
+        var work = 1 << 35
+        for q in p + 1..size - __HEAD {
+            let n = __claims(at + q, size - q)
+            work -= n
+            if n > 0 and (work < 0 or __load(at + q) == __check(at + q, n)) {
+                bad = true
+                break
+            }
+        }
+    }
     if bad {
         var zero = true
         for i in p..size { if all[i] != 0 { zero = false } }
@@ -207,12 +218,12 @@ fn __apply(s: i64, at: i64, n: i64) {
         p += __HEAD + k + max(v, 0)
     }
 }
-// Is there a good record at this address, with `room` bytes to the end of the file?
-fn __sound(r: i64, room: i64) -> bool {
+// How long the record at this address says it is, or 0 if that cannot be one. `room`: bytes to the end of the file.
+fn __claims(r: i64, room: i64) -> i64 {
     let k = __load(r + 8)
     let v = __load(r + 16)
-    if k == __BATCH { return v > 0 and v <= room - __HEAD and __load(r) == __check(r, __HEAD + v) }
-    return k >= 0 and v >= -1 and k <= room and v <= room and __HEAD + k + max(v, 0) <= room and k + v > 0 and __load(r) == __check(r, __HEAD + k + max(v, 0))
+    if k == __BATCH { return if v > 0 and v <= room - __HEAD { __HEAD + v } else { 0 } }
+    return if k >= 0 and v >= -1 and k <= room and v <= room and __HEAD + k + max(v, 0) <= room and k + v > 0 { __HEAD + k + max(v, 0) } else { 0 }
 }
 // Makes a new or renamed file survive a power failure.
 fn __sync_dir(path: str) {
