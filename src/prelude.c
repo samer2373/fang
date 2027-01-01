@@ -629,7 +629,14 @@ static i64 rt_more(i64 e) {
 static i64 rt_more(i64 e) {
   i64 from = rt_get(1), top = rt_get(8), big = 2ll << 20, used = from - rt_get(6); if (e > top || from >= top) return -12;
   i64 step = used < 256ll << 20 ? used : 256ll << 20, to = ((e > from + step ? e : from + step) + big - 1) & -big; if (to > top) to = top;
-  i64 want = (to - from) / big, ready = want > 0 ? rt_at_hand() / 2 : 0; if (want > ready) want = ready; // the other half is for others
+  i64 want = (to - from) / big, ready = want > 0 ? rt_at_hand() / 2 : 0; // the other half is for others
+#ifdef FANG_PAR
+  // Where many threads are the first to touch new memory, they all take large pages at once, and when these run short Linux stops nearly every one of them to make room, which
+  // cost more than the few that there were had saved. So here it is enough for all, or none.
+  if (want > ready) want = 0;
+#else
+  if (want > ready) want = ready;
+#endif
   if (want > 0) rt_syscall(28, from, want * big, 14, 0, 0, 0);
   rt_set(1, to); return 0;
 }
