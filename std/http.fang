@@ -512,7 +512,7 @@ fn __token(s: str) -> bool {
     return s.len > 0
 }
 // No line feed or other control character: others may take one for the end of a line, and then see another request than we do.
-fn __one_line(s: str) -> bool {
+fn __no_controls(s: str) -> bool {
     for ch in s { if ch < 32 and ch != 9 or ch == 127 { return false } }
     return true
 }
@@ -531,7 +531,7 @@ fn __chunks(s: i64, c: i64) -> i64 {
             let tail = text[at..text.len]
             if tail.starts_with("\r\n") { return 0 }
             let end = tail.find("\r\n\r\n") else { return if tail.len > 65536 { 431 } else { 1 } }
-            for l in tail[0..end].__split_on("\r\n") { if not __token(l[0..l.index(':') ?? 0]) or not __one_line(l) { return 400 } }
+            for l in tail[0..end].__split_on("\r\n") { if not __token(l[0..l.index(':') ?? 0]) or not __no_controls(l) { return 400 } }
             return 0
         }
         let rest = text[at..text.len]
@@ -545,7 +545,7 @@ fn __chunks(s: i64, c: i64) -> i64 {
             n = n * 16 + d as i64
             digits += 1
         }
-        if digits == 0 or not __one_line(rest[0..nl]) { return 400 }
+        if digits == 0 or not __no_controls(rest[0..nl]) { return 400 }
         if __load(c + 176) + n > __load(s + 24) { return 413 }
         if n == 0 {
             __store(c + 168, at + nl + 2)
@@ -626,7 +626,7 @@ fn __request(id: i64, s: i64, fd: i64) -> ?Request {
         if not __token(l[0..colon]) { return __refuse(s, fd, 400) }
         let name = l[0..colon].lower()
         // (before `trim`, which takes more than spaces away)
-        if not __one_line(l) { return __refuse(s, fd, 400) }
+        if not __no_controls(l) { return __refuse(s, fd, 400) }
         let value = l[colon + 1..l.len].trim()
         if name == "content-length" {
             var n = if value.len > 0 and value.len < 16 { 0 } else { -1 }
