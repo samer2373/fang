@@ -1,0 +1,120 @@
+// What tests/wipe_test.py starts and then looks into from outside: one thing done with secrets, which are not needed any more at the end.
+use "std/tls"
+use "std/https"
+use "std/postgres"
+use "std/crypto"
+
+// Room that never grows: a list that does leaves its old places behind.
+fn room(n: i64) -> List<u8> {
+    var b = List<u8>{}
+    b.add(" ".repeat(n))
+    b.clear()
+    return b
+}
+// Letters that the test works out too, so that they are in no argument, file or variable of this program.
+fn add_secret(mut b: List<u8>, seed: i64, n: i64) {
+    var x = seed
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        b.push('a' + ((x >> 16) % 26) as u8)
+    }
+}
+// The test looks while this waits. Nothing else is called before: that would write over what is left on the stack.
+fn pause(mut key: List<u8>) {
+    wipe(mut key)
+    read_line()
+}
+fn main() {
+    let a = args()
+    let seed = a[2].parse_int() ?? 0
+    let base = "\x09{"\0".repeat(31)}"
+    var key = room(64)
+    add_secret(mut key, seed, 32)
+    match a[1] {
+        "hmac" => {
+            let out = hmac_sha256(key.str(), "data")
+            pause(mut key)
+            print(hex(out))
+        }
+        "pbkdf2" => {
+            var out = pbkdf2(key.str(), "salt", 10)
+            wipe(mut out)
+            pause(mut key)
+        }
+        "password" => {
+            let text = hash_password(key.str())
+            let good = check_password(key.str(), text)
+            pause(mut key)
+            print("{good} {text}")
+        }
+        "encrypt" => {
+            let text = encrypt(key.str(), "a long message, or is it")
+            pause(mut key)
+            print(hex(text))
+        }
+        "decrypt" => {
+            let sealed = from_hex(a[3])!.str()
+            let text = decrypt(key.str(), sealed)
+            pause(mut key)
+            print(text ?? "none")
+        }
+        "x25519" => {
+            let out = x25519(key.str(), base)
+            pause(mut key)
+            print(hex(out))
+        }
+        "sign" => {
+            let k = must(read_key_file(a[3]))
+            let out = sign(k, "data")
+            k.wipe()
+            pause(mut key)
+            print(hex(out))
+        }
+        "client" => {
+            match connect_tls("localhost", seed) {
+                .Ok(c) => {
+                    c.send("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    var n = 0
+                    while let p = c.read() { n += p.len }
+                    let why = c.failed()
+                    c.close()
+                    pause(mut key)
+                    print("{n} bytes {why}")
+                }
+                .Err(why) => {
+                    pause(mut key)
+                    print("ERR {why}")
+                }
+            }
+        }
+        "postgres" => {
+            var url = room(200)
+            url.add("postgres://u:")
+            url.append(key)
+            url.add("@127.0.0.1:{a[3]}/d")
+            match pg_open(url.str()) {
+                .Ok(db) => {
+                    db.close()
+                    wipe(mut url)
+                    pause(mut key)
+                    print("open")
+                }
+                .Err(why) => {
+                    wipe(mut url)
+                    pause(mut key)
+                    print("ERR {why}")
+                }
+            }
+        }
+        "server" => {
+            let srv = must(listen_tls(0, a[3], a[4]))
+            print(srv.port())
+            flush()
+            while true {
+                let req = srv.next()
+                req.text("hello")
+            }
+        }
+        else => panic(a[1])
+    }
+}

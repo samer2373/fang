@@ -257,7 +257,7 @@ fn Comp.does_call(mut self, nd: Node, mut s: Seek) {
     for i in 0..IN.Count as i64 {
         if self.intrin[i] != c.sym { continue }
         match i as IN {
-            .Syscall, .Store, .SetSlot, .Claim, .Zero, .Copy => { s.does |= ACTS }
+            .Syscall, .Store, .SetSlot, .Claim, .Zero, .Copy, .Wipe, .WipeStack => { s.does |= ACTS }
             .Slot, .Load, .Mem => { s.does |= LOOKS | TRAPS }
             .Grow => { s.does |= TAKES }
             else => {}

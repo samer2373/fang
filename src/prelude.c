@@ -933,6 +933,16 @@ INL i64 rt_pick(i64 c, i64 a, i64 b) { return __builtin_unpredictable(c != 0) ? 
 // The same number, but the C compiler knows nothing about it any more. It sees otherwise that a mask made from a secret is all ones or all zeros, and makes
 // a jump of it, whose way others on the same computer can watch.
 INL u64 rt_blind(u64 x) { __asm__("" : "+r"(x)); return x; }
+// Zeros that stay. clang leaves a plain `memset` out where nobody reads the memory afterwards, which is just what is so with a secret that is no longer
+// needed: here it is told that somebody does.
+INL void rt_wipe(i64 p, i64 n) { __builtin_memset((void *)p, 0, n); __asm__ volatile("" : : "r"(p) : "memory"); }
+// The same for what the functions called before have left below the caller's part of the stack.
+__attribute__((noinline, unused)) static void rt_wipe_stack(i64 n) { rt_wipe((i64)__builtin_alloca(n), n); }
+// Does `p` lie in memory that the program was given, and not among its constants, which cannot be written to?
+__attribute__((noinline, unused)) static i64 rt_ours(i64 p) {
+  for (i64 i = 0; i < RT_MAXT; i++) if (rt_t[i].slot[6] && p >= rt_t[i].slot[6] && p < __atomic_load_n(&rt_t[i].slot[0], __ATOMIC_RELAXED)) return 1;
+  return 0;
+}
 // From `p` on, 32 places at a time: where neither `a` is at a place nor `b` at the one `ahead` bytes behind it, nobody needs to look. `a` and `b`
 // are eight times the same byte, what is looked at ends before `end`.
 INL i64 rt_skip(i64 p, i64 end, i64 ahead, i64 a, i64 b) {

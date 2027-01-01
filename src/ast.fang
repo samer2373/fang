@@ -134,7 +134,7 @@ struct Comp {
     nodes: List<Node>, types: List<Ty>, tylist: List<i32>, fields: List<FieldT>,
     params: List<Param>, tpsyms: List<i32>,
     fns: List<FnDecl>, tdecls: List<TypeDecl>, consts: List<ConstDecl>, insts: List<FnInst>,
-    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<Red>, par_seen: List<ParSeen>, lent: List<Lent>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, turns: List<View>, harms: List<u8>, harms_of: i64, ret_end: i64, on_way: List<i64>, other_ways: List<i64>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
+    locals: List<LocalV>, regions: List<Region>, calls: List<i32>, paruses: List<ParUse>, sites: List<ParSite>, reds: List<Red>, par_seen: List<ParSeen>, lent: List<Lent>, views: List<View>, changed: List<i32>, change_at: List<Changed>, quits: List<Quit>, turns: List<View>, harms: List<u8>, harms_of: i64, ret_end: i64, on_way: List<i64>, other_ways: List<i64>, continues: i64, fnvals: List<i32>, fntys: List<i32>, holds_now: List<i32>, moving: bool, last_text: i64, lent_text: i64, decl_from: i64, embeds: List<str>, embed_pos: List<i64>,
     rt: List<i32>, main_inst: i64, tests: List<i32>, intrin: List<i32>,
     // symbol -> declaration maps (indexed by symbol id)
     sym_fn: List<i32>, sym_type: List<i32>, sym_const: List<i32>, sym_local: List<i32>,

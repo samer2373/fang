@@ -19,6 +19,16 @@ struct Rows { columns: List<str>, rows: List<List<?str>>, changed: i64, done: st
 // The connection is encrypted and the server must prove who it is, except on this computer; `?sslmode=require` at the end encrypts there
 // too, and `?sslmode=disable` never does.
 fn pg_open(url: str) -> Result<Postgres, str> {
+    let from = __secret()
+    match __deep_pg_open(url) {
+        .Ok(db) => {
+            __forget(from, __FAR)
+            return .Ok(db)
+        }
+        .Err(why) => { return .Err(__only(from, why, __FAR)) }
+    }
+}
+fn __deep_pg_open(url: str) -> Result<Postgres, str> {
     let whole = url.after("postgres://") ?? url.after("postgresql://") ?? ""
     let options = whole.find_from("?", whole.rfind("@") ?? 0) ?? whole.len
     let rest = whole[0..options]

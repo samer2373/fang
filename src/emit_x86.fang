@@ -1775,7 +1775,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.b(0x0F)
             self.b(0x05)
         }
-        .Copy, .Zero => {
+        .Copy, .Zero, .Wipe => {
             var a = nd.a as i64
             let t = self.slot(24)
             var i = 0
@@ -1860,6 +1860,22 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
             self.b(9)
         }
         .Blind => { self.gen(nd.a) }
+        .WipeStack => {
+            // from `n` bytes below the stack up to it
+            self.gen(nd.a)
+            self.mov(RCX, RAX)
+            self.mov(RDI, RSP)
+            self.rr(0, 1, 0x2B, RDI, RCX)
+            self.movi(RAX, 0)
+            self.b(0xF3)
+            self.b(0xAA)
+        }
+        .Ours => {
+            // the constants of a program lie below 512 MB, what it asks the system for far above
+            self.gen(nd.a)
+            self.rr(0, 1, 0xC1, 5, RAX)
+            self.b(29)
+        }
         .MulHigh => {
             let t = self.slot(8)
             self.gen(nd.a)

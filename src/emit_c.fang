@@ -1126,6 +1126,9 @@ fn Comp.intrin_c(mut self, nd: Node) {
         .Sha => { name = "rt_sha" }
         .Skip => { name = "rt_skip" }
         .Blind => { name = "rt_blind" }
+        .Wipe => { name = "rt_wipe" }
+        .WipeStack => { name = "rt_wipe_stack" }
+        .Ours => { name = "rt_ours" }
         .Clz => { name = "rt_clz" }
         .F64Bits => { name = "rt_f64_bits" }
         .BitsF64 => { name = "rt_bits_f64" }
@@ -1963,6 +1966,8 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
         // the way to the system: a call more is nothing beside that, and everybody prints
         // (comparing two texts is a loop: written into a sort it takes the registers away, 7% slower)
         if " __print __write_fd write_out flush __str_cmp ".contains(" {title} ") { self.w("__attribute__((noinline)) ") }
+        // (what these have on the stack is wiped by who called them, so it must not lie with the caller's own)
+        if title.starts_with("__deep_") { self.w("__attribute__((noinline)) ") }
         if self.unfold(i) > 0 { self.w("__attribute__((aligned(64))) ") }
         self.proto_c(i)
         self.w(";\n")

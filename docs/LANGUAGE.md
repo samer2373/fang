@@ -794,7 +794,7 @@ cannot use the network or start programs; then `f` runs in the program itself, o
 
 - crypto: `sha256 sha384 sha512 hmac_sha256(key, data) hash_password check_password(password, stored) same_secret hex from_hex base64
   from_base64`; `encrypt(key, data)` and `decrypt(key, sealed)` (`none` if anything was changed) with a key of 32 bytes (more or fewer stop the program) from
-  `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols
+  `random_bytes(32).str()`; `seal` and `unseal` are the bare ChaCha20-Poly1305 for protocols; `wipe(mut key)` overwrites a key that is not needed any more, see [below](#secrets-in-memory)
 - random: `random_token(n)` and `random_bytes(n)` for secrets; `rng(seed)` with `next range(lo, hi) float chance(p)`, and `shuffle`, for everything else
 - time: `now()` in seconds, `now_ms sleep_ms date_of(seconds) parse_date(text)`; a `Date` has `year month day hour minute second`, `d.seconds()`, `d.weekday()` (0 is Monday), and prints as `2026-12-25T23:59:59Z`; all in UTC. What the clocks here show: `local_zone().text(now(), "D MMM YYYY, hh:mm")`; `zone("Europe/Berlin")` is
   another one, or `none` (Windows knows no names); `z.offset(seconds)` is how far it is ahead of UTC, `z.seconds(date)` the moment at which its clocks show a date. `parse_date` reads this
@@ -840,7 +840,7 @@ let d = try start_tls(open_connection, "db.example.org")          // for protoco
 ```
 
 TLS 1.3 and 1.2 written in Fang, without OpenSSL: X25519, P-256 and P-384, ChaCha20-Poly1305 and AES-128-GCM, certificates with RSA or ECDSA.
-Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `sign(key, data)`, `check_signature` and `x25519` can be used alone (refuse a result of `x25519` that is all zeros). An encrypted connection works only in the program that
+Trusts what the system trusts, or the file in `SSL_CERT_FILE`; `start_tls_with(c, host, pem)` trusts only what you give it. `new_key(256)`, `read_key(pem)`, `read_key_file(path)`, `sign(key, data)`, `key.wipe()`, `check_signature` and `x25519` can be used alone (refuse a result of `x25519` that is all zeros). An encrypted connection works only in the program that
 opened it: in a copy made by `start` or `at_once` of std/work it fails, so open one there. It offers no
 certificate of its own as a client, and nobody outside has examined it yet: where lives or fortunes hang on it, use a proxy with a proven library.
 
@@ -859,6 +859,31 @@ It is not on by itself because the first connection takes longer, the authority 
 memory for up to a day (256 MB for all), by each program for itself: in a server, connect once before `req.work` or `at_once` make copies of it. Certificates of authorities in between are checked
 too (on Windows, where the system finds the way to the authority, only as far as the server has sent that way). Where a
 certificate names no list, `check_revocation(true)` refuses it, unless it lives for a week at most. The files of `upki` cannot be read under `--allow connect` alone: add `read`, or `read=/var/cache/upki`.
+
+### Secrets in memory
+
+What std/crypto, std/tls, std/https, std/acme and std/postgres make of a key or password on the way is overwritten with zeros as soon as it is not needed any more, also when something goes wrong: the numbers that a private key is calculated with, the secrets of a handshake, the state
+of hashes that began with a key. The keys of a connection go when it is closed. So what is left is what the program itself has:
+
+```
+var key = random_bytes(32)
+let sealed = encrypt(key.str(), text)         // reads the bytes where they are, without a copy
+wipe(mut key)                                 // zeros, also where an optimizer would leave them out since nobody reads them again
+
+let k = try read_key_file("key.pem")          // `read_key(read_file("key.pem")!)` would leave the text of the file in memory
+let proof = sign(k, data)
+k.wipe()                                      // whoever took `k.secret` out sees zeros as well; `sign` with this key stops the program
+```
+
+`wipe` takes a list, slice or array of bytes and overwrites these bytes. It does not find copies, and these are easily made:
+
+- A `str` never changes, so it cannot be wiped: what `read_line`, `read_file`, `env` or a form gives stays in memory until something else is written there, and so does a text that a function returns (`decrypt`, `x25519`, `key_text`). `b.str()` is a copy. Only where it is an argument of
+  `hmac_sha256 pbkdf2 hash_password check_password same_secret encrypt decrypt seal unseal x25519 read_key sha256 sha384 sha512 pg_open`, and the others are plain variables or constants, the bytes are read in place.
+- A list that grows leaves its old places behind. Fixed room does not: `var b = [0 as u8; 32]`, or a list that was filled once to its largest size and cleared.
+- A loop that gives memory back moves what is still needed (so does `scratch`, which gives back without overwriting). Wipe before the loop ends, or make the key outside of it and leave it alone within.
+- The processor's registers, and what the system writes of memory to a swap file or a core dump, are out of reach. So are copies of the process (`start`, `at_once`, `req.work`), which have all that the program had when they began.
+- `sha256`, `sha384` and `sha512` by themselves wipe their buffers, but not the stack, which may keep some of what went through them last.
+- A server needs its private key as long as it runs, so it is in memory then, also as the text of its file, for a start after a crash. What goes through a connection, such as a request with a password in it, is not wiped.
 
 ### std/postgres
 

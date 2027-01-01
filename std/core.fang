@@ -94,6 +94,13 @@ fn List<T>.truncate(mut self, n: i64) { if n >= 0 and n < self.len { self.len = 
 
 // ---- text building ----
 fn List<T>.str(self) -> str { return __str(self.items[0..self.len]) }
+// The other way round, for a text that nobody else has.
+fn __bytes_of(s: str) -> List<u8> {
+    var out = List<u8>{}
+    out.items = __mem(__ptr(s.bytes), s.len)
+    out.len = s.len
+    return out
+}
 fn __slice_str(xs: []u8) -> str { return __own_text(__str(xs)) }
 // Called around `str()` when the list may still change.
 fn __own_text(s: str) -> str {
