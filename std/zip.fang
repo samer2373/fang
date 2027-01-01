@@ -850,15 +850,21 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
         // the larger format
         let big = __get(s, end - 12, 8)
         if big < 0 or big > end - 56 or __get(s, big, 4) != 0x06064b50 { return .Err("the archive is damaged") }
-        count = __get(s, big + 32, 8)
-        size = __get(s, big + 40, 8)
-        at = __get(s, big + 48, 8)
+        let many = __get(s, big + 32, 8)
+        let long = __get(s, big + 40, 8)
+        let begin = __get(s, big + 48, 8)
+        // whoever reads only one of the two ends must find the same files
+        if count != 0xFFFF and count != many or size != 0xFFFFFFFF and size != long or at != 0xFFFFFFFF and at != begin { return .Err("the archive is damaged: it has two ends that differ") }
+        count = many
+        size = long
+        at = begin
     }
     if at < 0 or size < 0 or at > end or size > end - at or count < 0 or count > size / 46 { return .Err("the archive is damaged") }
     var out = List<ZipFile>{}
     var left = most
     // no byte belongs to two files: otherwise a small archive could ask for the same work again and again
     var room = at
+    let behind = at + size
     for i in 0..count {
         if at + 46 > end or __get(s, at, 4) != 0x02014b50 { return .Err("the archive is damaged") }
         let flags = __get(s, at + 8, 2)
@@ -901,6 +907,8 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
         if from < 0 or from > s.len - 30 or packed < 0 or packed > s.len or full < 0 or __get(s, from, 4) != 0x04034b50 { return .Err("the archive is damaged") }
         let begin = from + 30 + __get(s, from + 26, 2) + __get(s, from + 28, 2)
         if begin > s.len - packed { return .Err("the archive is damaged") }
+        // some readers go by the one name, some by the other
+        if __get(s, from + 26, 2) != nn or s[from + 30..from + 30 + nn] != name { return .Err("`{__zip_shown(name)}` has another name in front of its data") }
         room -= 30 + nn + packed
         if room < 0 { return .Err("files overlap in the archive") }
         if full > left { return .Err("the archive unpacks to more than {most} bytes") }
@@ -917,5 +925,7 @@ fn unzip(archive: str, most: i64) -> Result<List<ZipFile>, str> {
         let day = Date{year: (date >> 9) + 1980, month: date >> 5 & 15, day: date & 31, hour: time >> 11, minute: time >> 5 & 63, second: (time & 31) * 2}
         out.push(ZipFile{name: name, data: data, modified: if day.month < 1 or day.month > 12 or day.day < 1 { 0 } else { day.seconds() }})
     }
+    // (more files than it says, which others would find)
+    if at != behind and at + 6 <= behind and __get(s, at, 4) == 0x02014b50 { return .Err("the archive is damaged: it has more files than it says") }
     return .Ok(out)
 }
