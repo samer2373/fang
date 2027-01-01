@@ -54,7 +54,9 @@ struct FnInst {
     asks: bool,         // it asks the system for more than the time, memory or to write: for files, say
 }
 struct LocalV {
-    sym: i32, ty: i32, mutable: bool, is_param: bool, by_ref: bool, depth: i32, uses: i32, pos: i32, region: i32,
+    sym: i32, ty: i32, mutable: bool, is_param: bool, by_ref: bool,
+    lent: bool,           // release backend: a parameter that comes by address although it is a value (`by_ref` is set too), see lend.fang
+    depth: i32, uses: i32, pos: i32, region: i32,
     // value semantics: `owned` storage is not shared with another variable; `origin` is the variable a view looks into
     owned: bool, moved: bool, origin: i32, until: i32,
     // `fresh`: a `var` slice that so far only held arrays made for it; `relied`: a `par for` was accepted because of that

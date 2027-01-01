@@ -1,0 +1,188 @@
+// Large values by address.
+//
+// A parameter that is not `mut` is a value of its own: `f(v, mut v.n)` sees the old `v`, whatever it does to `v.n`. So a call hands over a copy, and for
+// a struct of some kilobytes the copies take longer than the work. Where nobody can change the place while the function runs, its address says the same.
+//
+// Who could? The frame of a function is only reached by a `mut` argument: there are no references to variables (`new` copies), no slices of fixed arrays, and
+// a lambda takes copies. What lies in a list, behind a reference or in a `mut` parameter may have other names: there the types must rule it out.
+// A parameter that came by address is as good as a variable: whoever called has looked already, for as long as the call lasts.
+use "types"
+
+// Up to this many bytes a copy costs no more than the way around it.
+const LEND = 64
+
+fn Comp.by_address(self, t: i64) -> bool { return self.types[t].size as i64 > LEND and not self.is_scalar(t) }
+
+// May the call `nd` give the address of its argument `x` instead of a copy? The later arguments are worked out after it, and must leave it alone too.
+fn Comp.can_lend(mut self, nd: Node, x: i64) -> bool {
+    var root = -1
+    var far = false
+    if nd.flag == 4 or not self.place_in(x, mut root, mut far) { return false }
+    // the library works with bare addresses, which say nothing about where they lead
+    if far and (self.files[self.fns[self.insts[nd.x].decl].file].is_std or self.files[self.fns[self.insts[self.cur_inst].decl].file].is_std) { return false }
+    var a = nd.b as i64
+    var later = false
+    while a != 0 {
+        if self.can_hit(a, x, root, far) or later and not self.spares(a, x, root, far, 0) { return false }
+        if a == x { later = true }
+        a = self.nodes[a].next
+    }
+    return true
+}
+// Is `n` a place, which has an address? `root` is the variable it begins with, or -1, and `far` whether it may have other names.
+fn Comp.place_in(self, n: i64, mut root: i64, mut far: bool) -> bool {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        match nd.kind {
+            .Local => {
+                root = nd.x
+                if self.locals[nd.x].by_ref and not self.locals[nd.x].lent { far = true }
+                return true
+            }
+            .Field, .Payload => { cur = nd.a }
+            .Index, .Deref => {
+                if nd.kind == NK.Deref or self.types[self.nodes[nd.a].ty].kind != TyK.Array {
+                    root = self.root_under(nd.a)
+                    far = true
+                    return true
+                }
+                cur = nd.a
+            }
+            else => { return false }
+        }
+    }
+    return false
+}
+// The variable a place begins with, also through what an enum holds; -1 if it begins with something else.
+fn Comp.root_under(self, n: i64) -> i64 {
+    var cur = n
+    while true {
+        let nd = self.nodes[cur]
+        match nd.kind {
+            .Local => { return nd.x }
+            .Field, .Index, .Deref, .Len, .Unwrap, .Retype, .Slice, .Payload => { cur = nd.a }
+            else => { return -1 }
+        }
+    }
+    return -1
+}
+// Could a function that gets the argument `m` change the place `x` with it? (`m` may be `x` itself: a node that leads back to itself.)
+fn Comp.can_hit(mut self, m: i64, x: i64, root: i64, far: bool) -> bool {
+    let md = self.nodes[m]
+    let xt = self.nodes[x].ty as i64
+    let changes = md.flag == 1 and is_path(md.kind)
+    if changes {
+        var r = -1
+        var away = false
+        if not self.place_in(m, mut r, mut away) or r < 0 { return true }
+        if r == root {
+            if not self.places_apart(m, x) { return true }
+        } else if far and away and (self.has_inside(xt, md.ty, 0) or self.has_inside(md.ty, xt, 0)) { return true }
+    }
+    if not far { return false }
+    var seen: List<i64> = []
+    return self.leads_into(md.ty, xt, changes, mut seen)
+}
+// Does a value of type `t` lead to memory that can be written and may hold an `x`? `own`: what it owns can be written too.
+fn Comp.leads_into(mut self, t: i64, x: i64, own: bool, mut seen: List<i64>) -> bool {
+    let key = t << 1 | (if own { 1 } else { 0 })
+    if seen.has(key) { return false }
+    self.layout(t)
+    let ty = self.types[t]
+    match ty.kind {
+        .Fn => { return true }
+        .Slice, .Ref => { return ty.mutable and self.has_inside(ty.elem, x, 0) or self.leads_into(ty.elem, x, ty.mutable, mut seen) }
+        .Array, .Opt => { return self.leads_into(ty.elem, x, own, mut seen) }
+        .Struct => {
+            seen.push(key)
+            if self.is_list(t) {
+                let e = self.tylist[ty.args] as i64
+                return own and self.has_inside(e, x, 0) or self.leads_into(e, x, own, mut seen)
+            }
+            for i in 0..ty.nfields { if self.leads_into(self.fields[ty.fields + i].ty, x, own, mut seen) { return true } }
+            return false
+        }
+        .Enum => {
+            seen.push(key)
+            for i in 0..ty.nfields {
+                let f = self.fields[ty.fields + i]
+                for j in 0..f.nptys { if self.leads_into(self.tylist[f.ptys + j * 2], x, own, mut seen) { return true } }
+            }
+            return false
+        }
+        else => { return false }
+    }
+    return false
+}
+// Does working out `n` leave the place `x` as it is?
+fn Comp.spares(mut self, n: i64, x: i64, root: i64, far: bool, depth: i64) -> bool {
+    let nd = self.nodes[n]
+    if nd.kind as i64 >= NK.TName as i64 { return true }
+    if depth > 200 { return false }
+    match nd.kind {
+        .Int, .Float, .Str, .Bool, .None, .Local, .FnRef, .Table => { return true }
+        .ParFor, .Lambda => { return false }
+        .Assign => {
+            var r = -1
+            var away = false
+            if not self.place_in(nd.a, mut r, mut away) or r < 0 or r == root or far and away { return false }
+        }
+        .If => { if nd.flag == 1 { return false } }        // (see `rare_c`)
+        .Intrin => { if far and self.types[nd.ty].kind == TyK.Void { return false } }
+        .Call => {
+            if nd.flag == 4 and far { return false }
+            var a = nd.b as i64
+            while a != 0 {
+                if self.can_hit(a, x, root, far) { return false }
+                a = self.nodes[a].next
+            }
+        }
+        else => {}
+    }
+    for k in [nd.a, nd.b, if nd.kind == NK.ArrayLit { 0 } else { nd.c }, if nd.kind == NK.Assert { 0 } else { nd.d }] {
+        var s = k as i64
+        while s != 0 {
+            if not self.spares(s, x, root, far, depth + 1) { return false }
+            s = self.nodes[s].next
+        }
+    }
+    return true
+}
+
+// Which parameters come by address in the release backend: large ones that the function never writes to itself, as src/tidy.fang may let it.
+fn Comp.lend_params(mut self) {
+    for i in 1..self.insts.len {
+        let f = self.insts[i]
+        if not f.done or self.fns[f.decl].ext != 0 { continue }
+        var any = false
+        for l in f.first_local..f.first_local + f.nparams { if not self.locals[l].by_ref and self.by_address(self.locals[l].ty) { any = true } }
+        if not any { continue }
+        var written: List<i64> = []
+        self.written_in(f.body, mut written)
+        for l in f.first_local as i64..f.first_local as i64 + f.nparams {
+            if self.locals[l].by_ref or not self.by_address(self.locals[l].ty) or written.has(l) { continue }
+            self.locals[l].by_ref = true
+            self.locals[l].lent = true
+        }
+    }
+}
+fn Comp.written_in(self, first: i64, mut out: List<i64>) {
+    var n = first
+    while n != 0 {
+        let nd = self.nodes[n]
+        if nd.kind as i64 < NK.TName as i64 {
+            let to = if nd.kind == NK.Assign { nd.a as i64 } else if nd.flag == 1 and is_path(nd.kind) { n } else { 0 }
+            if to != 0 { out.push(self.root_under(to)) }
+            if nd.kind == NK.If and nd.flag == 1 {
+                var v = nd.c as i64
+                while v != 0 {
+                    out.push(self.nodes[v].x)
+                    v = self.nodes[v].next
+                }
+            }
+            for k in [nd.a, nd.b, if nd.kind == NK.ArrayLit { 0 } else { nd.c }, if nd.kind == NK.Assert { 0 } else { nd.d }] { if k != 0 { self.written_in(k, mut out) } }
+        }
+        n = nd.next
+    }
+}

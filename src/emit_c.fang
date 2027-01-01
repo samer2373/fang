@@ -455,7 +455,17 @@ fn Comp.call_c(mut self, nd: Node) {
         if self.impure(a) { imp += 1 }
         a = self.nodes[a].next
     }
-    let hoist = cnt > 1 and imp > 0
+    // what the function wants by address and must not get that way is put into a variable first
+    var lend = List<i64>{}
+    var made = false
+    a = nd.b
+    while a != 0 {
+        let want = nd.flag != 4 and lend.len < self.insts[nd.x].nparams and self.locals[self.insts[nd.x].first_local as i64 + lend.len].lent
+        lend.push(if not want { 0 } else if self.can_lend(nd, a) { 1 } else { 2 })
+        if lend[lend.len - 1] == 2 { made = true }
+        a = self.nodes[a].next
+    }
+    let hoist = cnt > 1 and imp > 0 or made
     var ks = List<i64>{}
     if hoist {
         self.w("(\{ ")
@@ -465,7 +475,7 @@ fn Comp.call_c(mut self, nd: Node) {
             ks.push(k)
             if self.nodes[a].flag != 1 or not is_path(self.nodes[a].kind) {
                 self.cty(self.nodes[a].ty)
-                self.w(" a{k}=")
+                self.w(if lend[ks.len - 1] == 1 { " *a{k}=&" } else { " a{k}=" })
                 self.ex(a)
                 self.w("; ")
             }
@@ -494,7 +504,10 @@ fn Comp.call_c(mut self, nd: Node) {
         if self.nodes[a].flag == 1 and is_path(self.nodes[a].kind) {
             self.w("&")
             self.ex(a)
-        } else if hoist { self.w("a{ks[i]}") } else { self.ex(a) }
+        } else if hoist { self.w(if lend[i] == 2 { "&a{ks[i]}" } else { "a{ks[i]}" }) } else {
+            if lend[i] == 1 { self.w("&") }
+            self.ex(a)
+        }
         i += 1
         a = self.nodes[a].next
     }
@@ -1761,7 +1774,7 @@ fn Comp.proto_c(mut self, i: i64) {
         let l = f.first_local + j
         if j > 0 { self.w(",") }
         self.cty(self.locals[l].ty)
-        self.w(if self.locals[l].by_ref { "*l{l}" } else { " l{l}" })
+        self.w(if self.locals[l].lent { "*l{l}" } else if self.locals[l].by_ref { "*l{l}" } else { " l{l}" })
     }
     if f.nparams == 0 { self.w("void") }
     self.w(")")
@@ -1848,6 +1861,7 @@ fn Comp.emit_c(mut self, prelude: str, glue: str) -> str {
     self.w(prelude)
     self.w("#define RT_CHUNKS 256\n")
     if self.debug { self.names_c(glue) }
+    if not self.debug { self.lend_params() }
     self.tdone = List<i32>{}
     for i in 0..self.types.len { self.tdone.push(0) }
     for t in 1..self.types.len {
@@ -1988,7 +2002,7 @@ fn Comp.values_c(mut self) {
             self.w(" x{j},")
         }
         self.w("void *e) \{ {if f.ret != self.t_void { "return " } else { "" }}F{i}(")
-        for j in 0..n { self.w(if j > 0 { ",x{j}" } else { "x{j}" }) }
+        for j in 0..n { self.w("{if j > 0 { "," } else { "" }}{if self.locals[f.first_local + j].lent { "&" } else { "" }}x{j}") }
         if env { self.w(if n > 0 { ",e" } else { "e" }) }
         self.w("); \}\nstatic void *const C{i}[1]=\{(void*)K{i}\};\n")
     }

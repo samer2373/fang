@@ -1219,6 +1219,16 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
             }
         } else {
             let direct = not anymut and self.rest_pure(ad.next) and self.stable_mode(a) and self.path_in_frame(a)
+            if not direct and self.by_address(ad.ty) and self.can_lend(nd, a) {
+                let t = self.slot(8)
+                let m = self.mode(a)
+                self.lea(RAX, m)
+                self.store(mem(RBP, t), RAX)
+                modes.push(mem(RBP, t))
+                kinds.push(2)
+                a = ad.next
+                continue
+            }
             if direct { modes.push(self.mode(a)) } else {
                 let t = self.slot(max(self.types[ad.ty].size, 8))
                 self.into(a, t)
@@ -2615,6 +2625,7 @@ fn Comp.assign_regs(mut self, f: FnInst) {
 
 fn Comp.fn_x(mut self, i: i64) {
     let f = self.insts[i]
+    self.cur_inst = i
     self.cur_ret = f.ret
     self.labels.clear()
     self.labfix.clear()
