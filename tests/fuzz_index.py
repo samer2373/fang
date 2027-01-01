@@ -193,7 +193,8 @@ fn run{n}(w: i64, off: i64, m: i64, h: i64, size: i64, spread: i64) {{
 # two variables that move side by side: their steps in any order, some rounds that take only one of them, and a start from where the last step just fits its type, or does not
 def steps(r, n):
     t = r.choice(["i32", "i32", "u32", "i64"]); most = 2**(int(t[1:]) - (t[0] == "i")) - 1; c, d = r.choice([1, 1, 2, 3]), r.choice([1, 1, 1, 2])
-    at = lambda: f"xs[(p - from) as i64{r.choice(['', ' + 1', ' + 3', ' + j as i64'])}]"
+    # (the last one may leave its type on the way to a place that is there)
+    at = lambda: r.choice([f"xs[(p - from) as i64{r.choice(['', ' + 1', ' + 3', ' + j as i64'])}]"] * 2 + [f"xs[(j + from{r.choice(['', ' + 1'])}) as i64 - from as i64]"])
     skip = f"if {r.choice(['p', 'p', 'j', 's'])} & 1 == {r.choice('01')} {{ {r.choice(['continue', 'continue', 'break'])} }}"
     body = [f"s = s +% {at()}", f"p += {c}", f"j += {d}"] + ([skip] if r.random() < .6 else []) + ([f"s = s ^ {at()}"] if r.random() < .3 else [])
     if r.random() < .5: r.shuffle(body)
