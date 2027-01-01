@@ -115,14 +115,19 @@ fn remove_dir(path: str) -> bool {
 }
 // Replaces a file in one step: a crash leaves either the old contents or the new, never a mixture.
 fn replace_file(path: str, data: str) -> bool {
-    let tmp = "{path}.tmp{process_id()}"
-    var fd = 0
+    var tmp = ""
+    var fd = -17
     var mode = -1
     scratch {
         let st = [0; 18]
         if __syscall(4, __cstr(path), __ptr(st), 0, 0, 0, 0) == 0 { mode = st[3] & 511 }
+    }
+    // a file that is new for certain (O_EXCL): in a folder where others can write too, a link could wait under this name, or a file that they have open
+    for i in 0..100 {
+        if fd != -17 { break }
+        tmp = "{path}.tmp{process_id()}-{(__hash_int(clock_ns() as u64) >> 40) as i64}"
         // a private file must not become readable for others on the way
-        fd = __syscall(2, __cstr(tmp), 577, if mode < 0 { 438 } else { 384 }, 0, 0, 0)
+        scratch { fd = __syscall(2, __cstr(tmp), 0x802C1, if mode < 0 { 438 } else { 384 }, 0, 0, 0) }
     }
     if fd < 0 { return false }
     if mode >= 0 { __syscall(91, fd, mode, 0, 0, 0, 0) }

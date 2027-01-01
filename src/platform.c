@@ -41,6 +41,7 @@ static i64 rt_native(i64 n) { for (u64 i = 0; i < sizeof rt_nr / sizeof *rt_nr; 
 static i64 rt_flags(i64 f) { // O_DIRECTORY has another bit on arm64
 #ifdef __aarch64__
   if (f & 0x10000) f = (f & ~0x10000l) | 0x4000;
+  if (f & 0x20000) f = (f & ~0x20000l) | 0x8000; // O_NOFOLLOW, too
 #endif
   return f;
 }
@@ -234,10 +235,10 @@ static i64 rt_wait_set(i64 b, i64 ms) {
   }
   goto again;
 }
-static i64 rt_quote(WCHAR *o, i64 at, const char *s, b8 first) { // the rules by which programs take their command line apart
+static i64 rt_quote(WCHAR *o, i64 at, const char *s, b8 first, b8 always) { // the rules by which programs take their command line apart
   static WCHAR w[32768]; int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 32767); if (n <= 0 || at + 2 * n + 8 > 32700) return -1;
   if (!first) o[at++] = ' ';
-  b8 q = n == 1; for (int i = 0; i < n - 1; i++) if (w[i] == ' ' || w[i] == '\t' || w[i] == '"' || w[i] == '\n') q = 1;
+  b8 q = n == 1 || always; for (int i = 0; i < n - 1; i++) if (w[i] == ' ' || w[i] == '\t' || w[i] == '"' || w[i] == '\n') q = 1;
   if (q) o[at++] = '"';
   int back = 0;
   for (int i = 0; i < n - 1; i++) {
@@ -248,12 +249,30 @@ static i64 rt_quote(WCHAR *o, i64 at, const char *s, b8 first) { // the rules by
   if (q) { while (back-- > 0) o[at++] = '\\'; o[at++] = '"'; }
   o[at] = 0; return at;
 }
+// Is this a script for cmd.exe? The name as the system sees it: dots and spaces at the end do not count.
+static b8 rt_script(const WCHAR *w) {
+  int n = lstrlenW(w); while (n && (w[n - 1] == '.' || w[n - 1] == ' ')) n--;
+  if (n < 4 || w[n - 4] != '.') return 0;
+  int a = w[n - 3] | 32, b = w[n - 2] | 32, c = w[n - 1] | 32; return a == 'b' && b == 'a' && c == 't' || a == 'c' && b == 'm' && c == 'd';
+}
+// It reads its line in a way of its own, in which `&` in an argument starts another program. Everything between quotes is safe from that but a quote, `%` and the end
+// of the line, and there is no sure way to write these: such a call is refused. The script by its full path, or cmd.exe would look in the current folder first.
+static i64 rt_script_line(WCHAR *o, const WCHAR *exe, char **a) {
+  int n = lstrlenW(exe); i64 at = 0; if (n > 32000) return -1;
+  for (int i = 0; i < n; i++) if (exe[i] == '%') return -1;
+  o[at++] = '"'; for (int i = 0; i < n; i++) o[at++] = exe[i]; o[at++] = '"'; o[at] = 0;
+  for (i64 i = 1; a[i]; i++) {
+    for (const char *s = a[i]; *s; s++) if (*s == '"' || *s == '%' || *s == '\n' || *s == '\r') return -1;
+    if ((at = rt_quote(o, at, a[i], 0, 1)) < 0) return -1;
+  }
+  return at;
+}
 static i64 rt_start_program(i64 argv, i64 files) {
   static WCHAR cmd[33000], exe[33000], name[33000]; char **a = (char **)argv; i64 at = 0, slot = 0;
   while (slot < 1024 && (rt_child[slot].h || rt_child[slot].code)) slot++;
   if (slot == 1024) return -11;
   if (!a[0]) return -2;
-  for (i64 i = 0; a[i]; i++) if ((at = rt_quote(cmd, at, a[i], i == 0)) < 0) return -7;
+  for (i64 i = 0; a[i]; i++) if ((at = rt_quote(cmd, at, a[i], i == 0, 0)) < 0) return -7;
   b8 found = 0, plain = 1; for (char *s = a[0]; *s; s++) if (*s == '/' || *s == '\\' || *s == ':') plain = 0;
   if (!strcmp(a[0], "/proc/self/exe")) found = GetModuleFileNameW(0, exe, 32000) > 0;
   else if (!plain) {
@@ -263,6 +282,11 @@ static i64 rt_start_program(i64 argv, i64 files) {
     static WCHAR dirs[33000]; DWORD k = GetEnvironmentVariableW(L"PATH", dirs, 32000); if (k && k < 32000) found = SearchPathW(dirs, name, L".exe", 32000, exe, 0) > 0;
   }
   if (!found) { rt_child[slot].code = 128; return slot + 1; }
+  if (rt_script(exe)) {
+    DWORD k = GetFullPathNameW(exe, 32000, name, 0); if (!k || k >= 32000) return -2;
+    while (k && (name[k - 1] == '.' || name[k - 1] == ' ')) name[--k] = 0;
+    lstrcpyW(exe, name); if (rt_script_line(cmd, exe, a) < 0) return -22;
+  }
   i64 *f = (i64 *)files; HANDLE h[3]; STARTUPINFOEXW si = {0}; PROCESS_INFORMATION pi; si.StartupInfo.cb = sizeof si; si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   HANDLE list[3]; int nl = 0;
   for (int i = 0; i < 3; i++) { h[i] = 0; if (rt_f[f[i]].kind && DuplicateHandle(GetCurrentProcess(), rt_f[f[i]].h, GetCurrentProcess(), &h[i], 0, TRUE, DUPLICATE_SAME_ACCESS)) list[nl++] = h[i]; else h[i] = 0; }
@@ -555,6 +579,10 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 83: return rt_path(a, w) && CreateDirectoryW(w, 0) ? 0 : rt_last_err();
   case 84: return rt_path(a, w) && RemoveDirectoryW(w) ? 0 : rt_last_err();
   case 87: return rt_path(a, w) && DeleteFileW(w) ? 0 : rt_last_err();
+  case 89: { // is it a link (also of the kind that only leads to folders)? Not where to: nobody asks that here
+    WIN32_FIND_DATAW q; if (!rt_path(a, w)) return -2;
+    h = FindFirstFileW(w, &q); if (h == INVALID_HANDLE_VALUE) return rt_last_err(); FindClose(h);
+    return q.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT && (q.dwReserved0 == IO_REPARSE_TAG_SYMLINK || q.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT) ? 1 : -22; }
   case 91: case 13: case 28: return 0;
   case 204: { SYSTEM_INFO s; GetSystemInfo(&s); DWORD_PTR mine, all; u64 m = s.dwActiveProcessorMask; if (GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) && mine) m = mine; *(u64 *)c = m; return 8; }
   case 217: NEED(); return rt_dents(x, b, c);
@@ -579,7 +607,7 @@ static i64 rt_syscall(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
   case 16: { DWORD m; return GetConsoleMode(rt_f[1].h, &m) ? 0 : -25; }
   case 1002: return rt_start_program(a, b);
   case 1008: { char *e = strchr((char *)a, '='); int k = MultiByteToWideChar(CP_UTF8, 0, (char *)a, -1, 0, 0); WCHAR *v = HeapAlloc(GetProcessHeap(), 0, 2 * k); // NAME=value, for programs started from here
-    if (!e || !v) return -12; MultiByteToWideChar(CP_UTF8, 0, (char *)a, -1, v, k); WCHAR *q = v; while (*q != '=') q++; *q = 0; SetEnvironmentVariableW(v, q + 1); HeapFree(GetProcessHeap(), 0, v); return 0; }
+    if (!e || !v) return -12; MultiByteToWideChar(CP_UTF8, 0, (char *)a, -1, v, k); WCHAR *q = v; while (*q != '=') q++; *q = 0; SetEnvironmentVariableW(v, b ? 0 : q + 1); HeapFree(GetProcessHeap(), 0, v); return 0; }
   case 1004: { // commit in steps: 1 MB, or an eighth of what is in use
     rt_thread *t = rt_me; i64 have = t->slot[1], more = (have - t->slot[6]) / 8; if (more < 1 << 20) more = 1 << 20;
     i64 top = t->slot[8]; if (a > top) { VirtualAlloc((void *)have, 65536, MEM_COMMIT, PAGE_READWRITE); return -12; }
@@ -641,6 +669,9 @@ static i64 rt_dents(i64 fd, i64 p, i64 n) {
 static int rt_how(i64 f) {
   int o = (f & 3) == 0 ? O_RDONLY : (f & 3) == 1 ? O_WRONLY : O_RDWR;
   if (f & 0x40) o |= O_CREAT; if (f & 0x80) o |= O_EXCL; if (f & 0x200) o |= O_TRUNC; if (f & 0x400) o |= O_APPEND; if (f & 0x800) o |= O_NONBLOCK; if (f & 0x10000) o |= O_DIRECTORY; if (f & 0x80000) o |= O_CLOEXEC;
+#ifdef O_NOFOLLOW
+  if (f & 0x20000) o |= O_NOFOLLOW;
+#endif
   return o;
 }
 #ifdef __wasi__

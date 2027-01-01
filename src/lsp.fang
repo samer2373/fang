@@ -460,7 +460,10 @@ fn Desk.text(self, path: str) -> str { return self.docs.get(path) ?? read_file(p
 fn real_file(path: str) -> str {
     if not path.starts_with("std/") and path != "core.fang" { return path }
     let text = if path == "core.fang" { CORE } else { module_text(path[4..path.len - 5]) }
-    let home = env("XDG_CACHE_HOME") ?? env("LOCALAPPDATA") ?? "{env("HOME") ?? "/tmp"}/.cache"
+    // (not in /tmp: what lies there can be somebody else's)
+    let own = env("HOME") ?? ""
+    let home = env("XDG_CACHE_HOME") ?? env("LOCALAPPDATA") ?? if own == "" { "" } else { "{own}/.cache" }
+    if home == "" { return path }
     let dir = "{home.replace("\\", "/")}/fang/{VERSION}/std"
     if not exists(dir) and not make_dir(dir) { return path }
     let to = "{dir}/{path[(path.rfind("/") ?? -1) + 1..]}"

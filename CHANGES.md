@@ -27,6 +27,11 @@ Safer, found by a round of attacks on our own code:
 - `unzip` refuses archives that two programs could read differently: two ends that differ, another name in front of the data, more files than it says.
 - Postgres: a command and its values may have 1 GB at most, notices are not kept in memory, and a second login step is refused.
 - JSON errors stay short, however long the names are. `image_size` gives `none` for a PNG with a size that PNG does not allow.
+- A store file made to do harm is refused as damaged. `replace_file` and stores follow no links under their temporary names, and `.lost` files are private.
+- `--allow read=DIR` also holds for `embed`. `fang test` refuses limits to folders and hosts, which it cannot keep. With `--env`, a program that may read files no longer finds the wiped
+  variables in the program that started it (Linux with Landlock).
+- Windows: arguments for `.bat` and `.cmd` files cannot start other programs; those with `"`, `%` or a line break are refused. `--env` also holds for started programs, `is_link` works, and
+  `unzip` refuses names that are no files there.
 
 Easier to write:
 
