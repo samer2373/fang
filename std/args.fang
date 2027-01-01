@@ -16,6 +16,7 @@ struct Arg__ { name: str, kind: str, start: str, about: str }
 // Ends the program after `--help` (0) and with a message for whoever typed something wrong (2).
 fn read_args<T>(start: T, about: str) -> T {
     let words = args()
+    if words.len > 1 and words[1].starts_with("--complet") { __completes(__arg_list(start), words, 2 + __slot(42)) }
     let skip = min(1 + __slot(42), words.len)               // behind the command, if `read_command` took one
     let given = words[skip..]
     let name = if words.len > 0 { "{__name_of(words[0])}{if skip > 1 { " {words[1]}" } else { "" }}" } else { "program" }
@@ -44,6 +45,14 @@ fn read_args<T>(start: T, about: str) -> T {
 //     }
 fn read_command(all: List<List<str>>, about: str) -> str {
     let given = args()
+    if given.len > 1 and given[1].starts_with("--complet") and not (given.len > 3 and given[1] == "--completing" and all.any(|c| c[0] == given[2])) {
+        __completes(all.map(|c| Arg__{name: c[0], kind: "COMMAND", about: if c.len > 1 { c[1] } else { "" }}), given, 2)
+    }
+    if given.len > 3 and given[1] == "--completing" {
+        // `queue --completing add --li`: `read_args` knows the options of `add`
+        __set_slot(42, 1)
+        return given[2]
+    }
     let name = if given.len > 0 { __name_of(given[0]) } else { "program" }
     let said = if given.len > 1 { given[1] } else { "" }
     var names = List<Arg__>{}
@@ -68,6 +77,44 @@ fn read_command(all: List<List<str>>, about: str) -> str {
     write(text)
     exit(0)
     return ""
+}
+// What the Tab key gives in a shell. `prog --completions bash` (or zsh, fish) prints what the shell has to know: it asks the program itself,
+// with `prog --completing WORDS`, for what can stand in the place of the last word. An option of that name that the program has comes first.
+fn __completes(all: List<Arg__>, words: List<str>, from: i64) {
+    if words[1] == "--completions" and all.any(|a| a.name == "completions") { return }
+    let name = __name_of(words[0])
+    if words[1] == "--completions" and words.len == 3 {
+        let own = name.replace("-", "_").replace(".", "_")
+        match words[2] {
+            "bash" => { write("_{own}() \{\n    local line; COMPREPLY=()\n    while IFS= read -r line; do COMPREPLY+=(\"$\{line%%$'\\t'*\}\"); done < <(\"$1\" --completing \"$\{COMP_WORDS[@]:1:COMP_CWORD\}\" 2>/dev/null)\n\}\ncomplete -o default -F _{own} {name}\n") }
+            "zsh" => { write("#compdef {name}\n_{own}() \{\n    local -a all; all=(\"$\{(@f)$($\{words[1]\} --completing \"$\{(@)words[2,CURRENT]\}\" 2>/dev/null)\}\")\n    if [[ -n \"$all\" ]]; then all=(\"$\{(@)all//$'\\t'/:\}\"); _describe {name} all; else _files; fi\n\}\ncompdef _{own} {name}\n") }
+            "fish" => { write("complete -c {name} -a '({name} --completing (commandline -opc)[2..] (commandline -ct))'\n") }
+            else => {
+                eprint("{name}: `--completions` is for bash, zsh or fish")
+                exit(2)
+            }
+        }
+        exit(0)
+    }
+    if words[1] != "--completing" or words.len <= from { return }
+    let last = words[words.len - 1]
+    let before = if words.len > from + 1 { words[words.len - 2] } else { "" }
+    for a in all {
+        if a.kind == "COMMAND" {
+            if a.name.starts_with(last) { print("{a.name}\t{a.about}") }
+            continue
+        }
+        if a.name == "rest" or __dashed(a.name) != before or a.kind == "" { continue }
+        // the values of an option; without a list of them the shell offers files
+        if a.kind.contains("|") { for v in a.kind.split("|") { if v.starts_with(last) { print(v) } } }
+        exit(0)
+    }
+    if all.len > 0 and all[0].kind == "COMMAND" { exit(0) }
+    if last.starts_with("-") or last == "" and not all.any(|a| a.name == "rest") {
+        for a in all { if a.name != "rest" and __dashed(a.name).starts_with(last) { print("{__dashed(a.name)}\t{a.about}") } }
+        if "--help".starts_with(last) { print("--help\tshows this") }
+    }
+    exit(0)
 }
 // `fang run` starts a program that has no file of its own any more.
 fn __name_of(path: str) -> str { return if path.starts_with("/proc/self/fd/") { __own_env("FANG_NAME") ?? "program" } else { __stem(path) } }

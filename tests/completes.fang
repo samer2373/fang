@@ -1,0 +1,18 @@
+// What the Tab key gives, see `__completes` in std/args.fang.
+use "std/args"
+enum Mode { Fast, Slow, Careful }
+struct Serve {
+    port: i64          // the port to listen on
+    mode: Mode = .Fast    // how careful to be
+    dry_run: bool      // only say what would happen
+}
+struct Add {
+    limit: i64         // most of them
+    rest: List<str>
+}
+fn main() {
+    match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A queue of jobs.") {
+        "serve" => { print(read_args(Serve{port: 8080}, "Runs the server.").port) }
+        else => { print(read_args(Add{}, "Adds a job.").rest) }
+    }
+}

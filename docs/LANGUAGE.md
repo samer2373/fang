@@ -767,6 +767,9 @@ match read_command([["serve", "Runs the server."], ["add", "Adds a job."]], "A q
 }
 ```
 
+The Tab key: `queue --completions bash` (or `zsh`, `fish`) prints what the shell needs, for example `eval "$(queue --completions bash)"` in `~/.bashrc`. It then
+offers commands, options and the values of enums by asking the program itself, so nothing has to be kept in step by hand.
+
 ### std/work
 
 ```

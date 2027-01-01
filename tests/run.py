@@ -358,6 +358,15 @@ open(f"{tmp}/deepc.fang", "w", encoding="utf-8").write('fn depth(s: str, mut at:
 open(f"{tmp}/tail.fang", "w", encoding="utf-8").write('fn go(n: i64, s: str) -> i64 {\n    if n == 0 { return s.len }\n    return go(n - 1, "{n % 1000}")\n}\nfn see(n: i64, s: str) {\n    if n % 1000000 == 0 { print("at {n} {s}") }\n    if n > 0 { see(n - 1, "{n % 1000}") }\n}\nfn a(n: i64, s: str) -> bool { return if n == 0 { s.len == 1 } else { b(n - 1, "{n % 10}") } }\nfn b(n: i64, s: str) -> bool { return if n == 0 { s.len == 2 } else { a(n - 1, "{n % 10}") } }\nfn main() {\n    print(go(3000000, ""))\n    see(1000000, "")\n    print(a(1000000, ""))\n}\n')
 tool("last calls", ["run", "--release", f"{tmp}/tail.fang"], 0, "1\nat 1000000 \nat 0 1\ntrue\n")
 for m in ("--dev", "--release"): tool(f"deep calls {m}", ["run", m, f"{tmp}/deepc.fang"], 0, "300000\n")
+# the Tab key: the shell asks the program; where there is a bash, as it does
+for m in ("--dev", "--release"):
+    n += 1; subprocess.run([fang, "build", m, "--quiet", f"{here}/completes.fang", "-o", f"{tmp}/queue"], timeout=120); got = []
+    for words in ([""], ["s"], ["serve", "--p"], ["serve", "--mode", ""], ["serve", "--mode", "s"], ["serve", "--port", ""], ["add", "x"], ["no", ""]):
+        r = subprocess.run([f"{tmp}/queue", "--completing", *words], capture_output=True, text=True, timeout=20); got.append((r.returncode, [l.split("\t")[0] for l in r.stdout.splitlines()]))
+    if got != [(0, ["serve", "add"]), (0, ["serve"]), (0, ["--port"]), (0, ["fast", "slow", "careful"]), (0, ["slow"]), (0, []), (0, []), (0, [])]: bad.append(f"completions {m}: {got}")
+    if linux:
+        r = subprocess.run(["bash", "-c", 'PATH=$1:$PATH; eval "$(queue --completions bash)"; COMP_WORDS=(queue serve --m); COMP_CWORD=2; _queue queue; echo "${COMPREPLY[*]}"', "x", tmp], capture_output=True, text=True, timeout=20)
+        if r.stdout != "--mode\n": bad.append(f"completions in bash {m}: {r}")
 import glob
 tool("formatted", ["fmt", "--check", *[f for f in glob.glob(f"{here}/../src/*.fang") + glob.glob(f"{here}/../std/*.fang")]], 0)
 open(f"{tmp}/f.fang", "w", encoding="utf-8").write("fn main() {\nif true {\n\t\tprint(\"{ if true { 1 } else { 2 } }\")   \n\n\n\n}\n  }\n")
