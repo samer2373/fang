@@ -810,8 +810,8 @@ fn __shift_by(n: i64, bits: i64) -> i64 {
     if n as u64 >= bits as u64 { panic("cannot shift {bits} bits by {n}") }
     return n
 }
-// where `m[k]` is
-fn __at<K, V>(m: Map<K, V>, k: K) -> i64 {
+// Where `m[k]` is. The key comes first: if working it out makes `m` grow, `m` has to be read after that, as a list is in `xs[f(mut xs)]`.
+fn __at<K, V>(k: K, m: Map<K, V>) -> i64 {
     let e = m.index_of(k)
     if e < 0 { panic("the map has no key {k}") }
     return e
@@ -923,7 +923,7 @@ fn Set<T>.clear(mut self) { self.__in.clear() }
 fn Set<T>.items(self) -> List<T> { return self.__in.keys }
 // What is in one of the two, in both, only in the first
 fn Set<T>.union(self, other: Set<T>) -> Set<T> {
-    var out = self
+    var out = __dup(self)       // (nothing is copied by itself in here, and what is added must not land in `self`)
     for x in other.__in.keys { out.add(x) }
     return out
 }

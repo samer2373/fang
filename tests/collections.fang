@@ -264,3 +264,21 @@ test "an assert works its sides out once and as elsewhere" {
     let c: ?Counted = Counted{n: 1, xs: [2]}
     assert c == from_json(`{"n": 1, "xs": [2]}`)
 }
+test "a union leaves both sets alone" {
+    for n in 1..40 {
+        var a = Set<i64>{}
+        for i in 0..n { a.add(i) }
+        for more in [1, 5, 50] {
+            var b = Set<i64>{}
+            for i in 0..more { b.add(100 + i) }
+            let c = a.union(b)
+            assert c.len() == n + more and a.len() == n and b.len() == more
+            for i in 0..more { assert c.has(100 + i) and b.has(100 + i) and not a.has(100 + i) }
+            for i in 0..n { assert c.has(i) and a.has(i) and not b.has(i) }
+            assert a.within(c) and b.within(c) and a.common(b).len() == 0
+        }
+    }
+    let words = set_of(["a", "b"])
+    let all = words.union(set_of(["c"]))
+    assert all.has("c") and not words.has("c") and all.len() == 3
+}
