@@ -1,0 +1,57 @@
+name: release
+# A tag `v1.2.3` builds the compiler on every system, tries it there and publishes the files. On `better` it is only a rehearsal.
+on: { push: { tags: ["v*"], branches: [better], paths: [".github/workflows/release.yml", "site/install.sh"] }, workflow_dispatch: {} }
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-15, target: macos-arm64 }
+          - { os: macos-15-intel, target: macos-x64 }
+          - { os: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - if: runner.os == 'Windows'
+        run: |
+          python -m pip install -q ziglang==0.17.1
+          d=$(python -c "import ziglang, os; print(os.path.dirname(ziglang.__file__))"); echo "$d" >> "$GITHUB_PATH"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build.ps1
+      - if: runner.os != 'Windows'
+        run: ./build.sh
+      # once more for any processor of this kind, and by itself
+      - run: |
+          exe=fang; [ "$RUNNER_OS" = Windows ] && exe=fang.exe
+          mkdir -p dist/fang && ./$exe build --release --generic src/main.fang -o dist/fang/$exe && cp LICENSE README.md docs/LANGUAGE.md dist/fang/
+          cd dist/fang && ./$exe version && printf 'fn main() { print("hello from {platform()}") }\n' | ./$exe run - | grep "hello from ${{ matrix.target }}"
+          case "$GITHUB_REF" in refs/tags/v*) [ "$(./$exe version | tr -d '\r')" = "fang ${GITHUB_REF#refs/tags/v}" ] ;; esac
+          cd .. && if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip ../fang-${{ matrix.target }}.zip fang > /dev/null; else tar czf ../fang-${{ matrix.target }}.tar.gz fang; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: "fang-${{ matrix.target }}", path: "fang-${{ matrix.target }}.*", if-no-files-found: error }
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: cd files && sha256sum fang-* | tee SHA256SUMS
+      # says in public which commit and which run a file comes from: gh attestation verify FILE -R samer2373/fang
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: "files/fang-*" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v || index($0, v " ") == 1 { on = 1; next } /^## / { on = 0 } on' CHANGES.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fang ${GITHUB_REF_NAME#v}" --notes-file notes.md files/*
