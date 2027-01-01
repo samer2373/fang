@@ -1219,6 +1219,16 @@ fn Comp.gen_call(mut self, nd: Node, ret: i64) {
             }
         } else {
             let direct = not anymut and self.rest_pure(ad.next) and self.stable_mode(a) and self.path_in_frame(a)
+            if not direct and self.by_address(ad.ty) and self.can_lend(nd, a) {
+                let t = self.slot(8)
+                let m = self.mode(a)
+                self.lea(RAX, m)
+                self.store(mem(RBP, t), RAX)
+                modes.push(mem(RBP, t))
+                kinds.push(2)
+                a = ad.next
+                continue
+            }
             if direct { modes.push(self.mode(a)) } else {
                 let t = self.slot(max(self.types[ad.ty].size, 8))
                 self.into(a, t)
@@ -1867,6 +1877,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         .F64Bits => {
             self.gen(nd.a)
             self.rr(0x66, 1, 0x0F7E, 0, RAX)
+            self.one_nan(1, -2251799813685248, 0x7FF8000000000000)
         }
         .BitsF64 => {
             self.gen(nd.a)
@@ -1875,6 +1886,7 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         .F32Bits => {
             self.gen(nd.a)
             self.rr(0x66, 0, 0x0F7E, 0, RAX)
+            self.one_nan(0, 0xFFC00000, 0x7FC00000)
         }
         .BitsF32 => {
             self.gen(nd.a)
@@ -1883,6 +1895,13 @@ fn Comp.gen_intrin(mut self, nd: Node, off: i64) {
         else => {}
     }
     self.frame = save
+}
+// The processor makes a NaN with the sign set, the C compiler one without when it works it out beforehand. Who looks at the bits sees one and the same.
+fn Comp.one_nan(mut self, wide: i64, made: i64, want: i64) {
+    self.movi(RCX, made)
+    self.rr(0, wide, 0x3B, RAX, RCX)
+    self.movi(RCX, want)
+    self.rr(0, 1, 0x0F44, RAX, RCX)
 }
 // ---- statements ----
 fn Comp.stmts_x(mut self, first: i64) {
@@ -2615,6 +2634,7 @@ fn Comp.assign_regs(mut self, f: FnInst) {
 
 fn Comp.fn_x(mut self, i: i64) {
     let f = self.insts[i]
+    self.cur_inst = i
     self.cur_ret = f.ret
     self.labels.clear()
     self.labfix.clear()

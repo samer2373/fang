@@ -1,0 +1,88 @@
+// Large values, which may be handed over by address (src/lend.fang). What is planted against it is in table_lend.py.
+struct Big { n: i64, pad: [20]i64, name: str }
+struct Two { a: Big, b: Big, list: List<Big>, grid: [3]Big }
+enum Shape { None, One(Big), Pair(Big, Big) }
+fn make(n: i64) -> Big { return Big{n: n, pad: [n; 20], name: "b{n}"} }
+fn two() -> Two { return Two{a: make(1), b: make(2), list: [make(3), make(4)], grid: [make(5), make(6), make(7)]} }
+fn Big.sum(self) -> i64 {
+    var t = self.n
+    for i in 0..20 { t += self.pad[i] }
+    return t
+}
+fn Big.add(mut self, v: i64) -> i64 {
+    self.n += v
+    self.pad[19] += v
+    return self.n
+}
+fn order(a: Big, x: i64, b: Big, y: i64) -> i64 { return a.n * 1000 + x * 100 + b.n * 10 + y }
+fn swap(mut a: Big, b: Big) -> i64 {
+    let old = b.n
+    a = make(9)
+    return old * 10 + b.n
+}
+fn again(b: Big, d: i64) -> i64 { return if d == 0 { b.n } else { again(b, d - 1) + again(make(d), 0) } }
+fn change(b: Big) -> Big {
+    var c = b
+    c.n += 1
+    c.pad[0] = 50
+    return c
+}
+fn whole(xs: [30]i64) -> i64 { return xs[0] + xs[29] }
+fn area(s: Shape) -> i64 {
+    return match s { .None => 0, .One(b) => b.sum(), .Pair(a, b) => a.n * 10 + b.n }
+}
+fn maybe(b: ?Big) -> i64 { return if let x = b { x.n } else { -1 } }
+fn rounds(b: Big, mut out: List<i64>) { par for i in 0..out.len { out[i] = b.pad[i % 20] + b.n } }
+fn through(f: fn(Big, i64) -> i64, b: Big) -> i64 { return f(b, 5) }
+fn plus(b: Big, k: i64) -> i64 { return b.n + k }
+struct Keep { r: &mut Big }
+struct Names { xs: List<i64>, n: i64 }
+struct Hold { r: &mut Names }
+fn first(x: Names, mut w: Names) -> i64 {
+    w.xs[0] = 77
+    return x.xs[0]
+}
+fn of_hold(h: Hold) -> i64 {
+    let v = h.r
+    return first(v, mut h.r)
+}
+fn far(b: Big, k: Keep) -> i64 {
+    k.r.n = 70
+    return b.n
+}
+test "arguments are worked out from left to right, and keep what they were" {
+    var b = make(1)
+    assert order(b, b.add(1), b, b.add(1)) == 1000 + 200 + 20 + 3
+    assert swap(mut b, b) == 33
+    assert b.n == 9
+}
+test "places in lists, arrays and behind references" {
+    var t = two()
+    let i = args().len % 1
+    assert order(t.list[1], 0, t.grid[i + 2], 0) == 4070
+    assert swap(mut t.list[0], t.list[1]) == 44
+    assert swap(mut t.a, t.b) == 22 and t.a.n == 9 and t.b.n == 2
+    let r = new make(3)
+    assert far(r, Keep{r: r}) == 3 and r.n == 70
+}
+test "the result goes to where an argument came from" {
+    var b = make(1)
+    b = change(b)
+    b = change(b)
+    assert b.n == 3 and b.pad[0] == 50 and b.pad[1] == 1
+    var t = two()
+    t.a = change(t.a)
+    t.list[0] = change(t.list[1])
+    assert t.a.n == 2 and t.list[0].n == 5 and t.list[1].pad[0] == 4
+}
+test "arrays, enums, optionals, functions, threads, calls of itself" {
+    assert whole([4; 30]) == 8
+    assert area(.One(make(2))) == 42 and area(.Pair(make(3), make(4))) == 34 and area(.None) == 0
+    assert maybe(make(6)) == 6 and maybe(none) == -1
+    assert again(make(1), 5) == 1 + 1 + 2 + 3 + 4 + 5
+    assert through(plus, make(3)) == 8 and through(|b, k| b.n * k, make(3)) == 15
+    var out = [0; 1000]
+    rounds(make(7), mut out)
+    assert out[0] == 14 and out[999] == 14
+}
+test "a list behind a reference that was taken out of a parameter" { assert of_hold(Hold{r: new Names{xs: [1], n: 0}}) == 1 }

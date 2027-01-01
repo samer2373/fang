@@ -2,10 +2,13 @@
 
 ## 1.2.0
 
-Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same, but for two results that were wrong or never had a meaning:
+Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same, but for a few results that were wrong or never had a meaning:
 
 - A decimal of type `f32` (written in a program, from JSON, or an option) was rounded twice, and could end up beside the nearest value.
 - The order that `sort_by` or a key with several parts gives to data with NaN in it may be another one. `sort` and `sort_by_key` with one number put NaN where they did.
+- `f64_bits`, `f32_bits`, `hash` and `sorted` see one and the same default NaN, however it came about.
+- After `let v = o.r`, a call `f(v, mut o.r)` could show `f` the changed list. It gets the earlier one.
+- What is refused for safety, see below: odd archives, packages with links in them, types of more than 2 GB, some arguments for `.bat` files.
 
 For more kinds of programs:
 
@@ -52,6 +55,7 @@ Faster and smaller:
 - Chains such as `xs.filter(..).map(..).sum()` run as one loop without lists in between, up to 7 times faster. `xs = xs.filter(..)` works in the list itself.
 - Loops with computed indices (`a[i * n + j]`, strides, neighbours, small loops inside) check their indices once before the loop in release builds: matrix, image and big-number code runs
   1.4 to 4 times faster, with the same stops and messages. Overflow checks that can never fail are left out for numbers from smaller types.
+- Large structs are passed by address where nobody can notice, and checks take less room: the compiler checks programs about a quarter faster, and some programs run 4 to 10 % faster.
 - Floats with many digits are printed and read 60 to 80 times faster, also in JSON; the text and the value of every `f64` are the same as before.
 - Sorting is several times faster for texts, for `sort_by_key` with numbers and for lists with many equal values. Numbers that are nearly in order take about a tenth longer.
 - SHA-256 uses the processor's own instructions where it has them (8 times faster); HMAC, PBKDF2 and passwords gain too.

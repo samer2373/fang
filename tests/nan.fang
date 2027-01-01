@@ -1,0 +1,42 @@
+// One NaN for everybody who looks at the bits, whether the processor made it or the compiler worked it out beforehand, whose signs differ.
+fn hide(x: f64) -> f64 { return if args().len > 50 { x + 1.0 } else { x } }
+fn hide32(x: f32) -> f32 { return if args().len > 50 { x + 1.0 } else { x } }
+fn nans() -> List<f64> {
+    let z = 0.0
+    let inf = 1.0 / z
+    let made = hide(0.0) / hide(0.0)
+    let folded = z / z
+    return [folded, made, -folded, -made, inf - inf, sqrt(-1.0), sqrt(hide(-1.0)), hide(inf) * 0.0, made + 1.0, hide32(0.0) as f64 / hide(0.0)]
+}
+test "f64" {
+    for x in nans() {
+        assert x != x
+        assert f64_bits(x) == 0x7FF8000000000000
+        assert hash(x) == hash(0.0 / 0.0)
+        assert "{[3.0, x, 1.0, 2.0].sorted()}" == "[1.0, 2.0, 3.0, nan]"
+    }
+    var long: List<f64> = []
+    let all = nans()
+    for i in 0..3000 { long.push(if i % 300 == 7 { all[i / 300] } else { (i * 7 % 3000) as f64 - 100.0 }) }
+    let s = long.sorted()
+    for i in 1..2990 { assert s[i - 1] <= s[i] }
+    for i in 2990..3000 { assert s[i] != s[i] }
+}
+test "f32" {
+    let z: f32 = 0.0
+    let folded = z / z
+    let made = hide32(0.0) / hide32(0.0)
+    for x in [folded, made, -folded, -made, nans()[0] as f32, nans()[1] as f32] {
+        assert f32_bits(x) == 0x7FC00000
+        assert hash(x) == hash(folded)
+        let one: f32 = 1.0
+        let three: f32 = 3.0
+        let s = [three, x, one].sorted()
+        assert s[0] == one and s[1] == three and s[2] != s[2]
+    }
+}
+test "a NaN that carries something keeps it, and every other number its bits" {
+    for b in [0x7FF8000000000001, 0x7FF0000000000001, 0x7FF8000012345678, 1 << 63, 0, 0x3FF0000000000000, 0x7FF0000000000000] { assert f64_bits(bits_f64(b as u64)) == b as u64 }
+    assert f64_bits(bits_f64(0xFFF8 as u64 << 48 | 5)) == 0xFFF8 as u64 << 48 | 5
+    assert f32_bits(bits_f32(0xFFC00001)) == 0xFFC00001 and f32_bits(-hide32(0.0)) == 1 as u32 << 31
+}

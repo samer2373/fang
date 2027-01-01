@@ -884,6 +884,19 @@ __attribute__((cold, noinline)) static void rt_oom(i64 e) { if (!rt_syscall(1004
 COLD static void rt_oom(i64 e) { rt_set(1, rt_get(1) + 65536); rt_trap((str){(u8 *)"new", 3}, (str){(u8 *)"out of memory", 13}); }
 #endif
 COLD static void rt_slice(const char *at, i64 a, i64 b, i64 n) { (void)a; rt_set(39, 1); rt_here(); if ((u64)b > (u64)n) F@0(rt_text(at), b, n); rt_fail(at, "slice start is past its end"); }
+// how a check calls these: see src/stubs.fang
+#ifdef FANG_DEBUG
+#define RT_OVER rt_over
+#define RT_FAIL rt_fail
+#define RT_OOB rt_oob
+#define RT_SLICE rt_slice
+#else
+enum { rt_far = 0 };
+#define RT_OVER(at) do { if (rt_far) rt_over(at); t_ = at; goto uo_; } while (0)
+#define RT_FAIL(at, m) do { if (rt_far) rt_fail(at, m); t_ = at; m_ = m; goto uf_; } while (0)
+#define RT_OOB(at, i, n) do { if (rt_far) rt_oob(at, i, n); t_ = at; i_ = i; n_ = n; goto ub_; } while (0)
+#define RT_SLICE(at, a, b, n) do { if (rt_far) rt_slice(at, a, b, n); t_ = at; i_ = a; e_ = b; n_ = n; goto us_; } while (0)
+#endif
 // for loops that look back only at their end: is |x| + n * m at most `most`, does every product of numbers of these sizes fit?
 // see src/carry.fang: what clang makes of `a < b ? a : b` may be a jump
 #if RT_CPU == 0 && !defined(__wasm__)
@@ -1020,9 +1033,10 @@ static i64 rt_sha(i64 to, i64 p, i64 n) {
 #endif
 INL i64 rt_ctz(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 INL i64 rt_clz(u64 x) { return x ? __builtin_clzll(x) : 64; }
-INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r; }
+// the processor makes a NaN with the sign set, clang one without when it works it out beforehand: one and the same for who looks at the bits
+INL u64 rt_f64_bits(f64 x) { u64 r; __builtin_memcpy(&r, &x, 8); return r == 0xFFF8000000000000ull ? 0x7FF8000000000000ull : r; }
 INL f64 rt_bits_f64(u64 x) { f64 r; __builtin_memcpy(&r, &x, 8); return r; }
-INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r; }
+INL u32 rt_f32_bits(f32 x) { u32 r; __builtin_memcpy(&r, &x, 4); return r == 0xFFC00000u ? 0x7FC00000u : r; }
 INL f32 rt_bits_f32(u32 x) { f32 r; __builtin_memcpy(&r, &x, 4); return r; }
 INL b8 rt_overlap(void *a, i64 an, void *b, i64 bn) { return an > 0 && bn > 0 && (u8 *)a < (u8 *)b + bn && (u8 *)b < (u8 *)a + an; }
 #ifdef FANG_C

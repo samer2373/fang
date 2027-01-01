@@ -215,6 +215,13 @@ fn main() {{
 }}
 """)
 want = sum(len(f'{i},"name {i}",{i % 7}') + i % 7 for i in range(1000000))
+# What a program took at most: its exit code, what it said, KB. A small process starts it, as Linux counts the memory of who starts a program as the program's own.
+def most_memory(x):
+    r = subprocess.run([sys.executable, "-S", "-c", """import os, subprocess, sys
+p = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True); said = p.stdout.read(); _, code, used = os.wait4(p.pid, 0); p.returncode = code
+print(code, used.ru_maxrss); print(said, end="")""", x], capture_output=True, text=True, timeout=120)
+    first, _, said = r.stdout.partition("\n"); code, kb = first.split()
+    return int(code), said, int(kb)
 for m in ("--dev", "--release"):
     n += 1; subprocess.run([fang, "build", m, f"{tmp}/reads.fang", "-o", f"{tmp}/reads"], timeout=120)
     r = subprocess.run([f"{tmp}/reads"], capture_output=True, text=True, timeout=120); kb = 0
@@ -247,7 +254,7 @@ def script(name, *a):
     if r.returncode: bad.append(f"{name} {a}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
     took.append((time.time() - t, " ".join([name, *a])))
 scripts = [("http_unread_test.py", "--dev"), ("http_unread_test.py", "--release"), ("http_test.py", "--dev"), ("http_test.py", "--release"), ("http_test.py", "--release", "net,read,write"), ("http_work_test.py", "--dev"), ("http_work_test.py", "--release"), ("http_work_test.py", "--release", "net,read,write"), ("crash_test.py", "12"), ("permit_test.py", "--dev"), ("permit_test.py", "--release"), ("packages_test.py",), ("tricks_test.py",), ("mcp_test.py",), ("mcp_test.py", "--dev"), ("store_full_test.py", "--dev", "20"), ("store_full_test.py", "--release", "20", "4"), ("store_power_test.py", "5", "150"), ("http_slow_test.py", "--dev"), ("http_slow_test.py", "--release"), ("http_live_test.py", "--dev"), ("http_live_test.py", "--release"), ("http_live_test.py", "--release", "net,read,write"), ("../examples/chat/test.py",), ("../examples/stock/test.py", "1", "6000"), ("../examples/postgres/test.py",), ("bind_test.py",), ("library_test.py",), ("acme_test.py", "--dev"), ("acme_test.py", "--release"), ("postgres_test.py", "--dev"), ("postgres_test.py", "--release"), ("net_test.py", "--dev"), ("net_test.py", "--release"), ("net_test.py", "--release", "connect"), ("tls_test.py", "--dev"), ("tls_test.py", "--release", "connect"), ("https_test.py", "--dev"), ("https_test.py", "--release", "net,read"), ("over_tls.py", "http_test.py", "--release"), ("over_tls.py", "http_work_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--dev"), ("over_tls.py", "http_live_test.py", "--release"), ("over_tls.py", "http_slow_test.py", "--release"), ("live_test.py", "--dev"), ("live_test.py", "--release", "connect"), ("fetch_test.py", "--dev"), ("fetch_test.py", "--release", "connect"),
-    ("fuzz_math.py", "2000"), ("fuzz_sort.py", "60"), ("sha_test.py",), ("fuzz_find.py", "3000"), ("fuzz_floats.py", "20000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("table_values.py",), ("table_names.py",), ("table_fields.py", "--dev", "23"), ("table_fields.py", "--release", "401"), ("table_names.py", "--release", "20"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600"), ("fuzz_patterns.py", "300"), ("fuzz_rows.py", "120"), ("fuzz_tidy.py", "60"), ("fuzz_refs.py", "60"), ("fuzz_fields.py", "150"), ("fuzz_texts.py", "150"), ("fuzz_carry.py", "60"), ("fuzz_index.py", "20"), ("fuzz_chains.py", "25"), ("input_test.py", "--dev"), ("input_test.py", "--release"), ("storm.py",), ("fuzz_strangers.py", "10")]
+    ("fuzz_math.py", "2000"), ("fuzz_sort.py", "60"), ("sha_test.py",), ("fuzz_find.py", "3000"), ("fuzz_floats.py", "20000"), ("fuzz_values.py", "150"), ("fuzz_values.py", "60", "1", "scratch"), ("fuzz.py", "60"), ("fuzz_share.py", "150"), ("fuzz_views.py", "400"), ("fuzz_par.py", "300"), ("table_views.py",), ("table_lent.py",), ("table_lend.py", "--release", "167"), ("table_lend.py", "67"), ("table_apart.py",), ("table_reach.py",), ("table_race.py",), ("table_values.py",), ("table_names.py",), ("table_fields.py", "--dev", "23"), ("table_fields.py", "--release", "401"), ("table_names.py", "--release", "20"), ("pairs.py",), ("fuzz_sums.py", "25"), ("regex_test.py", "10000"), ("image_test.py", "600"), ("image_test.py", "1500", "2", "--release"), ("zip_test.py", "500"), ("zip_test.py", "300", "2", "--release"), ("regex_test.py", "5000", "2", "--release"), ("fuzz_syntax.py", "600"), ("fuzz_patterns.py", "300"), ("fuzz_rows.py", "120"), ("fuzz_tidy.py", "60"), ("fuzz_refs.py", "60"), ("fuzz_fields.py", "150"), ("fuzz_texts.py", "150"), ("fuzz_carry.py", "60"), ("fuzz_index.py", "20"), ("fuzz_chains.py", "25"), ("input_test.py", "--dev"), ("input_test.py", "--release"), ("storm.py",), ("fuzz_strangers.py", "10")]
 # many at once, but never more than half of the processors: some of them measure time
 n += len(scripts)
 with cf.ThreadPoolExecutor(max(4, min(10, (os.cpu_count() or 4) // 2))) as ex: list(ex.map(lambda a: script(*a), scripts))
@@ -353,8 +360,8 @@ for m in ("--dev", "--release"):
 # room that a list does not use yet: with FANG_MEMORY lists get less of it, so look at what the program really took
 if sys.platform == "linux":
     n += 1; subprocess.run([fang, "build", "--release", "--quiet", f"{here}/tidy_room.fang", "-o", f"{tmp}/w"])
-    p = subprocess.Popen([f"{tmp}/w"], stdout=subprocess.PIPE); said = p.stdout.read(); _, code, used = os.wait4(p.pid, 0); p.returncode = code
-    if code or said != b"3805075 111393271 50001\n" or used.ru_maxrss > 60 << 10: bad.append(f"a list with room in a loop: {code} {said} {used.ru_maxrss} KB")
+    code, said, kb = most_memory(f"{tmp}/w")
+    if code or said != "3805075 111393271 50001\n" or kb > 60 << 10: bad.append(f"a list with room in a loop: {code} {said} {kb} KB")
 # loops as people write them: each makes far more than 40 MB, and what it needs is little
 def gives_back(a):
     i, m, (name, src) = a; p = f"{tmp}/gb{i}{m}"; open(p + ".fang", "w", encoding="utf-8").write(src); out = []
