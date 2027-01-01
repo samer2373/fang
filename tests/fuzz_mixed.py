@@ -4,8 +4,9 @@ number through a `mut` argument, large values by address (src/lend.fang) that ho
 closures and tables, loops and recursion that give memory back (src/tidy.fang) around lists that move, what goes from round to round (src/carry.fang), chains
 without lists. Every kernel runs with the smallest lists that are large enough and those around that size. All builds must print the same, and stop at the same place.
 Built as --dev, --release, with FANG_TIDY=1, and in turn with FANG_CHAINS=off, with --no-prove, or with the C compiler's checks for addresses and undefined behaviour.
-usage: fuzz_mixed.py FANG COUNT [SEED] [--all] [--only=BUILD] [--first]      (--all: every program in all six ways; --only: just this one beside --dev; --first: stop at the first difference)"""
-import random, subprocess, sys, os, tempfile, concurrent.futures as cf
+usage: fuzz_mixed.py FANG COUNT [SEED] [--all] [--only=BUILD] [--first] [--seconds=N] [--like=OTHER_FANG]      (--all: every program in all six ways; --only: just this one beside --dev; --first: stop at the first difference;
+--like: what --dev of this compiler prints is right. Both backends ask src/lend.fang what may go by address, and would be wrong together: one of before that, like 1.0, is not)"""
+import random, subprocess, sys, os, tempfile, time, concurrent.futures as cf
 every = "--all" in sys.argv; only = [a[7:] for a in sys.argv if a.startswith("--only=")]; argv = [a for a in sys.argv if a[0] != "-"]
 fang, count = os.path.abspath(argv[1]), int(argv[2]); seed0 = int(argv[3]) if len(argv) > 3 else 1
 tmp = tempfile.mkdtemp(prefix="fang-mixed-"); KERNELS = 6
@@ -13,6 +14,8 @@ open(f"{tmp}/cc", "w").write('#!/bin/bash\na=(); for x in "$@"; do case "$x" in 
     'exec clang -DFANG_C=1 "${a[@]}" -O1 -fsanitize=address,undefined -fno-sanitize=signed-integer-overflow,pointer-overflow,function,nonnull-attribute,alignment -fno-sanitize-recover=all\n'); os.chmod(f"{tmp}/cc", 0o755)
 # name, flags, environment, whether the words must be the same too
 BUILDS = [("dev", ["--dev"], {}, True), ("release", ["--release"], {}, True), ("tidy", ["--release"], {"FANG_TIDY": "1"}, True)]
+like = [os.path.abspath(a[7:]) for a in sys.argv if a.startswith("--like=")]
+if like: BUILDS.insert(1, ("like", ["--dev"], {}, False))
 MORE = [("chains off", ["--release"], {"FANG_CHAINS": "off"}, False), ("no proofs", ["--release", "--no-prove"], {}, True), ("sanitized", ["--release"], {"FANG_CC": f"{tmp}/cc", "FANG_TRACE": "0"}, False)]
 HEAD = """struct Q { step: i64, n: i64, pad: [PAD]i64, xs: List<i64>, rows: List<List<i64>>, name: str, u: u32 }
 struct W { n: i64, pad: [12]i64 }
@@ -138,8 +141,12 @@ class G:
         return [f"t = t ^ {g.read()}"]
     def line(g, d=2):
         r = g.r
+        i = g.index(); v = g.new("v")
+        if g.calm < 1 and r.random() < .15:
+            p = g.some("ws[1]", "ws[y % 2]", "wd", "wr")
+            return [f"t = t +% " + g.some(f"seen({p}, mut {p}.n)", f"seen({p}, mut {p}.pad[3])", f"seen_in({p}, mut ws, {i})", f"seen_in(ws[1], mut ws, t)", f"seen_far(wr, wr, {g.some('xs', 'o.xs')}, 9)", f"seen_far({p}, wr, xs, {g.some('12', 'w')})")]
         if r.random() < g.calm: return g.plain(d)
-        k = r.randrange(35); i = g.index(); v = g.new("v")
+        k = r.randrange(34)
         if k == 0: return [f"{g.some('o.xs', 'xs', 'r.xs', 'g[1]', 'o.rows[1]', 'qs[1].xs')}.{g.some('push(t)', 'pop()', 'truncate(6)', 'push(' + i + ')')}"]
         if k == 1: return [f"{g.some('grow', 'shrink')}(mut {g.some('o', 'r', 'qs[1]', 'h.q', 'loc')}, {i})"]
         if k == 2: return [f"cut(mut {g.some('o.xs', 'xs', 'r.xs', 'g[1]', 'o.rows[y % 2]')})"]
@@ -161,15 +168,12 @@ class G:
         if k == 18: w = g.new("v"); return [f"var ({v}, {w}) = split({g.some('small', '4294967295')})", f"{v} = {v} / 2 + {w} as u32", f"small = {v} {g.some('+ 2147483392', '+ 2147483393', '>> 4')}"]
         if k == 19: return [f"let {v} = |x: u32| {{\n var a: u32 = {g.some('2', '9')}\n for c in 0..3 {{ a += x }}\n a }}", f"small = {v}({g.some('small', '1431655761', '1431655765', 'small % 99')})"]
         if k == 20: return [f"if {g.cond()} {{ most(mut small) }}"]
-        if k > 31:
+        if k > 29:
             # a number that just fits its type, or just does not
             if r.random() < .4: return [f"var {v}: u32 = {g.some('0', '7')}", g.some(f"most(mut {v})", f"if {g.cond()} {{ most(mut {v}) }}", f"if {g.cond()} {{ {v} = small }}"), f"small = {v} {g.some('+ 3', '* 9', '+ 1')}"]
             n = g.some(2, 3, 9, 15); a = (2**32 - 1) // n; rest = 2**32 - 1 - a * n
             return [f"var {v}: u32 = 0", f"for c in 0..{n} {{ {v} += {a} }}", f"small = {v} + {rest + g.some(0, 0, 0, 1)}"]
         if k == 28: return [f"t = t +% thin({g.big()}, {g.some('1', '2')})"]
-        if k in (30, 31):
-            p = g.some("ws[1]", "ws[y % 2]", "wd", "wr")
-            return [f"t = t +% " + g.some(f"seen({p}, mut {p}.n)", f"seen({p}, mut {p}.pad[3])", f"seen_in({p}, mut ws, {i})", f"seen_in(ws[1], mut ws, t)", f"seen_far(wr, wr, {g.some('xs', 'o.xs')}, 9)", f"seen_far({p}, wr, xs, {g.some('12', 'w')})")]
         if k == 21: p = g.some("xs", "o.xs", "loc.xs"); return [f"par for {v} in 0..{p}.len {{ {p}[{v}] = {p}[{v}] +% {g.some(v, 'off', 'y')} +% q.xs.len }}"]
         if k == 22: return [f"par for {v} in 0..{g.some('40', 'w', 'xs.len')} {{ small += {g.some('1', 'TAB[' + v + ' & 15]')} }}"]
         if k == 23: return [f"t = t +% pick<i64>({g.some('xs', 'q.xs', 'o.xs')}, {i}, 5)"]
@@ -179,7 +183,7 @@ class G:
         if k == 27 and d: return g.loop(d - 1)
         return [f"g.swap({g.some('0, 1', '1, 2', '0, 0')})"]
     def loop(g, d):
-        r = g.r; keep = list(g.names); pre = []; j = g.new("j"); calm = g.calm; g.calm = g.some(1, 1, .8, .5); g.calls = r.random() < .7
+        r = g.r; keep = list(g.names); pre = []; j = g.new("j"); calm = g.calm; g.calm = g.some(1, .9, .6, .35); g.calls = r.random() < .7
         of = g.of, g.to
         if r.random() < .6: x = r.choice(g.of); g.of = [x, x, r.choice(g.of)]; g.to = [x if x in g.to else r.choice(g.to)]
         k = r.random(); step = g.some("1", "1", "1", "2", "3", "q.step", "off", "-1"); g.names = [j] + ([r.choice(keep)] if keep and r.random() < .3 else [])
@@ -187,9 +191,11 @@ class G:
         if r.random() < .35: other = g.new("p"); pre.append(f"var {other} = {g.still()}"); g.names.append(other)
         body = [x for _ in range(g.some(1, 1, 2, 3)) for x in g.line(d)]
         # what the loop goes by changes in one of its rounds
-        if r.random() < .3:
+        if r.random() < .4:
             x = r.choice([p for p in g.of if p in LISTS] or ["xs"]); row = x[:-3] + "[1]" if x.endswith("[y]") else x
-            body.insert(g.some(0, len(body)), f"if {j} == {g.some('1', '5', '9', 'w - 2')} {{ " + g.some(*[f"cut(mut {row})"] * 4, f"{row}.truncate(4)", f"{row} = [t, t, t]", "g.swap(0, 1)", "shorter(mut g)", "shorter(mut o.rows)", "far(mut off)", "far(mut o.n)", "bump(mut w)", "far(mut r.n)", "q_cut(mut o)", "q_cut(mut r)", "q_cut(mut loc)") + " }")
+            if r.random() < .6: keep2, g.names = g.names, [j]; body = [f"t = t +% {g.read()}"]; g.names = keep2       # (little enough to be looked at ahead)
+            if x.endswith("s") or x.endswith("]"): body.append(f"t = t +% {x}[{g.some(j, j, f'{j} + {g.still()}')}]")
+            body.insert(0, f"if {j} == {g.some('1', '5', '9', 'w - 2')} {{ " + g.some(*[f"cut(mut {row})"] * 4, f"{row}.truncate(4)", f"{row} = [t, t, t]", "let was = g[0]\n g[0] = g[1]\n g[1] = was", "shorter(mut g)", "shorter(mut o.rows)", "far(mut off)", "far(mut o.n)", "bump(mut w)", "far(mut r.n)", "q_cut(mut o)", "q_cut(mut r)", "q_cut(mut loc)") + " }")
         if other: body.insert(g.some(0, len(body)), f"{other} {g.some('+=', '+=', '-=')} {g.some('1', '1', '2', 'off', 'q.step')}")
         hi = g.some("w", "w", "m", "xs.len", "q.xs.len", "o.xs.len", "w + off", "11", "12", "13", "r.n + w", "q.rows[1].len")
         g.names = [j] + ([other] if other else [])          # (the others begin inside the loop)
@@ -207,7 +213,7 @@ class G:
         r = g.r; g.calm = .5; g.names = ["y"]; g.calls = True
         g.to = ["o.xs", "xs", "r.xs", "g[1]", "g[y]", "o.rows[1]", "arr", "loc.xs", "loc.rows[y]", "o.pad", "qs[1].xs", "h.q.xs"]; g.of = g.to + ["q.xs", "q.xs", "q.rows[1]", "v", "v", "sub", "q.pad", "q.rows[y]"]
         body = []
-        for _ in range(g.some(1, 1, 2)): body += g.loop(g.some(1, 1, 2)) + ['print("{y} {t} {small} {sum(xs)} {sum(g[0])} {sum(g[1])} {show(o)} {show(r)} {show(loc)}")']
+        for _ in range(g.some(1, 2, 3)): body += g.loop(g.some(1, 1, 2)) + ['print("{y} {t} {small} {sum(xs)} {sum(g[0])} {sum(g[1])} {show(o)} {show(r)} {show(loc)}")']
         src = "\n".join(body)
         return f"""fn k{n}(q: Q, mut o: Q, r: &mut Q, v: []i64, w0: i64, off0: i64, m0: i64, rounds: i64) -> i64 {{
 var t = 1
@@ -236,28 +242,30 @@ def program(seed):
     r = random.Random(seed); head = HEAD.replace("PAD", str(r.choice([4, 4, 12, 40]))).replace("TABLE", ", ".join(str(r.choice([0, 1, 9, 255, 65535, 3, 4294967295 if r.random() < .2 else 7])) for _ in range(16)))
     g = G(r); src = head + "".join(g.kernel(i) for i in range(KERNELS))
     return src + "fn main() {\nlet n = args()[1..].map(|x| x.parse_int()!)\nlet a = fresh(n[5])\nvar b = a\nlet r = new fresh(n[5])\nlet v = mk(n[5] + 1, 2)\n" + "".join(f"if n[0] == {i} {{ print(k{i}(a, mut b, r, v, n[1], n[2], n[3], n[4])) }}\n" for i in range(KERNELS)) + "}\n"
+until = time.time() + int(([a[10:] for a in sys.argv if a.startswith("--seconds=")] or ["1000000"])[0])
 def one(seed):
-    r = random.Random(seed * 7 + 1); p = f"{tmp}/m{seed}.fang"; builds = [BUILDS[0]] + [b for b in BUILDS + MORE if b[0] in only] if only else BUILDS + (MORE if every else [MORE[seed % 3]]); open(p, "w").write(program(seed)); exe = []
+    if time.time() > until: return "left", "", ""
+    r = random.Random(seed * 7 + 1); p = f"{tmp}/m{seed}.fang"; builds = [BUILDS[0]] + [b for b in BUILDS + MORE if b[0] in only or b[0] == "like"] if only else BUILDS + (MORE if every else [MORE[seed % 3]]); open(p, "w").write(program(seed)); exe = []
     try:
         for j, (name, flags, env, _) in enumerate(builds):
-            x = f"{tmp}/{seed}-{j}"; q = subprocess.run([fang, "build", *flags, p, "-o", x], capture_output=True, text=True, env={**os.environ, **env}, timeout=120)
+            x = f"{tmp}/{seed}-{j}"; q = subprocess.run([like[0] if name == "like" else fang, "build", *flags, p, "-o", x], capture_output=True, text=True, env={**os.environ, **env}, timeout=120)
             if q.returncode: return ("refused" if j == 0 and "error" in q.stderr else "crash"), p, name + ": " + (q.stdout + q.stderr)[-900:]
             exe.append(x)
         res = [0, 0]
         for i in range(KERNELS):
-            for _ in range(4):
+            for _ in range(6):
                 w = r.choice([0, 7, 10, 11, 12, 13, 14, 20, 33]); off = r.choice([0, 0, 1, 1, 2, 3, -1]); m = r.choice([w, 1, 12, 13, 30]); big = r.random(); rounds = r.choice([1, 2, 3])
                 if big < .08: off = r.choice([2**63 - 1, 2**63 - 9, -2**63, 2**62, 2**32 - 2, 2**31 - 5])
                 elif big < .12: m = r.choice([2**63 - 1, 2**62 + 1])
                 def run(x, size, most=15):
                     q = subprocess.run([x, *map(str, (i, w, off, m, rounds, size))], capture_output=True, text=True, timeout=most, env={**os.environ, "FANG_MEMORY": "300"}, errors="replace"); return q.returncode, q.stdout, q.stderr
                 try:
-                    lo, hi = 0, 200; fits = run(exe[0], hi, 1)[0] == 0
+                    lo, hi = 0, 200; fits = run(exe[0], hi, .2)[0] == 0
                     while fits and hi - lo > 1:
-                        mid = (lo + hi) // 2; lo, hi = (lo, mid) if run(exe[0], mid, 1)[0] == 0 else (mid, hi)
+                        mid = (lo + hi) // 2; lo, hi = (lo, mid) if run(exe[0], mid, .2)[0] == 0 else (mid, hi)
                     for size in ([hi, hi - 1, hi - 2, hi + 1] if fits else [w * 3, 40, 200]):
                         if size < 1: continue
-                        want = run(exe[0], size, 1); res[want[0] != 0] += 1
+                        want = run(exe[0], size, .3); res[want[0] != 0] += 1
                         for (name, _, _, words), x in zip(builds[1:], exe[1:]):
                             got = run(x, size)
                             if got[:2] != want[:2] or words and got[2] != want[2] or got[0] not in (0, 101): return "diff", p, f"{name}, kernel {i}: {w} {off} {m} {rounds} {size}\n{str(want)[-500:]}\n{str(got)[-900:]}"
@@ -272,10 +280,10 @@ if __name__ == "__main__":
         for kind, p, msg in ex.map(one, range(seed0, seed0 + count)):
             stat[kind] = stat.get(kind, 0) + 1
             if kind == "ok": runs = [runs[0] + p[0], runs[1] + p[1]]
-            else:
+            elif kind != "left":
                 shown[kind] = shown.get(kind, 0) + 1
                 if shown[kind] <= (4 if kind != "refused" else 1) or "-v" in sys.argv: print(kind, p, msg, flush=True)
                 if kind in ("diff", "crash") and "--first" in sys.argv: ex.shutdown(wait=False, cancel_futures=True); break
     bad = stat.get("diff", 0) + stat.get("crash", 0)
     if not bad: subprocess.run(["rm", "-rf", tmp])
-    print(f"{stat.get('ok', 0)} of {count} mixed programs agree in all builds, {stat.get('refused', 0)} refused, {stat.get('slow', 0)} too slow, {bad} differ; {runs[0]} runs gave a result, {runs[1]} stopped"); sys.exit(bad != 0 or stat.get("refused", 0) > count // 4)
+    count -= stat.get("left", 0); print(f"{stat.get('ok', 0)} of {count} mixed programs agree in all builds, {stat.get('refused', 0)} refused, {stat.get('slow', 0)} too slow, {bad} differ; {runs[0]} runs gave a result, {runs[1]} stopped"); sys.exit(bad != 0 or stat.get("refused", 0) > count // 4)
