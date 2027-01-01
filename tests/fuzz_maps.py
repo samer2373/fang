@@ -42,6 +42,21 @@ fn take(m: Map<K, V>, ks: List<K>, vs: List<V>) -> i64 {
     for v in vs { s = (s * 31 + v as i64) % 1000003 }
     return s
 }
+fn some(n: i64, by: i64) -> Set<K> {
+    var s = Set<K>{}
+    for i in 0..n { s.add((i * by) as K) }
+    return s
+}
+fn add(mut s: Set<K>, n: i64) -> i64 {
+    for i in 0..n { s.add((300 + s.len() * 2) as K) }
+    return n
+}
+fn see(s: Set<K>, n: i64) -> i64 {
+    var t = n * 31 + s.len()
+    for x in s.items() { t = (t * 31 + x as i64) % 1000003 }
+    for i in 0..60 { t = (t * 2 + if s.has((i * 7) as K) { 1 } else { 0 }) % 1000003 }
+    return t
+}
 fn fresh(n: i64) -> Map<K, V> {
     var m: Map<K, V> = {}
     for i in 0..n { m[i as K] = (i * 5) as V }
@@ -72,7 +87,7 @@ class G:
         if k == 10: return f"sum_box(x, {g.call('x.m')})"
         return f"{p}.keys.map(|k| k as i64 + {c if r.random() < .0 else r.randint(0, 9)}).len"
     def stmt(g, d):
-        r = g.r; p = g.place(); q = g.place(); g.n += 1; i = g.n; k = r.randint(0, 17); deep = lambda m: "".join(g.stmt(d + 1) for _ in range(r.randint(1, m)))
+        r = g.r; p = g.place(); q = g.place(); g.n += 1; i = g.n; k = r.randint(0, 21); deep = lambda m: "".join(g.stmt(d + 1) for _ in range(r.randint(1, m)))
         if k < 4: return f"s = (s * 31 + {g.val()}) % 1000003\n"
         if k == 4: return f"{p} = {q}\n"
         if k == 5: return f"let c{i} = {p}\nlet k{i} = {p}.keys\nlet v{i} = {p}.vals\n{deep(2)}{g.call(p)}\ns += take(c{i}, k{i}, v{i})\n"
@@ -87,12 +102,16 @@ class G:
         if k == 14: return f"{p}[{r.randint(0, 9)} as K, 0 as V] += {g.call(p)} as V\n"
         if k == 15: return f"{p}.clear()\n{g.call(p)}\n"
         if k == 16: return f"({p}, {q}) = ({q}, {p})\n" if p != q else f"let t{i} = ({p}, {g.call(p)}, {p})\ns += sum(t{i}.0, t{i}.1) + sum(t{i}.2, 1)\n"
+        if k > 17:
+            a, b = r.choice([("p", "q"), ("q", "p"), ("p", "p")]); c = f"add(mut {a}, {g.size()})"      # (up to 1.2.0 `union` changed the set that it was called on)
+            return (f"{a} = {b}\n" if k == 18 else f"let c{i} = {a}\n{c}\ns += see(c{i}, {c})\n" if k == 19 else f"s += see({a}, {c}) + see({a}.{r.choice(['common', 'without'] if other else ['common', 'without', 'union', 'union'])}({b}), 1)\n"
+                if k == 20 else f"for x in {a}.items() {{\n if x as i64 > 20 {{ {b}.remove(x) }} else {{ {c} }}\n if {a}.len() > 900 {{ {a} = some(3, 7) }}\n}}\n")
         return f"{g.call(p)}\n"
     def program(g):
         r = g.r; K = r.choice(["i64", "i64", "u64", "i32", "u16", "f64", "f32"]); V = r.choice(["i64", "i64", "f64", "i32", "u16", "f32"])
-        body = f"var a = fresh({g.size()})\nvar b = fresh({g.size()})\nvar x = Box{{m: a}}\nvar l = [fresh({g.size()}), b]\nlet f = new Far{{b: x, all: [b]}}\nvar mm: Map<i64, Map<K, V>> = {{}}\nmm[1] = a\nvar s = 0\n"
+        body = f"var a = fresh({g.size()})\nvar b = fresh({g.size()})\nvar x = Box{{m: a}}\nvar l = [fresh({g.size()}), b]\nlet f = new Far{{b: x, all: [b]}}\nvar mm: Map<i64, Map<K, V>> = {{}}\nmm[1] = a\nvar s = 0\nvar p = some({g.size()}, 7)\nvar q = some({g.size()}, 3)\n"
         for _ in range(r.randint(3, 9)): body += g.stmt(0) + "print(\"{s}\")\ns = s % 1000003\n"
-        body += "print(\"{sum(a, 1)} {sum(b, 1)} {sum(x.m, 1)} {sum_all(l, 1)} {sum(f.b.m, 1)} {sum_all(f.all, 1)} {sum(mm[1], 1)}\")\n"
+        body += "print(\"{sum(a, 1)} {sum(b, 1)} {sum(x.m, 1)} {sum_all(l, 1)} {sum(f.b.m, 1)} {sum_all(f.all, 1)} {sum(mm[1], 1)} {see(p, 1)} {see(q, 1)}\")\n"
         import re
         return re.sub(r"\bK\b", K, re.sub(r"\bV\b", V, HEAD + "fn main() {\n" + body + "}\n"))
 def one(i):
