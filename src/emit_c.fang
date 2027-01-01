@@ -89,13 +89,14 @@ fn Comp.emit_type(mut self, t: i64) {
                 let f = self.fields[ty.fields + i]
                 for j in 0..f.nptys { self.emit_type(self.tylist[f.ptys + j * 2]) }
             }
-            // each variant begins with the number too, so that what it holds can use the gap behind it
+            // where the number leaves a gap each variant begins with it too, so that what it holds can use the gap
+            let gap = ty.tag < ty.align
             let tag = if ty.tag == 8 { "i64" } else { "u{ty.tag * 8}" }
-            self.w("struct T{t} \{ union \{ {tag} tag; union \{ ")
+            self.w(if gap { "struct T{t} \{ union \{ {tag} tag; union \{ " } else { "struct T{t} \{ {tag} tag; union \{ " })
             for i in 0..ty.nfields {
                 let f = self.fields[ty.fields + i]
                 if f.nptys > 0 {
-                    self.w("struct \{ {tag} n; ")
+                    self.w(if gap { "struct \{ {tag} n; " } else { "struct \{ " })
                     for al in [1, 2, 4, 8] {
                         for j in 0..f.nptys {
                             let pt = self.tylist[f.ptys + j * 2] as i64
@@ -107,7 +108,7 @@ fn Comp.emit_type(mut self, t: i64) {
                     self.w("\} v{i}; ")
                 }
             }
-            self.w("\} u; \}; \};\n")
+            self.w(if gap { "\} u; \}; \};\n" } else { "\} u; \};\n" })
         }
         .Fn => {
             self.w("typedef void *T{t};\n")      // points to the function's address, which what a lambda took along follows
@@ -827,16 +828,10 @@ fn Comp.there_c(mut self, t: i64) -> str {
     let e = self.types[t].elem as i64
     return if self.niche(e).kind == 0 { ".has" } else { ".v{self.niche_c(e)}" }
 }
-// Of the enum that `niche_c` leads to
-fn Comp.variants(self, t: i64) -> i64 {
-    let ty = self.types[t]
-    return if ty.kind == TyK.Struct { self.variants(self.fields[ty.fields + ty.spare - 1].ty) } else { ty.nfields as i64 }
-}
 fn Comp.niche_c(self, t: i64) -> str {
     let ty = self.types[t]
     return match ty.kind {
         .Str, .Slice => ".p",
-        .Enum => if ty.bits != 0 { "" } else { ".tag" },
         .Struct => ".f{ty.spare - 1}{self.niche_c(self.fields[ty.fields + ty.spare - 1].ty)}",
         else => "",
     }
@@ -854,13 +849,7 @@ fn Comp.inner_c(mut self, t: i64, o: str) {
         self.w(")({o}-1))")
         return
     }
-    if self.niche(e).kind != COUNTS {
-        self.w("{o}.v")
-        return
-    }
-    self.w("(\{ ")
-    self.cty(e)
-    self.w(" v_={o}.v; v_{self.niche_c(e)}--; v_; \})")
+    self.w("{o}.v")
 }
 fn Comp.wrap_c(mut self, nd: Node) {
     let e = self.types[nd.ty].elem as i64
@@ -888,14 +877,7 @@ fn Comp.wrap_c(mut self, nd: Node) {
     let at = self.niche_c(e)
     self.w("(\{ T{nd.ty} w{k}=\{")
     self.ex(nd.a)
-    if kind == NULL_EMPTY {
-        self.w("\}; if(!w{k}.v{at}) w{k}.v{at}=(void*)rt_empty; w{k}; \})")
-        return
-    }
-    self.w("\}; ")
-    // clang does not know that there are only so many variants, and that this is not `none` therefore
-    if self.nodes[nd.a].kind != NK.Ctor { self.w("__builtin_assume((u64)w{k}.v{at}<{self.variants(e)}); ") }
-    self.w("w{k}.v{at}++; w{k}; \})")
+    self.w("\}; if(!w{k}.v{at}) w{k}.v{at}=(void*)rt_empty; w{k}; \})")
 }
 
 fn Comp.array_lit_c(mut self, nd: Node) {

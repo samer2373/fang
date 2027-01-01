@@ -301,27 +301,24 @@ fn Comp.flat(self, t: i64) -> bool {
     }
 }
 
-// What no value of a type ever looks like, so that an optional needs no flag: 0 in the `size` bytes at `off`, and for the whole optional to be zeros
+// What no value of a type ever looks like, so that an optional needs no flag: 0 in the 8 bytes at `off`, and for the whole optional to be zeros
 // (as fresh memory is) is `none` always. `kind` 0: there is nothing like that.
-struct Niche { kind: i64, off: i64, size: i64 }
+// The number of a variant would do as well, one higher in the optional. But to change a number within something larger that was just copied makes `pop` of a list
+// of such enums a tenth slower, so only enums and bools that are numbers themselves are counted like that: see `counts`.
+struct Niche { kind: i64, off: i64 }
 const NEVER_NULL = 1    // a reference or a function
 const NULL_EMPTY = 2    // a text or slice: where it is empty its pointer may be 0, and then `Wrap` lets it point to something
-const COUNTS = 3        // the number of a variant: in the optional it is one higher
 fn Comp.niche(self, t: i64) -> Niche {
     let ty = self.types[t]
     if self.bad_layout { return Niche{} }
     return match ty.kind {
-        .Ref, .Fn => Niche{kind: NEVER_NULL, size: 8},
-        .Str, .Slice => Niche{kind: NULL_EMPTY, size: 8},
-        .Enum => {
-            let w = if ty.bits != 0 { ty.size } else { ty.tag } as i64
-            if w < 8 and ty.nfields as i64 >= 1 << (w * 8) { Niche{} } else { Niche{kind: COUNTS, size: w} }
-        }
+        .Ref, .Fn => Niche{kind: NEVER_NULL},
+        .Str, .Slice => Niche{kind: NULL_EMPTY},
         .Struct => {
             if ty.spare == 0 { return Niche{} }
             let f = self.fields[ty.fields + ty.spare - 1]
             let n = self.niche(f.ty)
-            Niche{kind: n.kind, off: f.off + n.off, size: n.size}
+            Niche{kind: n.kind, off: f.off + n.off}
         }
         else => Niche{},
     }

@@ -443,7 +443,7 @@ fn Comp.scaled(mut self, m: AM, es: i64) -> AM {
 // ---- optionals, see `Comp.niche` ----
 // A number of `size` bytes as an operand: with its prefixes and the opcode that is `op` for one byte and `op + 1` for more
 fn Comp.sized_op(mut self, op: i64, reg: i64, m: AM, size: i64) { self.rm(if size == 2 { 0x66 } else { 0 }, if size == 8 { 1 } else { 0 }, if size == 1 { op } else { op + 1 }, reg, m, size == 1) }
-// op: 0 add, 5 sub, 7 cmp
+// op: 7 cmp
 fn Comp.by_small(mut self, op: i64, m: AM, size: i64, v: i64) {
     self.rm(if size == 2 { 0x66 } else { 0 }, if size == 8 { 1 } else { 0 }, if size == 1 { 0x80 } else { 0x83 }, op, m, false)
     self.b(v)
@@ -457,19 +457,13 @@ fn Comp.inner_at(self, t: i64) -> i64 { return if self.niche(self.types[t].elem)
 // Compares what tells `none`, at `m`, with 0.
 fn Comp.ask_there(mut self, t: i64, m: AM) {
     let n = self.niche(self.types[t].elem)
-    self.by_small(7, m.plus(n.off), max(n.size, 1), 0)
-}
-// The value was copied from an optional of type `t` to `m`.
-fn Comp.taken_out(mut self, t: i64, m: AM) {
-    let n = self.niche(self.types[t].elem)
-    if n.kind == COUNTS { self.by_small(5, m.plus(n.off), n.size, 1) }
+    self.by_small(7, m.plus(n.off), if n.kind == 0 { 1 } else { 8 }, 0)
 }
 // The value in the optional at `m`, which is not `none`, into rax or xmm0
 fn Comp.inner_x(mut self, t: i64, m: AM) { self.load_ty(self.types[t].elem, 0, m.plus(self.inner_at(t))) }
 // and into the frame
 fn Comp.inner_into(mut self, t: i64, m: AM, off: i64) {
     self.copy_mem(mem(RBP, off), m.plus(self.inner_at(t)), self.types[self.types[t].elem].size)
-    self.taken_out(t, mem(RBP, off))
 }
 // An optional that is a number, in rax: to its value
 fn Comp.less_one(mut self, t: i64) { if self.counts(t) { self.alu_i(5, RAX, 1) } }
@@ -1377,7 +1371,7 @@ fn Comp.ret_none(mut self) {
     if self.is_scalar(self.cur_ret) { self.movi(RAX, 0) } else {
         let n = self.niche(self.types[self.cur_ret].elem)
         self.load(RAX, mem(RBP, self.retslot))
-        self.set_small(mem(RAX, n.off), max(n.size, 1), 0)
+        self.set_small(mem(RAX, n.off), if n.kind == 0 { 1 } else { 8 }, 0)
     }
     self.leave_x(0)
     self.jmp(self.retlabel)
@@ -1498,7 +1492,6 @@ fn Comp.into(mut self, n: i64, off: i64) {
             self.put(nd.a, off + self.inner_at(nd.ty))
             let n = self.niche(ty.elem)
             if n.kind == 0 { self.set_small(mem(RBP, off), 1, 1) }
-            if n.kind == COUNTS { self.by_small(0, mem(RBP, off + n.off), n.size, 1) }
             if n.kind == NULL_EMPTY and self.nodes[nd.a].kind != NK.Str {
                 let full = self.label()
                 self.by_small(7, mem(RBP, off + n.off), 8, 0)
