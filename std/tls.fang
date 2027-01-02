@@ -1217,6 +1217,8 @@ fn __rsa_key(d: str) -> ?PrivateKey {
     let half = x[3].len
     if x[0].len < 256 or x[0].len > 1024 or x[0][0] < 128 or x[4].len != half or half * 2 != x[0].len or half % 8 != 0 or x[1].len == 0 or x[1].len > 4 { return none }
     if (x[3][half - 1] & 1) == 0 or (x[4][half - 1] & 1) == 0 or x[5].len > half or x[6].len > half or x[7].len > half { return none }
+    // all as long as they can be: how long a secret number is without zeros in front would show in the time that `sign` takes
+    for i in 5..8 { x[i] = "{"\0".repeat(half - x[i].len)}{x[i]}" }
     let open = __der(0x30, "{from_hex("300d06092a864886f70d0101010500")!.str()}{__der(3, "\0{__der(0x30, "{__der_number(x[0])}{__der_number(x[1])}")}")}")
     return PrivateKey{open: open, numbers: x}
 }

@@ -2,9 +2,9 @@
 """Do the steps of the cryptography depend on a secret? The source looks as if they did not, but clang may make a jump of a mask, so this asks the
 optimized program: clang reports every block that runs and every address that is read or written, and for different secrets all must be the same.
 usage: steady_test.py FANG   (needs clang; for Linux on x64 and arm64)"""
-import os, random, re, shutil, subprocess, sys, tempfile, platform
+import base64, os, random, re, shutil, subprocess, sys, tempfile, platform
 fang = os.path.abspath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__)); bad = []; n = 0
-if sys.platform != "linux" or not shutil.which("clang") or not shutil.which("openssl") or not shutil.which("setarch"): print("not here: needs Linux, clang and openssl"); sys.exit(0)
+if sys.platform != "linux" or not shutil.which("clang") or not shutil.which("setarch"): print("not here: needs Linux and clang"); sys.exit(0)
 SPY = '''
 #define NC __attribute__((no_sanitize("coverage"), noinline, used))
 static u64 hp, ha, np, na; static int on;
@@ -18,10 +18,13 @@ with tempfile.TemporaryDirectory() as d:
     c = subprocess.run([fang, "emit-c", f"{here}/steady.fang"], capture_output=True, text=True, env={**os.environ, "FANG_INSIDE": "1"}).stdout
     table = re.search(r"\((l\d+)\)\.f1==0ll\)\?0ll:1234567891011ll", c)[1]; c = c.replace("1234567891011ll", f"(i64)({table}.f0.p)")
     me = re.search(r"static i64 (F\d+)\(void\)\{[ {]*return rt_syscall\(39ll", c); c = c.replace(me[0], me[0].replace("return", "mark(); return")); at = re.search(rf"\n[^\n]*\b{me[1]}\(void\)", c).start(); open(f"{d}/p.c", "w").write(c[:at] + SPY + c[at:])
-    # three keys of RSA whose numbers are equally long, so that they lie at the same places
-    def sizes(pem): return tuple(re.findall(r"l=\s*(\d+) prim: INTEGER", subprocess.run(["openssl", "asn1parse"], input=pem, capture_output=True, check=True).stdout.decode()))
-    alike = {}; keys = []
-    while len(keys) < 3: k = subprocess.run(["openssl", "genrsa", "-traditional", "2048"], capture_output=True, check=True).stdout; keys = alike.setdefault(sizes(k), []); keys.append(k)
+    # Keys of RSA with numbers of every kind, also such that begin with zeros. In the file all are written equally long, so that they lie at the same places.
+    def der(kind, b): return bytes([kind]) + (bytes([len(b)]) if len(b) < 128 else b"\x82" + len(b).to_bytes(2, "big")) + b
+    def rsa(p, q, *rest):
+        n = [p * q, 65537, 1 << 2047, p, q, *rest]; b = base64.encodebytes(der(0x30, der(2, b"\0") + b"".join(der(2, x.to_bytes(257 if i in (0, 2) else 3 if i == 1 else 129, "big")) for i, x in enumerate(n)))).decode()
+        return f"-----BEGIN RSA PRIVATE KEY-----\n{b}-----END RSA PRIVATE KEY-----\n".encode()
+    top = 1 << 1023; g = random.Random(4); odd = lambda: g.getrandbits(1024) | 3 << 1022 | 1
+    keys = [rsa(odd(), odd(), *(g.getrandbits(k) for _ in range(3))) for k in (1020, 1020, 1015, 1008, 900, 8)] + [rsa(top | 2 * top - 1, 3 * top // 2 + 1, 1, top - 1, top // 2), rsa(3 * top // 2 + 1, 2 * top - 1, top - 1, 1, 1)]
     r = random.Random(3); secrets = [b"\x7f" + b"\xff" * 95, b"\1" + bytes(95), bytes(range(1, 97)), b"\x80" * 8 + bytes(80) + b"abcdefgh", r.randbytes(96), r.randbytes(96)]
     for cpu in (["-march=native", "-march=x86-64-v2"] if platform.machine() == "x86_64" else ["-mcpu=native"]):
         # (the same switches as src/main.fang)

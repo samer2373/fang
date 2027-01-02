@@ -11,7 +11,22 @@ struct Profile { samples: i64, work_ns: i64, outside: i64, full: bool, lines: Li
 // Is the frame given back already? The notes do not say this about the end of a function.
 fn leaves(s: str, at: i64, arm: bool) -> bool {
     if at < 1 or at + 4 > s.len { return false }
-    if arm { return s[at] == 0xC0 and s[at + 1] == 3 and s[at + 2] == 0x5F and s[at + 3] == 0xD6 }
+    if arm {
+        // `ret`, or what stands right behind the instruction that takes x29 and x30 back from the stack: a jump into another function, say
+        var i = at
+        for k in 0..6 {
+            if i < 0 { return false }
+            let x = s[i] as i64 | s[i + 1] as i64 << 8 | s[i + 2] as i64 << 16 | s[i + 3] as i64 << 24
+            if k == 0 and x == 0xD65F03C0 { return true }
+            if k > 0 {
+                if x & 0xFFC07FFF == 0xA8C07BFD or x & 0xFFC07FFF == 0xA9407BFD { return true }
+                // every kind of jump
+                if x & 0x1C000000 == 0x14000000 { return false }
+            }
+            i -= 4
+        }
+        return false
+    }
     return s[at] == 0xC3 or s[at - 1] == 0x5D and (s[at] == 0xE9 or s[at] == 0xEB or s[at] == 0xC5 and s[at + 1] == 0xF8 and s[at + 2] == 0x77)
 }
 struct Other { name: str, n: i64 }

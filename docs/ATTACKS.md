@@ -71,7 +71,7 @@ The worst of what was there in 1.0 and 1.1:
 - A project or package from a stranger could start programs, or write outside its folder, when `fang add` or `fang check --locked` looked at it; and changed code could pass `--locked`.
 - While this version was made, its new speed work was attacked on its own and together (`tests/fuzz_mixed.py`, `tests/fuzz_index.py`). One missing index check turned up, in a loop where the list was also handed to a call
   as `mut`. It was repaired before any release.
-- RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code.
+- RSA signing took steps that depended on the private key, because clang made a branch out of a mask. `tests/steady_test.py` now watches every step of the optimized code. Until 1.3 a secret number that began with a zero byte still saved one step.
 
 What was left open at first, and is now settled:
 

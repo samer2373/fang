@@ -10,6 +10,7 @@ Nothing to change in your programs: what 1.0 accepts, this version accepts. Resu
 - `show(xs[0..3], grow(mut xs))` no longer depends on how much room the list had: the slice shows what was written until the list grew. A loop that grows a long list in this very way in each round is slower, as the list then moves each time.
 - A `Map` written as its two lists stops at once if their lengths differ, and its keys are found.
 - `pbkdf2` and `check_password` run in `par for` again, as in 1.0.
+- `fang profile` on Linux for arm64 counted up to a tenth of the time as outside of the program.
 
 Safer:
 
@@ -20,6 +21,7 @@ Safer:
 - `srv.only_hosts(names)` refuses requests for other names with 421, so that no web page can reach a server on your computer through a name of its own (DNS rebinding). `fang new` writes it; add it to servers that listen for this computer only.
 - `find_all`, `replace` and `split` of std/regex take time in proportion to the text, for every expression.
 - `fang bind` leaves out macros that double each other, and limits the time and memory of the C compiler.
+- Signing with an RSA key took a step less for each secret number of the key that begins with a zero byte, as about one key in a hundred has one. Now every key of one size takes the same steps.
 
 Faster:
 

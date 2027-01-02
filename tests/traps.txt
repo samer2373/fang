@@ -331,6 +331,8 @@ fn main() {
     let b = [9223372036854775800; 40]
     let c = [8 as u8; 40]
     for i in 0..40 { a[i] = c[i] as i64 + b[i] }
+}
+### integer overflow
 // arms of a `match` that do nearly the same look up what they add: the upper half of `u64` is not below zero
 fn bump(k: i64, from: u64) -> u64 {
     var a = from
