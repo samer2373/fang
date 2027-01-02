@@ -15,7 +15,7 @@
 
 ## First things for what comes next
 
-Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[j - 1], ...)`) keep it in a register. Done in 1.2.0: what made sixteen longer programs slower than C and Rust (`bench/work`), but for a few; and a round of attacks with the security bugs of other languages as a guide. Still open:
+Done in 1.1.0: loops that read what the round before has written (`d[j] = min(d[j - 1], ...)`) keep it in a register. Done in 1.2.0: what made sixteen longer programs slower than C and Rust (`bench/work`), but for a few; and a round of attacks with the security bugs of other languages as a guide. Done in 1.3.0: most of what was still slow among the sixteen, and what that round had left open. Still open:
 
 - With `--release`, the list of calls behind a crash can name the line after the call. The line of the crash itself is right.
 - Memory: a list that grows leaves its old, smaller block behind until a loop gives it back, where Rust uses it again at once. Measured in `bench/memory`: 15 MB of the peak of `sortrec`, 10 of `index`, 10 of `logs`, 6 of `longlive` and 4 of `lru`. Using such a

@@ -2,7 +2,7 @@
 # Installs the Fang compiler, one file, into ~/.local/bin (or $FANG_DIR), after comparing its checksum.
 #   curl -fsSL https://samer2373.github.io/fang/install.sh | sh
 # Who built a file, and from which commit, GitHub says: gh attestation verify fang-linux-x64.tar.gz -R samer2373/fang
-# FANG_VERSION=v1.2.0 picks a version. Windows: take the zip from https://github.com/samer2373/fang/releases
+# FANG_VERSION=v1.3.0 picks a version. Windows: take the zip from https://github.com/samer2373/fang/releases
 set -eu
 main() {
     case "$(uname -s)-$(uname -m)" in

@@ -1,5 +1,37 @@
 # Changes that may concern your programs
 
+## 1.3.0
+
+Nothing to change in your programs: what 1.0 accepts, this version accepts. Results that are different now were wrong, or depended on chance:
+
+- `mono_font()` stopped every program in development builds ("this font is not open"), since 1.0. `ui_font()` could be lost in a program that is also a web server.
+- `a.union(b)` changed `a`, and `a.has(x)` could stop the program afterwards.
+- `m[f(mut m)]` reads the map after `f` has run, so it also finds keys that `f` added.
+- `show(xs[0..3], grow(mut xs))` no longer depends on how much room the list had: the slice shows what was written until the list grew. A loop that grows a long list in this very way in each round is slower, as the list then moves each time.
+- A `Map` written as its two lists stops at once if their lengths differ, and its keys are found.
+- `pbkdf2` and `check_password` run in `par for` again, as in 1.0.
+
+Safer:
+
+- Keys, passwords and what is made of them are overwritten in memory once they are not needed any more: in std/crypto, std/tls, std/https, std/acme and std/postgres, also when something fails. New: `wipe(mut bytes)`, `key.wipe()` and
+  `read_key_file(path)`. The guide says what they cannot reach (*Secrets in memory*).
+- TLS connections notice revoked certificates: the server's stapled OCSP answer is checked, a certificate that demands one is refused without it, and the files of [`upki`](https://github.com/rustls/upki) are used if they are on the computer.
+  `check_revocation(must)` also fetches the authorities' lists (CRL), for servers and the authorities in between. Without any of these, a revoked certificate still passes.
+- `srv.only_hosts(names)` refuses requests for other names with 421, so that no web page can reach a server on your computer through a name of its own (DNS rebinding). `fang new` writes it; add it to servers that listen for this computer only.
+- `find_all`, `replace` and `split` of std/regex take time in proportion to the text, for every expression.
+- `fang bind` leaves out macros that double each other, and limits the time and memory of the C compiler.
+
+Faster:
+
+- A `match` whose arms do nearly the same (`x += 1`, `x -= 1`, `y += 1`) looks up what differs instead of jumping: 4 to 6 times as fast in small loops where the next arm cannot be guessed, and a little slower where it can.
+- Short functions whose loops run as often as a parameter says are written into the few places that call them: small matrices and layers of a neural network.
+- Loops that allocate only in some branches ask only there whether memory is to be given back.
+- SHA-256 and similar loops that turn their state take about a quarter less time. Sums with one small side need one instruction for the overflow check instead of three.
+- Lists and slices of whole numbers and bools are compared as memory, up to five times as fast.
+- Maps of numbers use their old slots again when they grow, and loops return unused pages to the system.
+
+For people who examine Fang: [SECURITY.md](SECURITY.md) says how to report a hole, [docs/REVIEW.md](docs/REVIEW.md) what is promised, which code it rests on and where to begin.
+
 ## 1.2.0
 
 Nothing to change in your programs: what 1.0 accepts, this version accepts, and it does the same, but for a few results that were wrong or never had a meaning:

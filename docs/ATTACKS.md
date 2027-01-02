@@ -86,4 +86,9 @@ What was left open at first, and is now settled:
   what the system copies: [Secrets in memory](LANGUAGE.md#secrets-in-memory).
 - A revoked certificate is refused if the server sends word of it, or if the files of `upki` on the computer know it; `check_revocation(true)` fetches the lists of the authorities too.
 
+Before 1.3 was published, three agents who had not written it examined what was new, and found eight mistakes. Six never reached a release: a loop could give memory back in one of its branches while a text of the same round was still
+read, a map that grew while it was read searched its old slots, an overflow in a `match` of similar arms went unnoticed in release builds, builds of functions that call each other took minutes, a list of revoked certificates could take all
+memory before its signature was looked at, and `only_hosts` accepted names with something behind them. Two were older: `a.union(b)` changed `a`, and 1.2.0 refused `pbkdf2` in `par for`. Each has a test, and `tests/fuzz_tidy.py`, `tests/fuzz_alike.py` and the new
+`tests/fuzz_maps.py` now make such programs.
+
 Left as it is, and worth knowing: with neither of these, a revoked certificate passes; without Landlock (Linux 5.13) a program can read the variables of the one that started it.
