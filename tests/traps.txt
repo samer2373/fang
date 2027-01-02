@@ -331,4 +331,29 @@ fn main() {
     let b = [9223372036854775800; 40]
     let c = [8 as u8; 40]
     for i in 0..40 { a[i] = c[i] as i64 + b[i] }
+// arms of a `match` that do nearly the same look up what they add: the upper half of `u64` is not below zero
+fn bump(k: i64, from: u64) -> u64 {
+    var a = from
+    var b = from
+    match k { 0 => a += 18446744073709551615, 1 => b += 18446744073709551614, 2 => a += 1, else => b += 2 }
+    return a + b
+}
+fn main() { print(bump(2, 5)); print(bump(0, 0)); print(bump(0, 5)) }
+### integer overflow
+struct Pair { x: u64, y: u64 }
+fn step(mut ps: List<Pair>, i: i64, k: i64) {
+    match k {
+        0 => ps[i].x = ps[i].x - 18446744073709551615,
+        1 => ps[i].y = ps[i].y + 18446744073709551615,
+        2 => ps[i].x = ps[i].x + 1,
+        else => ps[i].y = ps[i].y + 2,
+    }
+}
+fn main() {
+    var ps = [Pair{x: 18446744073709551615, y: 0}, Pair{x: 5, y: 5}]
+    step(mut ps, 0, 0)
+    step(mut ps, 0, 1)
+    print(ps)
+    step(mut ps, 1, 1)
+    print(ps)
 }

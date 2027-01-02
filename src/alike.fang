@@ -98,6 +98,11 @@ fn Comp.far_off(self, n: i64) -> bool {
     while self.nodes[p].kind == NK.Field { p = self.nodes[p].a }
     return self.nodes[p].kind != NK.Local
 }
+// A number that can be added as the table has it. The upper half of `u64` is below zero there: `x + 18446744073709551615` would take one away.
+fn Comp.adds_as_is(self, n: i64) -> bool {
+    let nd = self.nodes[n]
+    return nd.kind == NK.Int and (nd.x >= 0 or self.types[nd.ty].signed)
+}
 // What is looked up: the name of the variable, or the number itself if it is the same in all arms
 fn lookup(xs: List<i64>, mut a: Alike) -> str {
     var same = true
@@ -119,7 +124,7 @@ fn Comp.alike(mut self, ns: List<i64>, mut a: Alike, depth: i64) -> str {
         var nums: List<i64> = []
         while true {
             let nd = self.nodes[n]
-            if nd.kind != NK.Bin or nd.op != Op.Add and nd.op != Op.Sub or self.nodes[nd.b].kind != NK.Int or abs(self.nodes[nd.b].x / 2) > TOO_MUCH { break }
+            if nd.kind != NK.Bin or nd.op != Op.Add and nd.op != Op.Sub or not self.adds_as_is(nd.b) or abs(self.nodes[nd.b].x / 2) > TOO_MUCH { break }
             nums.insert(0, if nd.op == Op.Add { self.nodes[nd.b].x } else { 0 - self.nodes[nd.b].x })
             n = nd.a
         }
@@ -134,7 +139,7 @@ fn Comp.alike(mut self, ns: List<i64>, mut a: Alike, depth: i64) -> str {
     for j in 0..most {
         var xs: List<i64> = []
         for nums in adds { xs.push(if j < nums.len { nums[j] } else { 0 }) }
-        s = "(\{ {self.type_text(a.ty)} r; o|=__builtin_add_overflow({s},{lookup(xs, mut a)},&r); r; \})"
+        s = "(\{ {self.type_text(a.ty)} r; int h=__builtin_add_overflow({s},{lookup(xs, mut a)},&r); o|=h; r; \})"
     }
     return s
 }
@@ -164,7 +169,7 @@ fn Comp.alike_first(mut self, ns: List<i64>, mut a: Alike, depth: i64) -> str {
     let r = self.alike(rs, mut a, depth + 1)
     if r == "" { return "" }
     let t = self.type_text(a.ty)
-    return if checked { "(\{ {t} r; o|=__builtin_{over_name(x.op)}_overflow({l},{r},&r); r; \})" } else { "(({t})({l}{op_c(x.op)}{r}))" }
+    return if checked { "(\{ {t} r; int h=__builtin_{over_name(x.op)}_overflow({l},{r},&r); o|=h; r; \})" } else { "(({t})({l}{op_c(x.op)}{r}))" }
 }
 
 // The statements of an arm, if they are nothing but `place = number`
@@ -189,7 +194,7 @@ fn Comp.adds_what(self, s: i64) -> i64 {
         op = self.nodes[k].op
         k = self.nodes[k].b
     }
-    if self.nodes[k].kind != NK.Int or op != Op.Add and op != Op.Sub or abs(self.nodes[k].x / 2) >= TOO_MUCH / 4 { return TOO_MUCH }
+    if not self.adds_as_is(k) or op != Op.Add and op != Op.Sub or abs(self.nodes[k].x / 2) >= TOO_MUCH / 4 { return TOO_MUCH }
     return if op == Op.Add { self.nodes[k].x } else { 0 - self.nodes[k].x }
 }
 // What goes before the `switch` over `u{k}`; `d{k}` says then that all is done. "" if the arms are not alike.

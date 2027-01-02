@@ -365,3 +365,71 @@ fn main() {
     }
     print(keep.map(|k| k.len))
 }
+//// a branch inside the branch gives back at its end: what the round holds from further out is read after it
+// A branch inside a branch makes something, and a variable of the round from further out is read after it: the question waits for the end of the outer one.
+fn make(i: i64) -> str {
+    let junk = "{i} {i} {i} junk that nobody keeps"
+    return "{junk.len} text {i}"
+}
+struct Box { name: str, n: i64 }
+fn main() {
+    var out: List<str> = []
+    var wrong = 0
+    for i in 0..3000 {
+        var t = "none"
+        var b = Box{name: "none", n: 0}
+        if i % 2 == 0 {
+            if i % 4 == 0 {
+                if i % 8 == 0 { t = "made in round {i}" } else { b = Box{name: "made in another {i}", n: i} }
+            }
+            if t[0] != 'n' and t[0] != 'm' or b.name[0] != 'n' and b.name[0] != 'm' { wrong += 1 }
+        }
+    }
+    for i in 0..3000 {
+        var t = ""
+        match i % 3 {
+            0 => {
+                if i % 2 == 0 {
+                    out.push(make(i))
+                    t = out[out.len - 1]
+                }
+                if t != "" and t != out[out.len - 1] { wrong += 1 }
+            }
+            1 => { t = "x" }
+            else => {}
+        }
+    }
+    print("{wrong} {out.len}")
+}
+//// what `if let` and `while let` took out is read after a branch that makes something
+// What `if let` and `while let` took out is a variable of the round, too.
+fn make(i: i64) -> str {
+    let junk = "{i} {i} {i} junk that nobody keeps"
+    return "{junk.len} text {i}"
+}
+fn back(out: List<str>, k: i64) -> ?str { return if out.len > k { out[out.len - 1 - k] } else { none } }
+fn main() {
+    var out: List<str> = []
+    var wrong = 0
+    for i in 0..4000 {
+        let k = i % 40
+        if let a = back(out, k) {
+            let n = out.len
+            if i % 2 == 0 { out.push(make(i)) }
+            if a != out[n - 1 - k] { wrong += 1 }
+        } else { out.push(make(i)) }
+    }
+    var stack = ["seed 1", "seed 2", "seed 3"]
+    var rounds = 0
+    while let s = stack.pop() {
+        rounds += 1
+        if rounds < 3000 {
+            if rounds % 2 == 0 or stack.len < 3 {
+                stack.push(make(rounds))
+                stack.push(make(rounds + 1))
+            }
+            if s[0] != 's' and (s.len < 9 or s[s.len - 1] < '0' or s[s.len - 1] > '9') { wrong += 1 }
+        }
+    }
+    print("{wrong} {out.len} {rounds}")
+}

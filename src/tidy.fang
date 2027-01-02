@@ -628,11 +628,12 @@ fn Comp.looked_into(mut self, l: Loop, roots: List<i64>, inst: i64) -> bool {
 // Where in the round is the question asked? At its start it costs something in every round, and many loops make something only now and then: an interpreter
 // runs hundreds of instructions between two that do, a reader looks at many letters before a word is over. So if a single statement makes something, and it is an
 // `if` or a `match`, the question goes to the end of those branches that do. There it is as good as at the start of the next round if no variable of this round
-// that leads to memory is used later. `at`: the blocks that get it at their end. `clear`: after this block there is no such variable. False: ask at the start.
-fn Comp.spots(mut self, block: i64, clear: bool, mut at: List<i64>) -> bool {
+// that leads to memory is used later. `at`: the blocks that get it at their end. `held`: such a variable is known here already, from a block around this one.
+// False: ask at the start.
+fn Comp.spots(mut self, block: i64, held: bool, mut at: List<i64>) -> bool {
     var maker = 0
     var several = false
-    var holds = false
+    var holds = held
     var s = self.nodes[block].a as i64
     while s != 0 {
         let nd = self.nodes[s]
@@ -643,36 +644,47 @@ fn Comp.spots(mut self, block: i64, clear: bool, mut at: List<i64>) -> bool {
         s = nd.next
     }
     if maker == 0 { return true }
-    if not several and clear and (self.nodes[maker].next == 0 or not holds) {
+    // What comes after the statement, here or further out, may still read such a variable: then it is this block's end at the earliest. (The block is only looked
+    // at if nothing of the kind follows it: it was the last statement where it stands, or no such variable was known there.)
+    if not several and (self.nodes[maker].next == 0 or not holds) {
         let before = at.len
-        if self.spots_under(maker, mut at) { return true }
+        if self.spots_under(maker, holds, mut at) { return true }
         at.truncate(before)
     }
     // (whoever goes on with the next round from in here would pass the end by)
-    if not clear or at.len > 3 or self.has_continue(self.nodes[block].a) { return false }
+    if at.len > 3 or self.has_continue(self.nodes[block].a) { return false }
     at.push(block)
     return true
 }
-fn Comp.spots_under(mut self, n: i64, mut at: List<i64>) -> bool {
+fn Comp.spots_under(mut self, n: i64, held: bool, mut at: List<i64>) -> bool {
     let nd = self.nodes[n]
     match nd.kind {
-        .Block => { return self.spots(n, true, mut at) }
+        .Block => { return self.spots(n, held, mut at) }
         .If, .IfLet => {
             if self.makes_any(nd.a) { return false }
-            for k in [nd.b, nd.c] { if k != 0 and not (if self.nodes[k].kind == NK.Block { self.spots(k, true, mut at) } else { self.spots_under(k, mut at) }) { return false } }
+            // (what `if let` took out is a variable of the first branch)
+            let took = nd.kind == NK.IfLet and self.has_ptr(self.locals[nd.x].ty, 0)
+            for k in [nd.b, nd.c] {
+                let h = held or took and k == nd.b
+                if k != 0 and not (if self.nodes[k].kind == NK.Block { self.spots(k, h, mut at) } else { self.spots_under(k, h, mut at) }) { return false }
+            }
             return true
         }
         .ExprStmt => {
             var m = nd.a as i64
+            var h = held
             if self.nodes[m].kind == NK.Seq {
+                let first = self.nodes[self.nodes[m].a]
                 if self.makes_any(self.nodes[m].a) { return false }
+                // (what is looked at, kept for the arms)
+                if first.kind != NK.Let or self.has_ptr(self.locals[first.x].ty, 0) { h = true }
                 m = self.nodes[m].b
             }
             if self.nodes[m].kind != NK.Match or self.makes_any(self.nodes[m].a) { return false }
             var arm = self.nodes[m].b as i64
             while arm != 0 {
                 let ad = self.nodes[arm]
-                if self.makes_any(ad.a) or self.makes_any(ad.b) and (ad.flag == 1 or self.nodes[ad.b].kind != NK.Block or not self.spots(ad.b, true, mut at)) { return false }
+                if self.makes_any(ad.a) or self.makes_any(ad.b) and (ad.flag == 1 or self.nodes[ad.b].kind != NK.Block or not self.spots(ad.b, h, mut at)) { return false }
                 arm = ad.next
             }
             return true
@@ -711,7 +723,7 @@ fn Comp.tidy(mut self, l: Loop, inst: i64) {
     if refs and self.keeps_fn or not refs and self.looked_into(l, roots, inst) { return }
     self.tidied += 1
     var at: List<i64> = []
-    if nd.kind == NK.While and self.makes_any(nd.a) or self.nodes[body].kind != NK.Block or not self.spots(body, true, mut at) or at.has(body) or at.len == 0 { at = [body] }
+    if nd.kind == NK.While and self.makes_any(nd.a) or self.nodes[body].kind != NK.Block or not self.spots(body, false, mut at) or at.has(body) or at.len == 0 { at = [body] }
     let pos = nd.pos as i64
     let k = l.keep as i64
     let std0 = self.in_std

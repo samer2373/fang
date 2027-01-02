@@ -9,7 +9,7 @@ TYPES = {"i64": (-2**63, 2**63 - 1), "i32": (-2**31, 2**31 - 1), "u8": (0, 255),
 WAYS = ["A", "B", "C", "D", "E"]
 def program(r):
     t = r.choice(list(TYPES)); lo, hi = TYPES[t]; out = []
-    small = lambda: str(r.choice([0, 1, 1, 1, 2, 3] if r.random() < .97 else [7, 10, 64, 100]))
+    small = lambda: str(r.choice([0, 1, 1, 1, 2, 3] if r.random() < .97 else [7, 10, 64, 100, hi, hi - 1, hi // 2 + 1]))      # the last three: for `u64` too large for a signed entry of the table
     edge = lambda: str(r.choice([lo, lo + 1, hi, hi - 1, hi - 2, hi // 2, 0, 1, 2, 5]) if r.random() < .02 else r.randrange(20, 60))
     out.append(f"struct P {{ x: {t}, y: {t}, z: {t}, n: i64, in_: Q }}\nstruct Q {{ u: {t}, v: {t} }}\nenum Way {{ {', '.join(WAYS)} }}\nenum Big {{ One, Two, Three(str), Four(i64) }}")
     def value(p, q, shape, same):
